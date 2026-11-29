@@ -1,0 +1,51 @@
+use ikeda_core::observability::{http_trace_layer, init_tracing, request_id_layer};
+use ikeda_core::runtime::shutdown_signal;
+use std::net::SocketAddr;
+use tower_http::cors::{Any, CorsLayer};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let _ = dotenvy::dotenv();
+
+    init_tracing("ikeda-monolith");
+
+    let host = std::env::var("HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
+    let port: u16 = std::env::var("PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(8080);
+    let addr: SocketAddr = format!("{host}:{port}").parse()?;
+
+    let monolith = ikeda_monolith::build_from_env(false).await?;
+    tracing::info!(
+        %addr,
+        modules = ?monolith.modules,
+        "IkedaDev Modular Monolith initialized."
+    );
+
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
+
+    let app = monolith
+        .router
+        .layer(cors)
+        .layer(http_trace_layer("ikeda-monolith"))
+        .layer(request_id_layer());
+
+    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    tracing::info!(%addr, "ikeda-monolith listening.");
+
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+
+    for (name, pool) in monolith.pools {
+        tracing::debug!(module = name, "Closing PostgreSQL pool.");
+        pool.close().await;
+    }
+
+    tracing::info!("ikeda-monolith shut down gracefully.");
+    Ok(())
+}

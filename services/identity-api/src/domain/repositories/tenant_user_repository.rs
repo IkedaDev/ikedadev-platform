@@ -6,8 +6,13 @@ use uuid::Uuid;
 /// Port defining RLS-scoped persistence operations for `TenantUser` entities.
 #[async_trait]
 pub trait TenantUserRepository: Send + Sync {
-    /// Persists a newly provisioned user under the tenant.
-    async fn create(&self, tenant_id: Uuid, user: &TenantUser) -> Result<TenantUser, AppError>;
+    /// Persists a newly provisioned user (and optional password hash) under the tenant.
+    async fn create(
+        &self,
+        tenant_id: Uuid,
+        user: &TenantUser,
+        password_hash: Option<&str>,
+    ) -> Result<TenantUser, AppError>;
 
     /// Finds an active user by internal ID within the tenant.
     async fn find_by_id(&self, tenant_id: Uuid, id: Uuid) -> Result<Option<TenantUser>, AppError>;

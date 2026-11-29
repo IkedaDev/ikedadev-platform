@@ -5,7 +5,7 @@ use crate::application::use_cases::{
     CreateTenantUserCommand, CreateTenantUserUseCase, DeleteTenantUserUseCase,
     ListTenantUsersUseCase,
 };
-use crate::domain::models::TenantUser;
+use crate::domain::models::{CreatedTenantUser, TenantUser};
 use axum::{
     extract::{Path, State},
     http::StatusCode,
@@ -73,14 +73,14 @@ fn validate_and_authorize_roles(ctx: &TenantContext, roles: &[String]) -> Result
     Ok(())
 }
 
-/// Provisions a new user in Keycloak (with `tenant_id` attribute) and persists them in `tenant_users`.
+/// Provisions a new tenant user with Argon2id credentials and persists them in `tenant_users`.
 #[utoipa::path(
     post,
     path = "/v1/users",
     tag = "Users",
     request_body = CreateTenantUserCommand,
     responses(
-        (status = 201, description = "User provisioned in Keycloak and tenant_users", body = ApiResponse<TenantUser>),
+        (status = 201, description = "User provisioned in tenant_users", body = ApiResponse<CreatedTenantUser>),
         (status = 403, description = "Forbidden: requires tenant:admin or platform:admin", body = ApiResponse<serde_json::Value>),
         (status = 409, description = "Conflict: email already exists", body = ApiResponse<serde_json::Value>),
         (status = 400, description = "Invalid user payload", body = ApiResponse<serde_json::Value>),
@@ -95,10 +95,13 @@ pub async fn create_user(
     require_tenant_or_platform_admin(&ctx)?;
     validate_and_authorize_roles(&ctx, &cmd.roles)?;
     let use_case = CreateTenantUserUseCase::new(state.user_repo.clone(), state.idp.clone());
-    let user = use_case.execute(ctx.tenant_id, cmd).await?;
+    let created = use_case.execute(ctx.tenant_id, cmd).await?;
     Ok((
         StatusCode::CREATED,
-        Json(ApiResponse::created(user, "User provisioned successfully")),
+        Json(ApiResponse::created(
+            created,
+            "User provisioned successfully",
+        )),
     ))
 }
 
@@ -123,7 +126,7 @@ pub async fn list_users(
     Ok(Json(ApiResponse::ok(users)))
 }
 
-/// Disables a user in Keycloak and performs a soft delete in `tenant_users`.
+/// Revokes active sessions and performs a soft delete in `tenant_users`.
 #[utoipa::path(
     delete,
     path = "/v1/users/{id}",
@@ -132,7 +135,7 @@ pub async fn list_users(
         ("id" = Uuid, Path, description = "Internal tenant user unique identifier")
     ),
     responses(
-        (status = 200, description = "User disabled in Keycloak and soft-deleted", body = ApiResponse<serde_json::Value>),
+        (status = 200, description = "User disabled and soft-deleted", body = ApiResponse<serde_json::Value>),
         (status = 403, description = "Forbidden: requires tenant:admin or platform:admin", body = ApiResponse<serde_json::Value>),
         (status = 404, description = "User not found", body = ApiResponse<serde_json::Value>),
         (status = 401, description = "Unauthorized", body = ApiResponse<serde_json::Value>)
@@ -154,9 +157,12 @@ pub async fn delete_user(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::models::{ApiKeyRecord, ApiKeySummary, Tenant, TenantUser};
+    use crate::domain::models::{
+        ApiKeyRecord, ApiKeySummary, AuthError, AuthTokenResponse, ClientMeta, LoginOutcome,
+        Tenant, TenantUser,
+    };
     use crate::domain::repositories::{ApiKeyRepository, TenantRepository, TenantUserRepository};
-    use crate::infrastructure::MockIdentityProvider;
+    use crate::domain::services::{CreateIdpUserInput, IdentityProviderPort, ProvisionedIdpUser};
     use crate::presentation::routes::create_router;
     use async_trait::async_trait;
     use axum::{
@@ -164,6 +170,7 @@ mod tests {
         http::{header, Request, StatusCode},
     };
     use ikeda_core::tenant::{ApiKeyValidator, AuthenticatedKey, HEADER_API_KEY};
+    use jsonwebtoken::jwk::JwkSet;
     use std::sync::Arc;
     use tower::ServiceExt;
 
@@ -209,6 +216,7 @@ mod tests {
             &self,
             _tenant_id: Uuid,
             user: &TenantUser,
+            _password_hash: Option<&str>,
         ) -> Result<TenantUser, AppError> {
             Ok(user.clone())
         }
@@ -224,6 +232,57 @@ mod tests {
         }
         async fn soft_delete(&self, _tenant_id: Uuid, _id: Uuid) -> Result<bool, AppError> {
             Ok(true)
+        }
+    }
+
+    struct DummyIdp;
+    #[async_trait]
+    impl IdentityProviderPort for DummyIdp {
+        async fn create_user(
+            &self,
+            input: CreateIdpUserInput,
+        ) -> Result<ProvisionedIdpUser, AppError> {
+            Ok(ProvisionedIdpUser {
+                user_id: input.user_id,
+                password_hash: Some("hash".to_string()),
+                generated_password: None,
+                must_change_password: false,
+            })
+        }
+        async fn disable_user(&self, _tenant_id: Uuid, _user_id: Uuid) -> Result<(), AppError> {
+            Ok(())
+        }
+        async fn authenticate(
+            &self,
+            _email: &str,
+            _password: &str,
+            _tenant_slug: Option<&str>,
+            _meta: &ClientMeta,
+        ) -> Result<LoginOutcome, AuthError> {
+            Err(AuthError::InvalidCredentials)
+        }
+        async fn refresh(
+            &self,
+            _refresh_token: &str,
+            _meta: &ClientMeta,
+        ) -> Result<AuthTokenResponse, AuthError> {
+            Err(AuthError::InvalidCredentials)
+        }
+        async fn logout(&self, _refresh_token: &str) -> Result<(), AppError> {
+            Ok(())
+        }
+        async fn change_password(
+            &self,
+            _tenant_id: Uuid,
+            _user_id: Uuid,
+            _current_password: &str,
+            _new_password: &str,
+            _except_refresh_token: Option<&str>,
+        ) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn jwks(&self) -> JwkSet {
+            JwkSet { keys: Vec::new() }
         }
     }
 
@@ -250,7 +309,7 @@ mod tests {
             Arc::new(DummyTenantRepo),
             Arc::new(DummyUserRepo),
             Arc::new(DummyApiKeyRepo),
-            Arc::new(MockIdentityProvider::default()),
+            Arc::new(DummyIdp),
             Arc::new(ScopedApiKeyValidator {
                 tenant_id: Uuid::new_v4(),
                 scopes: scopes.into_iter().map(ToString::to_string).collect(),
@@ -263,7 +322,6 @@ mod tests {
     async fn test_rejects_percent_encoded_and_case_variant_platform_admin_escalation() {
         let app = build_app_with_scopes(vec!["tenant:admin"]);
 
-        // 1. Percent-encoded bypass attempt -> 400 Bad Request
         let encoded_payload = serde_json::json!({
             "email": "attacker@demo.com",
             "full_name": "Attacker",
@@ -284,7 +342,6 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
-        // 2. Uppercase bypass attempt -> 403 Forbidden
         let upper_payload = serde_json::json!({
             "email": "attacker2@demo.com",
             "full_name": "Attacker 2",

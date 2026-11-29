@@ -3,7 +3,6 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
-import { checkKeycloakHealth } from './auth/sessionStore.js';
 import { bookingsClient } from './clients/bookingsClient.js';
 import { catalogClient } from './clients/catalogClient.js';
 import { contentClient } from './clients/contentClient.js';
@@ -40,14 +39,14 @@ app.use(
     origin: (origin) => resolveCorsOrigin(origin, allowedOrigins),
     allowMethods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
     allowHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'X-Request-Id'],
-    exposeHeaders: ['X-Request-Id'],
+    exposeHeaders: ['X-Request-Id', 'Retry-After'],
     credentials: true,
   }),
 );
 
-// Public Health endpoint with upstream microservice & Keycloak checks
+// Public Health endpoint with upstream microservice checks
 app.get('/health', async (c) => {
-  const [events, crm, identity, catalog, bookings, telemetry, content, media, keycloak] =
+  const [events, crm, identity, catalog, bookings, telemetry, content, media] =
     await Promise.all([
       eventsClient.health(),
       crmClient.health(),
@@ -57,27 +56,28 @@ app.get('/health', async (c) => {
       telemetryClient.health(),
       contentClient.health(),
       mediaClient.health(),
-      checkKeycloakHealth(),
     ]);
 
-  const services = { events, crm, identity, catalog, bookings, telemetry, content, media, keycloak };
-  const allHealthy = Object.values(services).every((s) => s.ok);
+  const services = { events, crm, identity, catalog, bookings, telemetry, content, media };
+  // Identity must be healthy; any other module returning 404 is an uncompiled optional monolith feature
+  const allMountedHealthy =
+    identity.ok && Object.values(services).every((s) => s.ok || s.status === 404);
 
   return c.json({
-    status: allHealthy ? 'healthy' : 'degraded',
+    status: allMountedHealthy ? 'healthy' : 'degraded',
     service: 'portal-bff',
     timestamp: new Date().toISOString(),
     upstreams: services,
   });
 });
 
-// OIDC Auth Routes (Keycloak Authorization Code + PKCE + HttpOnly Session)
+// Native Auth Routes (identity-api Argon2id + RS256 JWKS + HttpOnly Session)
 app.route('/auth', authRoutes);
 
 // Public white-label tenant branding lookup (mounted outside requireAuth)
 app.route('/api/branding', publicBrandingRoutes);
 
-// Protect all other `/api/*` endpoints with Keycloak session/JWT authentication
+// Protect all other `/api/*` endpoints with native session/JWT authentication
 app.use('/api/*', requireAuth);
 
 // BFF Orchestration & CRUD Routes
@@ -154,7 +154,7 @@ serve(
   (info) => {
     console.log(`🚀 Tenant Portal BFF escuchando en http://localhost:${info.port}`);
     console.log(`   CORS_ORIGIN:      ${config.CORS_ORIGIN}`);
-    console.log(`   KEYCLOAK_REALM:   ${config.KEYCLOAK_PUBLIC_URL}/realms/${config.KEYCLOAK_REALM}`);
+    console.log(`   AUTH_MODE:        Native RS256/JWKS (via ${config.IDENTITY_API_URL})`);
     console.log(`   EVENTS_API_URL:   ${config.EVENTS_API_URL}`);
     console.log(`   CRM_API_URL:      ${config.CRM_API_URL}`);
     console.log(`   IDENTITY_API_URL: ${config.IDENTITY_API_URL}`);

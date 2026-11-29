@@ -1,9 +1,14 @@
 pub mod api_key_use_cases;
+pub mod auth_use_cases;
 pub mod tenant_use_cases;
 pub mod user_use_cases;
 
 pub use api_key_use_cases::{
     CreateApiKeyCommand, CreateApiKeyUseCase, ListApiKeysUseCase, RevokeApiKeyUseCase,
+};
+pub use auth_use_cases::{
+    ChangePasswordCommand, ChangePasswordUseCase, LoginCommand, LoginUseCase, LogoutCommand,
+    LogoutUseCase, RefreshCommand, RefreshTokenUseCase,
 };
 pub use tenant_use_cases::{
     CreateTenantCommand, CreateTenantUseCase, GetTenantUseCase, UpdateTenantCommand,

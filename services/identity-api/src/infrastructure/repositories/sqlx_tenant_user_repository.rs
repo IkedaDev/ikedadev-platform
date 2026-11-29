@@ -11,11 +11,12 @@ use uuid::Uuid;
 struct TenantUserRow {
     id: Uuid,
     tenant_id: Uuid,
-    keycloak_user_id: Uuid,
     email: String,
     full_name: String,
     roles: Vec<String>,
     is_active: bool,
+    must_change_password: bool,
+    last_login_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     deleted_at: Option<DateTime<Utc>>,
@@ -26,11 +27,12 @@ impl From<TenantUserRow> for TenantUser {
         Self {
             id: r.id,
             tenant_id: r.tenant_id,
-            keycloak_user_id: r.keycloak_user_id,
             email: r.email,
             full_name: r.full_name,
             roles: r.roles,
             is_active: r.is_active,
+            must_change_password: r.must_change_password,
+            last_login_at: r.last_login_at,
             created_at: r.created_at,
             updated_at: r.updated_at,
             deleted_at: r.deleted_at,
@@ -44,6 +46,7 @@ pub struct SqlxTenantUserRepository {
 }
 
 impl SqlxTenantUserRepository {
+    #[must_use]
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -51,27 +54,38 @@ impl SqlxTenantUserRepository {
 
 #[async_trait]
 impl TenantUserRepository for SqlxTenantUserRepository {
-    async fn create(&self, tenant_id: Uuid, user: &TenantUser) -> Result<TenantUser, AppError> {
+    async fn create(
+        &self,
+        tenant_id: Uuid,
+        user: &TenantUser,
+        password_hash: Option<&str>,
+    ) -> Result<TenantUser, AppError> {
         let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
+        let password_updated_at = password_hash.map(|_| user.created_at);
 
         let row = sqlx::query_as::<_, TenantUserRow>(
             r#"
             INSERT INTO tenant_users (
-                id, tenant_id, keycloak_user_id, email, full_name, roles,
-                is_active, created_at, updated_at, deleted_at
+                id, tenant_id, email, full_name, roles,
+                is_active, password_hash, password_updated_at, must_change_password,
+                last_login_at, created_at, updated_at, deleted_at
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-            RETURNING id, tenant_id, keycloak_user_id, email, full_name, roles,
-                      is_active, created_at, updated_at, deleted_at
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+            RETURNING id, tenant_id, email, full_name, roles,
+                      is_active, must_change_password, last_login_at,
+                      created_at, updated_at, deleted_at
             "#,
         )
         .bind(user.id)
         .bind(tenant_id)
-        .bind(user.keycloak_user_id)
         .bind(&user.email)
         .bind(&user.full_name)
         .bind(&user.roles)
         .bind(user.is_active)
+        .bind(password_hash)
+        .bind(password_updated_at)
+        .bind(user.must_change_password)
+        .bind(user.last_login_at)
         .bind(user.created_at)
         .bind(user.updated_at)
         .bind(user.deleted_at)
@@ -101,8 +115,9 @@ impl TenantUserRepository for SqlxTenantUserRepository {
 
         let row = sqlx::query_as::<_, TenantUserRow>(
             r#"
-            SELECT id, tenant_id, keycloak_user_id, email, full_name, roles,
-                   is_active, created_at, updated_at, deleted_at
+            SELECT id, tenant_id, email, full_name, roles,
+                   is_active, must_change_password, last_login_at,
+                   created_at, updated_at, deleted_at
             FROM tenant_users
             WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL
             "#,
@@ -125,8 +140,9 @@ impl TenantUserRepository for SqlxTenantUserRepository {
 
         let rows = sqlx::query_as::<_, TenantUserRow>(
             r#"
-            SELECT id, tenant_id, keycloak_user_id, email, full_name, roles,
-                   is_active, created_at, updated_at, deleted_at
+            SELECT id, tenant_id, email, full_name, roles,
+                   is_active, must_change_password, last_login_at,
+                   created_at, updated_at, deleted_at
             FROM tenant_users
             WHERE tenant_id = $1 AND deleted_at IS NULL
             ORDER BY created_at DESC

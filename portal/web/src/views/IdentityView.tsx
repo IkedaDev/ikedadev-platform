@@ -56,7 +56,7 @@ function formatPermissionLabel(scope: string): string {
 
 interface UserDrawerFormProps {
   onDirtyChange: (dirty: boolean) => void;
-  onSaved: () => void;
+  onSaved: (created: TenantUser) => void;
   onCancel: () => void;
 }
 
@@ -76,18 +76,23 @@ function UserDrawerForm({ onDirtyChange, onSaved, onCancel }: UserDrawerFormProp
       setFormError('Nombre y correo electrónico son obligatorios.');
       return;
     }
+    const trimmedPassword = password.trim();
+    if (trimmedPassword && trimmedPassword.length < 8) {
+      setFormError('La contraseña inicial debe tener al menos 8 caracteres.');
+      return;
+    }
 
     setSaving(true);
     try {
-      await bffClient.createUser({
+      const created = await bffClient.createUser({
         full_name: fullName.trim(),
         email: email.trim(),
-        temporary_password: password.trim() || undefined,
+        initial_password: trimmedPassword || undefined,
         roles: [role],
       });
       toast.success(`Miembro "${fullName.trim()}" agregado al equipo.`);
       onDirtyChange(false);
-      onSaved();
+      onSaved(created);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Error agregando miembro';
       setFormError(msg);
@@ -131,15 +136,15 @@ function UserDrawerForm({ onDirtyChange, onSaved, onCancel }: UserDrawerFormProp
       />
 
       <Input
-        label="Contraseña temporal"
+        label="Contraseña inicial (opcional)"
         type="password"
         value={password}
         onChange={(e) => {
           setPassword(e.target.value);
           onDirtyChange(true);
         }}
-        placeholder="Mínimo 6 caracteres"
-        hint="El usuario podrá cambiarla en su primer ingreso."
+        placeholder="Mínimo 8 caracteres (vacío = generar)"
+        hint="Si la dejas vacía, se generará una contraseña segura temporal para compartir una única vez."
       />
 
       <Select
@@ -379,6 +384,49 @@ export function IdentityView({ user }: IdentityViewProps) {
     [openModal, closeModal],
   );
 
+  const showGeneratedPasswordModal = useCallback(
+    (created: TenantUser) => {
+      if (!created.generated_password) return;
+      const pwd = created.generated_password;
+      const modalId = openModal({
+        title: 'Contraseña temporal generada',
+        subtitle: `Comparte esta contraseña con ${created.full_name} (${created.email}). Solo se mostrará esta vez.`,
+        size: 'sm',
+        closeOnBackdrop: false,
+        content: (
+          <div className="stack-md">
+            <div className="alert-banner alert-banner-warning">
+              <div className="alert-banner-body">
+                Al iniciar sesión por primera vez, el sistema pedirá al usuario cambiar esta
+                contraseña.
+              </div>
+            </div>
+            <div className="input-action-row">
+              <code className="code-block">{pwd}</code>
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={<Copy size={14} />}
+                onClick={() => {
+                  void navigator.clipboard.writeText(pwd);
+                  toast.success('Contraseña copiada al portapapeles.');
+                }}
+              >
+                Copiar
+              </Button>
+            </div>
+          </div>
+        ),
+        footer: (
+          <Button variant="primary" onClick={() => closeModal(modalId)}>
+            Entendido, ya la guardé
+          </Button>
+        ),
+      });
+    },
+    [openModal, closeModal, toast],
+  );
+
   const openCreateUserDrawer = useCallback(() => {
     dirtyRef.current = false;
     openDrawer({
@@ -392,14 +440,17 @@ export function IdentityView({ user }: IdentityViewProps) {
             dirtyRef.current = dirty;
           }}
           onCancel={() => closeDrawer(false)}
-          onSaved={() => {
+          onSaved={(created) => {
             closeDrawer(true);
             void loadData();
+            if (created.generated_password) {
+              showGeneratedPasswordModal(created);
+            }
           }}
         />
       ),
     });
-  }, [openDrawer, closeDrawer, loadData]);
+  }, [openDrawer, closeDrawer, loadData, showGeneratedPasswordModal]);
 
   const openCreateApiKeyDrawer = useCallback(() => {
     dirtyRef.current = false;

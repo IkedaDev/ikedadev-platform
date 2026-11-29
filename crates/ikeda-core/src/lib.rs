@@ -9,6 +9,7 @@ pub mod error;
 pub mod observability;
 pub mod prelude;
 pub mod response;
+pub mod runtime;
 pub mod tenant;
 
 pub use criteria::{
@@ -18,4 +19,5 @@ pub use criteria::{
 pub use error::{AppError, ValidationErrorDetail};
 pub use observability::{http_trace_layer, init_tracing, request_id_layer, REQUEST_ID_HEADER};
 pub use response::{ApiResponse, PaginatedApiResponse, PaginationMeta};
+pub use runtime::{shutdown_signal, RouterOptions, SharedAuth};
 pub use tenant::{AuthSource, TenantContext};

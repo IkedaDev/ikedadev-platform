@@ -10,6 +10,7 @@ members = [
     "services/telemetry-api",
     "services/content-api",
     "services/media-api",
+    "services/ikeda-monolith",
 ]
 
 [workspace.package]
@@ -43,6 +44,10 @@ rrule = { version = "0.14", features = ["serde"] }
 sha2 = "0.10"
 hex = "0.4"
 jsonwebtoken = "9"
+argon2 = "0.5"
+rsa = { version = "0.9", features = ["pem", "sha2"] }
+rand = "0.8"
+base64 = "0.22"
 
 # Serialization & Data Formats
 serde = { version = "1.0", features = ["derive"] }

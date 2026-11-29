@@ -18,12 +18,11 @@ import { identityClient } from './clients/identityClient.js';
 import { telemetryClient } from './clients/telemetryClient.js';
 import {
   config,
-  DEFAULT_DEV_KEYCLOAK_CLIENT_SECRET,
   envSchema,
   parseAllowedOrigins,
   resolveCorsOrigin,
 } from './config.js';
-import { authRoutes, signOidcTx, verifyOidcTx } from './routes/auth.js';
+import { authRoutes } from './routes/auth.js';
 import { bookingsRoutes } from './routes/bookings.js';
 import { itemsRoutes } from './routes/catalog.js';
 import { clientsRoutes } from './routes/clients.js';
@@ -335,26 +334,45 @@ describe('[BFF-02] & [BFF-04] Session Store — Logout Refresh Race & Bounded Ca
         resolveFetch = resolve;
       })) as typeof fetch;
 
-    const session = createSession({
+    const session = await createSession({
       access_token: 'initial-access',
       refresh_token: 'initial-refresh',
       expires_in: 1, // < 30s triggers proactive refresh immediately
+      refresh_expires_in: 3600,
       token_type: 'Bearer',
+      user: {
+        id: 'u-1',
+        tenant_id: TENANT_A_ID,
+        email: 'admin@demo.ikedadev.com',
+        full_name: 'Admin Demo',
+        roles: ['tenant:admin'],
+      },
     });
 
     const refreshPromise = getValidSession(session.id);
 
     // User logs out while refresh fetch is in flight
-    const deleted = deleteSession(session.id);
+    const deleted = await deleteSession(session.id);
     assert.ok(deleted);
 
     resolveFetch(
       new Response(
         JSON.stringify({
-          access_token: 'refreshed-access',
-          refresh_token: 'refreshed-refresh',
-          expires_in: 300,
-          token_type: 'Bearer',
+          success: true,
+          data: {
+            access_token: 'refreshed-access',
+            refresh_token: 'refreshed-refresh',
+            expires_in: 300,
+            refresh_expires_in: 3600,
+            token_type: 'Bearer',
+            user: {
+              id: 'u-1',
+              tenant_id: TENANT_A_ID,
+              email: 'admin@demo.ikedadev.com',
+              full_name: 'Admin Demo',
+              roles: ['tenant:admin'],
+            },
+          },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       ),
@@ -365,14 +383,23 @@ describe('[BFF-02] & [BFF-04] Session Store — Logout Refresh Race & Bounded Ca
     assert.equal(getSessionCount(), 0);
   });
 
-  it('enforces maxSessions cap and evicts oldest sessions FIFO', () => {
+  it('enforces maxSessions cap and evicts oldest sessions FIFO', async () => {
     const createdIds: string[] = [];
     for (let i = 0; i < 8; i += 1) {
-      const s = createSession(
+      const s = await createSession(
         {
           access_token: `tok-${i}`,
+          refresh_token: `ref-${i}`,
           expires_in: 3600,
+          refresh_expires_in: 7200,
           token_type: 'Bearer',
+          user: {
+            id: `u-${i}`,
+            tenant_id: TENANT_A_ID,
+            email: `u${i}@demo.test`,
+            full_name: `User ${i}`,
+            roles: ['tenant:member'],
+          },
         },
         { maxSessions: 5 },
       );
@@ -380,9 +407,9 @@ describe('[BFF-02] & [BFF-04] Session Store — Logout Refresh Race & Bounded Ca
     }
 
     assert.equal(getSessionCount(), 5);
-    assert.equal(deleteSession(createdIds[0]), null);
-    assert.equal(deleteSession(createdIds[2]), null);
-    assert.ok(deleteSession(createdIds[7]));
+    assert.equal(await deleteSession(createdIds[0]), null);
+    assert.equal(await deleteSession(createdIds[2]), null);
+    assert.ok(await deleteSession(createdIds[7]));
   });
 });
 
@@ -482,49 +509,166 @@ describe('[BFF-05] Telemetry Track — Anti-Audit-Forgery & Actor Integrity', ()
   });
 });
 
-describe('[BFF-06] OIDC Transaction Signing & Production Secret Guard', () => {
-  it('signs and verifies OIDC tx cookie and rejects tampered payloads', () => {
-    const signed = signOidcTx({ state: 'state-123', codeVerifier: 'verifier-456' });
-    assert.deepEqual(verifyOidcTx(signed), { state: 'state-123', codeVerifier: 'verifier-456' });
-
-    const [payloadB64, sig] = signed.split('.');
-    const tamperedPayload = Buffer.from(
-      JSON.stringify({ state: 'attacker-state', codeVerifier: 'verifier-456' }),
-    ).toString('base64url');
-    assert.equal(verifyOidcTx(`${tamperedPayload}.${sig}`), null);
-    assert.equal(verifyOidcTx(payloadB64), null);
+describe('[BFF-06] Native Auth Routes (Login, Refresh, Logout, 409, 429, Monolith Prefix)', () => {
+  afterEach(() => {
+    clearAllSessionsForTest();
   });
 
-  it('clears OIDC tx cookie and maps error to allowlisted message on callback ?error=', async () => {
+  it('logs in via identity-api, sets HttpOnly cookie, protects /api/*, and revokes on logout', async () => {
+    const calls: string[] = [];
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      calls.push(`${init?.method ?? 'GET'} ${url}`);
+      if (url.endsWith('/v1/auth/login')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              access_token: 'native-access-jwt',
+              refresh_token: 'native-refresh-1',
+              token_type: 'Bearer',
+              expires_in: 900,
+              refresh_expires_in: 1209600,
+              user: {
+                id: '22222222-2222-4222-8222-222222222222',
+                tenant_id: TENANT_A_ID,
+                email: 'admin@demo.ikedadev.com',
+                full_name: 'Admin Demo',
+                roles: ['tenant:admin'],
+                must_change_password: false,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/v1/auth/logout')) {
+        return new Response(JSON.stringify({ success: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ success: false }), { status: 404 });
+    }) as typeof fetch;
+
+    const app = new Hono();
+    app.route('/auth', authRoutes);
+    app.use('/api/*', requireAuth);
+    app.get('/api/ping', (c) => c.json({ ok: true }));
+
+    // Unauthenticated /api/ping -> 401
+    const unauth = await app.request('/api/ping');
+    assert.equal(unauth.status, 401);
+
+    // POST /auth/login -> 200 + HttpOnly cookie
+    const loginRes = await app.request('/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:5173' },
+      body: JSON.stringify({ email: 'admin@demo.ikedadev.com', password: 'Admin123!' }),
+    });
+    assert.equal(loginRes.status, 200);
+    const setCookie = loginRes.headers.get('set-cookie') ?? '';
+    assert.ok(setCookie.includes(`${config.SESSION_COOKIE_NAME}=`));
+    assert.ok(setCookie.toLowerCase().includes('httponly'));
+    const cookiePair = setCookie.split(';')[0];
+
+    // Authenticated /api/ping -> 200
+    const authPing = await app.request('/api/ping', { headers: { Cookie: cookiePair } });
+    assert.equal(authPing.status, 200);
+
+    // POST /auth/logout -> revokes upstream + clears cookie
+    const logoutRes = await app.request('/auth/logout', {
+      method: 'POST',
+      headers: { Cookie: cookiePair },
+    });
+    assert.equal(logoutRes.status, 200);
+    assert.ok(calls.some((c) => c.includes('/v1/auth/logout')));
+
+    // After logout, /api/ping -> 401 again
+    const afterLogout = await app.request('/api/ping', { headers: { Cookie: cookiePair } });
+    assert.equal(afterLogout.status, 401);
+  });
+
+  it('propagates 409 TENANT_SELECTION_REQUIRED and 429 Retry-After cleanly', async () => {
+    let mode: '409' | '429' = '409';
+    globalThis.fetch = (async () => {
+      if (mode === '409') {
+        return new Response(
+          JSON.stringify({
+            success: false,
+            message: 'Multiple tenants',
+            data: {
+              code: 'TENANT_SELECTION_REQUIRED',
+              tenants: [
+                { slug: 'alpha', name: 'Alpha' },
+                { slug: 'beta', name: 'Beta' },
+              ],
+            },
+          }),
+          { status: 409, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          success: false,
+          message: 'Too many attempts',
+          data: { retry_after_secs: 45 },
+        }),
+        {
+          status: 429,
+          headers: { 'Content-Type': 'application/json', 'Retry-After': '45' },
+        },
+      );
+    }) as typeof fetch;
+
     const app = new Hono();
     app.route('/auth', authRoutes);
 
-    const res = await app.request(
-      '/auth/callback?error=access_denied&error_description=Phishing+Link+Evil',
-      {
-        headers: { Cookie: 'ikeda_oidc_tx=anything' },
-      },
-    );
-    assert.equal(res.status, 302);
-    const location = res.headers.get('location') ?? '';
-    assert.equal(location.includes('Phishing'), false);
-    assert.ok(location.includes('auth_error='));
-    const setCookieHeader = res.headers.get('set-cookie') ?? '';
-    assert.ok(setCookieHeader.includes('ikeda_oidc_tx='));
+    const r409 = await app.request('/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'multi@demo.com', password: 'Secret123!' }),
+    });
+    assert.equal(r409.status, 409);
+    const b409 = (await r409.json()) as { code: string; tenants: unknown[] };
+    assert.equal(b409.code, 'TENANT_SELECTION_REQUIRED');
+    assert.equal(b409.tenants.length, 2);
+
+    mode = '429';
+    const r429 = await app.request('/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'multi@demo.com', password: 'Secret123!' }),
+    });
+    assert.equal(r429.status, 429);
+    assert.equal(r429.headers.get('Retry-After'), '45');
   });
 
-  it('rejects default dev KEYCLOAK_CLIENT_SECRET when BFF_PUBLIC_URL is https://, but allows localhost', () => {
-    const httpsDefault = envSchema.safeParse({
-      BFF_PUBLIC_URL: 'https://bff.kropy.cl',
-      KEYCLOAK_CLIENT_SECRET: DEFAULT_DEV_KEYCLOAK_CLIENT_SECRET,
+  it('supports monolith path-prefixed upstream URLs in ServiceHttpClient and envSchema', async () => {
+    const parsedMonolith = envSchema.safeParse({
+      IDENTITY_API_URL: 'http://ikeda-monolith:8080/identity',
+      CRM_API_URL: 'http://ikeda-monolith:8080/crm',
+      EVENTS_API_URL: 'http://ikeda-monolith:8080/events',
+      CATALOG_API_URL: 'http://ikeda-monolith:8080/catalog',
+      BOOKINGS_API_URL: 'http://ikeda-monolith:8080/bookings',
     });
-    assert.equal(httpsDefault.success, false);
+    assert.equal(parsedMonolith.success, true);
 
-    const localDefault = envSchema.safeParse({
-      BFF_PUBLIC_URL: 'http://localhost:4000',
-      KEYCLOAK_CLIENT_SECRET: DEFAULT_DEV_KEYCLOAK_CLIENT_SECRET,
+    let capturedUrl = '';
+    globalThis.fetch = (async (input: unknown) => {
+      capturedUrl = String(input);
+      return new Response(JSON.stringify({ success: true, data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const client = new ServiceHttpClient({
+      serviceName: 'crm-api',
+      baseUrl: 'http://ikeda-monolith:8080/crm/',
     });
-    assert.equal(localDefault.success, true);
+    await client.requestData('GET', '/v1/clients');
+    assert.equal(capturedUrl, 'http://ikeda-monolith:8080/crm/v1/clients');
   });
 });
 

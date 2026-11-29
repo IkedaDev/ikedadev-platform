@@ -109,7 +109,9 @@ export function Sidebar({
   }, [mobileOpen, onCloseMobile]);
 
   const displayName = branding.displayName?.trim() || 'Kropy';
-  const visibleItems = NAV_ITEMS.filter((item) => canAccessSection(user, item.id, features));
+  const visibleItems = NAV_ITEMS.filter((item) =>
+    canAccessSection(user, item.id, features, health),
+  );
   const mainItems = visibleItems.filter((item) => item.section === 'main');
   const adminItems = visibleItems.filter((item) => item.section === 'admin');
 

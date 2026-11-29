@@ -759,3 +759,42 @@ async fn test_jwks_unknown_kid_respects_refresh_cooldown() {
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     server.abort();
 }
+
+#[tokio::test]
+async fn test_static_jwks_never_expires_and_reads_native_roles() {
+    use std::time::Duration;
+
+    let keypair = TestRsaKeyPair::generate("static-kid-1");
+    let issuer = "ikeda-identity";
+    let config = JwksConfig::new("", issuer).with_cache_ttl(Duration::ZERO);
+    let validator = JwksJwtValidator::with_static_jwks(config, keypair.jwk_set.clone())
+        .expect("validator init failed");
+
+    let tenant_id = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    let token = keypair.sign(&json!({
+        "iss": issuer,
+        "sub": user_id.to_string(),
+        "tenant_id": tenant_id.to_string(),
+        "scope": "tenant:admin crm:write",
+        "roles": ["tenant:admin", "bookings:write"],
+        "exp": (Utc::now() + chrono::Duration::minutes(10)).timestamp(),
+    }));
+
+    let user = validator
+        .validate_token(&token)
+        .await
+        .expect("static JWKS must remain valid even when cache_ttl is zero");
+    assert_eq!(user.tenant_id, tenant_id);
+    assert_eq!(user.user_id, user_id);
+    assert!(user.scopes.contains(&"tenant:admin".to_string()));
+    assert!(user.scopes.contains(&"crm:write".to_string()));
+    assert!(user.scopes.contains(&"bookings:write".to_string()));
+    assert_eq!(
+        user.scopes
+            .iter()
+            .filter(|s| s.as_str() == "tenant:admin")
+            .count(),
+        1
+    );
+}

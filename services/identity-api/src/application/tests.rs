@@ -1,11 +1,15 @@
 use super::use_cases::*;
-use crate::domain::models::{ApiKeyRecord, ApiKeySummary, Tenant, TenantUser};
+use crate::domain::models::{
+    ApiKeyRecord, ApiKeySummary, AuthError, AuthTokenResponse, ClientMeta, LoginOutcome, Tenant,
+    TenantUser,
+};
 use crate::domain::repositories::{ApiKeyRepository, TenantRepository, TenantUserRepository};
-use crate::infrastructure::MockIdentityProvider;
+use crate::domain::services::{CreateIdpUserInput, IdentityProviderPort, ProvisionedIdpUser};
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use ikeda_core::error::AppError;
 use ikeda_core::tenant::hash_api_key;
+use jsonwebtoken::jwk::JwkSet;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
@@ -102,7 +106,12 @@ struct MockTenantUserRepo {
 
 #[async_trait]
 impl TenantUserRepository for MockTenantUserRepo {
-    async fn create(&self, _tenant_id: Uuid, user: &TenantUser) -> Result<TenantUser, AppError> {
+    async fn create(
+        &self,
+        _tenant_id: Uuid,
+        user: &TenantUser,
+        _password_hash: Option<&str>,
+    ) -> Result<TenantUser, AppError> {
         self.users.lock().unwrap().push(user.clone());
         Ok(user.clone())
     }
@@ -142,6 +151,77 @@ impl TenantUserRepository for MockTenantUserRepo {
     }
 }
 
+#[derive(Default)]
+struct SpyIdp {
+    created_users: Mutex<Vec<(Uuid, CreateIdpUserInput)>>,
+    disabled_users: Mutex<Vec<(Uuid, Uuid)>>,
+}
+
+#[async_trait]
+impl IdentityProviderPort for SpyIdp {
+    async fn create_user(&self, input: CreateIdpUserInput) -> Result<ProvisionedIdpUser, AppError> {
+        let user_id = input.user_id;
+        let generated = if input.initial_password.is_none() {
+            Some("GeneratedPass123!".to_string())
+        } else {
+            None
+        };
+        let must_change = input.must_change_password.unwrap_or(generated.is_some());
+        self.created_users.lock().unwrap().push((user_id, input));
+        Ok(ProvisionedIdpUser {
+            user_id,
+            password_hash: Some("$argon2id$mock$hash".to_string()),
+            generated_password: generated,
+            must_change_password: must_change,
+        })
+    }
+
+    async fn disable_user(&self, tenant_id: Uuid, user_id: Uuid) -> Result<(), AppError> {
+        self.disabled_users
+            .lock()
+            .unwrap()
+            .push((tenant_id, user_id));
+        Ok(())
+    }
+
+    async fn authenticate(
+        &self,
+        _email: &str,
+        _password: &str,
+        _tenant_slug: Option<&str>,
+        _meta: &ClientMeta,
+    ) -> Result<LoginOutcome, AuthError> {
+        Err(AuthError::InvalidCredentials)
+    }
+
+    async fn refresh(
+        &self,
+        _refresh_token: &str,
+        _meta: &ClientMeta,
+    ) -> Result<AuthTokenResponse, AuthError> {
+        Err(AuthError::InvalidCredentials)
+    }
+
+    async fn logout(&self, _refresh_token: &str) -> Result<(), AppError> {
+        Ok(())
+    }
+
+    async fn change_password(
+        &self,
+        _tenant_id: Uuid,
+        _user_id: Uuid,
+        _current_password: &str,
+        _new_password: &str,
+        _except_refresh_token: Option<&str>,
+    ) -> Result<(), AppError> {
+        Ok(())
+    }
+
+    fn jwks(&self) -> JwkSet {
+        JwkSet { keys: Vec::new() }
+    }
+}
+
 #[tokio::test]
 async fn test_tenant_lifecycle_use_cases() {
     let repo = Arc::new(MockTenantRepo::default());
@@ -160,7 +240,6 @@ async fn test_tenant_lifecycle_use_cases() {
     assert_eq!(created.slug, "anami-studio");
     assert_eq!(created.status, "ACTIVE");
 
-    // Duplicate slug -> 409 Conflict
     let dup = create_uc
         .execute(CreateTenantCommand {
             slug: "anami-studio".to_string(),
@@ -212,7 +291,6 @@ async fn test_api_key_mint_hash_and_revoke() {
     assert!(created.raw_key.starts_with("ik_live_"));
     assert_eq!(created.key.key_prefix, &created.raw_key[..16]);
 
-    // Verify stored hash matches SHA-256 of raw_key
     {
         let stored = repo.keys.lock().unwrap();
         assert_eq!(stored[0].key_hash, hash_api_key(&created.raw_key));
@@ -228,38 +306,43 @@ async fn test_api_key_mint_hash_and_revoke() {
 }
 
 #[tokio::test]
-async fn test_user_provisioning_and_keycloak_disable_on_delete() {
+async fn test_user_provisioning_and_native_idp_disable_on_delete() {
     let user_repo = Arc::new(MockTenantUserRepo::default());
-    let idp = Arc::new(MockIdentityProvider::default());
+    let idp = Arc::new(SpyIdp::default());
     let create_uc = CreateTenantUserUseCase::new(user_repo.clone(), idp.clone());
     let list_uc = ListTenantUsersUseCase::new(user_repo.clone());
     let delete_uc = DeleteTenantUserUseCase::new(user_repo, idp.clone());
     let tenant_id = Uuid::new_v4();
 
-    let user = create_uc
+    let created = create_uc
         .execute(
             tenant_id,
             CreateTenantUserCommand {
                 email: "Admin@Anami.cl".to_string(),
                 full_name: "Sebastián Ikeda".to_string(),
-                temporary_password: None,
+                initial_password: None,
                 roles: vec!["tenant:admin".to_string()],
-                send_invite_email: true,
+                must_change_password: None,
             },
         )
         .await
         .unwrap();
 
-    assert_eq!(user.email, "admin@anami.cl");
+    assert_eq!(created.user.email, "admin@anami.cl");
+    assert!(created.generated_password.is_some());
+    assert!(created.user.must_change_password);
     assert_eq!(idp.created_users.lock().unwrap().len(), 1);
     assert_eq!(idp.created_users.lock().unwrap()[0].1.tenant_id, tenant_id);
 
     let users = list_uc.execute(tenant_id).await.unwrap();
     assert_eq!(users.len(), 1);
 
-    delete_uc.execute(tenant_id, user.id).await.unwrap();
+    delete_uc.execute(tenant_id, created.user.id).await.unwrap();
     assert_eq!(idp.disabled_users.lock().unwrap().len(), 1);
-    assert_eq!(idp.disabled_users.lock().unwrap()[0], user.keycloak_user_id);
+    assert_eq!(
+        idp.disabled_users.lock().unwrap()[0],
+        (tenant_id, created.user.id)
+    );
 
     let users_after = list_uc.execute(tenant_id).await.unwrap();
     assert!(users_after.is_empty());

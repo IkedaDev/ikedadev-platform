@@ -1,6 +1,36 @@
 import { useMemo } from 'react';
 import type { NavSection } from '../components/Sidebar';
-import type { AuthUser, MediaContext, TenantFeatures } from '../types/api';
+import type { AuthUser, BffHealth, MediaContext, TenantFeatures } from '../types/api';
+
+export interface EffectiveFeatures extends TenantFeatures {
+  media: boolean;
+}
+
+function isModuleMounted(upstream: { ok: boolean; status: number } | undefined): boolean {
+  // When a monolith feature is not compiled, the module's /health returns HTTP 404.
+  return upstream?.status !== 404;
+}
+
+/**
+ * Combines tenant-configured feature flags with backend-compiled module availability
+ * (`health.upstreams`). Modules returning 404 (not compiled in Lite/custom monolith builds)
+ * are automatically hidden from navigation and blocked in routes.
+ */
+export function resolveEffectiveFeatures(
+  features: TenantFeatures,
+  health?: BffHealth | null,
+): EffectiveFeatures {
+  const up = health?.upstreams;
+  return {
+    crm: features.crm !== false && isModuleMounted(up?.crm),
+    catalog: features.catalog !== false && isModuleMounted(up?.catalog),
+    events: features.events !== false && isModuleMounted(up?.events),
+    bookings: features.bookings !== false && isModuleMounted(up?.bookings),
+    content: features.content !== false && isModuleMounted(up?.content),
+    media: isModuleMounted(up?.media),
+    telemetry: features.telemetry !== false && isModuleMounted(up?.telemetry),
+  };
+}
 
 export type Permission =
   | 'admin:tenant'
@@ -118,24 +148,26 @@ export function canAccessSection(
   user: AuthUser | null | undefined,
   section: NavSection,
   features: TenantFeatures,
+  health?: BffHealth | null,
 ): boolean {
   if (!user) return false;
+  const effective = resolveEffectiveFeatures(features, health);
 
   switch (section) {
     case 'dashboard':
       return true;
     case 'clients':
-      return features.crm !== false && can(user, 'crm:read');
+      return effective.crm && can(user, 'crm:read');
     case 'catalog':
-      return features.catalog !== false && can(user, 'catalog:read');
+      return effective.catalog && can(user, 'catalog:read');
     case 'bookings':
-      return features.bookings !== false && can(user, 'bookings:read');
+      return effective.bookings && can(user, 'bookings:read');
     case 'content':
-      return features.content !== false && can(user, 'content:read');
+      return effective.content && can(user, 'content:read');
     case 'media':
-      return can(user, 'media:read');
+      return effective.media && can(user, 'media:read');
     case 'telemetry':
-      return features.telemetry !== false && can(user, 'telemetry:read');
+      return effective.telemetry && can(user, 'telemetry:read');
     case 'identity':
       return can(user, 'identity:read');
     case 'settings':
@@ -149,8 +181,11 @@ export function usePermissions(user: AuthUser | null | undefined) {
       isAdmin: isAdminRoles(user?.roles),
       can: (permission: Permission) => can(user, permission),
       canWriteMediaContext: (context: MediaContext) => canWriteMediaContext(user, context),
-      canAccessSection: (section: NavSection, features: TenantFeatures) =>
-        canAccessSection(user, section, features),
+      canAccessSection: (
+        section: NavSection,
+        features: TenantFeatures,
+        health?: BffHealth | null,
+      ) => canAccessSection(user, section, features, health),
     }),
     [user],
   );

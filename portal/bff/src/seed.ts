@@ -43,9 +43,8 @@ const DEMO_TENANT_SLUG = 'demo-tenant';
 const BARBERIA_SLUG = 'barberia-norte';
 
 const DEFAULT_DEV_API_KEY = 'ik_live_dev_tenant_portal_local_2026';
-const KEYCLOAK_BASE = config.KEYCLOAK_INTERNAL_URL.replace(/\/+$/, '');
-const KEYCLOAK_REALM = config.KEYCLOAK_REALM;
-const SKIP_KEYCLOAK = process.env.SKIP_KEYCLOAK === 'true';
+const LITE_BASE_URL = (process.env.MONOLITH_URL || 'http://localhost:8080').replace(/\/+$/, '');
+const FORCE_LITE = process.argv.includes('--lite') || process.env.SEED_MODE === 'lite';
 
 const ALL_TENANT_ADMIN_ROLES = [
   'tenant:admin',
@@ -58,7 +57,6 @@ const ALL_TENANT_ADMIN_ROLES = [
   'telemetry:write',
 ];
 
-const TELEMETRY_ROLES = ['telemetry:read', 'telemetry:write'];
 
 type AuthOptions = Pick<ServiceRequestOptions, 'ctx' | 'apiKeyOverride'>;
 
@@ -66,330 +64,119 @@ type AuthOptions = Pick<ServiceRequestOptions, 'ctx' | 'apiKeyOverride'>;
 // Upstream HTTP Clients (all 6 Rust microservices)
 // ============================================================================
 
-const identityHttp = new ServiceHttpClient({
+let identityHttp = new ServiceHttpClient({
   serviceName: 'identity-api',
   baseUrl: config.IDENTITY_API_URL,
 });
-const eventsHttp = new ServiceHttpClient({
+let eventsHttp = new ServiceHttpClient({
   serviceName: 'events-api',
   baseUrl: config.EVENTS_API_URL,
 });
-const catalogHttp = new ServiceHttpClient({
+let catalogHttp = new ServiceHttpClient({
   serviceName: 'catalog-api',
   baseUrl: config.CATALOG_API_URL,
 });
-const crmHttp = new ServiceHttpClient({
+let crmHttp = new ServiceHttpClient({
   serviceName: 'crm-api',
   baseUrl: config.CRM_API_URL,
 });
-const bookingsHttp = new ServiceHttpClient({
+let bookingsHttp = new ServiceHttpClient({
   serviceName: 'bookings-api',
   baseUrl: config.BOOKINGS_API_URL,
 });
-const telemetryHttp = new ServiceHttpClient({
+let telemetryHttp = new ServiceHttpClient({
   serviceName: 'telemetry-api',
   baseUrl: config.TELEMETRY_API_URL,
 });
+let activeIdentityUrl = config.IDENTITY_API_URL.replace(/\/+$/, '');
+const enabledModules = {
+  events: true,
+  crm: true,
+  catalog: true,
+  bookings: true,
+  telemetry: true,
+  content: true,
+  media: true,
+};
 
-// ============================================================================
-// Keycloak Admin & OIDC Helpers
-// ============================================================================
-
-interface KeycloakRoleRep {
-  id: string;
-  name: string;
-  description?: string;
+function configureLiteClients(): void {
+  activeIdentityUrl = `${LITE_BASE_URL}/identity`;
+  identityHttp = new ServiceHttpClient({ serviceName: 'identity-api', baseUrl: `${LITE_BASE_URL}/identity` });
+  eventsHttp = new ServiceHttpClient({ serviceName: 'events-api', baseUrl: `${LITE_BASE_URL}/events` });
+  catalogHttp = new ServiceHttpClient({ serviceName: 'catalog-api', baseUrl: `${LITE_BASE_URL}/catalog` });
+  crmHttp = new ServiceHttpClient({ serviceName: 'crm-api', baseUrl: `${LITE_BASE_URL}/crm` });
+  bookingsHttp = new ServiceHttpClient({ serviceName: 'bookings-api', baseUrl: `${LITE_BASE_URL}/bookings` });
+  telemetryHttp = new ServiceHttpClient({ serviceName: 'telemetry-api', baseUrl: `${LITE_BASE_URL}/telemetry` });
 }
 
-interface KeycloakUserRep {
-  id: string;
-  username: string;
-  email?: string;
-  firstName?: string;
-  lastName?: string;
-  enabled?: boolean;
-  attributes?: Record<string, string[]>;
+async function detectDeploymentMode(): Promise<void> {
+  if (FORCE_LITE) {
+    configureLiteClients();
+    console.log(`🧩 Modo Lite forzado (--lite): apuntando a ${LITE_BASE_URL}/<modulo>`);
+  } else {
+    const idHealth = await identityHttp.health();
+    if (!idHealth.ok) {
+      const liteProbe = new ServiceHttpClient({
+        serviceName: 'ikeda-monolith',
+        baseUrl: `${LITE_BASE_URL}/identity`,
+      });
+      const liteHealth = await liteProbe.health();
+      if (liteHealth.ok) {
+        configureLiteClients();
+        console.log(`🧩 Monolito Lite detectado automáticamente en ${LITE_BASE_URL}/<modulo>`);
+      }
+    }
+  }
+
+  const [evH, crmH, catH, bkH, telH] = await Promise.all([
+    eventsHttp.health(),
+    crmHttp.health(),
+    catalogHttp.health(),
+    bookingsHttp.health(),
+    telemetryHttp.health(),
+  ]);
+  enabledModules.events = evH.ok;
+  enabledModules.crm = crmH.ok;
+  enabledModules.catalog = catH.ok;
+  enabledModules.bookings = bkH.ok;
+  enabledModules.telemetry = telH.ok;
+
+  const inactive = Object.entries(enabledModules)
+    .filter(([, ok]) => !ok)
+    .map(([name]) => name);
+  if (inactive.length > 0) {
+    console.log(`  ℹ Módulos no activos en este despliegue (se omitirá su seed): ${inactive.join(', ')}`);
+  }
 }
 
-async function fetchKeycloakToken(
-  realm: string,
-  params: Record<string, string>,
-): Promise<string | null> {
+// ============================================================================
+// Native Auth Helpers (identity-api)
+// ============================================================================
+
+async function getNativeLoginToken(
+  email: string,
+  password: string,
+  tenantSlug?: string,
+): Promise<{ accessToken: string; tenantId: string } | null> {
   try {
-    const res = await fetch(
-      `${KEYCLOAK_BASE}/realms/${realm}/protocol/openid-connect/token`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams(params).toString(),
-      },
-    );
+    const res = await fetch(`${activeIdentityUrl}/v1/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        email,
+        password,
+        ...(tenantSlug ? { tenant_slug: tenantSlug } : {}),
+      }),
+    });
     if (!res.ok) return null;
-    const data = (await res.json()) as { access_token?: string };
-    return data.access_token ?? null;
+    const json = (await res.json()) as {
+      data?: { access_token?: string; user?: { tenant_id?: string } };
+    };
+    if (!json.data?.access_token || !json.data.user?.tenant_id) return null;
+    return { accessToken: json.data.access_token, tenantId: json.data.user.tenant_id };
   } catch {
     return null;
   }
-}
-
-async function getKeycloakAdminToken(): Promise<string | null> {
-  const adminUser = process.env.KEYCLOAK_ADMIN_USER || 'admin';
-  const adminPassword = process.env.KEYCLOAK_ADMIN_PASSWORD || 'admin_dev_password';
-
-  // 1. Try master realm admin-cli password grant
-  const masterToken = await fetchKeycloakToken('master', {
-    grant_type: 'password',
-    client_id: 'admin-cli',
-    username: adminUser,
-    password: adminPassword,
-  });
-  if (masterToken) return masterToken;
-
-  // 2. Fallback to identity-api-admin service account client credentials
-  const clientId = process.env.KEYCLOAK_ADMIN_CLIENT_ID || 'identity-api-admin';
-  const clientSecret =
-    process.env.KEYCLOAK_ADMIN_CLIENT_SECRET || 'ikeda-identity-admin-secret-2026';
-
-  return fetchKeycloakToken(KEYCLOAK_REALM, {
-    grant_type: 'client_credentials',
-    client_id: clientId,
-    client_secret: clientSecret,
-  });
-}
-
-async function getUserPasswordGrantToken(
-  username: string,
-  password: string,
-): Promise<string | null> {
-  return fetchKeycloakToken(KEYCLOAK_REALM, {
-    grant_type: 'password',
-    client_id: config.KEYCLOAK_CLIENT_ID,
-    client_secret: config.KEYCLOAK_CLIENT_SECRET,
-    username,
-    password,
-    scope: 'openid profile email',
-  });
-}
-
-async function kcAdminFetch(
-  adminToken: string,
-  path: string,
-  init?: RequestInit,
-): Promise<Response> {
-  return fetch(`${KEYCLOAK_BASE}/admin/realms/${KEYCLOAK_REALM}${path}`, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${adminToken}`,
-      Accept: 'application/json',
-      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(init?.headers ?? {}),
-    },
-  });
-}
-
-async function ensureRealmRole(
-  adminToken: string,
-  roleName: string,
-  description: string,
-): Promise<KeycloakRoleRep | null> {
-  const getRes = await kcAdminFetch(adminToken, `/roles/${encodeURIComponent(roleName)}`);
-  if (getRes.ok) {
-    return (await getRes.json()) as KeycloakRoleRep;
-  }
-
-  const createRes = await kcAdminFetch(adminToken, '/roles', {
-    method: 'POST',
-    body: JSON.stringify({ name: roleName, description }),
-  });
-  if (createRes.ok || createRes.status === 409) {
-    const refetch = await kcAdminFetch(adminToken, `/roles/${encodeURIComponent(roleName)}`);
-    if (refetch.ok) {
-      return (await refetch.json()) as KeycloakRoleRep;
-    }
-  }
-  return null;
-}
-
-async function findKeycloakUserByEmail(
-  adminToken: string,
-  email: string,
-): Promise<KeycloakUserRep | null> {
-  const res = await kcAdminFetch(
-    adminToken,
-    `/users?email=${encodeURIComponent(email)}&exact=true`,
-  );
-  if (!res.ok) return null;
-  const users = (await res.json()) as KeycloakUserRep[];
-  return users[0] ?? null;
-}
-
-async function assignRealmRolesToUser(
-  adminToken: string,
-  userId: string,
-  roleNames: string[],
-): Promise<string[]> {
-  const existingRes = await kcAdminFetch(
-    adminToken,
-    `/users/${userId}/role-mappings/realm`,
-  );
-  const existing = existingRes.ok
-    ? ((await existingRes.json()) as KeycloakRoleRep[])
-    : [];
-  const existingNames = new Set(existing.map((r) => r.name));
-
-  const missingNames = roleNames.filter((name) => !existingNames.has(name));
-  if (missingNames.length === 0) return [];
-
-  const roleReps: KeycloakRoleRep[] = [];
-  for (const name of missingNames) {
-    const rep = await ensureRealmRole(adminToken, name, `Role ${name}`);
-    if (rep) roleReps.push(rep);
-  }
-
-  if (roleReps.length > 0) {
-    await kcAdminFetch(adminToken, `/users/${userId}/role-mappings/realm`, {
-      method: 'POST',
-      body: JSON.stringify(roleReps),
-    });
-  }
-
-  return roleReps.map((r) => r.name);
-}
-
-async function ensureKeycloakUser(
-  adminToken: string,
-  spec: {
-    email: string;
-    firstName: string;
-    lastName: string;
-    password: string;
-    tenantId: string;
-    roles: string[];
-  },
-): Promise<KeycloakUserRep | null> {
-  let user = await findKeycloakUserByEmail(adminToken, spec.email);
-
-  if (!user) {
-    const createRes = await kcAdminFetch(adminToken, '/users', {
-      method: 'POST',
-      body: JSON.stringify({
-        username: spec.email,
-        email: spec.email,
-        emailVerified: true,
-        enabled: true,
-        firstName: spec.firstName,
-        lastName: spec.lastName,
-        attributes: {
-          tenant_id: [spec.tenantId],
-        },
-        credentials: [
-          {
-            type: 'password',
-            value: spec.password,
-            temporary: false,
-          },
-        ],
-      }),
-    });
-
-    if (!createRes.ok && createRes.status !== 409) {
-      const errText = await createRes.text().catch(() => '');
-      console.warn(
-        `  ⚠ No se pudo crear usuario Keycloak ${spec.email} (${createRes.status}): ${errText}`,
-      );
-      return null;
-    }
-
-    user = await findKeycloakUserByEmail(adminToken, spec.email);
-    if (user) {
-      console.log(`  ✓ Usuario Keycloak creado: ${spec.email} (${user.id})`);
-    }
-  } else {
-    const currentTenantAttr = user.attributes?.tenant_id?.[0];
-    if (currentTenantAttr !== spec.tenantId) {
-      const updateRes = await kcAdminFetch(adminToken, `/users/${user.id}`, {
-        method: 'PUT',
-        body: JSON.stringify({
-          username: user.username ?? spec.email,
-          email: user.email ?? spec.email,
-          emailVerified: true,
-          enabled: true,
-          firstName: spec.firstName,
-          lastName: spec.lastName,
-          attributes: {
-            ...(user.attributes ?? {}),
-            tenant_id: [spec.tenantId],
-          },
-        }),
-      });
-      if (updateRes.ok) {
-        console.log(
-          `  ✓ Atributo tenant_id sincronizado en Keycloak para ${spec.email} -> ${spec.tenantId}`,
-        );
-      } else {
-        const errText = await updateRes.text().catch(() => '');
-        console.warn(
-          `  ⚠ No se pudo sincronizar tenant_id para ${spec.email} (${updateRes.status}): ${errText}`,
-        );
-      }
-    } else {
-      console.log(`  ↺ Usuario Keycloak existente: ${spec.email} (${user.id})`);
-    }
-  }
-
-  if (user) {
-    const added = await assignRealmRolesToUser(adminToken, user.id, spec.roles);
-    if (added.length > 0) {
-      console.log(`  ✓ Roles asignados a ${spec.email}: ${added.join(', ')}`);
-    }
-  }
-
-  return user;
-}
-
-async function step0SyncKeycloak(): Promise<string | null> {
-  console.log('🔐 [Paso 0] Sincronizando Keycloak (roles telemetry:read / telemetry:write)...');
-  if (SKIP_KEYCLOAK) {
-    console.log('  ⏭ SKIP_KEYCLOAK=true — omitiendo sincronización de Keycloak.');
-    return null;
-  }
-
-  const adminToken = await getKeycloakAdminToken();
-  if (!adminToken) {
-    console.log(
-      `  ⚠ Keycloak no accesible en ${KEYCLOAK_BASE} o credenciales inválidas. Continuando sin sincronizar Keycloak.`,
-    );
-    return null;
-  }
-
-  for (const roleName of TELEMETRY_ROLES) {
-    const role = await ensureRealmRole(
-      adminToken,
-      roleName,
-      roleName === 'telemetry:read'
-        ? 'Read access to telemetry-api'
-        : 'Write access to telemetry-api',
-    );
-    if (role) {
-      console.log(`  ✓ Rol de realm asegurado: ${role.name}`);
-    }
-  }
-
-  for (const email of ['admin@demo.ikedadev.com', 'staff@demo.ikedadev.com']) {
-    const user = await findKeycloakUserByEmail(adminToken, email);
-    if (!user) {
-      console.log(`  ⚠ Usuario ${email} no encontrado en Keycloak, omitiendo roles.`);
-      continue;
-    }
-    const added = await assignRealmRolesToUser(adminToken, user.id, TELEMETRY_ROLES);
-    if (added.length > 0) {
-      console.log(`  ✓ Roles agregados a ${email}: ${added.join(', ')}`);
-    } else {
-      console.log(`  ↺ ${email} ya cuenta con ${TELEMETRY_ROLES.join(', ')}`);
-    }
-  }
-
-  return adminToken;
 }
 
 async function resolvePlatformAdminAuth(): Promise<AuthOptions> {
@@ -401,7 +188,6 @@ async function resolvePlatformAdminAuth(): Promise<AuthOptions> {
     return { apiKeyOverride: explicitKey };
   }
 
-  // Try default local dev API key first
   try {
     await identityHttp.requestData<Tenant>('GET', `/v1/tenants/${DEMO_TENANT_ID}`, {
       apiKeyOverride: DEFAULT_DEV_API_KEY,
@@ -409,20 +195,18 @@ async function resolvePlatformAdminAuth(): Promise<AuthOptions> {
     console.log('  🔑 Autenticado con API Key de desarrollo local (demo-tenant / platform:admin).');
     return { apiKeyOverride: DEFAULT_DEV_API_KEY };
   } catch {
-    // Fallback to Keycloak password grant for admin@demo.ikedadev.com
+    // Fallback to native identity-api login
   }
 
-  if (!SKIP_KEYCLOAK) {
-    const jwt = await getUserPasswordGrantToken('admin@demo.ikedadev.com', 'Admin123!');
-    if (jwt) {
-      console.log('  🔑 Autenticado vía Keycloak password grant (admin@demo.ikedadev.com).');
-      const ctx: RequestContext = { authorization: `Bearer ${jwt}` };
-      return { ctx };
-    }
+  const nativeAuth = await getNativeLoginToken('admin@demo.ikedadev.com', 'Admin123!');
+  if (nativeAuth) {
+    console.log('  🔑 Autenticado vía Auth Nativo de identity-api (admin@demo.ikedadev.com).');
+    const ctx: RequestContext = { authorization: `Bearer ${nativeAuth.accessToken}` };
+    return { ctx };
   }
 
   throw new Error(
-    'No se pudo obtener autenticación platform-admin. Define PLATFORM_ADMIN_API_KEY / TENANT_API_KEY o asegúrate de que Keycloak / identity-api estén corriendo.',
+    `No se pudo obtener autenticación platform-admin en ${activeIdentityUrl}. Define PLATFORM_ADMIN_API_KEY o asegúrate de que identity-api / ikeda-monolith estén corriendo.`,
   );
 }
 
@@ -441,6 +225,10 @@ async function ensureCalendars(
   auth: AuthOptions,
   specs: CreateCalendarCommand[],
 ): Promise<Calendar[]> {
+  if (!enabledModules.events) {
+    console.log('  ⏭ Omitiendo calendarios (módulo events no activo).');
+    return [];
+  }
   const existing = await eventsHttp.requestData<Calendar[]>('GET', '/v1/calendars', auth);
   const result: Calendar[] = [];
 
@@ -466,6 +254,10 @@ async function ensureCategories(
   auth: AuthOptions,
   specs: CreateCategoryCommand[],
 ): Promise<Map<string, Category>> {
+  if (!enabledModules.catalog) {
+    console.log('  ⏭ Omitiendo categorías y catálogo (módulo catalog no activo).');
+    return new Map();
+  }
   const existing = await catalogHttp.requestData<Category[]>('GET', '/v1/categories', auth);
   const map = new Map<string, Category>();
 
@@ -491,6 +283,9 @@ async function ensureCatalogItems(
   auth: AuthOptions,
   specs: CreateCatalogItemCommand[],
 ): Promise<CatalogItem[]> {
+  if (!enabledModules.catalog) {
+    return [];
+  }
   const criteria: Criteria = { pagination: { page: 1, limit: 100 } };
   const existingPage = await catalogHttp.request<PaginatedApiResponse<CatalogItem>>(
     'POST',
@@ -526,6 +321,10 @@ async function ensureClients(
   auth: AuthOptions,
   specs: CreateClientCommand[],
 ): Promise<Client[]> {
+  if (!enabledModules.crm) {
+    console.log('  ⏭ Omitiendo clientes (módulo crm no activo).');
+    return [];
+  }
   const criteria: Criteria = { pagination: { page: 1, limit: 100 } };
   const existingPage = await crmHttp.request<PaginatedApiResponse<Client>>(
     'POST',
@@ -570,6 +369,10 @@ async function ensureBookings(
   auth: AuthOptions,
   specs: BookingSeedSpec[],
 ): Promise<void> {
+  if (!enabledModules.bookings || !enabledModules.events || !enabledModules.catalog || !enabledModules.crm) {
+    console.log('  ⏭ Omitiendo reservas (requiere bookings + events + catalog + crm activos).');
+    return;
+  }
   for (const spec of specs) {
     const start = buildUtcDate(spec.daysOffset, spec.hourUtc, 0);
     const totalDurationMinutes =
@@ -674,6 +477,11 @@ async function ensureTelemetryBatch(
   events: IngestTelemetryEventPayload[],
   label: string,
 ): Promise<void> {
+  if (!enabledModules.telemetry) {
+    console.log(`  ⏭ Omitiendo telemetría para ${label} (módulo telemetry no activo).`);
+    return;
+  }
+
   const existing = await telemetryHttp.request<PaginatedApiResponse<unknown>>(
     'POST',
     '/v1/events/search',
@@ -741,7 +549,7 @@ async function seedDemoTenant(auth: AuthOptions): Promise<void> {
       {
         email: 'dra.sofia@demo.ikedadev.com',
         full_name: 'Dra. Sofía Valenzuela',
-        temporary_password: 'Sofia123!',
+        initial_password: 'Sofia123!',
         roles: [
           'tenant:member',
           'events:write',
@@ -751,12 +559,11 @@ async function seedDemoTenant(auth: AuthOptions): Promise<void> {
           'telemetry:read',
           'telemetry:write',
         ],
-        send_invite_email: false,
       },
       {
         email: 'recepcion@demo.ikedadev.com',
         full_name: 'Camila Recepción',
-        temporary_password: 'Recepcion123!',
+        initial_password: 'Recepcion123!',
         roles: [
           'tenant:member',
           'events:write',
@@ -765,7 +572,6 @@ async function seedDemoTenant(auth: AuthOptions): Promise<void> {
           'telemetry:read',
           'telemetry:write',
         ],
-        send_invite_email: false,
       },
     ];
 
@@ -860,11 +666,17 @@ async function seedDemoTenant(auth: AuthOptions): Promise<void> {
     },
   ]);
 
-  const catFaciales = categories.get('tratamientos-faciales')!;
-  const catConsultas = categories.get('consultas-evaluaciones')!;
-  const catProductos = categories.get('productos-cuidado')!;
+  const catFaciales = categories.get('tratamientos-faciales');
+  const catConsultas = categories.get('consultas-evaluaciones');
+  const catProductos = categories.get('productos-cuidado');
 
   // 1.6 Catalog Items (4 SERVICEs + 2 PRODUCTs + 1 BUNDLE = 7)
+  let allItems: CatalogItem[] = [];
+  let evalService: CatalogItem | undefined;
+  let limpService: CatalogItem | undefined;
+  let peelService: CatalogItem | undefined;
+  let ctrlService: CatalogItem | undefined;
+  if (enabledModules.catalog && catFaciales && catConsultas && catProductos) {
   const baseItems = await ensureCatalogItems(auth, [
     {
       sku: 'KRP-SRV-EVAL',
@@ -946,10 +758,10 @@ async function seedDemoTenant(auth: AuthOptions): Promise<void> {
     },
   ]);
 
-  const evalService = baseItems[0];
-  const limpService = baseItems[1];
-  const peelService = baseItems[2];
-  const ctrlService = baseItems[3];
+  evalService = baseItems[0];
+  limpService = baseItems[1];
+  peelService = baseItems[2];
+  ctrlService = baseItems[3];
 
   const bundleItems = await ensureCatalogItems(auth, [
     {
@@ -969,7 +781,8 @@ async function seedDemoTenant(auth: AuthOptions): Promise<void> {
     },
   ]);
 
-  const allItems = [...baseItems, ...bundleItems];
+  allItems = [...baseItems, ...bundleItems];
+  }
 
   // 1.7 Clients (8 realistic Chilean clients)
   const clients = await ensureClients(auth, [
@@ -1048,6 +861,7 @@ async function seedDemoTenant(auth: AuthOptions): Promise<void> {
   ]);
 
   // 1.8 Bookings (8 bookings across today, tomorrow, next 5 days covering ALL statuses)
+  if (enabledModules.bookings && calendars.length >= 2 && clients.length >= 8 && evalService && limpService && peelService && ctrlService) {
   await ensureBookings(auth, [
     {
       calendar: calendars[0],
@@ -1124,7 +938,12 @@ async function seedDemoTenant(auth: AuthOptions): Promise<void> {
     },
   ]);
 
+  } else if (!enabledModules.bookings || !enabledModules.events || !enabledModules.catalog || !enabledModules.crm) {
+    console.log('  ⏭ Omitiendo reservas (requiere bookings + events + catalog + crm activos).');
+  }
+
   // 1.9 Telemetry (18 rich events mixing TRACKING & AUDIT with real client_id references)
+  if (enabledModules.telemetry && clients.length >= 7 && limpService && evalService && allItems.length > 0) {
   const nowMs = Date.now();
   const hoursAgo = (h: number) => new Date(nowMs - h * 60 * 60 * 1000).toISOString();
 
@@ -1299,16 +1118,16 @@ async function seedDemoTenant(auth: AuthOptions): Promise<void> {
   ];
 
   await ensureTelemetryBatch(auth, demoTelemetry, DEMO_TENANT_SLUG);
+  } else {
+    console.log(`  ⏭ Omitiendo telemetría para ${DEMO_TENANT_SLUG} (módulo telemetry o dependencias no activas).`);
+  }
 }
 
 // ============================================================================
 // Tenant 2: barberia-norte ("Barbería Norte Studio", #2563EB)
 // ============================================================================
 
-async function seedBarberiaNorteTenant(
-  platformAuth: AuthOptions,
-  kcAdminToken: string | null,
-): Promise<void> {
+async function seedBarberiaNorteTenant(platformAuth: AuthOptions): Promise<void> {
   console.log('\n💈 [Tenant 2] Poblando barberia-norte ("Barbería Norte Studio", #2563EB)...');
 
   const barberiaConfig = {
@@ -1348,62 +1167,35 @@ async function seedBarberiaNorteTenant(
     console.log(`  ✓ Tenant creado: ${createdTenant.name} (${createdTenant.slug} · ${createdTenant.id})`);
   } catch (err) {
     if (err instanceof UpstreamApiError && err.status === 409) {
-      console.log(`  ↺ Tenant "${BARBERIA_SLUG}" ya existe (409). Recuperando tenant_id...`);
-      if (kcAdminToken) {
-        const existingKcUser = await findKeycloakUserByEmail(
-          kcAdminToken,
-          'admin@barberianorte.cl',
-        );
-        const attrTenantId = existingKcUser?.attributes?.tenant_id?.[0];
-        if (attrTenantId) {
-          tenant2Id = attrTenantId;
-          await identityHttp
-            .requestData<Tenant>('PATCH', `/v1/tenants/${tenant2Id}`, {
-              ...platformAuth,
-              body: { name: 'Barbería Norte Studio', config: barberiaConfig },
-            })
-            .catch(() => undefined);
-          console.log(`  ↺ Tenant ID recuperado desde Keycloak: ${tenant2Id}`);
-        }
+      console.log(`  ↺ Tenant "${BARBERIA_SLUG}" ya existe (409). Recuperando tenant_id vía login nativo...`);
+      const existingLogin = await getNativeLoginToken('admin@barberianorte.cl', 'Norte123!', BARBERIA_SLUG);
+      if (existingLogin) {
+        tenant2Id = existingLogin.tenantId;
+        await identityHttp
+          .requestData<Tenant>('PATCH', `/v1/tenants/${tenant2Id}`, {
+            ...platformAuth,
+            body: { name: 'Barbería Norte Studio', config: barberiaConfig },
+          })
+          .catch(() => undefined);
       }
     } else {
       throw err;
     }
   }
 
-  if (!kcAdminToken) {
-    console.log(
-      '  ⚠ Keycloak Admin API no disponible; omitiendo creación de usuario admin@barberianorte.cl y datos aislados de Tenant 2.',
-    );
-    return;
-  }
-
   if (!tenant2Id) {
-    console.log(
-      '  ⚠ No se pudo resolver el tenant_id de barberia-norte; omitiendo seed de datos aislados de Tenant 2.',
-    );
+    console.log('  ℹ Tenant barberia-norte ya existía sin usuario admin inicial; omitiendo seed aislado de Tenant 2.');
     return;
   }
 
-  await ensureKeycloakUser(kcAdminToken, {
-    email: 'admin@barberianorte.cl',
-    firstName: 'Admin',
-    lastName: 'Barbería Norte',
-    password: 'Norte123!',
-    tenantId: tenant2Id,
-    roles: ALL_TENANT_ADMIN_ROLES,
-  });
-
-  const tenant2Jwt = await getUserPasswordGrantToken('admin@barberianorte.cl', 'Norte123!');
-  if (!tenant2Jwt) {
-    console.log(
-      '  ⚠ No se pudo obtener JWT para admin@barberianorte.cl; omitiendo datos aislados de Tenant 2.',
-    );
+  const tenant2Login = await getNativeLoginToken('admin@barberianorte.cl', 'Norte123!', BARBERIA_SLUG);
+  if (!tenant2Login) {
+    console.log('  ℹ Usuario admin@barberianorte.cl aún no provisionado en barberia-norte; omitiendo datos aislados de Tenant 2.');
     return;
   }
 
   const tenant2Auth: AuthOptions = {
-    ctx: { authorization: `Bearer ${tenant2Jwt}` },
+    ctx: { authorization: `Bearer ${tenant2Login.accessToken}` },
   };
   console.log('  🔑 Autenticado como admin@barberianorte.cl (Bearer JWT aislado por RLS).');
 
@@ -1441,11 +1233,12 @@ async function seedBarberiaNorteTenant(
     },
   ]);
 
-  const catCortes = categories.get('cortes-barba')!;
-  const catProductos = categories.get('productos-barberia')!;
+  const catCortes = categories.get('cortes-barba');
+  const catProductos = categories.get('productos-barberia');
 
   // 2.3 Catalog Items (3)
-  const items = await ensureCatalogItems(tenant2Auth, [
+  const items = enabledModules.catalog && catCortes && catProductos
+    ? await ensureCatalogItems(tenant2Auth, [
     {
       sku: 'BRB-CORTE-01',
       name: 'Corte Clásico + Degradado',
@@ -1485,7 +1278,8 @@ async function seedBarberiaNorteTenant(
       unit_of_measure: 'UNIT',
       track_inventory: true,
     },
-  ]);
+  ])
+    : [];
 
   // 2.4 Clients (3)
   const clients = await ensureClients(tenant2Auth, [
@@ -1513,6 +1307,7 @@ async function seedBarberiaNorteTenant(
   ]);
 
   // 2.5 Bookings (2)
+  if (enabledModules.bookings && calendars.length >= 1 && clients.length >= 2 && items.length >= 2) {
   await ensureBookings(tenant2Auth, [
     {
       calendar: calendars[0],
@@ -1534,7 +1329,12 @@ async function seedBarberiaNorteTenant(
     },
   ]);
 
+  } else {
+    console.log('  ⏭ Omitiendo reservas para barberia-norte (requiere bookings + events + catalog + crm activos).');
+  }
+
   // 2.6 Telemetry (6)
+  if (enabledModules.telemetry && clients.length >= 2 && items.length >= 1) {
   const nowMs = Date.now();
   const hoursAgo = (h: number) => new Date(nowMs - h * 60 * 60 * 1000).toISOString();
 
@@ -1598,6 +1398,9 @@ async function seedBarberiaNorteTenant(
     ],
     BARBERIA_SLUG,
   );
+  } else {
+    console.log(`  ⏭ Omitiendo telemetría para ${BARBERIA_SLUG} (módulo telemetry o dependencias no activas).`);
+  }
 }
 
 // ============================================================================
@@ -1607,11 +1410,11 @@ async function seedBarberiaNorteTenant(
 async function main() {
   console.log('🌱 Iniciando seed integral multi-tenant de ikedadev-platform...\n');
 
-  const kcAdminToken = await step0SyncKeycloak();
+  await detectDeploymentMode();
   const platformAuth = await resolvePlatformAdminAuth();
 
   await seedDemoTenant(platformAuth);
-  await seedBarberiaNorteTenant(platformAuth, kcAdminToken);
+  await seedBarberiaNorteTenant(platformAuth);
 
   const webUrl = config.WEB_APP_URL.replace(/\/+$/, '');
   console.log('\n✅ Seed integral completado con éxito!\n');

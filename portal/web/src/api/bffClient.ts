@@ -182,7 +182,7 @@ async function request<T>(
       res.status,
       humanizeErrorMessage(res.status, rawMsg),
       typeof data?.code === 'string' ? data.code : undefined,
-      data?.details ?? data?.errors,
+      data?.details ?? data?.errors ?? data,
     );
     if (
       res.status === 401 &&
@@ -214,11 +214,23 @@ function unwrapData<T>(payload: T | { success?: boolean; data?: T }): T {
 export const bffClient = {
   baseUrl: BASE_URL,
 
-  loginUrl: () => `${BASE_URL}/auth/login`,
+  login: (payload: { email: string; password: string; tenant_slug?: string }) =>
+    request<AuthMeResponse>('POST', '/auth/login', {
+      body: payload,
+      silent: true,
+      skipUnauthorizedHandler: true,
+    }),
 
   getMe: () => request<AuthMeResponse>('GET', '/auth/me', { silent: true }),
 
-  logout: () => request<{ success: boolean; logoutUrl: string }>('POST', '/auth/logout'),
+  logout: () => request<{ success: boolean }>('POST', '/auth/logout'),
+
+  changePassword: (payload: { current_password: string; new_password: string }) =>
+    request<{ success: boolean; message: string }>('POST', '/auth/change-password', {
+      body: payload,
+      silent: true,
+      skipUnauthorizedHandler: true,
+    }),
 
   health: () => request<BffHealth>('GET', '/health', { silent: true }),
 
@@ -450,8 +462,10 @@ export const bffClient = {
   createUser: async (payload: {
     email: string;
     full_name: string;
+    initial_password?: string;
     temporary_password?: string;
     roles: string[];
+    must_change_password?: boolean;
   }) => {
     const res = await request<{ success: boolean; data: TenantUser }>(
       'POST',

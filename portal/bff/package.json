@@ -9,7 +9,8 @@
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test src/security.test.ts",
     "start": "node dist/index.js",
-    "seed": "tsx src/seed.ts"
+    "seed": "tsx src/seed.ts",
+    "seed:lite": "tsx src/seed.ts --lite"
   },
   "dependencies": {
     "@hono/node-server": "^1.13.7",

@@ -1,5 +1,5 @@
 ---
-description: Ejecuta la batería completa de validación de calidad y compilación en Rust, portal/bff y portal/web.
+description: Ejecuta la batería completa de validación de calidad, compilación Lite/Full, cero acoplamiento y tests en Rust, portal/bff y portal/web.
 ---
 
 # Workflow `/validate` — Validación Integral de `ikedadev-platform`
@@ -13,24 +13,45 @@ Ejecuta todos los gates de calidad en orden desde la raíz del repositorio antes
 cargo fmt --all -- --check
 ```
 
-2. **Linting estricto Rust (cero warnings permitidos)**
+2. **Linting estricto Rust (Workspace + variantes Lite y Full del Monolito)**
 ```bash
 cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy -p ikeda-monolith --no-default-features --features lite --all-targets -- -D warnings
+cargo clippy -p ikeda-monolith --no-default-features --features full --all-targets -- -D warnings
 ```
 
-3. **Tests Rust (Workspace completo)**
+3. **Verificación de Cero Acoplamiento entre Microservicios (`services/*-api`)**
+```bash
+python3 -c '
+import json, subprocess, sys
+meta = json.loads(subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--no-deps"]))
+api_names = {p["name"] for p in meta["packages"] if p["name"].endswith("-api")}
+violations = []
+for p in meta["packages"]:
+    if p["name"] in api_names:
+        for d in p["dependencies"]:
+            if d["name"] in api_names:
+                violations.append(f"{p[\"name\"]} -> {d[\"name\"]}")
+if violations:
+    print("FORBIDDEN cross-service dependencies:", violations)
+    sys.exit(1)
+print("OK: zero cross-dependencies among services/*-api")
+'
+```
+
+4. **Tests Rust (Workspace completo)**
 ```bash
 cargo test --workspace
 ```
 
-4. **Typecheck y Tests de Seguridad del BFF (`portal/bff`)**
+5. **Typecheck y Tests de Seguridad del BFF (`portal/bff`)**
 ```bash
 cd portal/bff && npx tsc --noEmit && npm test
 ```
 
-5. **Typecheck y Build de Producción del Frontend (`portal/web`)**
+6. **Typecheck y Build de Producción del Frontend (`portal/web`)**
 ```bash
 cd portal/web && npx tsc --noEmit && npm run build
 ```
 
-> **Criterio de éxito:** Los 5 pasos deben finalizar con exit code `0` y sin warnings.
+> **Criterio de éxito:** Todos los pasos deben finalizar con exit code `0` y sin warnings.

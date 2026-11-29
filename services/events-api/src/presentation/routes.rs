@@ -11,12 +11,13 @@ use crate::domain::models::{
 use axum::{
     extract::DefaultBodyLimit,
     routing::{get, post},
-    Router,
+    Json, Router,
 };
 use ikeda_core::prelude::*;
+use ikeda_core::RouterOptions;
 use serde::{Deserialize, Serialize};
 use utoipa::{OpenApi, ToSchema};
-use utoipa_swagger_ui::SwaggerUi;
+use utoipa_swagger_ui::{Config as SwaggerConfig, SwaggerUi};
 
 /// Health status response payload.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -114,8 +115,16 @@ pub async fn health_check() -> ApiResponse<HealthStatus> {
     })
 }
 
-/// Builds and configures the presentation router with injected application state.
+/// Builds and configures the presentation router with default standalone options.
 pub fn create_router(state: AppState) -> Router {
+    build_router(state, RouterOptions::standalone())
+}
+
+/// Builds and configures the presentation router with explicit mounting options.
+pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
+    let openapi = ApiDoc::openapi();
+    let openapi_url = opts.openapi_url();
+
     Router::new()
         // Health
         .route("/health", get(health_check))
@@ -139,8 +148,9 @@ pub fn create_router(state: AppState) -> Router {
             get(get_event).patch(patch_event).delete(delete_event),
         )
         .route("/v1/events/{id}/exceptions", post(create_event_exception))
-        // Swagger UI
-        .merge(SwaggerUi::new("/swagger-ui").url("/openapi.json", ApiDoc::openapi()))
+        // OpenAPI JSON + Swagger UI
+        .route("/openapi.json", get(move || async move { Json(openapi) }))
+        .merge(SwaggerUi::new("/swagger-ui").config(SwaggerConfig::from(openapi_url)))
         .layer(DefaultBodyLimit::max(256 * 1024))
         .with_state(state)
 }

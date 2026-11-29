@@ -187,12 +187,9 @@ En **GitHub → Settings → Environments**, crea dos entornos: **`qa`** (rama `
 | :--- | :--- |
 | `JWKS_URI` | `https://auth-qa.ikedadev.com/realms/ikeda/protocol/openid-connect/certs` |
 | `JWT_ISSUER` | `https://auth-qa.ikedadev.com/realms/ikeda` |
-| `KEYCLOAK_BASE_URL` | `https://auth-qa.ikedadev.com` |
-| `KEYCLOAK_REALM` | `ikeda` |
-| `KEYCLOAK_CLIENT_ID` | `identity-api-admin` |
-| `KEYCLOAK_PUBLIC_URL` | `https://auth-qa.ikedadev.com` |
-| `KEYCLOAK_INTERNAL_URL` | `https://auth-qa.ikedadev.com` |
-| `KEYCLOAK_BFF_CLIENT_ID` | `tenant-portal-bff` |
+| `JWT_ISSUER` | `ikeda-identity` |
+| `JWT_KEY_ID` | `ikeda-key-1` |
+| `JWKS_URI` | `https://identity-api-qa-<hash>.a.run.app/.well-known/jwks.json` |
 | `BFF_PUBLIC_URL` | `https://bff-qa.ikedadev.com` |
 | `WEB_APP_URL` | `https://portal-qa.ikedadev.com` |
 | `CORS_ORIGIN` | `https://portal-qa.ikedadev.com` |
@@ -214,12 +211,12 @@ En **GitHub → Settings → Environments**, crea dos entornos: **`qa`** (rama `
 | `BOOKINGS_DATABASE_URL` | `postgres://ikeda_app:<pass>@<neon-pooler>/bookings_db?sslmode=require` |
 | `TELEMETRY_DATABASE_URL` | `postgres://ikeda_app:<pass>@<neon-pooler>/telemetry_db?sslmode=require` |
 | `IDENTITY_READER_DATABASE_URL` | `postgres://api_key_reader:<pass>@<neon-pooler>/identity_db?sslmode=require` |
-| `KEYCLOAK_ADMIN_CLIENT_SECRET` | Secreto del cliente `identity-api-admin` |
-| `KEYCLOAK_BFF_CLIENT_SECRET` | Secreto del cliente `tenant-portal-bff` |
+| `JWT_PRIVATE_KEY_PEM` | Llave privada RSA 2048-bit en formato PKCS#8 PEM para firmar JWTs RS256 en `identity-api` |
+| `JWT_PREVIOUS_PUBLIC_KEY_PEM` | (Opcional) Llave pública anterior para rotación sin downtime en `/.well-known/jwks.json` |
 | `PLATFORM_ADMIN_API_KEY` | *(Opcional)* API key de plataforma usada exclusivamente por `/api/settings` y `/api/branding/:slug` en `portal/bff` para leer/actualizar `tenants.config` del tenant autenticado en `identity-api` (sin exponer `TENANT_API_KEY` estática) |
 | `QSTASH_TOKEN` | Token de Upstash QStash (opcional) |
 
-> **Recomendación de hardening para Producción (GCP Secret Manager):** Los workflows actuales inyectan los secretos vía `--set-env-vars` para mantener costo fijo **$0** en entornos `qa`/free-tier. En `prod`, se recomienda migrar las credenciales sensibles (`*_DATABASE_URL`, `KEYCLOAK_*_SECRET`, `PLATFORM_ADMIN_API_KEY`) a **Google Cloud Secret Manager**, otorgar `roles/secretmanager.secretAccessor` por secreto a `platform-api-runtime` / `bff-invoker`, y montar los valores con `--set-secrets` en lugar de variables de entorno en texto plano (evitando exposición a principals con `roles/viewer` o `run.services.get`).
+> **Recomendación de hardening para Producción (GCP Secret Manager):** Los workflows actuales inyectan los secretos vía `--set-env-vars` para mantener costo fijo **$0** en entornos `qa`/free-tier. En `prod`, se recomienda migrar las credenciales sensibles (`*_DATABASE_URL`, `JWT_PRIVATE_KEY_PEM`, `PLATFORM_ADMIN_API_KEY`) a **Google Cloud Secret Manager**, otorgar `roles/secretmanager.secretAccessor` por secreto a `platform-api-runtime` / `bff-invoker`, y montar los valores con `--set-secrets` en lugar de variables de entorno en texto plano (evitando exposición a principals con `roles/viewer` o `run.services.get`).
 
 ---
 
@@ -262,4 +259,4 @@ curl -i -H "X-Serverless-Authorization: Bearer ${ID_TOKEN}" "${BOOKINGS_URL}/v1/
 curl -s https://bff-qa.ikedadev.com/health | jq .
 ```
 
-Finalmente, abre `https://portal-qa.ikedadev.com`, inicia sesión con Keycloak SSO y valida el ciclo completo: crear cliente → crear servicio → consultar disponibilidad → agendar reserva → cambiar estado (Completar / Cancelar).
+Finalmente, abre `https://portal-qa.ikedadev.com`, inicia sesión con Auth Nativo (`identity-api`) y valida el ciclo completo: crear cliente → crear servicio → consultar disponibilidad → agendar reserva → cambiar estado (Completar / Cancelar).

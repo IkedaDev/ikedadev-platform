@@ -382,11 +382,13 @@ export interface PublicBrandingPayload {
 export interface TenantUser {
   id: string;
   tenant_id: string;
-  keycloak_user_id: string;
   email: string;
   full_name: string;
   roles: string[];
   is_active: boolean;
+  must_change_password?: boolean;
+  last_login_at?: string | null;
+  generated_password?: string;
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
@@ -395,9 +397,10 @@ export interface TenantUser {
 export interface CreateTenantUserCommand {
   email: string;
   full_name: string;
+  initial_password?: string;
   temporary_password?: string;
   roles?: string[];
-  send_invite_email?: boolean;
+  must_change_password?: boolean;
 }
 
 export interface ApiKeySummary {

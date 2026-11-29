@@ -1,0 +1,42 @@
+[package]
+name = "ikeda-monolith"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[features]
+default = ["lite"]
+lite = ["identity", "crm", "events", "catalog", "bookings", "content", "media"]
+full = ["lite", "telemetry"]
+identity = ["dep:identity-api"]
+crm = ["dep:crm-api"]
+events = ["dep:events-api"]
+catalog = ["dep:catalog-api"]
+bookings = ["dep:bookings-api"]
+content = ["dep:content-api"]
+media = ["dep:media-api"]
+telemetry = ["dep:telemetry-api"]
+
+[dependencies]
+ikeda-core = { workspace = true, features = ["sqlx"] }
+tokio = { workspace = true }
+axum = { workspace = true }
+tower-http = { workspace = true }
+sqlx = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+dotenvy = { workspace = true }
+tracing = { workspace = true }
+
+identity-api = { path = "../identity-api", optional = true }
+crm-api = { path = "../crm-api", optional = true }
+events-api = { path = "../events-api", optional = true }
+catalog-api = { path = "../catalog-api", optional = true }
+bookings-api = { path = "../bookings-api", optional = true }
+content-api = { path = "../content-api", optional = true }
+media-api = { path = "../media-api", optional = true }
+telemetry-api = { path = "../telemetry-api", optional = true }
+
+[dev-dependencies]
+tower = { workspace = true }

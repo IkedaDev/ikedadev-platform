@@ -11,9 +11,18 @@ import { getAuthRequestContext as getCtx } from '../middleware/auth.js';
 const createUserSchema = z.object({
   email: z.string().email('Email inválido'),
   full_name: z.string().trim().min(1, 'El nombre completo es obligatorio'),
-  temporary_password: z.string().min(6).optional(),
+  initial_password: z
+    .string()
+    .min(8, 'La contraseña debe tener al menos 8 caracteres')
+    .max(128)
+    .optional(),
+  temporary_password: z
+    .string()
+    .min(8, 'La contraseña debe tener al menos 8 caracteres')
+    .max(128)
+    .optional(),
   roles: z.array(z.string()).optional().default(['tenant:member']),
-  send_invite_email: z.boolean().optional().default(false),
+  must_change_password: z.boolean().optional(),
 });
 
 const createApiKeySchema = z.object({

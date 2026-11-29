@@ -1,6 +1,6 @@
 # ikedadev-platform
 
-Monorepo modular en **Rust (Cargo Workspace)** diseñado bajo **Clean Architecture** y **aislamiento multi-tenant estricto (PostgreSQL RLS)** para alojar el ecosistema de microservicios de la plataforma IkedaDev, acompañado del **Portal SaaS administrativo (`portal/bff` + `portal/web`)** con **Design System Kropy**, branding dinámico por tenant y autenticación **Keycloak OIDC**.
+Monorepo modular en **Rust (Cargo Workspace)** diseñado bajo **Clean Architecture** y **aislamiento multi-tenant estricto (PostgreSQL RLS)** para alojar el ecosistema de microservicios de la plataforma IkedaDev (y su **Monolito Modular Lite** `ikeda-monolith` vía Cargo Features), acompañado del **Portal SaaS administrativo (`portal/bff` + `portal/web`)** con **Design System Kropy**, branding dinámico por tenant y **Auth Nativo** (Argon2id + RS256 JWKS + Refresh Tokens con rotación).
 
 ---
 
@@ -9,7 +9,8 @@ Monorepo modular en **Rust (Cargo Workspace)** diseñado bajo **Clean Architectu
 ```text
 ikedadev-platform/
 ├── Cargo.toml                           # Workspace root con dependencias unificadas
-├── docker-compose.yml                   # Entorno local por perfiles (postgres, keycloak, apis, full, observability)
+├── docker-compose.yml                   # Entorno local por perfiles (postgres, apis, full, observability)
+├── docker-compose.lite.yml              # Modo Lite (< 1 GB RAM): Postgres 16 + ikeda-monolith + portal-bff
 ├── crates/
 │   └── ikeda-core/                      # Librería compartida por los 6 microservicios
 │       ├── response/                    # ApiResponse<T>, PaginatedApiResponse<T>, PaginationMeta
@@ -20,14 +21,15 @@ ikedadev-platform/
 ├── services/
 │   ├── events-api/                      # Calendarios, eventos, recurrencia RFC 5545 y disponibilidad
 │   ├── crm-api/                         # Clientes finales multi-tenant, JSONB metadata y búsqueda Criteria
-│   ├── identity-api/                    # Tenants, API Keys M2M (SHA-256) y usuarios sincronizados con Keycloak
+│   ├── identity-api/                    # Tenants, API Keys M2M (SHA-256), usuarios y Auth Nativo (Argon2id + RS256 JWKS)
+│   ├── ikeda-monolith/                  # Cáscara delgada del Monolito Modular (Cargo features: lite | full)
 │   ├── catalog-api/                     # Categorías, servicios, productos, bundles, variantes y batch lookup
 │   ├── bookings-api/                    # Reservas multi-servicio con snapshots congelados, estados e idempotencia
 │   ├── telemetry-api/                   # Eventos append-only (TRACKING/AUDIT), timeline de cliente y métricas
 │   ├── content-api/                     # Headless CMS multi-tenant (TipTap JSON/HTML, SSR+SSG, Deploy Hooks)
 │   └── media-api/                       # Servicio transversal de medios multi-tenant (Cloudflare R2/BYOS, cuotas, RLS)
 ├── deploy/
-│   ├── keycloak/ikeda-realm.json        # Realm `ikeda` auto-importado (roles, clientes OIDC y usuarios demo)
+│   ├── gcp/                             # Bootstrap Cloud Run, Kill Switch de costos y políticas Artifact Registry
 │   ├── observability/                   # Stack opcional local/K3s: Grafana Loki, Promtail y Grafana pre-aprovisionado
 │   ├── k8s/base/                        # Manifiestos Kustomize genéricos (Deployment, Service, ConfigMap)
 │   └── argo/workflow-template.yaml      # Plantilla declarativa para Argo Workflows
@@ -67,10 +69,10 @@ ikedadev-platform/
 | **`telemetry-api`** | `8085` | `telemetry_db` | `http://localhost:8085/swagger-ui` | `http://localhost:8085/openapi.json` | `http://localhost:8085/health` |
 | **`content-api`** | `8086` | `content_db` | `http://localhost:8086/swagger-ui` | `http://localhost:8086/openapi.json` | `http://localhost:8086/health` |
 | **`media-api`** | `8087` | `media_db` | `http://localhost:8087/swagger-ui` | `http://localhost:8087/openapi.json` | `http://localhost:8087/health` |
-| **Keycloak (`ikeda`)** | `8180` | In-memory (dev) | — | `http://localhost:8180/realms/ikeda/.well-known/openid-configuration` | `http://localhost:8180` |
-| **PostgreSQL 17** | `5432` | Multi-DB (`events_db`, `crm_db`, `identity_db`, `catalog_db`, `bookings_db`, `telemetry_db`, `content_db`, `media_db`) | — | — | `pg_isready` |
+| **Monolito Lite (`ikeda-monolith`)** | `8080` | Multi-DB (`lite` / `full`) | `/identity/.well-known/jwks.json` | `/<mod>/swagger-ui` | `http://localhost:8080/health` · `/ready` |
+| **PostgreSQL 17 / 16** | `5432` | Multi-DB (`events_db`, `crm_db`, `identity_db`, `catalog_db`, `bookings_db`, `telemetry_db`, `content_db`, `media_db`) | — | — | `pg_isready` |
 | **Grafana / Loki** *(opcional)* | `3000` / `3100` | Volumen `loki_data` | — | — | `http://localhost:3100/ready` |
-| **Portal SaaS BFF (`portal/bff`)** | `4000` | — (stateless + Keycloak) | — | — | `http://localhost:4000/health` |
+| **Portal SaaS BFF (`portal/bff`)** | `4000` | — (`SessionStore` + Auth Nativo) | — | — | `http://localhost:4000/health` |
 | **Portal SaaS Web (`portal/web`)** | `5173` | — | — | — | `http://localhost:5173` |
 
 ---
@@ -79,7 +81,7 @@ ikedadev-platform/
 
 - **Backend (Rust 1.85+, Edición 2021):** `axum`, `tokio`, `tower-http`, `sqlx` (PostgreSQL + `tls-rustls`), `utoipa` + `utoipa-swagger-ui`, `jsonwebtoken` (JWKS RS256), `rrule` (RFC 5545).
 - **Observabilidad y Telemetría:** módulo compartido `ikeda_core::observability` (logs JSON/pretty vía `tracing`, correlación `X-Request-Id`, latencia y `tenant_id` sin registrar credenciales sensibles), microservicio `telemetry-api` (`:8085`) para eventos `TRACKING`/`AUDIT` y perfil opcional `observability` en Docker Compose (**Loki + Promtail + Grafana** en `deploy/observability/`).
-- **Identidad y Autenticación:** Keycloak 26 (OIDC Authorization Code + PKCE para usuarios, `client_credentials` para provisión desde `identity-api`) y API Keys M2M (SHA-256) centralizadas en `identity_db` con caché en memoria (`CachedApiKeyValidator`).
+- **Identidad y Autenticación Nativa:** `identity-api` (`NativeIdentityProvider` detrás de `IdentityProviderPort`) gestiona hashing **Argon2id** en `spawn_blocking`, emisión **JWT RS256** con rotación de `kid` (`GET /.well-known/jwks.json`), **Refresh Tokens** opacos con rotación y detección de robo por `family_id` (RLS), rate limiting anti-fuerza bruta, y API Keys M2M (SHA-256) centralizadas en `identity_db` con caché (`CachedApiKeyValidator`).
 - **Aislamiento Multi-Tenant:** PostgreSQL **Row-Level Security (RLS)** habilitado y forzado (`ENABLE` + `FORCE ROW LEVEL SECURITY`) en todas las tablas de negocio.
 - **Portal SaaS (`portal/`):** BFF en TypeScript + Hono (`portal/bff`, `@hono/node-server`, `zod`, endpoints `/api/settings` y `/api/branding/:slug`, secreto opcional `PLATFORM_ADMIN_API_KEY` en GCP) y SPA en React 19 + Vite (`portal/web`, desplegable en Cloudflare Pages) con **Design System Kropy**, branding dinámico por tenant y feature toggles desde `SettingsView`.
 
@@ -111,16 +113,19 @@ CREATE POLICY tenant_isolation_<tabla> ON <tabla>
 El archivo [`docker-compose.yml`](docker-compose.yml) usa perfiles para levantar solo lo que necesites:
 
 ```bash
-# 1. Solo PostgreSQL (crea las 6 DBs, corre migraciones y siembra tenant/key de desarrollo)
+# 1. Solo PostgreSQL (crea las DBs, corre migraciones y siembra tenant/key/usuarios demo)
 docker compose up -d
 
-# 2. PostgreSQL + Keycloak (auto-importa deploy/keycloak/ikeda-realm.json en http://localhost:8180)
-docker compose --profile keycloak up -d
+# 2. Versión Lite (Monolito Modular < 1 GB RAM: Postgres + ikeda-monolith + portal-bff)
+# Ver guía completa de features y builds personalizados para clientes en docs/monolith-lite-and-custom-builds.md
+docker compose -f docker-compose.lite.yml up -d --build
+# Opcionalmente con módulos custom o Full (en PowerShell usar $env:IKEDA_FEATURES="full"):
+IKEDA_FEATURES="full" docker compose -f docker-compose.lite.yml up -d --build
 
-# 3. PostgreSQL + los 6 microservicios Rust compilados en contenedor
+# 3. PostgreSQL + los 8 microservicios Rust compilados en contenedor
 docker compose --profile apis up -d
 
-# 4. Stack completo (PostgreSQL + Keycloak + los 6 microservicios Rust)
+# 4. Stack completo (PostgreSQL + los 8 microservicios Rust)
 docker compose --profile full up -d
 
 # 5. Stack completo + observabilidad local opcional (Loki :3100 + Promtail + Grafana :3000)

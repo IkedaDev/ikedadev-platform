@@ -1,186 +1,144 @@
-import crypto from 'node:crypto';
 import { Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import { z } from 'zod';
 import {
-  computePkceChallenge,
   createSession,
   deleteSession,
-  exchangeCodeForTokens,
-  generateRandomUrlSafe,
   getValidSession,
-  keycloakAuthUrl,
-  keycloakLogoutUrl,
+  updateSessionUserFlag,
 } from '../auth/sessionStore.js';
-import { config } from '../config.js';
+import { authClient } from '../clients/authClient.js';
+import { config, parseAllowedOrigins } from '../config.js';
 
-const OIDC_TX_COOKIE = 'ikeda_oidc_tx';
 const IS_HTTPS = config.BFF_PUBLIC_URL.startsWith('https://');
+const ALLOWED_ORIGINS = parseAllowedOrigins(config.CORS_ORIGIN);
 
-const OIDC_ERROR_MESSAGES: Record<string, string> = {
-  access_denied: 'Acceso denegado por el proveedor de identidad',
-  login_required: 'Debes iniciar sesión nuevamente',
-  interaction_required: 'Se requiere interacción adicional para iniciar sesión',
-  temporarily_unavailable: 'Servicio de autenticación temporalmente no disponible',
-  invalid_request: 'Solicitud de autenticación inválida',
-};
+const loginSchema = z.object({
+  email: z.string().trim().email('Ingresa un correo electrónico válido'),
+  password: z.string().min(1, 'Ingresa tu contraseña').max(128),
+  tenant_slug: z.string().trim().max(100).optional(),
+});
 
-interface OidcTx {
-  state: string;
-  codeVerifier: string;
-}
-
-function getOidcTxSigningKey(): Buffer {
-  return crypto
-    .createHmac('sha256', config.KEYCLOAK_CLIENT_SECRET)
-    .update('ikeda_oidc_tx:v1')
-    .digest();
-}
-
-function timingSafeEqualStrings(a: string, b: string): boolean {
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
-}
-
-export function signOidcTx(tx: OidcTx): string {
-  const payloadB64 = Buffer.from(JSON.stringify(tx)).toString('base64url');
-  const sig = crypto
-    .createHmac('sha256', getOidcTxSigningKey())
-    .update(payloadB64)
-    .digest('base64url');
-  return `${payloadB64}.${sig}`;
-}
-
-export function verifyOidcTx(raw: string): OidcTx | null {
-  const dotIdx = raw.indexOf('.');
-  if (dotIdx <= 0 || dotIdx === raw.length - 1 || raw.indexOf('.', dotIdx + 1) !== -1) {
-    return null;
-  }
-  const payloadB64 = raw.slice(0, dotIdx);
-  const providedSig = raw.slice(dotIdx + 1);
-  const expectedSig = crypto
-    .createHmac('sha256', getOidcTxSigningKey())
-    .update(payloadB64)
-    .digest('base64url');
-
-  if (!timingSafeEqualStrings(providedSig, expectedSig)) {
-    return null;
-  }
-
-  try {
-    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as Partial<OidcTx>;
-    if (
-      typeof parsed.state !== 'string' ||
-      parsed.state.length === 0 ||
-      typeof parsed.codeVerifier !== 'string' ||
-      parsed.codeVerifier.length === 0
-    ) {
-      return null;
-    }
-    return { state: parsed.state, codeVerifier: parsed.codeVerifier };
-  } catch {
-    return null;
-  }
-}
+const changePasswordSchema = z.object({
+  current_password: z.string().min(1, 'Ingresa tu contraseña actual').max(128),
+  new_password: z
+    .string()
+    .min(8, 'La nueva contraseña debe tener al menos 8 caracteres')
+    .max(128),
+});
 
 export const authRoutes = new Hono();
 
-// GET /auth/login — Starts OAuth2 Authorization Code + PKCE flow with Keycloak
-authRoutes.get('/login', (c) => {
-  const state = generateRandomUrlSafe(24);
-  const codeVerifier = generateRandomUrlSafe(48);
-  const codeChallenge = computePkceChallenge(codeVerifier);
-  const redirectUri = `${config.BFF_PUBLIC_URL.replace(/\/+$/, '')}/auth/callback`;
+// POST /auth/login — Native Auth login against identity-api, sets HttpOnly session cookie
+authRoutes.post('/login', async (c) => {
+  const origin = c.req.header('Origin');
+  if (origin && !ALLOWED_ORIGINS.includes(origin)) {
+    return c.json(
+      {
+        success: false,
+        code: 'FORBIDDEN_ORIGIN',
+        message: 'Origen no permitido para iniciar sesión.',
+      },
+      403,
+    );
+  }
 
-  const txPayload = signOidcTx({ state, codeVerifier });
+  const rawBody = await c.req.json().catch(() => null);
+  const parsed = loginSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message ?? 'Datos de acceso inválidos.',
+      },
+      400,
+    );
+  }
 
-  setCookie(c, OIDC_TX_COOKIE, txPayload, {
+  const forwardedFor = c.req.header('X-Forwarded-For') ?? c.req.header('X-Real-IP');
+  const userAgent = c.req.header('User-Agent');
+
+  const result = await authClient.login(
+    {
+      email: parsed.data.email,
+      password: parsed.data.password,
+      ...(parsed.data.tenant_slug ? { tenant_slug: parsed.data.tenant_slug } : {}),
+    },
+    { forwardedFor, userAgent },
+  );
+
+  if (result.kind === 'tenant_selection_required') {
+    return c.json(
+      {
+        success: false,
+        code: 'TENANT_SELECTION_REQUIRED',
+        message: 'Tu cuenta pertenece a más de una organización. Selecciona con cuál ingresar.',
+        tenants: result.tenants,
+      },
+      409,
+    );
+  }
+
+  if (result.kind === 'rate_limited') {
+    c.header('Retry-After', String(result.retryAfterSecs));
+    return c.json(
+      {
+        success: false,
+        code: 'RATE_LIMITED',
+        message: result.message,
+        retry_after_secs: result.retryAfterSecs,
+      },
+      429,
+    );
+  }
+
+  if (result.kind === 'unauthorized') {
+    return c.json(
+      {
+        success: false,
+        code: 'INVALID_CREDENTIALS',
+        message: result.message,
+      },
+      401,
+    );
+  }
+
+  if (result.kind === 'error') {
+    return c.json(
+      {
+        success: false,
+        code: 'AUTH_SERVICE_ERROR',
+        message: result.message,
+      },
+      result.status >= 400 && result.status <= 599 ? (result.status as 502) : 502,
+    );
+  }
+
+  // Rotate any previous BFF session ID to prevent session fixation
+  const previousSessionId = getCookie(c, config.SESSION_COOKIE_NAME);
+  if (previousSessionId) {
+    const oldSession = await deleteSession(previousSessionId);
+    if (oldSession?.refreshToken) {
+      await authClient.logout(oldSession.refreshToken);
+    }
+  }
+
+  const session = await createSession(result.data);
+
+  setCookie(c, config.SESSION_COOKIE_NAME, session.id, {
     httpOnly: true,
     secure: IS_HTTPS,
     sameSite: 'Lax',
-    path: '/auth',
-    maxAge: 300, // 5 minutes
+    path: '/',
+    maxAge: 60 * 60 * 8, // 8 hours
   });
 
-  const url = new URL(keycloakAuthUrl());
-  url.searchParams.set('client_id', config.KEYCLOAK_CLIENT_ID);
-  url.searchParams.set('response_type', 'code');
-  url.searchParams.set('scope', 'openid profile email');
-  url.searchParams.set('redirect_uri', redirectUri);
-  url.searchParams.set('state', state);
-  url.searchParams.set('code_challenge', codeChallenge);
-  url.searchParams.set('code_challenge_method', 'S256');
-
-  return c.redirect(url.toString());
-});
-
-// GET /auth/callback — Exchanges authorization code for Keycloak tokens and sets HttpOnly session cookie
-authRoutes.get('/callback', async (c) => {
-  const error = c.req.query('error');
-  if (error) {
-    deleteCookie(c, OIDC_TX_COOKIE, { path: '/auth', secure: IS_HTTPS });
-    const redirectErr = new URL(config.WEB_APP_URL);
-    const safeMsg = OIDC_ERROR_MESSAGES[error] ?? 'Error autenticando con Keycloak';
-    redirectErr.searchParams.set('auth_error', safeMsg);
-    return c.redirect(redirectErr.toString());
-  }
-
-  const code = c.req.query('code');
-  const state = c.req.query('state');
-  const rawTx = getCookie(c, OIDC_TX_COOKIE);
-  deleteCookie(c, OIDC_TX_COOKIE, { path: '/auth', secure: IS_HTTPS });
-
-  if (!code || !state || !rawTx) {
-    const redirectErr = new URL(config.WEB_APP_URL);
-    redirectErr.searchParams.set('auth_error', 'Parámetros OIDC inválidos o expirados');
-    return c.redirect(redirectErr.toString());
-  }
-
-  const tx = verifyOidcTx(rawTx);
-  if (!tx) {
-    const redirectErr = new URL(config.WEB_APP_URL);
-    redirectErr.searchParams.set('auth_error', 'Transacción OIDC corrupta');
-    return c.redirect(redirectErr.toString());
-  }
-
-  if (!timingSafeEqualStrings(tx.state, state)) {
-    const redirectErr = new URL(config.WEB_APP_URL);
-    redirectErr.searchParams.set('auth_error', 'CSRF state mismatch');
-    return c.redirect(redirectErr.toString());
-  }
-
-  const redirectUri = `${config.BFF_PUBLIC_URL.replace(/\/+$/, '')}/auth/callback`;
-
-  try {
-    const tokens = await exchangeCodeForTokens({
-      code,
-      codeVerifier: tx.codeVerifier,
-      redirectUri,
-    });
-
-    const previousSessionId = getCookie(c, config.SESSION_COOKIE_NAME);
-    if (previousSessionId) {
-      deleteSession(previousSessionId);
-    }
-
-    const session = createSession(tokens);
-
-    setCookie(c, config.SESSION_COOKIE_NAME, session.id, {
-      httpOnly: true,
-      secure: IS_HTTPS,
-      sameSite: 'Lax',
-      path: '/',
-      maxAge: 60 * 60 * 8, // 8 hours
-    });
-
-    return c.redirect(config.WEB_APP_URL);
-  } catch (err) {
-    console.error('[OIDC Callback Error]', err);
-    const redirectErr = new URL(config.WEB_APP_URL);
-    redirectErr.searchParams.set('auth_error', 'Error autenticando con Keycloak');
-    return c.redirect(redirectErr.toString());
-  }
+  return c.json({
+    authenticated: true,
+    user: session.user,
+    expiresAt: new Date(session.expiresAt).toISOString(),
+  });
 });
 
 // GET /auth/me — Returns current authenticated user profile (auto-refreshes token if needed)
@@ -200,14 +158,77 @@ authRoutes.get('/me', async (c) => {
   });
 });
 
-// POST /auth/logout — Destroys BFF session and returns Keycloak SSO end-session URL
-authRoutes.post('/logout', (c) => {
+// POST /auth/logout — Revokes refresh token in identity-api and destroys BFF session
+authRoutes.post('/logout', async (c) => {
   const sessionId = getCookie(c, config.SESSION_COOKIE_NAME);
-  const removed = deleteSession(sessionId);
+  const removed = await deleteSession(sessionId);
   deleteCookie(c, config.SESSION_COOKIE_NAME, { path: '/', secure: IS_HTTPS });
+
+  if (removed?.refreshToken) {
+    await authClient.logout(removed.refreshToken);
+  }
 
   return c.json({
     success: true,
-    logoutUrl: keycloakLogoutUrl(removed?.idToken),
+  });
+});
+
+// POST /auth/change-password — Changes password for authenticated session user
+authRoutes.post('/change-password', async (c) => {
+  const headerAuth = c.req.header('Authorization');
+  const sessionId = getCookie(c, config.SESSION_COOKIE_NAME);
+  let authorization: string | undefined;
+  let currentRefreshToken: string | undefined;
+
+  if (headerAuth?.startsWith('Bearer ')) {
+    authorization = headerAuth;
+  } else {
+    const session = await getValidSession(sessionId);
+    if (!session) {
+      return c.json(
+        {
+          success: false,
+          code: 'UNAUTHENTICATED',
+          message: 'Sesión expirada o no autenticada.',
+        },
+        401,
+      );
+    }
+    authorization = `Bearer ${session.accessToken}`;
+    currentRefreshToken = session.refreshToken;
+  }
+
+  const rawBody = await c.req.json().catch(() => null);
+  const parsed = changePasswordSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message ?? 'Datos inválidos.',
+      },
+      400,
+    );
+  }
+
+  const res = await authClient.changePassword(authorization, {
+    ...parsed.data,
+    ...(currentRefreshToken ? { current_refresh_token: currentRefreshToken } : {}),
+  });
+  if (!res.ok) {
+    return c.json(
+      {
+        success: false,
+        code: res.status === 401 ? 'INVALID_CURRENT_PASSWORD' : 'CHANGE_PASSWORD_FAILED',
+        message: res.message,
+      },
+      (res.status >= 400 && res.status <= 599 ? res.status : 502) as 400,
+    );
+  }
+
+  await updateSessionUserFlag(sessionId, false);
+  return c.json({
+    success: true,
+    message: res.message,
   });
 });

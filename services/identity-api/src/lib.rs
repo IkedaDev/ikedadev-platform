@@ -2,3 +2,150 @@ pub mod application;
 pub mod domain;
 pub mod infrastructure;
 pub mod presentation;
+
+use axum::Router;
+use ikeda_core::error::AppError;
+use ikeda_core::tenant::{
+    ApiKeyValidator, CachedApiKeyValidator, JwksConfig, JwksJwtValidator, JwtValidator,
+    SqlxApiKeyValidator,
+};
+use ikeda_core::{RouterOptions, SharedAuth};
+use infrastructure::{
+    Argon2PasswordHasher, DatabaseConfig, InMemoryAuthRateLimiter, JwtIssuerConfig, KeyRingConfig,
+    NativeIdentityProvider, Rs256TokenIssuer, RsaKeyRing, SqlxApiKeyRepository,
+    SqlxCredentialRepository, SqlxRefreshTokenRepository, SqlxTenantRepository,
+    SqlxTenantUserRepository,
+};
+use sqlx::PgPool;
+use std::sync::Arc;
+
+pub use presentation::{build_router, create_router, AppState};
+
+/// Runtime configuration for `identity-api` (usable both standalone and in `ikeda-monolith`).
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub database_url: String,
+    pub db_max_connections: u32,
+    pub key_ring: KeyRingConfig,
+    pub jwt_issuer: JwtIssuerConfig,
+    pub trust_forwarded_for: bool,
+}
+
+impl Config {
+    /// Loads `identity-api` configuration from environment variables.
+    #[must_use]
+    pub fn from_env() -> Self {
+        let database_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
+            "postgres://ikeda_app:ikeda_app_password@localhost:5432/identity_db?sslmode=disable"
+                .to_string()
+        });
+        let db_max_connections = std::env::var("DB_MAX_CONNECTIONS")
+            .or_else(|_| std::env::var("DATABASE_MAX_CONNECTIONS"))
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|&v| v > 0)
+            .unwrap_or(10);
+        let trust_forwarded_for = std::env::var("AUTH_TRUST_FORWARDED_FOR")
+            .ok()
+            .is_none_or(|v| v.eq_ignore_ascii_case("true") || v == "1");
+
+        Self {
+            database_url,
+            db_max_connections,
+            key_ring: KeyRingConfig::from_env(),
+            jwt_issuer: JwtIssuerConfig::from_env(),
+            trust_forwarded_for,
+        }
+    }
+}
+
+/// Constructed `identity-api` module ready to be served standalone or nested in `ikeda-monolith`.
+pub struct Module {
+    pub router: Router,
+    pub pool: PgPool,
+    pub api_key_validator: Arc<dyn ApiKeyValidator>,
+    pub jwt_validator: Arc<dyn JwtValidator>,
+}
+
+/// Builds the `identity-api` module using an existing `PgPool` (useful for tests or monolith).
+pub fn build_with_pool(
+    pool: PgPool,
+    cfg: &Config,
+    auth: Option<SharedAuth>,
+    opts: RouterOptions,
+) -> Result<Module, AppError> {
+    let tenant_repo = Arc::new(SqlxTenantRepository::new(pool.clone()));
+    let user_repo = Arc::new(SqlxTenantUserRepository::new(pool.clone()));
+    let api_key_repo = Arc::new(SqlxApiKeyRepository::new(pool.clone()));
+    let cred_repo = Arc::new(SqlxCredentialRepository::new(pool.clone()));
+    let refresh_repo = Arc::new(SqlxRefreshTokenRepository::new(pool.clone()));
+
+    let key_ring = RsaKeyRing::from_config(&cfg.key_ring)?;
+    let jwk_set = key_ring.jwk_set();
+    let token_issuer = Arc::new(Rs256TokenIssuer::new(key_ring, cfg.jwt_issuer.clone()));
+    let hasher = Arc::new(Argon2PasswordHasher::new()?);
+    let rate_limiter = Arc::new(InMemoryAuthRateLimiter::default());
+
+    let idp = Arc::new(NativeIdentityProvider::new(
+        cred_repo,
+        refresh_repo,
+        user_repo.clone(),
+        hasher,
+        token_issuer,
+        rate_limiter,
+    ));
+
+    let api_key_validator: Arc<dyn ApiKeyValidator> = match auth.as_ref() {
+        Some(shared) => shared.api_key_validator.clone(),
+        None => Arc::new(CachedApiKeyValidator::new(SqlxApiKeyValidator::new(
+            pool.clone(),
+        ))),
+    };
+
+    // Build in-process static JWKS validator so identity-api validates its own RS256 tokens
+    // without HTTP loopback, and ikeda-monolith can share this exact instance across all modules.
+    let mut jwks_cfg = JwksConfig::new("", cfg.jwt_issuer.issuer.clone());
+    if let Some(ref aud) = cfg.jwt_issuer.audience {
+        jwks_cfg = jwks_cfg.with_audience(aud.clone());
+    }
+    let local_jwt_validator: Arc<dyn JwtValidator> =
+        Arc::new(JwksJwtValidator::with_static_jwks(jwks_cfg, jwk_set)?);
+
+    let jwt_validator = auth
+        .and_then(|s| s.jwt_validator)
+        .unwrap_or(local_jwt_validator);
+
+    let state = AppState::new(
+        tenant_repo,
+        user_repo,
+        api_key_repo,
+        idp,
+        api_key_validator.clone(),
+    )
+    .with_jwt_validator(jwt_validator.clone())
+    .with_trust_forwarded_for(cfg.trust_forwarded_for);
+
+    let router = build_router(state, opts);
+
+    Ok(Module {
+        router,
+        pool,
+        api_key_validator,
+        jwt_validator,
+    })
+}
+
+/// Connects to PostgreSQL and builds the `identity-api` module.
+pub async fn build(
+    cfg: Config,
+    auth: Option<SharedAuth>,
+    opts: RouterOptions,
+) -> Result<Module, AppError> {
+    let db_config = DatabaseConfig {
+        url: cfg.database_url.clone(),
+        max_connections: cfg.db_max_connections,
+        ..Default::default()
+    };
+    let pool = infrastructure::create_pool(&db_config).await?;
+    build_with_pool(pool, &cfg, auth, opts)
+}

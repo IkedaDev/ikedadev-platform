@@ -1,4 +1,4 @@
-import { Building2, ChevronDown, LogOut, Menu, Moon, Settings, Sun } from 'lucide-react';
+import { Building2, ChevronDown, KeyRound, LogOut, Menu, Moon, Settings, Sun } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { usePermissions } from '../auth/permissions';
 import { useTheme } from '../context/ThemeProvider';
@@ -11,6 +11,7 @@ export interface TopbarProps {
   user: AuthUser;
   onSelect: (section: NavSection) => void;
   onLogout: () => void;
+  onChangePassword: () => void;
   onOpenMobileMenu: () => void;
 }
 
@@ -28,6 +29,7 @@ export function Topbar({
   user,
   onSelect,
   onLogout,
+  onChangePassword,
   onOpenMobileMenu,
 }: TopbarProps) {
   const { settings, tenantMeta, resolvedTheme, toggleTheme } = useTheme();
@@ -128,6 +130,18 @@ export function Topbar({
                     Ajustes
                   </Button>
                 )}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  block
+                  icon={<KeyRound size={14} />}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onChangePassword();
+                  }}
+                >
+                  Cambiar contraseña
+                </Button>
                 <Button
                   variant="secondary"
                   size="sm"

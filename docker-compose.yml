@@ -2,13 +2,12 @@ name: ikedadev-platform
 
 services:
   # ============================================================================
-  # 1. PostgreSQL Database (Multi-DB Auto-Init: events_db, crm_db, identity_db, catalog_db, bookings_db, telemetry_db)
+  # 1. PostgreSQL Database (Multi-DB Auto-Init for all 8 Rust APIs)
   #    Always starts as base infrastructure:
   #      docker compose up -d                         -> postgres only
-  #      docker compose --profile keycloak up -d      -> postgres + keycloak
-  #      docker compose --profile apis up -d          -> postgres + 6 Rust APIs
+  #      docker compose --profile apis up -d          -> postgres + 8 Rust APIs
   #      docker compose --profile observability up -d -> postgres + loki + promtail + grafana
-  #      docker compose --profile full up -d          -> postgres + keycloak + 6 Rust APIs
+  #      docker compose --profile full up -d          -> postgres + 8 Rust APIs
   # ============================================================================
   postgres:
     image: postgres:17-alpine
@@ -65,8 +64,8 @@ services:
       LOG_FORMAT: "${LOG_FORMAT:-json}"
       RUST_LOG: "info,events_api=debug,tower_http=info"
       QSTASH_TOKEN: "mock-dev-token"
-      JWKS_URI: "${JWKS_URI:-http://keycloak:8080/realms/ikeda/protocol/openid-connect/certs}"
-      JWT_ISSUER: "${JWT_ISSUER:-http://localhost:8180/realms/ikeda}"
+      JWKS_URI: "${JWKS_URI:-http://identity-api:8082/.well-known/jwks.json}"
+      JWT_ISSUER: "${JWT_ISSUER:-ikeda-identity}"
     ports:
       - "127.0.0.1:8080:8080"
 
@@ -91,8 +90,8 @@ services:
       IDENTITY_DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/identity_db?sslmode=disable"
       LOG_FORMAT: "${LOG_FORMAT:-json}"
       RUST_LOG: "info,crm_api=debug,tower_http=info"
-      JWKS_URI: "${JWKS_URI:-http://keycloak:8080/realms/ikeda/protocol/openid-connect/certs}"
-      JWT_ISSUER: "${JWT_ISSUER:-http://localhost:8180/realms/ikeda}"
+      JWKS_URI: "${JWKS_URI:-http://identity-api:8082/.well-known/jwks.json}"
+      JWT_ISSUER: "${JWT_ISSUER:-ikeda-identity}"
     ports:
       - "127.0.0.1:8081:8081"
 
@@ -113,13 +112,12 @@ services:
     environment:
       PORT: "8082"
       HOST: "0.0.0.0"
+      APP_ENV: "${APP_ENV:-development}"
       DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/identity_db?sslmode=disable"
-      KEYCLOAK_BASE_URL: "http://keycloak:8080"
-      KEYCLOAK_REALM: "${KEYCLOAK_REALM:-ikeda}"
-      KEYCLOAK_CLIENT_ID: "${KEYCLOAK_CLIENT_ID:-identity-api-admin}"
-      KEYCLOAK_CLIENT_SECRET: "${KEYCLOAK_CLIENT_SECRET:-ikeda-identity-admin-secret-2026}"
-      JWKS_URI: "${JWKS_URI:-http://keycloak:8080/realms/ikeda/protocol/openid-connect/certs}"
-      JWT_ISSUER: "${JWT_ISSUER:-http://localhost:8180/realms/ikeda}"
+      JWT_ISSUER: "${JWT_ISSUER:-ikeda-identity}"
+      JWT_KEY_ID: "${JWT_KEY_ID:-ikeda-key-1}"
+      JWT_PRIVATE_KEY_PEM: "${JWT_PRIVATE_KEY_PEM:-}"
+      JWT_DEV_EPHEMERAL_KEY: "${JWT_DEV_EPHEMERAL_KEY:-true}"
       LOG_FORMAT: "${LOG_FORMAT:-json}"
       RUST_LOG: "info,identity_api=debug,tower_http=info"
     ports:
@@ -144,8 +142,8 @@ services:
       HOST: "0.0.0.0"
       DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/catalog_db?sslmode=disable"
       IDENTITY_DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/identity_db?sslmode=disable"
-      JWKS_URI: "${JWKS_URI:-http://keycloak:8080/realms/ikeda/protocol/openid-connect/certs}"
-      JWT_ISSUER: "${JWT_ISSUER:-http://localhost:8180/realms/ikeda}"
+      JWKS_URI: "${JWKS_URI:-http://identity-api:8082/.well-known/jwks.json}"
+      JWT_ISSUER: "${JWT_ISSUER:-ikeda-identity}"
       ALLOW_INSECURE_HTTP_URLS: "${ALLOW_INSECURE_HTTP_URLS:-true}"
       LOG_FORMAT: "${LOG_FORMAT:-json}"
       RUST_LOG: "info,catalog_api=debug,tower_http=info"
@@ -171,8 +169,8 @@ services:
       HOST: "0.0.0.0"
       DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/bookings_db?sslmode=disable"
       IDENTITY_DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/identity_db?sslmode=disable"
-      JWKS_URI: "${JWKS_URI:-http://keycloak:8080/realms/ikeda/protocol/openid-connect/certs}"
-      JWT_ISSUER: "${JWT_ISSUER:-http://localhost:8180/realms/ikeda}"
+      JWKS_URI: "${JWKS_URI:-http://identity-api:8082/.well-known/jwks.json}"
+      JWT_ISSUER: "${JWT_ISSUER:-ikeda-identity}"
       LOG_FORMAT: "${LOG_FORMAT:-json}"
       RUST_LOG: "info,bookings_api=debug,tower_http=info"
     ports:
@@ -197,8 +195,8 @@ services:
       HOST: "0.0.0.0"
       DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/telemetry_db?sslmode=disable"
       IDENTITY_DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/identity_db?sslmode=disable"
-      JWKS_URI: "${JWKS_URI:-http://keycloak:8080/realms/ikeda/protocol/openid-connect/certs}"
-      JWT_ISSUER: "${JWT_ISSUER:-http://localhost:8180/realms/ikeda}"
+      JWKS_URI: "${JWKS_URI:-http://identity-api:8082/.well-known/jwks.json}"
+      JWT_ISSUER: "${JWT_ISSUER:-ikeda-identity}"
       LOG_FORMAT: "${LOG_FORMAT:-json}"
       RUST_LOG: "info,telemetry_api=debug,tower_http=info"
     ports:
@@ -223,8 +221,8 @@ services:
       HOST: "0.0.0.0"
       DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/content_db?sslmode=disable"
       IDENTITY_DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/identity_db?sslmode=disable"
-      JWKS_URI: "${JWKS_URI:-http://keycloak:8080/realms/ikeda/protocol/openid-connect/certs}"
-      JWT_ISSUER: "${JWT_ISSUER:-http://localhost:8180/realms/ikeda}"
+      JWKS_URI: "${JWKS_URI:-http://identity-api:8082/.well-known/jwks.json}"
+      JWT_ISSUER: "${JWT_ISSUER:-ikeda-identity}"
       PREVIEW_TOKEN_SECRET: "${PREVIEW_TOKEN_SECRET:-dev-preview-token-secret-change-in-production}"
       ALLOW_INSECURE_HTTP_URLS: "${ALLOW_INSECURE_HTTP_URLS:-true}"
       LOG_FORMAT: "${LOG_FORMAT:-json}"
@@ -251,8 +249,8 @@ services:
       HOST: "0.0.0.0"
       DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/media_db?sslmode=disable"
       IDENTITY_DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/identity_db?sslmode=disable"
-      JWKS_URI: "${JWKS_URI:-http://keycloak:8080/realms/ikeda/protocol/openid-connect/certs}"
-      JWT_ISSUER: "${JWT_ISSUER:-http://localhost:8180/realms/ikeda}"
+      JWKS_URI: "${JWKS_URI:-http://identity-api:8082/.well-known/jwks.json}"
+      JWT_ISSUER: "${JWT_ISSUER:-ikeda-identity}"
       ALLOW_LOCAL_MEDIA_STORAGE: "${ALLOW_LOCAL_MEDIA_STORAGE:-true}"
       LOCAL_MEDIA_BASE_URL: "${LOCAL_MEDIA_BASE_URL:-http://localhost:8087/v1/media/local}"
       LOCAL_MEDIA_DIR: "/tmp/ikeda-media-local"
@@ -262,27 +260,6 @@ services:
       RUST_LOG: "info,media_api=debug,tower_http=info"
     ports:
       - "127.0.0.1:8087:8087"
-
-  # ============================================================================
-  # 8. Keycloak Dev Server with Auto-Imported `ikeda` Realm (Port 8180)
-  #    Start with: docker compose --profile keycloak up -d
-  # ============================================================================
-  keycloak:
-    image: quay.io/keycloak/keycloak:26.0
-    container_name: ikedadev-keycloak
-    profiles: ["keycloak", "full"]
-    command: start-dev --import-realm
-    restart: unless-stopped
-    environment:
-      KC_BOOTSTRAP_ADMIN_USERNAME: admin
-      KC_BOOTSTRAP_ADMIN_PASSWORD: admin_dev_password
-      KC_HTTP_ENABLED: "true"
-      KC_HOSTNAME: "http://localhost:8180"
-      KC_HOSTNAME_STRICT: "false"
-    ports:
-      - "127.0.0.1:8180:8080"
-    volumes:
-      - ./deploy/keycloak/ikeda-realm.json:/opt/keycloak/data/import/ikeda-realm.json:ro
 
   # ============================================================================
   # 9. Local Observability Stack (Loki + Promtail + Grafana)

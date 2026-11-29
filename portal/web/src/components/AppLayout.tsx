@@ -8,6 +8,7 @@ export interface AppLayoutProps {
   onSelect: (section: NavSection) => void;
   user: AuthUser;
   onLogout: () => void;
+  onChangePassword: () => void;
   health: BffHealth | null;
   healthLoading: boolean;
   onRefreshHealth: () => void;
@@ -19,6 +20,7 @@ export function AppLayout({
   onSelect,
   user,
   onLogout,
+  onChangePassword,
   health,
   healthLoading,
   onRefreshHealth,
@@ -44,6 +46,7 @@ export function AppLayout({
           user={user}
           onSelect={onSelect}
           onLogout={onLogout}
+          onChangePassword={onChangePassword}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
         />
         <main className="page-container">{children}</main>

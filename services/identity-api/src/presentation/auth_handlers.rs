@@ -1,0 +1,214 @@
+use super::state::AppState;
+use crate::application::use_cases::{
+    ChangePasswordCommand, ChangePasswordUseCase, LoginCommand, LoginUseCase, LogoutCommand,
+    LogoutUseCase, RefreshCommand, RefreshTokenUseCase,
+};
+use crate::domain::models::{
+    AuthError, AuthTokenResponse, ClientMeta, LoginOutcome, TenantSelectionOption,
+};
+use axum::{
+    extract::State,
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use ikeda_core::error::AppError;
+use ikeda_core::response::ApiResponse;
+use ikeda_core::tenant::TenantContext;
+use serde_json::json;
+
+const GENERIC_LOGIN_ERROR_MSG: &str = "Invalid email or password";
+const GENERIC_REFRESH_ERROR_MSG: &str = "Invalid or expired refresh token";
+
+fn extract_client_meta(headers: &HeaderMap, trust_forwarded_for: bool) -> ClientMeta {
+    let ip_address = if trust_forwarded_for {
+        headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(',').next())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    } else {
+        None
+    }
+    .or_else(|| {
+        headers
+            .get("x-real-ip")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    });
+
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.chars().take(256).collect());
+
+    ClientMeta {
+        ip_address,
+        user_agent,
+    }
+}
+
+fn auth_error_to_response(err: AuthError, unauthorized_msg: &str) -> Response {
+    match err {
+        AuthError::InvalidCredentials => (
+            StatusCode::UNAUTHORIZED,
+            Json(ApiResponse::error_with_data(
+                unauthorized_msg.to_string(),
+                serde_json::Value::Null,
+            )),
+        )
+            .into_response(),
+        AuthError::RateLimited { retry_after_secs } => {
+            let mut resp = (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(ApiResponse::error_with_data(
+                    "Too many authentication attempts. Please try again later.".to_string(),
+                    json!({ "retry_after_secs": retry_after_secs }),
+                )),
+            )
+                .into_response();
+            if let Ok(val) = HeaderValue::from_str(&retry_after_secs.to_string()) {
+                resp.headers_mut().insert(header::RETRY_AFTER, val);
+            }
+            resp
+        }
+        AuthError::TenantSelectionRequired(tenants) => tenant_selection_response(tenants),
+        AuthError::App(app_err) => app_err.into_response(),
+    }
+}
+
+fn tenant_selection_response(tenants: Vec<TenantSelectionOption>) -> Response {
+    (
+        StatusCode::CONFLICT,
+        Json(ApiResponse::error_with_data(
+            "Multiple organizations match this account; provide tenant_slug".to_string(),
+            json!({
+                "code": "TENANT_SELECTION_REQUIRED",
+                "tenants": tenants,
+            }),
+        )),
+    )
+        .into_response()
+}
+
+/// Publishes the standard RFC 7517 JWKS document containing the active (and optional previous) RS256 public key(s).
+#[utoipa::path(
+    get,
+    path = "/.well-known/jwks.json",
+    tag = "Auth",
+    responses(
+        (status = 200, description = "Public RS256 JSON Web Key Set", body = serde_json::Value)
+    )
+)]
+pub async fn jwks_endpoint(State(state): State<AppState>) -> impl IntoResponse {
+    let jwks = state.idp.jwks();
+    (
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, "public, max-age=300")],
+        Json(jwks),
+    )
+}
+
+/// Authenticates a user with email and password (and optional `tenant_slug`) returning RS256 access + opaque refresh tokens.
+#[utoipa::path(
+    post,
+    path = "/v1/auth/login",
+    tag = "Auth",
+    request_body = LoginCommand,
+    responses(
+        (status = 200, description = "Authentication succeeded", body = ApiResponse<AuthTokenResponse>),
+        (status = 401, description = "Invalid credentials (generic anti-enumeration error)", body = ApiResponse<serde_json::Value>),
+        (status = 409, description = "Account exists in multiple active tenants; select tenant_slug", body = ApiResponse<serde_json::Value>),
+        (status = 429, description = "Rate limit exceeded (includes Retry-After header)", body = ApiResponse<serde_json::Value>)
+    )
+)]
+pub async fn login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(cmd): Json<LoginCommand>,
+) -> Response {
+    let meta = extract_client_meta(&headers, state.trust_forwarded_for);
+    let use_case = LoginUseCase::new(state.idp.clone());
+    match use_case.execute(cmd, &meta).await {
+        Ok(LoginOutcome::Authenticated(tokens)) => {
+            (StatusCode::OK, Json(ApiResponse::ok(tokens))).into_response()
+        }
+        Ok(LoginOutcome::TenantSelectionRequired(tenants)) => tenant_selection_response(tenants),
+        Err(err) => auth_error_to_response(err, GENERIC_LOGIN_ERROR_MSG),
+    }
+}
+
+/// Rotates an active refresh token into a fresh access + refresh token pair (revokes entire family on reuse).
+#[utoipa::path(
+    post,
+    path = "/v1/auth/refresh",
+    tag = "Auth",
+    request_body = RefreshCommand,
+    responses(
+        (status = 200, description = "Tokens rotated successfully", body = ApiResponse<AuthTokenResponse>),
+        (status = 401, description = "Invalid, expired, or reused refresh token", body = ApiResponse<serde_json::Value>)
+    )
+)]
+pub async fn refresh_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(cmd): Json<RefreshCommand>,
+) -> Response {
+    let meta = extract_client_meta(&headers, state.trust_forwarded_for);
+    let use_case = RefreshTokenUseCase::new(state.idp.clone());
+    match use_case.execute(cmd, &meta).await {
+        Ok(tokens) => (StatusCode::OK, Json(ApiResponse::ok(tokens))).into_response(),
+        Err(err) => auth_error_to_response(err, GENERIC_REFRESH_ERROR_MSG),
+    }
+}
+
+/// Revokes the provided refresh token (idempotent).
+#[utoipa::path(
+    post,
+    path = "/v1/auth/logout",
+    tag = "Auth",
+    request_body = LogoutCommand,
+    responses(
+        (status = 200, description = "Refresh token revoked", body = ApiResponse<serde_json::Value>)
+    )
+)]
+pub async fn logout(
+    State(state): State<AppState>,
+    Json(cmd): Json<LogoutCommand>,
+) -> Result<impl IntoResponse, AppError> {
+    let use_case = LogoutUseCase::new(state.idp.clone());
+    use_case.execute(cmd).await?;
+    Ok(Json(ApiResponse::message("Logged out successfully")))
+}
+
+/// Changes the authenticated user's password after verifying their current password and revokes active refresh tokens.
+#[utoipa::path(
+    post,
+    path = "/v1/auth/change-password",
+    tag = "Auth",
+    request_body = ChangePasswordCommand,
+    responses(
+        (status = 200, description = "Password updated and other sessions revoked", body = ApiResponse<serde_json::Value>),
+        (status = 400, description = "Invalid new password", body = ApiResponse<serde_json::Value>),
+        (status = 401, description = "Unauthorized or incorrect current password", body = ApiResponse<serde_json::Value>)
+    )
+)]
+pub async fn change_password(
+    State(state): State<AppState>,
+    ctx: TenantContext,
+    Json(cmd): Json<ChangePasswordCommand>,
+) -> Result<impl IntoResponse, AppError> {
+    let Some(user_id) = ctx.user_id else {
+        return Err(AppError::Unauthorized(
+            "Password change requires a user JWT session".to_string(),
+        ));
+    };
+
+    let use_case = ChangePasswordUseCase::new(state.idp.clone());
+    use_case.execute(ctx.tenant_id, user_id, cmd).await?;
+    Ok(Json(ApiResponse::message("Password updated successfully")))
+}

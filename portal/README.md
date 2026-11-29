@@ -1,6 +1,6 @@
 # IkedaDev SaaS Portal (`portal/bff` + `portal/web`)
 
-Portal administrativo multi-tenant promovido como aplicación de primera clase dentro de `ikedadev-platform`. Integra de punta a punta los **8 microservicios en Rust** (`events-api`, `crm-api`, `identity-api`, `catalog-api`, `bookings-api`, `telemetry-api`, `content-api` y `media-api`) con **autenticación OIDC de producción mediante Keycloak**, **Design System Kropy** con personalización dinámica por tenant (`tenants.config`), editor visual **TipTap** para Blog/CMS, Biblioteca de Medios transversal (`media-api`), trazabilidad `X-Request-Id` y telemetría/auditoría en tiempo real.
+Portal administrativo multi-tenant promovido como aplicación de primera clase dentro de `ikedadev-platform`. Integra de punta a punta los **8 microservicios en Rust** (`events-api`, `crm-api`, `identity-api`, `catalog-api`, `bookings-api`, `telemetry-api`, `content-api` y `media-api`) — o su versión **Monolito Modular Lite (`ikeda-monolith`)** — con **Auth Nativo** (Argon2id + RS256 JWKS + Refresh Tokens con rotación en `identity-api`), **Design System Kropy** con personalización dinámica por tenant (`tenants.config`), editor visual **TipTap** para Blog/CMS, Biblioteca de Medios transversal (`media-api`), trazabilidad `X-Request-Id` y telemetría/auditoría en tiempo real.
 
 ---
 
@@ -13,13 +13,13 @@ Browser (portal/web — React 19 + TypeScript + Vite :5173)
         │  Tracker batch de eventos TRACKING (`page.viewed` -> POST /api/telemetry/track)
         ▼
 Portal BFF (portal/bff — Hono + Zod + Node 22 :4000)
-        │  1) OAuth2 Authorization Code + PKCE contra Keycloak (:8180 / realm `ikeda`)
+        │  1) Auth Nativo contra `identity-api` (`POST /v1/auth/login`, `/refresh`, `/logout`)
         │  2) Auto-refresh de access_token + propagación de `Authorization: Bearer <JWT>` y `X-Request-Id`
         │  3) Configuración y branding por tenant (`GET/PATCH /api/settings`, `GET /api/branding/:slug`)
         │  4) Emisión asíncrona (fire-and-forget) de eventos `AUDIT` hacia `telemetry-api`
         ├──► events-api    (:8080)  Valida RS256 JWKS + claim `tenant_id` (RLS)
         ├──► crm-api       (:8081)  Valida RS256 JWKS + claim `tenant_id` (RLS)
-        ├──► identity-api  (:8082)  Valida RS256 JWKS + usuarios Keycloak + `tenants.config`
+        ├──► identity-api  (:8082)  Auth Nativo (Argon2id + RS256 JWKS) + usuarios + `tenants.config`
         ├──► catalog-api   (:8083)  Valida RS256 JWKS + claim `tenant_id` (RLS)
         ├──► bookings-api  (:8084)  Reservas multi-servicio (snapshots + estados + idempotencia)
         ├──► telemetry-api (:8085)  Eventos append-only (`TRACKING` / `AUDIT`), timeline y métricas (RLS)
@@ -56,14 +56,13 @@ Cada tenant almacena su configuración en la columna JSONB `tenants.config` de `
 
 ---
 
-## Autenticación Multi-Tenant OIDC (Keycloak) y `PLATFORM_ADMIN_API_KEY`
+## Autenticación Nativa (`identity-api`) y `PLATFORM_ADMIN_API_KEY`
 
-Al levantar Docker Compose, Keycloak 26 importa automáticamente [`deploy/keycloak/ikeda-realm.json`](../deploy/keycloak/ikeda-realm.json):
+La autenticación es 100% nativa en `services/identity-api` (sin Keycloak):
 
-- **Realm:** `ikeda` (`http://localhost:8180/realms/ikeda`)
-- **Protocol Mapper:** inyecta el atributo de usuario `tenant_id` como claim JWT `tenant_id` en el access token y en el ID token (requerido por `ikeda-core`).
-- **Cliente `identity-api-admin`:** cuenta de servicio confidencial con permisos `realm-management` para que `identity-api` cree y deshabilite usuarios reales en Keycloak.
-- **Cliente `tenant-portal-bff`:** cliente OIDC confidencial con PKCE (`S256`) y callback en `http://localhost:4000/auth/callback`.
+- **Emisor lógico:** `JWT_ISSUER=ikeda-identity` (`GET /.well-known/jwks.json`).
+- **Hashing y tokens:** Argon2id en `spawn_blocking`, JWT RS256 (15 min) con rotación de `kid`, y refresh tokens opacos (SHA-256 en `refresh_tokens` con RLS y detección de robo por `family_id`).
+- **Sesión BFF:** `portal/bff` guarda la sesión en `SessionStore` (memoria acotada `MAX_SESSIONS=10_000`, lista para Redis) con cookie `ikeda_bff_session` (`HttpOnly`, `SameSite=Lax`, `Secure` en HTTPS).
 - **Usuarios demo pre-cargados** (asociados a `demo-tenant`, UUID `11111111-1111-4111-8111-111111111111`):
   - **Admin (`tenant:admin`, `platform:admin`):** `admin@demo.ikedadev.com` / `Admin123!`
   - **Staff (`tenant:member`):** `staff@demo.ikedadev.com` / `Staff123!`
@@ -104,12 +103,15 @@ Todas las vistas del portal (`DashboardView`, `ClientsView`, `CatalogView`, `Boo
 
 ## Desarrollo Local
 
-### 1. Levantar la plataforma (Postgres + Keycloak + 6 APIs Rust)
+### 1. Levantar la plataforma (Modo Lite o Microservicios)
 
 Desde la raíz del monorepo (`ikedadev-platform/`):
 
 ```bash
-# Stack completo: PostgreSQL 17 (6 DBs) + Keycloak 26 + 6 microservicios Rust
+# Opción A — Modo Lite (Monolito Modular < 1 GB RAM: Postgres 16 + ikeda-monolith + portal-bff)
+docker compose -f docker-compose.lite.yml up -d --build
+
+# Opción B — Stack Microservicios completo: PostgreSQL 17 + 8 microservicios Rust
 docker compose --profile full up -d --build
 
 # Opcional: sumar observabilidad local (Loki :3100 + Promtail + Grafana :3000)
@@ -117,8 +119,8 @@ docker compose --profile full --profile observability up -d --build
 ```
 
 Verifica los endpoints:
-- Keycloak OIDC discovery: `http://localhost:8180/realms/ikeda/.well-known/openid-configuration`
-- Microservicios Rust: `http://localhost:8080/health` .. `8085/health`
+- JWKS Nativo (Microservicios): `http://localhost:8082/.well-known/jwks.json` (o `http://localhost:8080/identity/.well-known/jwks.json` en modo Lite)
+- Microservicios Rust: `http://localhost:8080/health` .. `8087/health` (o `http://localhost:8080/ready` en modo Lite)
 
 ### 2. Configurar e instalar `portal/bff` y `portal/web`
 
@@ -136,14 +138,12 @@ npm install
 
 ### 3. Poblar datos completos de la plataforma (`npm run seed`)
 
-El script `portal/bff/src/seed.ts` es **100% idempotente** y siembra **Keycloak + los 6 microservicios** (`identity-api`, `crm-api`, `catalog-api`, `events-api`, `bookings-api`, `telemetry-api`) con **2 tenants reales** para validar branding dinámico y aislamiento multi-tenant (PostgreSQL RLS):
+El script `portal/bff/src/seed.ts` es **100% idempotente** y siembra los microservicios (`identity-api`, `crm-api`, `catalog-api`, `events-api`, `bookings-api`, `telemetry-api`) con **2 tenants reales** para validar branding dinámico y aislamiento multi-tenant (PostgreSQL RLS):
 
 ```bash
 cd portal/bff
 npm run seed
 ```
-
-> Usa `SKIP_KEYCLOAK=true npm run seed` si deseas omitir el paso de sincronización con Keycloak Admin API (por ejemplo, si ya importaste un realm limpio). En caso contrario, el seed asegura automáticamente los roles `telemetry:read` y `telemetry:write` en el realm `ikeda` y los asigna a los usuarios demo existentes sin necesidad de borrar volúmenes.
 
 #### Tenants y credenciales demo generadas por el seed
 
@@ -151,8 +151,8 @@ npm run seed
 | :--- | :--- | :--- | :--- | :--- |
 | **`demo-tenant`** | **Clínica Kropy Estética** (`#059669` Emerald) | `admin@demo.ikedadev.com` / `Admin123!` | `platform:admin`, `tenant:admin` | 2 calendarios, 3 categorías, 7 ítems (`SERVICE`, `PRODUCT`, `BUNDLE`), 8 clientes, 8 reservas (todos los estados), 18 eventos `TRACKING`/`AUDIT`, 1 API Key y equipo completo |
 | **`demo-tenant`** | **Clínica Kropy Estética** | `staff@demo.ikedadev.com` / `Staff123!` | `tenant:member` | Acceso operativo estándar sobre `demo-tenant` |
-| **`demo-tenant`** | **Clínica Kropy Estética** | `dra.sofia@demo.ikedadev.com` / `Sofia123!` | `tenant:member` | Profesional provisto vía `identity-api` + Keycloak |
-| **`demo-tenant`** | **Clínica Kropy Estética** | `recepcion@demo.ikedadev.com` / `Recepcion123!` | `tenant:member` | Recepción provista vía `identity-api` + Keycloak |
+| **`demo-tenant`** | **Clínica Kropy Estética** | `dra.sofia@demo.ikedadev.com` / `Sofia123!` | `tenant:member` | Profesional provisto vía `identity-api` (Auth Nativo) |
+| **`demo-tenant`** | **Clínica Kropy Estética** | `recepcion@demo.ikedadev.com` / `Recepcion123!` | `tenant:member` | Recepción provista vía `identity-api` (Auth Nativo) |
 | **`barberia-norte`** | **Barbería Norte Studio** (`#2563EB` Corporate Blue) | `admin@barberianorte.cl` / `Norte123!` | `tenant:admin` | 1 calendario, 2 categorías, 3 ítems, 3 clientes, 2 reservas y 6 eventos (100% aislados por RLS respecto a `demo-tenant`) |
 
 #### Tips para probar branding pre-login y aislamiento multi-tenant (`?tenant=<slug>`)

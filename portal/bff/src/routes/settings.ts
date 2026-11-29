@@ -35,7 +35,7 @@ function isValidTenantUuid(value: string | undefined): value is string {
 
 /**
  * Only allow `PLATFORM_ADMIN_API_KEY` elevation when the user identity was established
- * via a server-verified BFF session cookie (obtained directly from Keycloak token exchange).
+ * via a server-verified BFF session cookie (obtained directly from identity-api native auth).
  * Raw `Authorization: Bearer` headers are NOT signature-verified in the BFF, so they MUST
  * be forwarded directly to `identity-api` for cryptographic RS256 JWKS verification.
  */

@@ -19,7 +19,7 @@ export interface AuthVariables {
 
 /**
  * Production BFF authentication middleware for `/api/*`.
- * - Accepts a valid HttpOnly session cookie (auto-refreshing expired Keycloak access tokens)
+ * - Accepts a valid HttpOnly session cookie (auto-refreshing expired native RS256 access tokens)
  *   OR an explicit `Authorization: Bearer <jwt>` header.
  * - Extracts `actorId`, `tenantId`, `roles`, and `authMethod` onto the Hono request context.
  * - Rejects unauthenticated browser requests with HTTP 401.
@@ -48,7 +48,7 @@ export async function requireAuth(c: Context, next: Next) {
       {
         success: false,
         code: 'UNAUTHENTICATED',
-        message: 'Sesión expirada o no autenticada. Inicia sesión con Keycloak.',
+        message: 'Sesión expirada o no autenticada. Inicia sesión nuevamente.',
       },
       401,
     );

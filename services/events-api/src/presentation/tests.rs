@@ -2,11 +2,10 @@ use super::routes::{create_router, ApiDoc};
 use super::state::AppState;
 use crate::application::tests::MockCalendarRepository;
 use crate::application::use_cases::{
-    CreateCalendarCommand, CreateEventCommand, CreateEventExceptionCommand, UpdateCalendarCommand,
-    UpdateEventCommand,
+    CreateCalendarCommand, CreateEventCommand, CreateEventExceptionCommand,
 };
 use crate::domain::models::{Calendar, Event, EventException, TimeRange};
-use crate::domain::repositories::{CalendarRepository, EventRepository};
+use crate::domain::repositories::EventRepository;
 use async_trait::async_trait;
 use axum::{
     body::Body,

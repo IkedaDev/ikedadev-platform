@@ -7,13 +7,22 @@ use super::state::AppState;
 use axum::{
     extract::DefaultBodyLimit,
     routing::{get, post},
-    Router,
+    Json, Router,
 };
+use ikeda_core::RouterOptions;
 use utoipa::OpenApi;
-use utoipa_swagger_ui::SwaggerUi;
+use utoipa_swagger_ui::{Config as SwaggerConfig, SwaggerUi};
 
-/// Builds and configures the Telemetry presentation router.
+/// Builds and configures the Telemetry presentation router with default standalone options.
 pub fn create_router(state: AppState) -> Router {
+    build_router(state, RouterOptions::standalone())
+}
+
+/// Builds and configures the Telemetry presentation router with explicit mounting options.
+pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
+    let openapi = ApiDoc::openapi();
+    let openapi_url = opts.openapi_url();
+
     Router::new()
         .route("/health", get(health_check))
         .route("/v1/events", post(ingest_event))
@@ -24,7 +33,8 @@ pub fn create_router(state: AppState) -> Router {
         .route("/v1/events/search", post(search_events))
         .route("/v1/clients/{client_id}/timeline", get(get_client_timeline))
         .route("/v1/metrics/summary", post(get_metrics_summary))
-        .merge(SwaggerUi::new("/swagger-ui").url("/openapi.json", ApiDoc::openapi()))
+        .route("/openapi.json", get(move || async move { Json(openapi) }))
+        .merge(SwaggerUi::new("/swagger-ui").config(SwaggerConfig::from(openapi_url)))
         .layer(DefaultBodyLimit::max(256 * 1024))
         .with_state(state)
 }

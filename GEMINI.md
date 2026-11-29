@@ -1,60 +1,68 @@
 # IkedaDev Platform (`ikedadev-platform`)
 
-Plataforma SaaS multi-tenant white-label con **8 microservicios Rust 100% agnósticos**, un **BFF TypeScript/Hono** que concentra toda la orquestación y autenticación OIDC, y una **SPA React/Vite** (identidad Kropy).
+Plataforma SaaS multi-tenant white-label con **8 microservicios Rust 100% agnósticos**, un **Monolito Modular opcional (`ikeda-monolith`)** ensamblado vía Cargo Features (`lite` | `full`), un **BFF TypeScript/Hono** con Auth Nativo y sesiones `HttpOnly`, y una **SPA React/Vite** (identidad Kropy).
 
-> **Principio rector:** Cero llamadas HTTP entre microservicios Rust. Cada API conoce únicamente su dominio y valida API Keys vía `IDENTITY_DATABASE_URL` (`authenticate_api_key`). Toda orquestación multi-servicio (reservas + eventos + CRM + catálogo, dashboard, auditoría) vive en `portal/bff`.
+> **Principio rector:** Cero llamadas HTTP y cero dependencias de Cargo entre microservicios Rust (`services/*-api`). Cada API conoce únicamente su dominio y valida API Keys vía `IDENTITY_DATABASE_URL` (`authenticate_api_key`) y JWTs RS256 vía `JwksJwtValidator`. Toda orquestación multi-servicio vive en `portal/bff`.
 
 ---
 
 ## Mapa de Arquitectura
 
-| Componente | Ruta | Puerto Local | Base de Datos | Responsabilidad |
-| :--- | :--- | :---: | :--- | :--- |
-| **Events API** | `services/events-api` | `8080` | `events_db` | Calendarios, recurrencias RFC 5545 (`rrule`), disponibilidad, excepciones, QStash. |
-| **CRM API** | `services/crm-api` | `8081` | `crm_db` | Clientes multi-tenant CRUD y búsqueda dinámica `Criteria`. |
-| **Identity API** | `services/identity-api` | `8082` | `identity_db` | Tenants (`/v1/tenants`), API Keys M2M (`/v1/api-keys`), usuarios sincronizados con Keycloak Admin API. |
-| **Catalog API** | `services/catalog-api` | `8083` | `catalog_db` | Categorías, servicios, productos, variantes y bundles. |
-| **Bookings API** | `services/bookings-api` | `8084` | `bookings_db` | Reservas con snapshots inmutables, máquina de estados e idempotencia. |
-| **Telemetry API** | `services/telemetry-api` | `8085` | `telemetry_db` | Eventos append-only (`TRACKING`/`AUDIT`), timeline por cliente y métricas. |
-| **Content API** | `services/content-api` | `8086` | `content_db` | Headless CMS: artículos TipTap + HTML sanitizado (`ammonia`), revisiones, taxonomías, preview HS256, Deploy Hooks SSG (anti-SSRF). |
-| **Media API** | `services/media-api` | `8087` | `media_db` | Biblioteca transversal: presign/confirm (Cloudflare R2 SigV4 o local dev HMAC), whitelist MIME sin SVG, cuotas por tenant. |
-| **Core Crate** | `crates/ikeda-core` | — | — | `ApiResponse`, `AppError`, `Criteria` + `sqlx_builder`, `observability`, `TenantContext`, `CachedApiKeyValidator`, `JwksJwtValidator`. |
-| **Portal BFF** | `portal/bff` | `4000` | — (en memoria) | Hono BFF: OIDC PKCE (`/auth/*`), cookie `ikeda_bff_session`, orquestación, proxy autenticado. |
-| **Portal Web** | `portal/web` | `5173` | — | SPA React 19 + Vite + TipTap + Design System Kropy (`src/styles/tokens.css`, `ui.css`, `src/ui/`). |
-| **Keycloak** | `deploy/keycloak/ikeda-realm.json` | `8180` | — | Realm `ikeda`, claim `tenant_id`, cliente M2M `identity-api-admin`, cliente OIDC `tenant-portal-bff`. |
+| Componente | Ruta | Puerto Local | Prefijo Monolito | Base de Datos | Responsabilidad |
+| :--- | :--- | :---: | :---: | :--- | :--- |
+| **Events API** | `services/events-api` | `8080` | `/events` | `events_db` | Calendarios, recurrencias RFC 5545 (`rrule`), disponibilidad, excepciones, QStash. |
+| **CRM API** | `services/crm-api` | `8081` | `/crm` | `crm_db` | Clientes multi-tenant CRUD y búsqueda dinámica `Criteria`. |
+| **Identity API** | `services/identity-api` | `8082` | `/identity` | `identity_db` | Tenants (`/v1/tenants`), API Keys M2M (`/v1/api-keys`), usuarios y **Auth Nativo** (Argon2id + RS256 JWKS + Refresh Tokens con rotación). |
+| **Catalog API** | `services/catalog-api` | `8083` | `/catalog` | `catalog_db` | Categorías, servicios, productos, variantes y bundles. |
+| **Bookings API** | `services/bookings-api` | `8084` | `/bookings` | `bookings_db` | Reservas con snapshots inmutables, máquina de estados e idempotencia. |
+| **Telemetry API** | `services/telemetry-api` | `8085` | `/telemetry` | `telemetry_db` | Eventos append-only (`TRACKING`/`AUDIT`), timeline por cliente y métricas. |
+| **Content API** | `services/content-api` | `8086` | `/content` | `content_db` | Headless CMS: artículos TipTap + HTML sanitizado (`ammonia`), revisiones, taxonomías, preview HS256, Deploy Hooks SSG (anti-SSRF). |
+| **Media API** | `services/media-api` | `8087` | `/media` | `media_db` | Biblioteca transversal: presign/confirm (Cloudflare R2 SigV4 o local dev HMAC), whitelist MIME sin SVG, cuotas por tenant. |
+| **Modular Monolith** | `services/ikeda-monolith` | `8080` | `/` | Todas las activas | Cáscara delgada que monta módulos vía Cargo features (`lite` / `full`) con validadores compartidos y `MONOLITH_DB_MAX_CONNECTIONS=4`. |
+| **Core Crate** | `crates/ikeda-core` | — | — | — | `ApiResponse`, `AppError`, `Criteria`, `observability`, `TenantContext`, `SqlxApiKeyValidator`, `CachedApiKeyValidator`, `JwksJwtValidator`, `SharedAuth`, `RouterOptions`, `shutdown_signal`. |
+| **Portal BFF** | `portal/bff` | `4000` | — | — (`SessionStore`) | Hono BFF: Auth Nativo (`/auth/*`), cookie `ikeda_bff_session`, orquestación, proxy autenticado. |
+| **Portal Web** | `portal/web` | `5173` | — | — | SPA React 19 + Vite + TipTap + Design System Kropy (`src/styles/tokens.css`, `ui.css`, `src/ui/`). |
 
 ---
 
-## Flujo de Autenticación y Multi-Tenancy (P0)
+## Modo Dual de Despliegue (Un Solo Repositorio)
 
-1. **Login OIDC:** `GET /auth/login` (PKCE S256 + cookie `ikeda_oidc_tx` firmada HMAC) → Keycloak → `GET /auth/callback` → sesión en memoria (`MAX_SESSIONS = 10_000`) + cookie `ikeda_bff_session` (`HttpOnly`, `SameSite=Lax`).
-2. **Propagación BFF → Rust:** `requireAuth` (`portal/bff/src/middleware/auth.ts`) extrae el JWT de sesión (con auto-refresh < 30s) y `ServiceHttpClient` (`portal/bff/src/clients/http.ts`) reenvía **solo** `Authorization: Bearer <jwt>` (jamás `X-Api-Key` en flujos de usuario).
-3. **Cloud Run Privado:** Si `GCP_IAM_AUTH=true`, el BFF adjunta el ID token de GCP en `X-Serverless-Authorization: Bearer <idToken>` dejando intacto `Authorization`.
-4. **Aislamiento PostgreSQL RLS:** `TenantContext` (`crates/ikeda-core/src/tenant/extractor.rs`) verifica el JWT (RS256 vía JWKS) o API Key (SHA-256). Cada transacción ejecuta `SELECT set_config('app.current_tenant', $1, true)` conectado como `ikeda_app` (`NOBYPASSRLS`) sobre tablas con `ENABLE` + `FORCE ROW LEVEL SECURITY`.
-5. **Excepción única de API Key en BFF:** `PLATFORM_ADMIN_API_KEY` solo existe en `portal/bff/src/routes/settings.ts` cuando `authMethod === 'session'`. No existe `TENANT_API_KEY` en runtime del BFF.
+- **Microservicios independientes (`docker-compose.yml`, Cloud Run, K3s):** Cada servicio corre su propio binario (`services/<mod>-api/Dockerfile`) en su puerto dedicado. Los 7 servicios de dominio validan JWTs contra `JWKS_URI=http://identity-api:8082/.well-known/jwks.json` con `JWT_ISSUER=ikeda-identity`.
+- **Monolito Modular (`docker-compose.lite.yml`, hardware mínimo < 1 GB RAM):** Un único binario `services/ikeda-monolith` compilado con `--build-arg FEATURES="lite"` (`identity,crm,events,catalog,bookings,content,media`) o `"full"` (`lite,telemetry`). Expone `/health`, `/ready` y los prefijos `/<modulo>`. Comparte **una sola instancia** de `CachedApiKeyValidator` y **una sola instancia** de `JwksJwtValidator` (en proceso). `portal/bff` apunta sus `*_API_URL` a `http://ikeda-monolith:8080/<modulo>`.
+
+---
+
+## Flujo de Autenticación Nativa y Multi-Tenancy (P0)
+
+1. **Login Nativo (sin Keycloak):** `portal/web` envía `POST /auth/login` al BFF → `portal/bff` llama a `identity-api` `POST /v1/auth/login` (Argon2id en `spawn_blocking`, rate limiting por IP/email, anti-enumeración con `401` idéntico y `409 TENANT_SELECTION_REQUIRED` tras verificar contraseña si el correo existe en varios tenants).
+2. **Emisión y Rotación:** `identity-api` (`NativeIdentityProvider` detrás de `IdentityProviderPort`) firma JWT RS256 (`iss=ikeda-identity`, `sub`, `tenant_id`, `scope`, `roles`, `kid`) con soporte de rotación de llave RSA (`JWT_PREVIOUS_PUBLIC_KEY_PEM`) y publica `GET /.well-known/jwks.json`. Los refresh tokens opacos (SHA-256 en `refresh_tokens` con RLS) rotan en cada uso con detección de robo por `family_id`.
+3. **Sesión BFF y Propagación:** El BFF guarda la sesión detrás de la interfaz `SessionStore` (memoria acotada `MAX_SESSIONS = 10_000`, lista para Redis) y entrega la cookie `ikeda_bff_session` (`HttpOnly`, `SameSite=Lax`, `Secure` en HTTPS). `requireAuth` auto-refresca el token (< 30s) y `ServiceHttpClient` reenvía **solo** `Authorization: Bearer <jwt>` (jamás `X-Api-Key` en flujos de usuario).
+4. **Cloud Run Privado:** Si `GCP_IAM_AUTH=true`, el BFF adjunta el ID token de GCP en `X-Serverless-Authorization: Bearer <idToken>` dejando intacto `Authorization`.
+5. **Aislamiento PostgreSQL RLS:** `TenantContext` valida el JWT RS256 o API Key (SHA-256). Cada transacción ejecuta `SELECT set_config('app.current_tenant', $1, true)` como `ikeda_app` (`NOBYPASSRLS`) sobre tablas con `ENABLE` + `FORCE ROW LEVEL SECURITY`.
+6. **Excepción única de API Key en BFF:** `PLATFORM_ADMIN_API_KEY` solo existe en `portal/bff/src/routes/settings.ts` cuando `authMethod === 'session'`. No existe `TENANT_API_KEY` en runtime del BFF.
+
+---
+
+## PROHIBICIONES ESTRICTAS (NO ROMPER ARQUITECTURA)
+
+- **PROHIBIDO acoplar microservicios:** Ningún crate en `services/*-api` puede depender de otro crate en `services/*-api` en `Cargo.toml`, ni realizar llamadas HTTP a otro servicio Rust.
+- **PROHIBIDO poner lógica en `ikeda-monolith`:** `services/ikeda-monolith` es una cáscara delgada de ensamblaje de routers. Cero lógica de negocio, cero repositorios y cero migraciones propias. Si se borra `ikeda-monolith`, los 8 servicios deben compilar y operar al 100%.
+- **PROHIBIDO romper compatibilidad Lite:** Todo nuevo servicio en `services/<nombre>-api` DEBE exponer `src/lib.rs` (`Config`, `build`, `build_with_pool`, `build_router` con `RouterOptions`) + `src/main.rs` delgado, y registrarse como feature opcional en `services/ikeda-monolith`.
+- **PROHIBIDO hardcodear rutas raíz** que rompan `Router::nest("/<modulo>", ...)` en el monolito.
+- **PROHIBIDO `.unwrap()`, `.expect()`, `todo!()` o `panic!()`** en Rust fuera de `#[cfg(test)]`. Mantener `dev-auth` desactivado por defecto en producción y Dockerfiles.
+- **PROHIBIDO crear tablas tenant-scoped sin RLS** (`tenant_id UUID NOT NULL` + `ENABLE` + `FORCE ROW LEVEL SECURITY` + política `USING`/`WITH CHECK` con `ikeda_app` `NOBYPASSRLS`).
 
 ---
 
 ## Matriz Resumida de Roles y Scopes
 
-- **Fuente única de permisos:**
-  - BFF: `portal/bff/src/auth/permissions.ts`
-  - Web: `portal/web/src/auth/permissions.ts` (`usePermissions()`, `can()`, `canAccessSection()`)
-  - Realm dev: `deploy/keycloak/ikeda-realm.json`
-- **Roles:**
-  - `platform:admin` / `tenant:admin`: acceso total al tenant, gestión de usuarios/API Keys (`IdentityView`), branding/features (`SettingsView`), `content:publish`, `media:delete` y contexto `branding` en medios.
-  - `tenant:member` (`staff`): opera según scopes granulares asignados (`crm:write`, `catalog:write`, `bookings:write`, `events:write`, `telemetry:read`, `telemetry:write`, `content:read`, `content:write`, `media:read`, `media:write`).
-    - Sin acceso a `IdentityView` ni `SettingsView` (en UI se ocultan y bloquean; `GET /api/settings` sigue accesible para que `ThemeProvider` cargue branding y `tenant.features`).
-    - En `ContentView`, `staff` sin `content:publish` solo edita borradores `DRAFT` y no ve acciones de publicar/programar/archivar/eliminar ni Deploy Hooks.
-    - En `MediaView`, `staff` no puede subir/editar en contexto `branding` ni eliminar/purgar sin `media:delete`.
+- **Fuente única:** `portal/bff/src/auth/permissions.ts` y `portal/web/src/auth/permissions.ts` (`usePermissions()`, `can()`, `canAccessSection()`).
+- **`platform:admin` / `tenant:admin`:** acceso total al tenant, gestión de usuarios/API Keys (`IdentityView`), branding/features (`SettingsView`), `content:publish`, `media:delete` y contexto `branding` en medios.
+- **`tenant:member` (`staff`):** opera según scopes granulares asignados; sin acceso a `IdentityView` ni `SettingsView` (`GET /api/settings` sigue accesible para `ThemeProvider`); en `ContentView` solo edita `DRAFT` sin `content:publish`; en `MediaView` sin acceso a `branding` ni borrado sin `media:delete`.
 
 ---
 
 ## Reglas Detalladas y Validación
 
-- Reglas modulares en `.agent/rules/`:
-  - `rust-microservices.md` — Clean Architecture, `ikeda-core`, `IDENTITY_DATABASE_URL`.
-  - `security-rls-rbac.md` — Invariantes P0 de RLS, Auth, Content/Media y RBAC.
-  - `portal-design-system.md` — Estética Kropy, primitivas `src/ui/`, Light/Dark y móvil `375px`.
-  - `deploy-and-ci.md` — Cloud Run, `GCP_DEPLOY_ENABLED`, topes de costo, Neon y K3s.
-- Validación completa: ejecuta el workflow `/validate` (`.agent/workflows/validate.md`).
+- Reglas modulares en `.agent/rules/`: `rust-microservices.md`, `security-rls-rbac.md`, `portal-design-system.md`, `deploy-and-ci.md`.
+- Validación completa obligatoria: ejecuta `/validate` (`.agent/workflows/validate.md`).

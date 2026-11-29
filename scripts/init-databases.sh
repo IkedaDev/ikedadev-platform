@@ -5,40 +5,60 @@ set -eu
 # IkedaDev Platform — Local PostgreSQL Multi-Database Initialization
 # Runs automatically via /docker-entrypoint-initdb.d/ on fresh Postgres volumes.
 #
-# Creates:
-#   - events_db    (already created by POSTGRES_DB)
-#   - crm_db
-#   - identity_db
-#   - catalog_db
-#   - bookings_db
-#   - telemetry_db
-# Applies all SQL migrations from /migrations/<service>/ and seeds a local dev
-# tenant + M2M API key in identity_db for immediate local testing.
+# Resolves target databases automatically from:
+#   1. Explicit IKEDA_DATABASES (space-separated list), OR
+#   2. IKEDA_FEATURES (Cargo feature list: "lite", "full", or comma-separated modules), OR
+#   3. Default: all 8 service databases.
 # ==============================================================================
 
-echo ">>> [init-databases] Creating additional service databases..."
-psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-EOSQL
-    SELECT 'CREATE DATABASE crm_db'
-    WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'crm_db')\gexec
+resolve_databases_from_features() {
+    features_csv="$1"
+    dbs=""
+    old_ifs="$IFS"
+    IFS=','
+    for feat in $features_csv; do
+        feat="$(printf '%s' "$feat" | tr -d '[:space:]')"
+        case "$feat" in
+            full)
+                dbs="$dbs events_db crm_db identity_db catalog_db bookings_db content_db media_db telemetry_db"
+                ;;
+            lite)
+                dbs="$dbs events_db crm_db identity_db catalog_db bookings_db content_db media_db"
+                ;;
+            identity)  dbs="$dbs identity_db" ;;
+            crm)       dbs="$dbs crm_db" ;;
+            events)    dbs="$dbs events_db" ;;
+            catalog)   dbs="$dbs catalog_db" ;;
+            bookings)  dbs="$dbs bookings_db" ;;
+            content)   dbs="$dbs content_db" ;;
+            media)     dbs="$dbs media_db" ;;
+            telemetry) dbs="$dbs telemetry_db" ;;
+        esac
+    done
+    IFS="$old_ifs"
+    # Always ensure identity_db exists and deduplicate
+    dbs="$dbs identity_db"
+    printf '%s\n' $dbs | awk '!seen[$0]++' | tr '\n' ' '
+}
 
-    SELECT 'CREATE DATABASE identity_db'
-    WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'identity_db')\gexec
+if [ -n "${IKEDA_DATABASES:-}" ]; then
+    TARGET_DATABASES="$IKEDA_DATABASES"
+elif [ -n "${IKEDA_FEATURES:-}" ]; then
+    TARGET_DATABASES="$(resolve_databases_from_features "$IKEDA_FEATURES")"
+else
+    TARGET_DATABASES="events_db crm_db identity_db catalog_db bookings_db telemetry_db content_db media_db"
+fi
 
-    SELECT 'CREATE DATABASE catalog_db'
-    WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'catalog_db')\gexec
-
-    SELECT 'CREATE DATABASE bookings_db'
-    WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'bookings_db')\gexec
-
-    SELECT 'CREATE DATABASE telemetry_db'
-    WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'telemetry_db')\gexec
-
-    SELECT 'CREATE DATABASE content_db'
-    WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'content_db')\gexec
-
-    SELECT 'CREATE DATABASE media_db'
-    WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'media_db')\gexec
+echo ">>> [init-databases] Ensuring target service databases exist: $TARGET_DATABASES"
+for db_name in $TARGET_DATABASES; do
+    if [ "$db_name" = "$POSTGRES_DB" ]; then
+        continue
+    fi
+    psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-EOSQL
+        SELECT 'CREATE DATABASE ${db_name}'
+        WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '${db_name}')\gexec
 EOSQL
+done
 
 apply_migrations() {
     db_name="$1"
@@ -115,41 +135,68 @@ grant_app_privileges() {
                     current_setting('init.app_user')
                 );
             END IF;
+            IF EXISTS (
+                SELECT 1
+                FROM pg_proc p
+                JOIN pg_namespace n ON n.oid = p.pronamespace
+                WHERE n.nspname = 'public' AND p.proname = 'auth_find_login_candidates'
+            ) THEN
+                EXECUTE format(
+                    'GRANT EXECUTE ON FUNCTION public.auth_find_login_candidates(VARCHAR, VARCHAR) TO %I',
+                    current_setting('init.app_user')
+                );
+            END IF;
+            IF EXISTS (
+                SELECT 1
+                FROM pg_proc p
+                JOIN pg_namespace n ON n.oid = p.pronamespace
+                WHERE n.nspname = 'public' AND p.proname = 'auth_resolve_refresh_token'
+            ) THEN
+                EXECUTE format(
+                    'GRANT EXECUTE ON FUNCTION public.auth_resolve_refresh_token(VARCHAR) TO %I',
+                    current_setting('init.app_user')
+                );
+            END IF;
         END
         $$;
 EOSQL
 }
 
-apply_migrations "events_db"    "/migrations/events"
-apply_migrations "crm_db"       "/migrations/crm"
-apply_migrations "identity_db"  "/migrations/identity"
-apply_migrations "catalog_db"   "/migrations/catalog"
-apply_migrations "bookings_db"  "/migrations/bookings"
-apply_migrations "telemetry_db" "/migrations/telemetry"
-apply_migrations "content_db"   "/migrations/content"
-apply_migrations "media_db"     "/migrations/media"
+for db_name in $TARGET_DATABASES; do
+    case "$db_name" in
+        events_db)    apply_migrations "events_db"    "/migrations/events" ;;
+        crm_db)       apply_migrations "crm_db"       "/migrations/crm" ;;
+        identity_db)  apply_migrations "identity_db"  "/migrations/identity" ;;
+        catalog_db)   apply_migrations "catalog_db"   "/migrations/catalog" ;;
+        bookings_db)  apply_migrations "bookings_db"  "/migrations/bookings" ;;
+        telemetry_db) apply_migrations "telemetry_db" "/migrations/telemetry" ;;
+        content_db)   apply_migrations "content_db"   "/migrations/content" ;;
+        media_db)     apply_migrations "media_db"     "/migrations/media" ;;
+    esac
+    grant_app_privileges "$db_name"
+done
 
-grant_app_privileges "events_db"
-grant_app_privileges "crm_db"
-grant_app_privileges "identity_db"
-grant_app_privileges "catalog_db"
-grant_app_privileges "bookings_db"
-grant_app_privileges "telemetry_db"
-grant_app_privileges "content_db"
-grant_app_privileges "media_db"
-
-# Seed a deterministic local development tenant + API key in identity_db
+# Seed deterministic local dev tenant, M2M API key, and Native Auth Argon2id demo users in identity_db
 DEV_TENANT_ID="11111111-1111-4111-8111-111111111111"
 DEV_API_KEY="${LOCAL_DEV_API_KEY:-ik_live_dev_tenant_portal_local_2026}"
 DEV_API_KEY_PREFIX="$(printf '%s' "$DEV_API_KEY" | cut -c1-16)"
 DEV_API_KEY_HASH="$(printf '%s' "$DEV_API_KEY" | sha256sum | awk '{print $1}')"
 
-echo ">>> [init-databases] Seeding local dev tenant & API key in identity_db..."
-psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "identity_db" <<-EOSQL
+# Argon2id (m=19456, t=2, p=1) hashes for Admin123! and Staff123!
+ADMIN_PASSWORD_HASH='$argon2id$v=19$m=19456,t=2,p=1$n34I8lcp7P62lgCPuqzTlQ$3lxBbhv5DVLgmmp3HGbRvxurHfNs/P3fER7kWuSNvHk'
+STAFF_PASSWORD_HASH='$argon2id$v=19$m=19456,t=2,p=1$FF5x+P6YyqOCy2nfjjXwQg$RsO3gz74+IZ8ZfN0p021dv3N3Gr0wWkCP3vgbL2oz90'
+
+echo ">>> [init-databases] Seeding local dev tenant, API key & Native Auth demo users in identity_db..."
+psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "identity_db" \
+    -v dev_tenant_id="$DEV_TENANT_ID" \
+    -v dev_api_key_prefix="$DEV_API_KEY_PREFIX" \
+    -v dev_api_key_hash="$DEV_API_KEY_HASH" \
+    -v admin_hash="$ADMIN_PASSWORD_HASH" \
+    -v staff_hash="$STAFF_PASSWORD_HASH" <<-'EOSQL'
     BEGIN;
     INSERT INTO tenants (id, slug, name, status, config)
     VALUES (
-        '${DEV_TENANT_ID}',
+        :'dev_tenant_id'::uuid,
         'demo-tenant',
         'Demo Tenant Local',
         'ACTIVE',
@@ -157,41 +204,51 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "identity_db" <<-EO
     )
     ON CONFLICT (id) DO NOTHING;
 
-    SELECT set_config('app.current_tenant', '${DEV_TENANT_ID}', true);
+    SELECT set_config('app.current_tenant', :'dev_tenant_id', true);
 
     INSERT INTO api_keys (tenant_id, name, key_prefix, key_hash, scopes, is_active)
     VALUES (
-        '${DEV_TENANT_ID}',
+        :'dev_tenant_id'::uuid,
         'Local Tenant Portal BFF Key',
-        '${DEV_API_KEY_PREFIX}',
-        '${DEV_API_KEY_HASH}',
+        :'dev_api_key_prefix',
+        :'dev_api_key_hash',
         ARRAY['tenant:admin', 'platform:admin', 'events:write', 'crm:write', 'catalog:write', 'identity:write', 'bookings:write', 'telemetry:read', 'telemetry:write', 'content:read', 'content:write', 'content:publish', 'media:read', 'media:write', 'media:delete'],
         true
     )
     ON CONFLICT (key_hash) DO NOTHING;
 
-    INSERT INTO tenant_users (tenant_id, keycloak_user_id, email, full_name, roles, is_active)
+    INSERT INTO tenant_users (id, tenant_id, email, full_name, roles, is_active, password_hash, password_updated_at, must_change_password)
     VALUES (
-        '${DEV_TENANT_ID}',
         '22222222-2222-4222-8222-222222222222',
+        :'dev_tenant_id'::uuid,
         'admin@demo.ikedadev.com',
         'Admin Demo Tenant',
         ARRAY['platform:admin', 'tenant:admin', 'events:write', 'crm:write', 'catalog:write', 'identity:write', 'bookings:write', 'telemetry:read', 'telemetry:write', 'content:read', 'content:write', 'content:publish', 'media:read', 'media:write', 'media:delete'],
-        true
+        true,
+        :'admin_hash',
+        NOW(),
+        false
     )
-    ON CONFLICT (keycloak_user_id) DO NOTHING;
+    ON CONFLICT (id) DO UPDATE
+    SET password_hash = COALESCE(tenant_users.password_hash, EXCLUDED.password_hash),
+        password_updated_at = COALESCE(tenant_users.password_updated_at, NOW());
 
-    INSERT INTO tenant_users (tenant_id, keycloak_user_id, email, full_name, roles, is_active)
+    INSERT INTO tenant_users (id, tenant_id, email, full_name, roles, is_active, password_hash, password_updated_at, must_change_password)
     VALUES (
-        '${DEV_TENANT_ID}',
         '33333333-3333-4333-8333-333333333333',
+        :'dev_tenant_id'::uuid,
         'staff@demo.ikedadev.com',
         'Staff Demo Tenant',
         ARRAY['tenant:member', 'events:write', 'crm:write', 'bookings:write', 'telemetry:read', 'telemetry:write', 'content:read', 'content:write', 'media:read', 'media:write'],
-        true
+        true,
+        :'staff_hash',
+        NOW(),
+        false
     )
-    ON CONFLICT (keycloak_user_id) DO NOTHING;
+    ON CONFLICT (id) DO UPDATE
+    SET password_hash = COALESCE(tenant_users.password_hash, EXCLUDED.password_hash),
+        password_updated_at = COALESCE(tenant_users.password_updated_at, NOW());
     COMMIT;
 EOSQL
 
-echo ">>> [init-databases] All 6 databases initialized and local dev key ready!"
+echo ">>> [init-databases] Databases initialized and Native Auth demo users ready!"

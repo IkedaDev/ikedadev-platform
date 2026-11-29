@@ -1,0 +1,147 @@
+name: ikedadev-lite
+
+# ==============================================================================
+# IkedaDev Platform — Lite Mode (Modular Monolith, < 1 GB RAM target)
+#
+# Usage:
+#   docker compose -f docker-compose.lite.yml up -d --build
+#   IKEDA_FEATURES="lite,content,media" docker compose -f docker-compose.lite.yml up -d --build
+#   IKEDA_FEATURES="full" docker compose -f docker-compose.lite.yml up -d --build
+#   docker compose -f docker-compose.lite.yml --profile web up -d --build
+#   docker compose -f docker-compose.lite.yml --profile tunnel up -d
+# ==============================================================================
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: ikedadev-lite-postgres
+    restart: unless-stopped
+    mem_limit: 256m
+    command:
+      - postgres
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - max_connections=40
+      - -c
+      - work_mem=4MB
+      - -c
+      - effective_cache_size=256MB
+    environment:
+      POSTGRES_DB: events_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-postgres_password}"
+      IKEDA_APP_USER: "${IKEDA_APP_USER:-ikeda_app}"
+      IKEDA_APP_PASSWORD: "${IKEDA_APP_PASSWORD:-ikeda_app_password}"
+      IKEDA_DATABASES: "${IKEDA_DATABASES:-events_db crm_db identity_db catalog_db bookings_db content_db media_db}"
+      LOCAL_DEV_API_KEY: "${LOCAL_DEV_API_KEY:-ik_live_dev_tenant_portal_local_2026}"
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_lite_data:/var/lib/postgresql/data
+      - ./scripts/init-databases.sh:/docker-entrypoint-initdb.d/00_init_databases.sh:ro
+      - ./services/events-api/migrations:/migrations/events:ro
+      - ./services/crm-api/migrations:/migrations/crm:ro
+      - ./services/identity-api/migrations:/migrations/identity:ro
+      - ./services/catalog-api/migrations:/migrations/catalog:ro
+      - ./services/bookings-api/migrations:/migrations/bookings:ro
+      - ./services/content-api/migrations:/migrations/content:ro
+      - ./services/media-api/migrations:/migrations/media:ro
+      - ./services/telemetry-api/migrations:/migrations/telemetry:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d identity_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 5s
+
+  ikeda-monolith:
+    container_name: ikedadev-lite-monolith
+    build:
+      context: .
+      dockerfile: services/ikeda-monolith/Dockerfile
+      args:
+        FEATURES: "${IKEDA_FEATURES:-lite}"
+    restart: unless-stopped
+    mem_limit: 256m
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PORT: "8080"
+      HOST: "0.0.0.0"
+      APP_ENV: "${APP_ENV:-development}"
+      MONOLITH_DB_MAX_CONNECTIONS: "${MONOLITH_DB_MAX_CONNECTIONS:-4}"
+      IDENTITY_DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/identity_db?sslmode=disable"
+      CRM_DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/crm_db?sslmode=disable"
+      EVENTS_DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/events_db?sslmode=disable"
+      CATALOG_DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/catalog_db?sslmode=disable"
+      BOOKINGS_DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/bookings_db?sslmode=disable"
+      CONTENT_DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/content_db?sslmode=disable"
+      MEDIA_DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/media_db?sslmode=disable"
+      TELEMETRY_DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/telemetry_db?sslmode=disable"
+      JWT_ISSUER: "${JWT_ISSUER:-ikeda-identity}"
+      JWT_KEY_ID: "${JWT_KEY_ID:-ikeda-key-1}"
+      JWT_PRIVATE_KEY_PEM: "${JWT_PRIVATE_KEY_PEM:-}"
+      JWT_DEV_EPHEMERAL_KEY: "${JWT_DEV_EPHEMERAL_KEY:-true}"
+      ALLOW_INSECURE_HTTP_URLS: "${ALLOW_INSECURE_HTTP_URLS:-true}"
+      ALLOW_LOCAL_MEDIA_STORAGE: "${ALLOW_LOCAL_MEDIA_STORAGE:-true}"
+      LOCAL_MEDIA_BASE_URL: "${LOCAL_MEDIA_BASE_URL:-http://localhost:8080/media/v1/media/local}"
+      LOG_FORMAT: "${LOG_FORMAT:-json}"
+      RUST_LOG: "info,ikeda_monolith=info,tower_http=info"
+    ports:
+      - "127.0.0.1:8080:8080"
+
+  portal-bff:
+    container_name: ikedadev-lite-bff
+    build:
+      context: ./portal/bff
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    mem_limit: 192m
+    depends_on:
+      - ikeda-monolith
+    environment:
+      PORT: "4000"
+      BFF_PUBLIC_URL: "${BFF_PUBLIC_URL:-http://localhost:4000}"
+      WEB_APP_URL: "${WEB_APP_URL:-http://localhost:5173}"
+      CORS_ORIGIN: "${CORS_ORIGIN:-http://localhost:5173}"
+      PLATFORM_ADMIN_API_KEY: "${PLATFORM_ADMIN_API_KEY:-ik_live_dev_tenant_portal_local_2026}"
+      IDENTITY_API_URL: "http://ikeda-monolith:8080/identity"
+      CRM_API_URL: "http://ikeda-monolith:8080/crm"
+      EVENTS_API_URL: "http://ikeda-monolith:8080/events"
+      CATALOG_API_URL: "http://ikeda-monolith:8080/catalog"
+      BOOKINGS_API_URL: "http://ikeda-monolith:8080/bookings"
+      CONTENT_API_URL: "http://ikeda-monolith:8080/content"
+      MEDIA_API_URL: "http://ikeda-monolith:8080/media"
+      TELEMETRY_API_URL: "http://ikeda-monolith:8080/telemetry"
+    ports:
+      - "127.0.0.1:4000:4000"
+
+  portal-web:
+    image: node:22-alpine
+    container_name: ikedadev-lite-web
+    profiles: ["web"]
+    working_dir: /app
+    mem_limit: 192m
+    volumes:
+      - ./portal/web:/app
+    command: sh -c "npm ci && npm run dev -- --host 0.0.0.0 --port 5173"
+    environment:
+      VITE_BFF_URL: "${BFF_PUBLIC_URL:-http://localhost:4000}"
+    ports:
+      - "127.0.0.1:5173:5173"
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: ikedadev-lite-tunnel
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    mem_limit: 64m
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: "${CLOUDFLARE_TUNNEL_TOKEN:-}"
+
+volumes:
+  postgres_lite_data:
+    driver: local

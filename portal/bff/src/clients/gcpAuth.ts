@@ -2,7 +2,7 @@
  * Lightweight, SDK-free Google Cloud Run Identity Token fetcher with in-memory TTL cache.
  *
  * Used exclusively when `GCP_IAM_AUTH=true` to authenticate BFF -> Private Cloud Run calls
- * via the `X-Serverless-Authorization` header, leaving `Authorization` (Keycloak JWT) and
+ * via the `X-Serverless-Authorization` header, leaving `Authorization` (Native RS256 JWT) and
  * `X-Api-Key` completely untouched for `ikeda-core`.
  */
 

@@ -15,12 +15,13 @@ use crate::domain::models::{
 use axum::{
     extract::DefaultBodyLimit,
     routing::{delete, get, patch, post},
-    Router,
+    Json, Router,
 };
 use ikeda_core::prelude::*;
+use ikeda_core::RouterOptions;
 use serde::{Deserialize, Serialize};
 use utoipa::{OpenApi, ToSchema};
-use utoipa_swagger_ui::SwaggerUi;
+use utoipa_swagger_ui::{Config as SwaggerConfig, SwaggerUi};
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct HealthStatus {
@@ -134,6 +135,13 @@ pub async fn health_check() -> ApiResponse<HealthStatus> {
 }
 
 pub fn create_router(state: AppState) -> Router {
+    build_router(state, RouterOptions::standalone())
+}
+
+pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
+    let openapi = ApiDoc::openapi();
+    let openapi_url = opts.openapi_url();
+
     Router::new()
         .route("/health", get(health_check))
         // Articles
@@ -174,8 +182,9 @@ pub fn create_router(state: AppState) -> Router {
             patch(update_webhook).delete(delete_webhook),
         )
         .route("/v1/webhooks/{id}/test", post(test_webhook))
-        // Swagger UI
-        .merge(SwaggerUi::new("/swagger-ui").url("/openapi.json", ApiDoc::openapi()))
+        // OpenAPI JSON + Swagger UI
+        .route("/openapi.json", get(move || async move { Json(openapi) }))
+        .merge(SwaggerUi::new("/swagger-ui").config(SwaggerConfig::from(openapi_url)))
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .with_state(state)
 }

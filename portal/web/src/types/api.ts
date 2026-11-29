@@ -28,6 +28,12 @@ export interface AuthUser {
   name: string;
   tenant_id: string | null;
   roles: string[];
+  must_change_password?: boolean;
+}
+
+export interface TenantSelectionOption {
+  slug: string;
+  name: string;
 }
 
 export interface AuthMeResponse {
@@ -49,7 +55,6 @@ export interface BffHealth {
     telemetry?: { ok: boolean; status: number };
     content?: { ok: boolean; status: number };
     media?: { ok: boolean; status: number };
-    keycloak?: { ok: boolean; status: number };
   };
 }
 
@@ -275,11 +280,12 @@ export interface DashboardSummary {
 export interface TenantUser {
   id: string;
   tenant_id: string;
-  keycloak_user_id: string;
   email: string;
   full_name: string;
   roles: string[];
   is_active: boolean;
+  must_change_password?: boolean;
+  generated_password?: string;
   created_at: string;
 }
 

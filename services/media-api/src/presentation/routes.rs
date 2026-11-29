@@ -8,13 +8,14 @@ use axum::{
     extract::DefaultBodyLimit,
     http::{header, HeaderValue, Method},
     routing::{get, post, put},
-    Router,
+    Json, Router,
 };
 use ikeda_core::prelude::*;
+use ikeda_core::RouterOptions;
 use serde::{Deserialize, Serialize};
 use tower_http::cors::CorsLayer;
 use utoipa::{OpenApi, ToSchema};
-use utoipa_swagger_ui::SwaggerUi;
+use utoipa_swagger_ui::{Config as SwaggerConfig, SwaggerUi};
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct HealthStatus {
@@ -93,6 +94,13 @@ pub async fn health_check() -> ApiResponse<HealthStatus> {
 }
 
 pub fn create_router(state: AppState) -> Router {
+    build_router(state, RouterOptions::standalone())
+}
+
+pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
+    let openapi = ApiDoc::openapi();
+    let openapi_url = opts.openapi_url();
+
     let mut router = Router::new()
         .route("/health", get(health_check))
         .route("/v1/media/presign", post(presign_media))
@@ -105,7 +113,8 @@ pub fn create_router(state: AppState) -> Router {
             get(get_media).patch(update_media).delete(delete_media),
         )
         .route("/v1/media/{id}/restore", post(restore_media))
-        .merge(SwaggerUi::new("/swagger-ui").url("/openapi.json", ApiDoc::openapi()))
+        .route("/openapi.json", get(move || async move { Json(openapi) }))
+        .merge(SwaggerUi::new("/swagger-ui").config(SwaggerConfig::from(openapi_url)))
         .layer(DefaultBodyLimit::max(256 * 1024));
 
     // Mount dev-only local upload/serve endpoints ONLY when LocalDevObjectStorage is explicitly enabled

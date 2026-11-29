@@ -6,11 +6,12 @@ use identity_api::application::use_cases::{
     CreateApiKeyCommand, CreateTenantCommand, CreateTenantUserCommand, UpdateTenantCommand,
 };
 use identity_api::infrastructure::{
-    MockIdentityProvider, SqlxApiKeyRepository, SqlxApiKeyValidator, SqlxTenantRepository,
-    SqlxTenantUserRepository,
+    Argon2PasswordHasher, InMemoryAuthRateLimiter, JwtIssuerConfig, NativeIdentityProvider,
+    Rs256TokenIssuer, RsaKeyRing, SqlxApiKeyRepository, SqlxCredentialRepository,
+    SqlxRefreshTokenRepository, SqlxTenantRepository, SqlxTenantUserRepository,
 };
 use identity_api::presentation::{create_router, ApiDoc, AppState};
-use ikeda_core::tenant::{hash_api_key, HEADER_API_KEY};
+use ikeda_core::tenant::{hash_api_key, SqlxApiKeyValidator, HEADER_API_KEY};
 use std::sync::Arc;
 use tower::ServiceExt;
 use utoipa::OpenApi;
@@ -21,6 +22,11 @@ fn test_identity_openapi_spec_generation() {
     let openapi = ApiDoc::openapi();
     assert_eq!(openapi.info.title, "IkedaDev Identity API");
     assert!(openapi.paths.paths.contains_key("/health"));
+    assert!(openapi.paths.paths.contains_key("/.well-known/jwks.json"));
+    assert!(openapi.paths.paths.contains_key("/v1/auth/login"));
+    assert!(openapi.paths.paths.contains_key("/v1/auth/refresh"));
+    assert!(openapi.paths.paths.contains_key("/v1/auth/logout"));
+    assert!(openapi.paths.paths.contains_key("/v1/auth/change-password"));
     assert!(openapi.paths.paths.contains_key("/v1/tenants"));
     assert!(openapi.paths.paths.contains_key("/v1/tenants/{id}"));
     assert!(openapi.paths.paths.contains_key("/v1/api-keys"));
@@ -44,12 +50,21 @@ async fn test_identity_scopes_api_keys_users_and_rls_on_postgres() {
         }
     };
 
-    let mock_idp = Arc::new(MockIdentityProvider::default());
+    let user_repo = Arc::new(SqlxTenantUserRepository::new(pool.clone()));
+    let key_ring = RsaKeyRing::generate_ephemeral("it-kid-1").expect("key ring");
+    let idp = Arc::new(NativeIdentityProvider::new(
+        Arc::new(SqlxCredentialRepository::new(pool.clone())),
+        Arc::new(SqlxRefreshTokenRepository::new(pool.clone())),
+        user_repo.clone(),
+        Arc::new(Argon2PasswordHasher::with_params(8 * 1024, 1, 1).expect("hasher")),
+        Arc::new(Rs256TokenIssuer::new(key_ring, JwtIssuerConfig::default())),
+        Arc::new(InMemoryAuthRateLimiter::default()),
+    ));
     let state = AppState::new(
         Arc::new(SqlxTenantRepository::new(pool.clone())),
-        Arc::new(SqlxTenantUserRepository::new(pool.clone())),
+        user_repo,
         Arc::new(SqlxApiKeyRepository::new(pool.clone())),
-        mock_idp.clone(),
+        idp,
         Arc::new(SqlxApiKeyValidator::new(pool.clone())),
     );
     let app = create_router(state);
@@ -293,7 +308,7 @@ async fn test_identity_scopes_api_keys_users_and_rls_on_postgres() {
         .unwrap();
     assert_eq!(res_revoked_use.status(), StatusCode::UNAUTHORIZED);
 
-    // 4. Tenant A provisions a user -> synced with MockIdentityProvider + tenant_users (RLS)
+    // 4. Tenant A provisions a user -> Native Argon2id credentials + tenant_users (RLS)
     let res_user = app
         .clone()
         .oneshot(
@@ -306,9 +321,9 @@ async fn test_identity_scopes_api_keys_users_and_rls_on_postgres() {
                     serde_json::to_string(&CreateTenantUserCommand {
                         email: format!("user-{}@tenanta.cl", Uuid::new_v4().simple()),
                         full_name: "María López".to_string(),
-                        temporary_password: None,
+                        initial_password: None,
                         roles: vec!["staff".to_string()],
-                        send_invite_email: true,
+                        must_change_password: None,
                     })
                     .unwrap(),
                 ))
@@ -324,8 +339,7 @@ async fn test_identity_scopes_api_keys_users_and_rls_on_postgres() {
     )
     .unwrap();
     let user_a_id = Uuid::parse_str(user_json["data"]["id"].as_str().unwrap()).unwrap();
-    let kc_user_a_id =
-        Uuid::parse_str(user_json["data"]["keycloak_user_id"].as_str().unwrap()).unwrap();
+    assert!(user_json["data"]["generated_password"].as_str().is_some());
 
     // Tenant B lists users -> sees 0 (RLS isolation)
     let res_b_users = app
@@ -364,7 +378,7 @@ async fn test_identity_scopes_api_keys_users_and_rls_on_postgres() {
         .unwrap();
     assert_eq!(res_b_del.status(), StatusCode::NOT_FOUND);
 
-    // Tenant A deletes its own user -> disabled in Keycloak + soft-deleted in DB
+    // Tenant A deletes its own user -> revokes sessions + soft-deleted in DB
     let res_a_del = app
         .oneshot(
             Request::builder()
@@ -377,11 +391,6 @@ async fn test_identity_scopes_api_keys_users_and_rls_on_postgres() {
         .await
         .unwrap();
     assert_eq!(res_a_del.status(), StatusCode::OK);
-    assert!(mock_idp
-        .disabled_users
-        .lock()
-        .unwrap()
-        .contains(&kc_user_a_id));
 }
 
 #[tokio::test]
@@ -440,6 +449,7 @@ async fn test_identity_rbac_privilege_escalation_and_cross_tenant_isolation() {
             &self,
             _tenant_id: Uuid,
             user: &TenantUser,
+            _password_hash: Option<&str>,
         ) -> Result<TenantUser, AppError> {
             self.0.lock().unwrap().push(user.clone());
             Ok(user.clone())
@@ -565,11 +575,68 @@ async fn test_identity_rbac_privilege_escalation_and_cross_tenant_isolation() {
         },
     );
 
+    use identity_api::domain::models::{AuthError, AuthTokenResponse, ClientMeta, LoginOutcome};
+    use identity_api::domain::services::{
+        CreateIdpUserInput, IdentityProviderPort, ProvisionedIdpUser,
+    };
+    use jsonwebtoken::jwk::JwkSet;
+
+    struct DummyIdp;
+    #[async_trait]
+    impl IdentityProviderPort for DummyIdp {
+        async fn create_user(
+            &self,
+            input: CreateIdpUserInput,
+        ) -> Result<ProvisionedIdpUser, AppError> {
+            Ok(ProvisionedIdpUser {
+                user_id: input.user_id,
+                password_hash: Some("hash".to_string()),
+                generated_password: None,
+                must_change_password: false,
+            })
+        }
+        async fn disable_user(&self, _tenant_id: Uuid, _user_id: Uuid) -> Result<(), AppError> {
+            Ok(())
+        }
+        async fn authenticate(
+            &self,
+            _email: &str,
+            _password: &str,
+            _tenant_slug: Option<&str>,
+            _meta: &ClientMeta,
+        ) -> Result<LoginOutcome, AuthError> {
+            Err(AuthError::InvalidCredentials)
+        }
+        async fn refresh(
+            &self,
+            _refresh_token: &str,
+            _meta: &ClientMeta,
+        ) -> Result<AuthTokenResponse, AuthError> {
+            Err(AuthError::InvalidCredentials)
+        }
+        async fn logout(&self, _refresh_token: &str) -> Result<(), AppError> {
+            Ok(())
+        }
+        async fn change_password(
+            &self,
+            _tenant_id: Uuid,
+            _user_id: Uuid,
+            _current_password: &str,
+            _new_password: &str,
+            _except_refresh_token: Option<&str>,
+        ) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn jwks(&self) -> JwkSet {
+            JwkSet { keys: Vec::new() }
+        }
+    }
+
     let state = AppState::new(
         Arc::new(InMemTenantRepo::default()),
         Arc::new(InMemUserRepo::default()),
         Arc::new(InMemApiKeyRepo::default()),
-        Arc::new(MockIdentityProvider::default()),
+        Arc::new(DummyIdp),
         Arc::new(StaticKeyValidator(keys)),
     );
     let app = create_router(state);
@@ -587,9 +654,9 @@ async fn test_identity_rbac_privilege_escalation_and_cross_tenant_isolation() {
                     serde_json::to_string(&CreateTenantUserCommand {
                         email: "staff-attempt@a.cl".to_string(),
                         full_name: "Staff Attempt".to_string(),
-                        temporary_password: None,
+                        initial_password: None,
                         roles: vec!["tenant:member".to_string()],
-                        send_invite_email: false,
+                        must_change_password: None,
                     })
                     .unwrap(),
                 ))
@@ -612,9 +679,9 @@ async fn test_identity_rbac_privilege_escalation_and_cross_tenant_isolation() {
                     serde_json::to_string(&CreateTenantUserCommand {
                         email: "escalate@a.cl".to_string(),
                         full_name: "Escalation Attempt".to_string(),
-                        temporary_password: None,
+                        initial_password: None,
                         roles: vec!["platform:admin".to_string()],
-                        send_invite_email: false,
+                        must_change_password: None,
                     })
                     .unwrap(),
                 ))
@@ -660,9 +727,9 @@ async fn test_identity_rbac_privilege_escalation_and_cross_tenant_isolation() {
                     serde_json::to_string(&CreateTenantUserCommand {
                         email: "valid@a.cl".to_string(),
                         full_name: "Valid User A".to_string(),
-                        temporary_password: None,
+                        initial_password: None,
                         roles: vec!["tenant:member".to_string()],
-                        send_invite_email: false,
+                        must_change_password: None,
                     })
                     .unwrap(),
                 ))

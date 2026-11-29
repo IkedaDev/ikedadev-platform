@@ -77,21 +77,19 @@ jobs:
       - name: Deploy Private Service to Cloud Run
         env:
           DATABASE_URL: ${{ secrets.IDENTITY_DATABASE_URL }}
-          JWKS_URI: ${{ vars.JWKS_URI }}
           JWT_ISSUER: ${{ vars.JWT_ISSUER }}
-          KEYCLOAK_BASE_URL: ${{ vars.KEYCLOAK_BASE_URL }}
-          KEYCLOAK_REALM: ${{ vars.KEYCLOAK_REALM }}
-          KEYCLOAK_CLIENT_ID: ${{ vars.KEYCLOAK_CLIENT_ID }}
-          KEYCLOAK_CLIENT_SECRET: ${{ secrets.KEYCLOAK_ADMIN_CLIENT_SECRET }}
+          JWT_KEY_ID: ${{ vars.JWT_KEY_ID }}
+          JWT_PRIVATE_KEY_PEM: ${{ secrets.JWT_PRIVATE_KEY_PEM }}
+          JWT_PREVIOUS_KEY_ID: ${{ vars.JWT_PREVIOUS_KEY_ID }}
+          JWT_PREVIOUS_PUBLIC_KEY_PEM: ${{ vars.JWT_PREVIOUS_PUBLIC_KEY_PEM }}
         run: |
-          ENV_VARS="^|^RUST_LOG=info,sqlx=warn|LOG_FORMAT=json"
+          ENV_VARS="^|^APP_ENV=production|RUST_LOG=info,sqlx=warn|LOG_FORMAT=json"
           [ -n "${DATABASE_URL}" ] && ENV_VARS="${ENV_VARS}|DATABASE_URL=${DATABASE_URL}"
-          [ -n "${JWKS_URI}" ] && ENV_VARS="${ENV_VARS}|JWKS_URI=${JWKS_URI}"
           [ -n "${JWT_ISSUER}" ] && ENV_VARS="${ENV_VARS}|JWT_ISSUER=${JWT_ISSUER}"
-          [ -n "${KEYCLOAK_BASE_URL}" ] && ENV_VARS="${ENV_VARS}|KEYCLOAK_BASE_URL=${KEYCLOAK_BASE_URL}"
-          [ -n "${KEYCLOAK_REALM}" ] && ENV_VARS="${ENV_VARS}|KEYCLOAK_REALM=${KEYCLOAK_REALM}"
-          [ -n "${KEYCLOAK_CLIENT_ID}" ] && ENV_VARS="${ENV_VARS}|KEYCLOAK_CLIENT_ID=${KEYCLOAK_CLIENT_ID}"
-          [ -n "${KEYCLOAK_CLIENT_SECRET}" ] && ENV_VARS="${ENV_VARS}|KEYCLOAK_CLIENT_SECRET=${KEYCLOAK_CLIENT_SECRET}"
+          [ -n "${JWT_KEY_ID}" ] && ENV_VARS="${ENV_VARS}|JWT_KEY_ID=${JWT_KEY_ID}"
+          [ -n "${JWT_PRIVATE_KEY_PEM}" ] && ENV_VARS="${ENV_VARS}|JWT_PRIVATE_KEY_PEM=${JWT_PRIVATE_KEY_PEM}"
+          [ -n "${JWT_PREVIOUS_KEY_ID}" ] && ENV_VARS="${ENV_VARS}|JWT_PREVIOUS_KEY_ID=${JWT_PREVIOUS_KEY_ID}"
+          [ -n "${JWT_PREVIOUS_PUBLIC_KEY_PEM}" ] && ENV_VARS="${ENV_VARS}|JWT_PREVIOUS_PUBLIC_KEY_PEM=${JWT_PREVIOUS_PUBLIC_KEY_PEM}"
 
           gcloud run deploy "${{ steps.meta.outputs.cloud_run_service }}" \
             --image="${{ steps.meta.outputs.image_uri }}" \

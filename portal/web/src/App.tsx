@@ -3,11 +3,11 @@ import { bffClient, registerUnauthorizedHandler } from './api/bffClient';
 import { tracker } from './api/tracker';
 import { canAccessSection } from './auth/permissions';
 import { AppLayout } from './components/AppLayout';
+import { ChangePasswordForm } from './components/auth/ChangePasswordModal';
 import type { NavSection } from './components/Sidebar';
 import { useTheme } from './context/ThemeProvider';
 import type { AuthUser, BffHealth } from './types/api';
 import { Skeleton, useDrawer, useModal, useToast } from './ui';
-import { isSafeRedirectUrl } from './utils/url';
 import { BookingsView } from './views/BookingsView';
 import { CatalogView } from './views/CatalogView';
 import { ClientsView } from './views/ClientsView';
@@ -21,7 +21,7 @@ import { TelemetryView } from './views/TelemetryView';
 
 export function App() {
   const { settings, reloadSettings, clearTenantState } = useTheme();
-  const { confirm, clearModals } = useModal();
+  const { confirm, openModal, closeModal, clearModals } = useModal();
   const { closeDrawer } = useDrawer();
   const { clearToasts } = useToast();
   const [section, setSection] = useState<NavSection>('dashboard');
@@ -114,27 +114,28 @@ export function App() {
     void reloadSettings({ allowUnauthenticated: !user });
   }, [authChecked, user, reloadSettings]);
 
-  // Dynamically guard disabled feature & unauthorized routes -> fall back to dashboard
+  // Dynamically guard disabled feature, unmounted monolith module & unauthorized routes -> fall back to dashboard
   useEffect(() => {
     if (!user) return;
-    if (!canAccessSection(user, section, settings.features)) {
+    if (!canAccessSection(user, section, settings.features, health)) {
       setSection('dashboard');
     }
-  }, [user, section, settings.features]);
+  }, [user, section, settings.features, health]);
 
-  // Preserve telemetry page view tracking on navigation
+  // Preserve telemetry page view tracking on navigation (only when telemetry module is active)
   useEffect(() => {
     if (!user) return;
+    if (health?.upstreams.telemetry?.status === 404) return;
     tracker.trackPageView(section, {
       user_id: user.id,
       tenant_id: user.tenant_id,
     });
-  }, [section, user]);
+  }, [section, user, health]);
 
   const handleSelectSection = useCallback(
     async (next: NavSection) => {
       if (next === section) return;
-      if (user && !canAccessSection(user, next, settings.features)) {
+      if (user && !canAccessSection(user, next, settings.features, health)) {
         setSection('dashboard');
         return;
       }
@@ -159,16 +160,51 @@ export function App() {
     settingsDirtyRef.current = dirty;
   }, []);
 
+  const openChangePasswordModal = useCallback(
+    (mandatory = false) => {
+      openModal({
+        title: mandatory ? 'Actualiza tu contraseña' : 'Cambiar contraseña',
+        size: 'sm',
+        closeOnBackdrop: !mandatory,
+        content: (
+          <ChangePasswordForm
+            mandatory={mandatory}
+            onCancel={mandatory ? undefined : () => closeModal()}
+            onSuccess={() => {
+              setUser((prev) => (prev ? { ...prev, must_change_password: false } : prev));
+              closeModal();
+            }}
+          />
+        ),
+      });
+    },
+    [openModal, closeModal],
+  );
+
+  // Enforce mandatory password change even after a browser refresh
+  const mandatoryPromptedRef = useRef(false);
+  useEffect(() => {
+    if (!user) {
+      mandatoryPromptedRef.current = false;
+      return;
+    }
+    if (user.must_change_password && !mandatoryPromptedRef.current) {
+      mandatoryPromptedRef.current = true;
+      openChangePasswordModal(true);
+    }
+  }, [user, openChangePasswordModal]);
+
+  const handleLoginSuccess = useCallback((loggedUser: AuthUser) => {
+    setAuthError(null);
+    setUser(loggedUser);
+  }, []);
+
   const handleLogout = async () => {
     if (loggingOutRef.current) return;
     loggingOutRef.current = true;
     try {
-      const res = await bffClient.logout();
+      await bffClient.logout();
       clearClientSessionState();
-      if (res.logoutUrl && isSafeRedirectUrl(res.logoutUrl)) {
-        window.location.href = res.logoutUrl;
-        return;
-      }
     } catch {
       clearClientSessionState();
     } finally {
@@ -192,7 +228,13 @@ export function App() {
   }
 
   if (!user) {
-    return <LoginView health={health} authError={authError} />;
+    return (
+      <LoginView
+        health={health}
+        authError={authError}
+        onLoginSuccess={handleLoginSuccess}
+      />
+    );
   }
 
   return (
@@ -204,6 +246,7 @@ export function App() {
       }}
       user={user}
       onLogout={handleLogout}
+      onChangePassword={() => openChangePasswordModal(false)}
       health={health}
       healthLoading={healthLoading}
       onRefreshHealth={checkHealth}
@@ -216,28 +259,27 @@ export function App() {
           }}
         />
       )}
-      {section === 'clients' && canAccessSection(user, 'clients', settings.features) && (
+      {section === 'clients' && canAccessSection(user, 'clients', settings.features, health) && (
         <ClientsView user={user} />
       )}
-      {section === 'catalog' && canAccessSection(user, 'catalog', settings.features) && (
+      {section === 'catalog' && canAccessSection(user, 'catalog', settings.features, health) && (
         <CatalogView user={user} />
       )}
-      {section === 'bookings' && canAccessSection(user, 'bookings', settings.features) && (
+      {section === 'bookings' && canAccessSection(user, 'bookings', settings.features, health) && (
         <BookingsView user={user} />
       )}
-      {section === 'content' && canAccessSection(user, 'content', settings.features) && (
+      {section === 'content' && canAccessSection(user, 'content', settings.features, health) && (
         <ContentView user={user} />
       )}
-      {section === 'media' && canAccessSection(user, 'media', settings.features) && (
+      {section === 'media' && canAccessSection(user, 'media', settings.features, health) && (
         <MediaView user={user} />
       )}
-      {section === 'telemetry' && canAccessSection(user, 'telemetry', settings.features) && (
-        <TelemetryView />
-      )}
-      {section === 'identity' && canAccessSection(user, 'identity', settings.features) && (
+      {section === 'telemetry' &&
+        canAccessSection(user, 'telemetry', settings.features, health) && <TelemetryView />}
+      {section === 'identity' && canAccessSection(user, 'identity', settings.features, health) && (
         <IdentityView user={user} />
       )}
-      {section === 'settings' && canAccessSection(user, 'settings', settings.features) && (
+      {section === 'settings' && canAccessSection(user, 'settings', settings.features, health) && (
         <SettingsView user={user} onDirtyChange={handleSettingsDirtyChange} />
       )}
     </AppLayout>

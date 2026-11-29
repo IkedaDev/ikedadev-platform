@@ -1,38 +1,77 @@
+use crate::domain::models::{AuthError, AuthTokenResponse, ClientMeta, LoginOutcome};
 use async_trait::async_trait;
 use ikeda_core::error::AppError;
+use jsonwebtoken::jwk::JwkSet;
 use uuid::Uuid;
 
-/// Input payload for provisioning a user in the external Identity Provider (e.g. Keycloak).
+/// Input payload for provisioning a user's credentials in the Identity Provider.
 #[derive(Debug, Clone)]
 pub struct CreateIdpUserInput {
-    /// Owning tenant ID injected as the `tenant_id` user attribute in Keycloak.
     pub tenant_id: Uuid,
-    /// User email (also used as username in Keycloak).
+    pub user_id: Uuid,
     pub email: String,
-    /// User full name (split into firstName / lastName for Keycloak).
     pub full_name: String,
-    /// Optional initial temporary password.
-    pub temporary_password: Option<String>,
-    /// Realm roles to assign to the user.
+    /// Optional initial password; when `None`, the provider generates a strong temporary password.
+    pub initial_password: Option<String>,
     pub roles: Vec<String>,
-    /// Whether to trigger a password-setup / email-verification action email.
-    pub send_invite_email: bool,
+    /// Whether the user should be required to change password on first login.
+    pub must_change_password: Option<bool>,
 }
 
-/// Decoupled domain port for interacting with an external Identity Provider (Keycloak Admin REST API).
+/// Result returned after provisioning credentials in the Identity Provider.
+#[derive(Debug, Clone)]
+pub struct ProvisionedIdpUser {
+    pub user_id: Uuid,
+    /// Stored password hash (Argon2id PHC string) for native providers, or `None` for external IdPs.
+    pub password_hash: Option<String>,
+    /// One-time generated plaintext password if none was supplied.
+    pub generated_password: Option<String>,
+    /// Resolved `must_change_password` flag.
+    pub must_change_password: bool,
+}
+
+/// Decoupled domain port for Identity Provider operations.
+///
+/// Implemented by `NativeIdentityProvider` (Argon2id + RS256 JWKS + Refresh Token Rotation),
+/// while keeping the boundary clean so an external OIDC/SAML IdP can be plugged in later.
 #[async_trait]
 pub trait IdentityProviderPort: Send + Sync {
-    /// Provisions a user in the configured Realm with `tenant_id` attribute and assigned roles,
-    /// returning the created external user UUID (`keycloak_user_id`).
-    async fn create_user(&self, input: CreateIdpUserInput) -> Result<Uuid, AppError>;
+    /// Prepares/provisions user credentials for a newly created tenant user.
+    async fn create_user(&self, input: CreateIdpUserInput) -> Result<ProvisionedIdpUser, AppError>;
 
-    /// Disables a user account in the Identity Provider so they can no longer authenticate.
-    async fn disable_user(&self, keycloak_user_id: Uuid) -> Result<(), AppError>;
+    /// Disables a user account and revokes all active sessions/refresh tokens.
+    async fn disable_user(&self, tenant_id: Uuid, user_id: Uuid) -> Result<(), AppError>;
 
-    /// Triggers required action emails (e.g. `UPDATE_PASSWORD`, `VERIFY_EMAIL`) for a user.
-    async fn trigger_action_email(
+    /// Authenticates a user by email + password (and optional `tenant_slug`) and issues a token pair.
+    async fn authenticate(
         &self,
-        keycloak_user_id: Uuid,
-        actions: &[String],
+        email: &str,
+        password: &str,
+        tenant_slug: Option<&str>,
+        meta: &ClientMeta,
+    ) -> Result<LoginOutcome, AuthError>;
+
+    /// Rotates a refresh token and returns a fresh access + refresh token pair.
+    async fn refresh(
+        &self,
+        refresh_token: &str,
+        meta: &ClientMeta,
+    ) -> Result<AuthTokenResponse, AuthError>;
+
+    /// Revokes the provided refresh token.
+    async fn logout(&self, refresh_token: &str) -> Result<(), AppError>;
+
+    /// Verifies `current_password`, updates to `new_password`, and revokes other active sessions
+    /// (preserving `except_refresh_token` if supplied).
+    async fn change_password(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        current_password: &str,
+        new_password: &str,
+        except_refresh_token: Option<&str>,
     ) -> Result<(), AppError>;
+
+    /// Returns the public JWKS set for verifying issued RS256 access tokens.
+    fn jwks(&self) -> JwkSet;
 }

@@ -32,6 +32,6 @@ tokio = { workspace = true }
 sqlx = { workspace = true, optional = true }
 
 [dev-dependencies]
-rsa = { version = "0.9", features = ["pem", "sha2"] }
-rand = "0.8"
-base64 = "0.22"
+rsa = { workspace = true }
+rand = { workspace = true }
+base64 = { workspace = true }

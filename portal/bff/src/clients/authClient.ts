@@ -1,0 +1,205 @@
+import { config } from '../config.js';
+import { getGcpIdentityToken } from './gcpAuth.js';
+
+export interface NativeAuthUserInfo {
+  id: string;
+  tenant_id: string;
+  email: string;
+  full_name: string;
+  roles: string[];
+  must_change_password?: boolean;
+}
+
+export interface NativeAuthTokenResponse {
+  access_token: string;
+  refresh_token: string;
+  token_type: string;
+  expires_in: number;
+  refresh_expires_in: number;
+  user: NativeAuthUserInfo;
+}
+
+export interface TenantSelectionOption {
+  slug: string;
+  name: string;
+}
+
+export type LoginUpstreamResult =
+  | { kind: 'ok'; data: NativeAuthTokenResponse }
+  | { kind: 'tenant_selection_required'; tenants: TenantSelectionOption[] }
+  | { kind: 'unauthorized'; message: string }
+  | { kind: 'rate_limited'; retryAfterSecs: number; message: string }
+  | { kind: 'error'; status: number; message: string };
+
+const AUTH_TIMEOUT_MS = 10_000;
+
+function identityBaseUrl(): string {
+  return config.IDENTITY_API_URL.replace(/\/+$/, '');
+}
+
+async function buildAuthHeaders(extra?: {
+  forwardedFor?: string;
+  userAgent?: string;
+  authorization?: string;
+}): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+  };
+  if (extra?.forwardedFor) {
+    headers['X-Forwarded-For'] = extra.forwardedFor;
+  }
+  if (extra?.userAgent) {
+    headers['User-Agent'] = extra.userAgent;
+  }
+  if (extra?.authorization) {
+    headers.Authorization = extra.authorization;
+  }
+  if (config.GCP_IAM_AUTH) {
+    const idToken = await getGcpIdentityToken(identityBaseUrl());
+    headers['X-Serverless-Authorization'] = `Bearer ${idToken}`;
+  }
+  return headers;
+}
+
+export const authClient = {
+  async login(
+    payload: { email: string; password: string; tenant_slug?: string },
+    meta?: { forwardedFor?: string; userAgent?: string },
+  ): Promise<LoginUpstreamResult> {
+    const headers = await buildAuthHeaders(meta);
+    let res: Response;
+    try {
+      res = await fetch(`${identityBaseUrl()}/v1/auth/login`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(AUTH_TIMEOUT_MS),
+      });
+    } catch {
+      return {
+        kind: 'error',
+        status: 503,
+        message: 'Servicio de autenticación no disponible temporalmente',
+      };
+    }
+
+    const raw = (await res.json().catch(() => null)) as {
+      message?: string;
+      data?: Record<string, unknown>;
+    } | null;
+
+    if (res.ok && raw?.data) {
+      return { kind: 'ok', data: raw.data as unknown as NativeAuthTokenResponse };
+    }
+
+    if (res.status === 409 && raw?.data?.code === 'TENANT_SELECTION_REQUIRED') {
+      const tenants = Array.isArray(raw.data.tenants)
+        ? (raw.data.tenants as TenantSelectionOption[])
+        : [];
+      return { kind: 'tenant_selection_required', tenants };
+    }
+
+    if (res.status === 429) {
+      const retryHeader = res.headers.get('Retry-After');
+      const fromData =
+        typeof raw?.data?.retry_after_secs === 'number' ? raw.data.retry_after_secs : undefined;
+      const retryAfterSecs = Number(retryHeader ?? fromData ?? 60) || 60;
+      return {
+        kind: 'rate_limited',
+        retryAfterSecs,
+        message: 'Demasiados intentos de inicio de sesión. Intenta nuevamente más tarde.',
+      };
+    }
+
+    if (res.status === 401) {
+      return {
+        kind: 'unauthorized',
+        message: 'Correo o contraseña incorrectos.',
+      };
+    }
+
+    return {
+      kind: 'error',
+      status: res.status || 502,
+      message: raw?.message ?? 'Error al autenticar con el servicio de identidad',
+    };
+  },
+
+  async refresh(
+    refreshToken: string,
+    meta?: { forwardedFor?: string; userAgent?: string },
+  ): Promise<NativeAuthTokenResponse | null> {
+    const headers = await buildAuthHeaders(meta);
+    try {
+      const res = await fetch(`${identityBaseUrl()}/v1/auth/refresh`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ refresh_token: refreshToken }),
+        signal: AbortSignal.timeout(AUTH_TIMEOUT_MS),
+      });
+      if (!res.ok) {
+        return null;
+      }
+      const raw = (await res.json()) as { data?: NativeAuthTokenResponse };
+      return raw.data ?? null;
+    } catch {
+      return null;
+    }
+  },
+
+  async logout(refreshToken: string): Promise<void> {
+    const headers = await buildAuthHeaders();
+    try {
+      await fetch(`${identityBaseUrl()}/v1/auth/logout`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ refresh_token: refreshToken }),
+        signal: AbortSignal.timeout(5_000),
+      });
+    } catch {
+      // Best-effort revocation; local BFF session is still destroyed
+    }
+  },
+
+  async changePassword(
+    authorization: string,
+    payload: {
+      current_password: string;
+      new_password: string;
+      current_refresh_token?: string;
+    },
+  ): Promise<{ ok: boolean; status: number; message: string }> {
+    const headers = await buildAuthHeaders({ authorization });
+    try {
+      const res = await fetch(`${identityBaseUrl()}/v1/auth/change-password`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(AUTH_TIMEOUT_MS),
+      });
+      const raw = (await res.json().catch(() => null)) as { message?: string } | null;
+      if (res.ok) {
+        return {
+          ok: true,
+          status: 200,
+          message: raw?.message ?? 'Contraseña actualizada correctamente',
+        };
+      }
+      return {
+        ok: false,
+        status: res.status,
+        message:
+          res.status === 401
+            ? 'La contraseña actual es incorrecta.'
+            : raw?.message ?? 'No se pudo actualizar la contraseña.',
+      };
+    } catch {
+      return {
+        ok: false,
+        status: 503,
+        message: 'Servicio de identidad no disponible temporalmente.',
+      };
+    }
+  },
+};

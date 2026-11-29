@@ -5,9 +5,7 @@ use crate::application::use_cases::{
     DeleteEventUseCase, FindEventsByRangeQuery, FindEventsByRangeUseCase, UpdateEventCommand,
     UpdateEventUseCase,
 };
-use crate::domain::models::{
-    AvailabilityResult, Event, EventException, EventInstance, EventStatus, TimeRange,
-};
+use crate::domain::models::{AvailabilityResult, Event, EventException, EventInstance, TimeRange};
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},

@@ -1,4 +1,4 @@
-use crate::domain::models::TenantUser;
+use crate::domain::models::{CreatedTenantUser, TenantUser};
 use crate::domain::repositories::TenantUserRepository;
 use crate::domain::services::{CreateIdpUserInput, IdentityProviderPort};
 use ikeda_core::error::AppError;
@@ -7,30 +7,33 @@ use std::sync::Arc;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-/// Request payload for provisioning a new tenant user in Keycloak and `tenant_users`.
+/// Request payload for provisioning a new tenant user with native Argon2id credentials.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CreateTenantUserCommand {
-    /// User email address (unique per tenant).
+    /// User email address (case-insensitively unique per tenant).
     pub email: String,
     /// User full name.
     pub full_name: String,
-    /// Optional initial temporary password.
-    pub temporary_password: Option<String>,
-    /// Roles to assign in Keycloak and store locally.
+    /// Optional initial password (8..=128 chars). Accepts legacy alias `temporary_password`.
+    /// When omitted, a strong 16-character password is generated and returned once.
+    #[serde(default, alias = "temporary_password")]
+    pub initial_password: Option<String>,
+    /// Roles/scopes assigned to the user.
     #[serde(default)]
     pub roles: Vec<String>,
-    /// Whether Keycloak should send a password-setup/verification email.
+    /// Optional override for whether the user must change password on first login.
     #[serde(default)]
-    pub send_invite_email: bool,
+    pub must_change_password: Option<bool>,
 }
 
-/// Use case: provisions a user in Keycloak (with `tenant_id` attribute) and saves them in `tenant_users`.
+/// Use case: provisions a user via `IdentityProviderPort` and saves them in `tenant_users` under RLS.
 pub struct CreateTenantUserUseCase {
     user_repo: Arc<dyn TenantUserRepository>,
     idp: Arc<dyn IdentityProviderPort>,
 }
 
 impl CreateTenantUserUseCase {
+    #[must_use]
     pub fn new(
         user_repo: Arc<dyn TenantUserRepository>,
         idp: Arc<dyn IdentityProviderPort>,
@@ -42,7 +45,7 @@ impl CreateTenantUserUseCase {
         &self,
         tenant_id: Uuid,
         cmd: CreateTenantUserCommand,
-    ) -> Result<TenantUser, AppError> {
+    ) -> Result<CreatedTenantUser, AppError> {
         let email = cmd.email.trim().to_lowercase();
         if email.is_empty() || !email.contains('@') {
             return Err(AppError::BadRequest(
@@ -57,30 +60,47 @@ impl CreateTenantUserUseCase {
             ));
         }
 
-        // 1. Provision in Keycloak with tenant_id attribute + roles
-        let keycloak_user_id = self
+        let user_id = Uuid::new_v4();
+
+        // 1. Provision credentials via IdentityProviderPort (Argon2id hash or external IdP)
+        let provisioned = self
             .idp
             .create_user(CreateIdpUserInput {
                 tenant_id,
+                user_id,
                 email: email.clone(),
                 full_name: full_name.clone(),
-                temporary_password: cmd.temporary_password,
+                initial_password: cmd.initial_password,
                 roles: cmd.roles.clone(),
-                send_invite_email: cmd.send_invite_email,
+                must_change_password: cmd.must_change_password,
             })
             .await?;
 
         // 2. Persist in tenant_users with PostgreSQL RLS
-        let user = TenantUser::new(tenant_id, keycloak_user_id, email, full_name, cmd.roles);
-        match self.user_repo.create(tenant_id, &user).await {
-            Ok(saved) => Ok(saved),
+        let user = TenantUser::new(
+            tenant_id,
+            provisioned.user_id,
+            email,
+            full_name,
+            cmd.roles,
+            provisioned.must_change_password,
+        );
+
+        match self
+            .user_repo
+            .create(tenant_id, &user, provisioned.password_hash.as_deref())
+            .await
+        {
+            Ok(saved) => Ok(CreatedTenantUser {
+                user: saved,
+                generated_password: provisioned.generated_password,
+            }),
             Err(err) => {
-                // Best-effort compensating rollback in Keycloak if local DB insert fails
-                if let Err(idp_err) = self.idp.disable_user(keycloak_user_id).await {
+                if let Err(idp_err) = self.idp.disable_user(tenant_id, provisioned.user_id).await {
                     tracing::error!(
-                        keycloak_user_id = %keycloak_user_id,
+                        user_id = %provisioned.user_id,
                         error = %idp_err,
-                        "Compensating Keycloak disable failed after DB error"
+                        "Compensating IdP disable failed after DB error"
                     );
                 }
                 Err(err)
@@ -95,6 +115,7 @@ pub struct ListTenantUsersUseCase {
 }
 
 impl ListTenantUsersUseCase {
+    #[must_use]
     pub fn new(user_repo: Arc<dyn TenantUserRepository>) -> Self {
         Self { user_repo }
     }
@@ -104,13 +125,14 @@ impl ListTenantUsersUseCase {
     }
 }
 
-/// Use case: disables a user in Keycloak and performs a soft delete in `tenant_users`.
+/// Use case: revokes active sessions via `IdentityProviderPort` and soft-deletes in `tenant_users`.
 pub struct DeleteTenantUserUseCase {
     user_repo: Arc<dyn TenantUserRepository>,
     idp: Arc<dyn IdentityProviderPort>,
 }
 
 impl DeleteTenantUserUseCase {
+    #[must_use]
     pub fn new(
         user_repo: Arc<dyn TenantUserRepository>,
         idp: Arc<dyn IdentityProviderPort>,
@@ -118,22 +140,16 @@ impl DeleteTenantUserUseCase {
         Self { user_repo, idp }
     }
 
-    pub async fn execute(&self, tenant_id: Uuid, user_id: Uuid) -> Result<(), AppError> {
-        let user = self
-            .user_repo
-            .find_by_id(tenant_id, user_id)
-            .await?
-            .ok_or_else(|| AppError::NotFound(format!("User with ID '{user_id}' not found")))?;
+    pub async fn execute(&self, tenant_id: Uuid, id: Uuid) -> Result<(), AppError> {
+        let Some(existing) = self.user_repo.find_by_id(tenant_id, id).await? else {
+            return Err(AppError::NotFound(format!("User with ID '{id}' not found")));
+        };
 
-        // 1. Disable account in Keycloak first
-        self.idp.disable_user(user.keycloak_user_id).await?;
+        self.idp.disable_user(tenant_id, existing.id).await?;
 
-        // 2. Soft delete in tenant_users
-        let deleted = self.user_repo.soft_delete(tenant_id, user_id).await?;
+        let deleted = self.user_repo.soft_delete(tenant_id, id).await?;
         if !deleted {
-            return Err(AppError::NotFound(format!(
-                "User with ID '{user_id}' not found"
-            )));
+            return Err(AppError::NotFound(format!("User with ID '{id}' not found")));
         }
 
         Ok(())

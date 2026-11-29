@@ -17,7 +17,7 @@ pub const DEFAULT_JWKS_CACHE_TTL_SECS: u64 = 300;
 /// Minimum cooldown between on-demand JWKS refreshes triggered by unknown `kid` values (10 seconds).
 pub const DEFAULT_JWKS_REFRESH_COOLDOWN_SECS: u64 = 10;
 
-/// Default JWT claim name injected by Keycloak Protocol Mapper for multi-tenant isolation.
+/// Default JWT claim name carrying the owning tenant UUID for multi-tenant isolation.
 pub const DEFAULT_TENANT_CLAIM_NAME: &str = "tenant_id";
 
 /// Resolved identity extracted from a cryptographically verified Bearer JWT.
@@ -27,7 +27,7 @@ pub struct AuthenticatedUser {
     pub tenant_id: Uuid,
     /// Authenticated user UUID extracted from the JWT `sub` claim.
     pub user_id: Uuid,
-    /// Unified list of OIDC scopes and Keycloak realm roles.
+    /// Unified list of OIDC scopes and identity provider roles.
     pub scopes: Vec<String>,
 }
 
@@ -111,9 +111,10 @@ struct RealmAccess {
 }
 
 #[derive(Debug, Deserialize)]
-struct KeycloakClaims {
+struct JwtClaims {
     sub: Option<String>,
     scope: Option<String>,
+    roles: Option<Vec<String>>,
     realm_access: Option<RealmAccess>,
     #[serde(flatten)]
     extra: HashMap<String, serde_json::Value>,
@@ -161,6 +162,22 @@ impl JwksJwtValidator {
     }
 
     async fn resolve_jwk(&self, kid: Option<&str>) -> Result<Jwk, AppError> {
+        // 0. Static/in-process JWKS mode: when no remote JWKS URI is configured,
+        // the pre-populated JwkSet never expires and never triggers HTTP refreshes.
+        if self.config.jwks_uri.trim().is_empty() {
+            let guard = self.cache.read().await;
+            if let Some(cached) = guard.as_ref() {
+                return find_jwk(&cached.jwks, kid).cloned().ok_or_else(|| {
+                    AppError::Unauthorized(
+                        "Unable to find matching JWK for token 'kid'".to_string(),
+                    )
+                });
+            }
+            return Err(AppError::Unauthorized(
+                "Unable to find matching JWK and no JWKS URI is configured".to_string(),
+            ));
+        }
+
         // 1. Try reading from in-memory cache if fresh
         {
             let guard = self.cache.read().await;
@@ -274,7 +291,7 @@ impl JwtValidator for JwksJwtValidator {
             validation.validate_aud = false;
         }
 
-        let token_data = decode::<KeycloakClaims>(token, &decoding_key, &validation)
+        let token_data = decode::<JwtClaims>(token, &decoding_key, &validation)
             .map_err(|e| AppError::Unauthorized(format!("Invalid or expired JWT: {e}")))?;
 
         let claims = token_data.claims;
@@ -316,7 +333,7 @@ impl JwtValidator for JwksJwtValidator {
             )));
         }
 
-        // Unify OIDC `scope` and Keycloak `realm_access.roles` without duplicates
+        // Unify OIDC `scope`, native `roles`, and legacy `realm_access.roles` without duplicates
         let mut seen = HashSet::new();
         let mut scopes = Vec::new();
 
@@ -324,6 +341,15 @@ impl JwtValidator for JwksJwtValidator {
             for s in scope_str.split_whitespace() {
                 if seen.insert(s.to_string()) {
                     scopes.push(s.to_string());
+                }
+            }
+        }
+
+        if let Some(roles) = claims.roles {
+            for role in roles {
+                let trimmed = role.trim();
+                if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+                    scopes.push(trimmed.to_string());
                 }
             }
         }

@@ -5,12 +5,13 @@ use crate::domain::models::Client;
 use axum::{
     extract::DefaultBodyLimit,
     routing::{get, post},
-    Router,
+    Json, Router,
 };
 use ikeda_core::prelude::*;
+use ikeda_core::RouterOptions;
 use serde::{Deserialize, Serialize};
 use utoipa::{OpenApi, ToSchema};
-use utoipa_swagger_ui::SwaggerUi;
+use utoipa_swagger_ui::{Config as SwaggerConfig, SwaggerUi};
 
 /// Health status response payload.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -83,8 +84,16 @@ pub async fn health_check() -> ApiResponse<HealthStatus> {
     })
 }
 
-/// Builds and configures the CRM presentation router.
+/// Builds and configures the CRM presentation router with default standalone options.
 pub fn create_router(state: AppState) -> Router {
+    build_router(state, RouterOptions::standalone())
+}
+
+/// Builds and configures the CRM presentation router with explicit mounting options.
+pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
+    let openapi = ApiDoc::openapi();
+    let openapi_url = opts.openapi_url();
+
     Router::new()
         .route("/health", get(health_check))
         .route("/v1/clients", post(create_client))
@@ -93,7 +102,8 @@ pub fn create_router(state: AppState) -> Router {
             "/v1/clients/{id}",
             get(get_client).patch(patch_client).delete(delete_client),
         )
-        .merge(SwaggerUi::new("/swagger-ui").url("/openapi.json", ApiDoc::openapi()))
+        .route("/openapi.json", get(move || async move { Json(openapi) }))
+        .merge(SwaggerUi::new("/swagger-ui").config(SwaggerConfig::from(openapi_url)))
         .layer(DefaultBodyLimit::max(256 * 1024))
         .with_state(state)
 }

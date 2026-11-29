@@ -1,20 +1,26 @@
 use super::api_key_handlers::{self, *};
+use super::auth_handlers::{self, *};
 use super::state::AppState;
 use super::tenant_handlers::{self, *};
 use super::user_handlers::{self, *};
 use crate::application::use_cases::{
-    CreateApiKeyCommand, CreateTenantCommand, CreateTenantUserCommand, UpdateTenantCommand,
+    ChangePasswordCommand, CreateApiKeyCommand, CreateTenantCommand, CreateTenantUserCommand,
+    LoginCommand, LogoutCommand, RefreshCommand, UpdateTenantCommand,
 };
-use crate::domain::models::{ApiKeySummary, CreatedApiKey, Tenant, TenantUser};
+use crate::domain::models::{
+    ApiKeySummary, AuthTokenResponse, AuthUserInfo, CreatedApiKey, CreatedTenantUser, Tenant,
+    TenantSelectionOption, TenantUser,
+};
 use axum::{
     extract::DefaultBodyLimit,
     routing::{delete, get, post},
-    Router,
+    Json, Router,
 };
 use ikeda_core::prelude::*;
+use ikeda_core::RouterOptions;
 use serde::{Deserialize, Serialize};
 use utoipa::{OpenApi, ToSchema};
-use utoipa_swagger_ui::SwaggerUi;
+use utoipa_swagger_ui::{Config as SwaggerConfig, SwaggerUi};
 
 /// Health status response payload.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -29,6 +35,11 @@ pub struct HealthStatus {
 #[openapi(
     paths(
         health_check,
+        auth_handlers::jwks_endpoint,
+        auth_handlers::login,
+        auth_handlers::refresh_token,
+        auth_handlers::logout,
+        auth_handlers::change_password,
         tenant_handlers::create_tenant,
         tenant_handlers::get_tenant,
         tenant_handlers::patch_tenant,
@@ -43,11 +54,20 @@ pub struct HealthStatus {
         schemas(
             HealthStatus,
             ApiResponse<HealthStatus>,
+            ApiResponse<AuthTokenResponse>,
             ApiResponse<Tenant>,
             ApiResponse<CreatedApiKey>,
             ApiResponse<Vec<ApiKeySummary>>,
+            ApiResponse<CreatedTenantUser>,
             ApiResponse<TenantUser>,
             ApiResponse<Vec<TenantUser>>,
+            AuthTokenResponse,
+            AuthUserInfo,
+            TenantSelectionOption,
+            LoginCommand,
+            RefreshCommand,
+            LogoutCommand,
+            ChangePasswordCommand,
             Tenant,
             CreateTenantCommand,
             UpdateTenantCommand,
@@ -55,19 +75,21 @@ pub struct HealthStatus {
             CreatedApiKey,
             CreateApiKeyCommand,
             TenantUser,
+            CreatedTenantUser,
             CreateTenantUserCommand
         )
     ),
     tags(
         (name = "Health", description = "Service lifecycle and readiness endpoints"),
+        (name = "Auth", description = "Native RS256 authentication, JWKS, refresh token rotation, and password management"),
         (name = "Tenants", description = "Platform tenant provisioning (requires platform:admin)"),
         (name = "API Keys", description = "Per-tenant M2M API key lifecycle (requires tenant:admin or platform:admin)"),
-        (name = "Users", description = "Tenant user provisioning synchronized with Keycloak")
+        (name = "Users", description = "Tenant user provisioning with Argon2id credentials")
     ),
     info(
         title = "IkedaDev Identity API",
         version = "0.1.0",
-        description = "Multi-tenant orchestrator for platform Tenants, M2M API Keys, and Keycloak Users."
+        description = "Multi-tenant orchestrator for platform Tenants, M2M API Keys, Native Auth (Argon2id + RS256 JWKS), and Users."
     )
 )]
 pub struct ApiDoc;
@@ -89,21 +111,36 @@ pub async fn health_check() -> ApiResponse<HealthStatus> {
     })
 }
 
-/// Builds and configures the Identity presentation router.
+/// Builds the Identity presentation router using default standalone mount options.
 pub fn create_router(state: AppState) -> Router {
+    build_router(state, RouterOptions::standalone())
+}
+
+/// Builds the Identity presentation router with explicit mounting options (standalone or monolith).
+pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
+    let openapi = ApiDoc::openapi();
+    let openapi_url = opts.openapi_url();
+
     Router::new()
         .route("/health", get(health_check))
+        // Native Auth & JWKS
+        .route("/.well-known/jwks.json", get(jwks_endpoint))
+        .route("/v1/auth/login", post(login))
+        .route("/v1/auth/refresh", post(refresh_token))
+        .route("/v1/auth/logout", post(logout))
+        .route("/v1/auth/change-password", post(change_password))
         // Tenants (platform:admin)
         .route("/v1/tenants", post(create_tenant))
         .route("/v1/tenants/{id}", get(get_tenant).patch(patch_tenant))
         // API Keys (tenant:admin or platform:admin)
         .route("/v1/api-keys", post(create_api_key).get(list_api_keys))
         .route("/v1/api-keys/{id}", delete(revoke_api_key))
-        // Tenant Users (synchronized with Keycloak)
+        // Tenant Users
         .route("/v1/users", post(create_user).get(list_users))
         .route("/v1/users/{id}", delete(delete_user))
-        // Swagger UI
-        .merge(SwaggerUi::new("/swagger-ui").url("/openapi.json", ApiDoc::openapi()))
+        // OpenAPI JSON + Swagger UI (prefix-aware for monolith nesting)
+        .route("/openapi.json", get(move || async move { Json(openapi) }))
+        .merge(SwaggerUi::new("/swagger-ui").config(SwaggerConfig::from(openapi_url)))
         .layer(DefaultBodyLimit::max(256 * 1024))
         .with_state(state)
 }
