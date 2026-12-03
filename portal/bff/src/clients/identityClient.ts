@@ -139,6 +139,14 @@ export const identityClient = {
     return http.requestData<TenantUser>('POST', '/v1/users', { body: cmd, ctx });
   },
 
+  updateUserRoles(id: string, roles: string[], ctx?: RequestContext): Promise<TenantUser> {
+    return http.requestData<TenantUser>(
+      'PATCH',
+      `/v1/users/${encodeURIComponent(id)}/roles`,
+      { body: { roles }, ctx },
+    );
+  },
+
   deleteUser(id: string, ctx?: RequestContext): Promise<void> {
     return http.request<void>('DELETE', `/v1/users/${encodeURIComponent(id)}`, { ctx });
   },

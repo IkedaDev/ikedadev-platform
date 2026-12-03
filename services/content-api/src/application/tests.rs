@@ -870,8 +870,8 @@ fn test_section_schema_validation_duplicates_nested_repeater_and_limits() {
 #[tokio::test]
 async fn test_section_rbac_and_structure_lock() {
     use crate::application::use_cases::section_use_cases::{
-        create_section, delete_section, get_section_by_key, update_section, CreateSectionCommand,
-        UpdateSectionCommand,
+        create_section, delete_section, get_section_by_key, update_section, update_section_status,
+        CreateSectionCommand, UpdateSectionCommand, UpdateSectionStatusCommand,
     };
     use crate::domain::models::{SectionFieldDefinition, SectionFieldType, SectionStatus};
 
@@ -983,6 +983,21 @@ async fn test_section_rbac_and_structure_lock() {
     .await;
     assert!(matches!(admin_del_locked, Err(AppError::Forbidden(_))));
 
+    // 5b. tenant:admin CANNOT unpublish a structure-locked PUBLISHED section
+    let admin_unpub_locked = update_section_status(
+        &pub_repo,
+        webhook_repo.clone(),
+        reqwest::Client::new(),
+        &tenant_admin_ctx,
+        published_locked.id,
+        UpdateSectionStatusCommand {
+            status: SectionStatus::Draft,
+        },
+        false,
+    )
+    .await;
+    assert!(matches!(admin_unpub_locked, Err(AppError::Forbidden(_))));
+
     // 6. tenant:admin CAN edit content of a locked PUBLISHED section
     let admin_edit_content = update_section(
         &pub_repo,
@@ -998,6 +1013,37 @@ async fn test_section_rbac_and_structure_lock() {
     )
     .await;
     assert!(admin_edit_content.is_ok());
+
+    // 6b. platform:admin CAN unpublish a structure-locked PUBLISHED section (and tenant:admin can publish a locked DRAFT)
+    let platform_unpub_locked = update_section_status(
+        &pub_repo,
+        webhook_repo.clone(),
+        reqwest::Client::new(),
+        &platform_admin_ctx,
+        published_locked.id,
+        UpdateSectionStatusCommand {
+            status: SectionStatus::Draft,
+        },
+        false,
+    )
+    .await;
+    assert!(platform_unpub_locked.is_ok());
+    assert_eq!(platform_unpub_locked.unwrap().status, SectionStatus::Draft);
+
+    let admin_repub_locked = update_section_status(
+        &pub_repo,
+        webhook_repo.clone(),
+        reqwest::Client::new(),
+        &tenant_admin_ctx,
+        published_locked.id,
+        UpdateSectionStatusCommand {
+            status: SectionStatus::Published,
+        },
+        false,
+    )
+    .await;
+    assert!(admin_repub_locked.is_ok());
+    assert_eq!(admin_repub_locked.unwrap().status, SectionStatus::Published);
 
     // 7. platform:admin CAN alter fields_schema and unlock a structure-locked section
     let platform_alter = update_section(

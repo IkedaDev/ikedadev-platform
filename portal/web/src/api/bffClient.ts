@@ -9,6 +9,8 @@ import type {
   BffHealth,
   BookingStatus,
   Calendar,
+  CalendarEventInstance,
+  CalendarEventRecord,
   CatalogItem,
   CatalogItemMutationPayload,
   Category,
@@ -44,6 +46,7 @@ import type {
   TrackEventInput,
   UpdatePlatformTenantPayload,
   WebhookTestResult,
+  WorkingHoursMap,
 } from '../types/api';
 
 const BASE_URL = (import.meta.env.VITE_BFF_URL || 'http://localhost:4000').replace(/\/+$/, '');
@@ -235,6 +238,11 @@ export const bffClient = {
 
   logout: () => request<{ success: boolean }>('POST', '/auth/logout'),
 
+  switchTenant: (targetTenantId: string | null) =>
+    request<AuthMeResponse>('POST', '/auth/switch-tenant', {
+      body: { target_tenant_id: targetTenantId },
+    }),
+
   changePassword: (payload: { current_password: string; new_password: string }) =>
     request<{ success: boolean; message: string }>('POST', '/auth/change-password', {
       body: payload,
@@ -394,12 +402,90 @@ export const bffClient = {
     name: string;
     timezone: string;
     allow_overlaps: boolean;
+    working_hours?: WorkingHoursMap | null;
   }) => {
     const res = await request<{ success: boolean; data: Calendar }>('POST', '/api/calendars', {
       body: payload,
     });
     return res.data;
   },
+
+  updateCalendar: async (
+    id: string,
+    payload: {
+      name?: string;
+      timezone?: string;
+      allow_overlaps?: boolean;
+      working_hours?: WorkingHoursMap | null;
+    },
+  ) => {
+    const res = await request<{ success: boolean; data: Calendar }>(
+      'PATCH',
+      `/api/calendars/${id}`,
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  // Calendar free events / time blocks (without service/booking)
+  listCalendarEvents: async (params: {
+    calendar_id: string;
+    starts_at: string;
+    ends_at: string;
+  }) => {
+    const res = await request<{ success: boolean; data: CalendarEventInstance[] }>(
+      'GET',
+      '/api/events',
+      { query: params },
+    );
+    return res.data;
+  },
+
+  getCalendarEvent: async (id: string) => {
+    const res = await request<{ success: boolean; data: CalendarEventRecord }>(
+      'GET',
+      `/api/events/${id}`,
+    );
+    return res.data;
+  },
+
+  createCalendarEvent: async (payload: {
+    calendar_id: string;
+    title: string;
+    description?: string | null;
+    starts_at: string;
+    ends_at: string;
+    timezone?: string;
+    rrule?: string | null;
+  }) => {
+    const res = await request<{ success: boolean; data: CalendarEventRecord }>(
+      'POST',
+      '/api/events',
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  updateCalendarEvent: async (
+    id: string,
+    payload: {
+      title?: string;
+      description?: string | null;
+      starts_at?: string;
+      ends_at?: string;
+      rrule?: string | null;
+    },
+  ) => {
+    const res = await request<{ success: boolean; data: CalendarEventRecord }>(
+      'PATCH',
+      `/api/events/${id}`,
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  deleteCalendarEvent: (id: string) =>
+    request<{ success: boolean; message: string }>('DELETE', `/api/events/${id}`),
 
   getAvailability: async (
     calendarId: string,
@@ -487,6 +573,15 @@ export const bffClient = {
 
   deleteUser: (id: string) =>
     request<{ success: boolean }>('DELETE', `/api/identity/users/${id}`),
+
+  updateUserRoles: async (id: string, roles: string[]) => {
+    const res = await request<{ success: boolean; data: TenantUser }>(
+      'PATCH',
+      `/api/identity/users/${id}/roles`,
+      { body: { roles } },
+    );
+    return res.data;
+  },
 
   listApiKeyScopes: async () => {
     const res = await request<{ success: boolean; data: ApiKeyScopeCatalog }>(

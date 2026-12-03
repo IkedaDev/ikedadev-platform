@@ -185,6 +185,24 @@ impl TenantUserRepository for MockTenantUserRepo {
             .collect())
     }
 
+    async fn update_roles(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        roles: &[String],
+    ) -> Result<Option<TenantUser>, AppError> {
+        let mut lock = self.users.lock().unwrap();
+        if let Some(u) = lock
+            .iter_mut()
+            .find(|u| u.tenant_id == tenant_id && u.id == id && !u.is_deleted())
+        {
+            u.roles = roles.to_vec();
+            Ok(Some(u.clone()))
+        } else {
+            Ok(None)
+        }
+    }
+
     async fn soft_delete(&self, tenant_id: Uuid, id: Uuid) -> Result<bool, AppError> {
         let mut lock = self.users.lock().unwrap();
         if let Some(u) = lock
@@ -537,4 +555,186 @@ async fn test_update_tenant_slug_and_conflict() {
         .await
         .unwrap();
     assert_eq!(updated.slug, "slug-one-v2");
+}
+
+#[tokio::test]
+async fn self_config_patch_merges_branding_and_preserves_features() {
+    let repo = Arc::new(MockTenantRepo::default());
+    let create_uc = CreateTenantUseCase::new(repo.clone());
+    let update_uc = UpdateTenantUseCase::new(repo.clone());
+
+    let tenant = create_uc
+        .execute(CreateTenantCommand {
+            slug: "anami-test".to_string(),
+            name: "Anami".to_string(),
+            config: Some(serde_json::json!({
+                "branding": {
+                    "displayName": "Anami",
+                    "primaryColor": "#059669",
+                    "accentColor": "#0f172a"
+                },
+                "locale": {
+                    "currency": "CLP",
+                    "timezone": "America/Santiago",
+                    "language": "es"
+                },
+                "features": {
+                    "crm": true,
+                    "telemetry": false,
+                    "content": false
+                }
+            })),
+        })
+        .await
+        .unwrap();
+
+    // Patching branding + locale must preserve existing features & untouched branding keys
+    let updated = update_uc
+        .execute_self_config_patch(
+            tenant.id,
+            serde_json::json!({
+                "branding": {
+                    "displayName": "Anami Masoterapia",
+                    "primaryColor": "#2563eb"
+                },
+                "locale": {
+                    "currency": "ARS"
+                }
+            }),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(updated.config["branding"]["displayName"], "Anami Masoterapia");
+    assert_eq!(updated.config["branding"]["primaryColor"], "#2563eb");
+    assert_eq!(updated.config["branding"]["accentColor"], "#0f172a");
+    assert_eq!(updated.config["locale"]["currency"], "ARS");
+    assert_eq!(updated.config["locale"]["timezone"], "America/Santiago");
+    assert_eq!(updated.config["features"]["crm"], true);
+    assert_eq!(updated.config["features"]["telemetry"], false);
+    assert_eq!(updated.config["features"]["content"], false);
+
+    // Attempting to include features in self-config patch must be rejected with 403
+    let forbidden = update_uc
+        .execute_self_config_patch(
+            tenant.id,
+            serde_json::json!({
+                "features": { "telemetry": true }
+            }),
+        )
+        .await;
+    assert!(matches!(forbidden, Err(AppError::Forbidden(_))));
+}
+
+#[tokio::test]
+async fn test_update_user_roles_rbac_and_anti_escalation() {
+    use crate::application::use_cases::UpdateTenantUserRolesUseCase;
+
+    let tenant_id = Uuid::new_v4();
+    let caller_admin_id = Uuid::new_v4();
+    let member_id = Uuid::new_v4();
+    let other_admin_id = Uuid::new_v4();
+
+    let repo = Arc::new(MockTenantUserRepo::default());
+    let member = TenantUser::new(
+        tenant_id,
+        member_id,
+        "colab@anami.cl".to_string(),
+        "Colaborador".to_string(),
+        vec!["tenant:member".to_string()],
+        false,
+    );
+    let other_admin = TenantUser::new(
+        tenant_id,
+        other_admin_id,
+        "admin2@anami.cl".to_string(),
+        "Admin 2".to_string(),
+        vec!["tenant:admin".to_string()],
+        false,
+    );
+    repo.create(tenant_id, &member, None).await.unwrap();
+    repo.create(tenant_id, &other_admin, None).await.unwrap();
+
+    let uc = UpdateTenantUserRolesUseCase::new(repo.clone());
+
+    // 1. tenant:admin CAN grant granular scopes to a tenant:member (keeps tenant:member)
+    let updated = uc
+        .execute(
+            tenant_id,
+            member_id,
+            Some(caller_admin_id),
+            false,
+            vec!["crm:write".to_string(), "bookings:write".to_string(), "events:write".to_string()],
+        )
+        .await
+        .unwrap();
+    assert!(updated.roles.contains(&"tenant:member".to_string()));
+    assert!(updated.roles.contains(&"crm:write".to_string()));
+    assert!(updated.roles.contains(&"bookings:write".to_string()));
+    assert!(updated.roles.contains(&"events:write".to_string()));
+
+    // 2. tenant:admin CANNOT promote a tenant:member to tenant:admin or platform:admin
+    let promote_err = uc
+        .execute(
+            tenant_id,
+            member_id,
+            Some(caller_admin_id),
+            false,
+            vec!["tenant:admin".to_string()],
+        )
+        .await;
+    assert!(matches!(promote_err, Err(AppError::Forbidden(_))));
+
+    // 3. tenant:admin CANNOT modify another tenant:admin
+    let modify_admin_err = uc
+        .execute(
+            tenant_id,
+            other_admin_id,
+            Some(caller_admin_id),
+            false,
+            vec!["tenant:member".to_string()],
+        )
+        .await;
+    assert!(matches!(modify_admin_err, Err(AppError::Forbidden(_))));
+
+    // 4. Nobody can modify their own roles
+    let self_err = uc
+        .execute(
+            tenant_id,
+            other_admin_id,
+            Some(other_admin_id),
+            true,
+            vec!["tenant:member".to_string()],
+        )
+        .await;
+    assert!(matches!(self_err, Err(AppError::BadRequest(_))));
+
+    // 5. platform:admin CAN demote a tenant:admin to tenant:member with granular scopes
+    let demoted = uc
+        .execute(
+            tenant_id,
+            other_admin_id,
+            Some(caller_admin_id),
+            true,
+            vec!["tenant:member".to_string(), "crm:write".to_string()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        demoted.roles,
+        vec!["tenant:member".to_string(), "crm:write".to_string()]
+    );
+
+    // 6. platform:admin CAN promote a tenant:member to tenant:admin
+    let promoted = uc
+        .execute(
+            tenant_id,
+            member_id,
+            Some(caller_admin_id),
+            true,
+            vec!["tenant:admin".to_string()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(promoted.roles, vec!["tenant:admin".to_string()]);
 }

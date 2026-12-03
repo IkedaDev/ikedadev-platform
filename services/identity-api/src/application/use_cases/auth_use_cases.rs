@@ -1,4 +1,5 @@
-use crate::domain::models::{AuthError, AuthTokenResponse, ClientMeta, LoginOutcome};
+use crate::domain::models::{AuthError, AuthTokenResponse, AuthUserInfo, ClientMeta, LoginOutcome};
+use crate::domain::repositories::TenantRepository;
 use crate::domain::services::IdentityProviderPort;
 use ikeda_core::error::AppError;
 use serde::{Deserialize, Serialize};
@@ -128,5 +129,86 @@ impl ChangePasswordUseCase {
                 cmd.current_refresh_token.as_deref(),
             )
             .await
+    }
+}
+
+/// Request payload for `POST /v1/auth/switch-tenant` (`platform:admin` only).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SwitchTenantCommand {
+    /// Active target tenant UUID to operate in.
+    pub target_tenant_id: Uuid,
+}
+
+/// Response payload for `POST /v1/auth/switch-tenant`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SwitchTenantTokenResponse {
+    /// Short-lived RS256 access token scoped to `tenant_id` with `platform:admin` role.
+    pub access_token: String,
+    /// Token type (`"Bearer"`).
+    pub token_type: String,
+    /// Access token lifetime in seconds.
+    pub expires_in: u64,
+    /// Target tenant UUID.
+    pub tenant_id: Uuid,
+    /// Target tenant slug.
+    pub tenant_slug: String,
+    /// Target tenant display name.
+    pub tenant_name: String,
+}
+
+/// Use case: issues an RS256 access token scoped to an active target tenant for a `platform:admin`.
+pub struct SwitchTenantUseCase {
+    idp: Arc<dyn IdentityProviderPort>,
+    tenant_repo: Arc<dyn TenantRepository>,
+}
+
+impl SwitchTenantUseCase {
+    #[must_use]
+    pub fn new(
+        idp: Arc<dyn IdentityProviderPort>,
+        tenant_repo: Arc<dyn TenantRepository>,
+    ) -> Self {
+        Self { idp, tenant_repo }
+    }
+
+    pub async fn execute(
+        &self,
+        actor_user_id: Uuid,
+        cmd: SwitchTenantCommand,
+    ) -> Result<SwitchTenantTokenResponse, AppError> {
+        let tenant = self
+            .tenant_repo
+            .find_by_id(cmd.target_tenant_id)
+            .await?
+            .ok_or_else(|| {
+                AppError::NotFound(format!("Tenant '{}' not found", cmd.target_tenant_id))
+            })?;
+
+        if !tenant.status.eq_ignore_ascii_case("ACTIVE") || tenant.deleted_at.is_some() {
+            return Err(AppError::Forbidden(format!(
+                "Cannot operate in tenant '{}' because it is not ACTIVE",
+                tenant.slug
+            )));
+        }
+
+        let user_info = AuthUserInfo {
+            id: actor_user_id,
+            tenant_id: tenant.id,
+            email: String::new(),
+            full_name: String::new(),
+            roles: vec!["platform:admin".to_string()],
+            must_change_password: false,
+        };
+
+        let (access_token, expires_in) = self.idp.issue_switched_tenant_token(&user_info)?;
+
+        Ok(SwitchTenantTokenResponse {
+            access_token,
+            token_type: "Bearer".to_string(),
+            expires_in,
+            tenant_id: tenant.id,
+            tenant_slug: tenant.slug,
+            tenant_name: tenant.name,
+        })
     }
 }

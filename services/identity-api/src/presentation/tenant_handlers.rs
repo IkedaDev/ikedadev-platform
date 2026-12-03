@@ -21,6 +21,56 @@ use uuid::Uuid;
 
 /// Required scope for platform-level tenant administration.
 pub const SCOPE_PLATFORM_ADMIN: &str = "platform:admin";
+/// Required scope for tenant-level self-service administration.
+pub const SCOPE_TENANT_ADMIN: &str = "tenant:admin";
+
+fn authorize_get_tenant(ctx: &TenantContext, target_id: Uuid) -> Result<(), AppError> {
+    if ctx.has_scope(SCOPE_PLATFORM_ADMIN) || ctx.tenant_id == target_id {
+        return Ok(());
+    }
+    Err(AppError::Forbidden(
+        "Insufficient scope: 'platform:admin' required to access other tenants".to_string(),
+    ))
+}
+
+fn authorize_patch_tenant(
+    ctx: &TenantContext,
+    target_id: Uuid,
+    cmd: &UpdateTenantCommand,
+) -> Result<bool, AppError> {
+    if ctx.has_scope(SCOPE_PLATFORM_ADMIN) {
+        return Ok(true);
+    }
+
+    if ctx.tenant_id != target_id || !ctx.has_scope(SCOPE_TENANT_ADMIN) {
+        return Err(AppError::Forbidden(
+            "Insufficient scope: requires 'platform:admin' or 'tenant:admin' on your own tenant"
+                .to_string(),
+        ));
+    }
+
+    if cmd.slug.is_some() || cmd.name.is_some() || cmd.status.is_some() {
+        return Err(AppError::Forbidden(
+            "Only 'platform:admin' can update tenant slug, name, or status".to_string(),
+        ));
+    }
+
+    let config = cmd.config.as_ref().ok_or_else(|| {
+        AppError::BadRequest("Tenant 'config' is required for self-service updates".to_string())
+    })?;
+
+    let config_obj = config
+        .as_object()
+        .ok_or_else(|| AppError::BadRequest("Tenant 'config' must be a JSON object".to_string()))?;
+
+    if config_obj.contains_key("features") {
+        return Err(AppError::Forbidden(
+            "Only 'platform:admin' can modify tenant features".to_string(),
+        ));
+    }
+
+    Ok(false)
+}
 
 async fn ensure_target_tenant_exists(
     state: &AppState,
@@ -85,7 +135,7 @@ pub async fn create_tenant(
     ))
 }
 
-/// Retrieves a tenant by ID (requires `platform:admin` scope).
+/// Retrieves a tenant by ID (`platform:admin` for any tenant, or any authenticated user for their own tenant).
 #[utoipa::path(
     get,
     path = "/v1/tenants/{id}",
@@ -95,7 +145,7 @@ pub async fn create_tenant(
     ),
     responses(
         (status = 200, description = "Tenant found", body = ApiResponse<Tenant>),
-        (status = 403, description = "Forbidden: missing platform:admin scope", body = ApiResponse<serde_json::Value>),
+        (status = 403, description = "Forbidden: cannot access another tenant without platform:admin scope", body = ApiResponse<serde_json::Value>),
         (status = 404, description = "Tenant not found", body = ApiResponse<serde_json::Value>),
         (status = 401, description = "Unauthorized", body = ApiResponse<serde_json::Value>)
     )
@@ -105,13 +155,13 @@ pub async fn get_tenant(
     ctx: TenantContext,
     Path(id): Path<Uuid>,
 ) -> Result<impl IntoResponse, AppError> {
-    ctx.require_scope(SCOPE_PLATFORM_ADMIN)?;
+    authorize_get_tenant(&ctx, id)?;
     let use_case = GetTenantUseCase::new(state.tenant_repo.clone());
     let tenant = use_case.execute(id).await?;
     Ok(Json(ApiResponse::ok(tenant)))
 }
 
-/// Updates a tenant's slug, name, status, or config (requires `platform:admin` scope).
+/// Updates a tenant (`platform:admin` for full updates, or `tenant:admin` for own branding/locale config without modifying features).
 #[utoipa::path(
     patch,
     path = "/v1/tenants/{id}",
@@ -122,7 +172,7 @@ pub async fn get_tenant(
     request_body = UpdateTenantCommand,
     responses(
         (status = 200, description = "Tenant updated successfully", body = ApiResponse<Tenant>),
-        (status = 403, description = "Forbidden: missing platform:admin scope", body = ApiResponse<serde_json::Value>),
+        (status = 403, description = "Forbidden: insufficient scope or restricted field modification", body = ApiResponse<serde_json::Value>),
         (status = 404, description = "Tenant not found", body = ApiResponse<serde_json::Value>),
         (status = 409, description = "Conflict: slug already exists", body = ApiResponse<serde_json::Value>),
         (status = 400, description = "Invalid update payload or self-suspension attempt", body = ApiResponse<serde_json::Value>),
@@ -135,18 +185,27 @@ pub async fn patch_tenant(
     Path(id): Path<Uuid>,
     Json(cmd): Json<UpdateTenantCommand>,
 ) -> Result<impl IntoResponse, AppError> {
-    ctx.require_scope(SCOPE_PLATFORM_ADMIN)?;
-    if ctx.tenant_id == id {
-        if let Some(ref status) = cmd.status {
-            if !status.trim().eq_ignore_ascii_case("ACTIVE") {
-                return Err(AppError::BadRequest(
-                    "You cannot suspend or deactivate your own active tenant".to_string(),
-                ));
+    let is_platform_admin = authorize_patch_tenant(&ctx, id, &cmd)?;
+    let use_case = UpdateTenantUseCase::new(state.tenant_repo.clone());
+
+    if is_platform_admin {
+        if ctx.tenant_id == id {
+            if let Some(ref status) = cmd.status {
+                if !status.trim().eq_ignore_ascii_case("ACTIVE") {
+                    return Err(AppError::BadRequest(
+                        "You cannot suspend or deactivate your own active tenant".to_string(),
+                    ));
+                }
             }
         }
+        let tenant = use_case.execute(id, cmd).await?;
+        return Ok(Json(ApiResponse::ok(tenant)));
     }
-    let use_case = UpdateTenantUseCase::new(state.tenant_repo.clone());
-    let tenant = use_case.execute(id, cmd).await?;
+
+    let patch_config = cmd.config.ok_or_else(|| {
+        AppError::BadRequest("Tenant 'config' is required for self-service updates".to_string())
+    })?;
+    let tenant = use_case.execute_self_config_patch(id, patch_config).await?;
     Ok(Json(ApiResponse::ok(tenant)))
 }
 
@@ -373,4 +432,114 @@ pub async fn revoke_tenant_api_key(
     let use_case = RevokeApiKeyUseCase::new(state.api_key_repo.clone());
     use_case.execute(tenant_id, key_id).await?;
     Ok(Json(ApiResponse::message("API key revoked successfully")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ikeda_core::tenant::AuthSource;
+
+    fn make_ctx(tenant_id: Uuid, scopes: &[&str]) -> TenantContext {
+        TenantContext {
+            tenant_id,
+            user_id: Some(Uuid::new_v4()),
+            scopes: scopes.iter().map(|s| s.to_string()).collect(),
+            auth_source: AuthSource::Jwt,
+        }
+    }
+
+    #[test]
+    fn get_tenant_allows_own_tenant_or_platform_admin_and_blocks_cross_tenant() {
+        let own_id = Uuid::new_v4();
+        let other_id = Uuid::new_v4();
+
+        let member_ctx = make_ctx(own_id, &["tenant:member"]);
+        assert!(authorize_get_tenant(&member_ctx, own_id).is_ok());
+        assert!(matches!(
+            authorize_get_tenant(&member_ctx, other_id),
+            Err(AppError::Forbidden(_))
+        ));
+
+        let tenant_admin_ctx = make_ctx(own_id, &["tenant:admin"]);
+        assert!(authorize_get_tenant(&tenant_admin_ctx, own_id).is_ok());
+        assert!(matches!(
+            authorize_get_tenant(&tenant_admin_ctx, other_id),
+            Err(AppError::Forbidden(_))
+        ));
+
+        let platform_admin_ctx = make_ctx(own_id, &["platform:admin"]);
+        assert!(authorize_get_tenant(&platform_admin_ctx, other_id).is_ok());
+    }
+
+    #[test]
+    fn patch_tenant_allows_tenant_admin_only_for_own_branding_and_locale() {
+        let own_id = Uuid::new_v4();
+        let other_id = Uuid::new_v4();
+        let tenant_admin_ctx = make_ctx(own_id, &["tenant:admin"]);
+        let member_ctx = make_ctx(own_id, &["tenant:member"]);
+        let platform_admin_ctx = make_ctx(own_id, &["platform:admin"]);
+
+        let valid_self_cmd = UpdateTenantCommand {
+            config: Some(serde_json::json!({
+                "branding": { "displayName": "Mi Marca" },
+                "locale": { "currency": "CLP" }
+            })),
+            ..Default::default()
+        };
+
+        assert!(
+            !authorize_patch_tenant(&tenant_admin_ctx, own_id, &valid_self_cmd).unwrap()
+        );
+
+        // Cross-tenant blocked for tenant:admin
+        assert!(matches!(
+            authorize_patch_tenant(&tenant_admin_ctx, other_id, &valid_self_cmd),
+            Err(AppError::Forbidden(_))
+        ));
+
+        // Non-admin member blocked even on own tenant
+        assert!(matches!(
+            authorize_patch_tenant(&member_ctx, own_id, &valid_self_cmd),
+            Err(AppError::Forbidden(_))
+        ));
+
+        // Modifying features blocked for tenant:admin
+        let features_cmd = UpdateTenantCommand {
+            config: Some(serde_json::json!({
+                "branding": { "displayName": "Mi Marca" },
+                "features": { "telemetry": true }
+            })),
+            ..Default::default()
+        };
+        assert!(matches!(
+            authorize_patch_tenant(&tenant_admin_ctx, own_id, &features_cmd),
+            Err(AppError::Forbidden(_))
+        ));
+
+        // Modifying slug, name, or status blocked for tenant:admin
+        for restricted in [
+            UpdateTenantCommand {
+                slug: Some("hacked".to_string()),
+                ..valid_self_cmd.clone()
+            },
+            UpdateTenantCommand {
+                name: Some("Hacked".to_string()),
+                ..valid_self_cmd.clone()
+            },
+            UpdateTenantCommand {
+                status: Some("SUSPENDED".to_string()),
+                ..valid_self_cmd.clone()
+            },
+        ] {
+            assert!(matches!(
+                authorize_patch_tenant(&tenant_admin_ctx, own_id, &restricted),
+                Err(AppError::Forbidden(_))
+            ));
+        }
+
+        // platform:admin allowed on any tenant including features
+        assert!(
+            authorize_patch_tenant(&platform_admin_ctx, other_id, &features_cmd).unwrap()
+        );
+    }
 }

@@ -1,7 +1,9 @@
 use super::state::AppState;
+use super::tenant_handlers::SCOPE_PLATFORM_ADMIN;
 use crate::application::use_cases::{
     ChangePasswordCommand, ChangePasswordUseCase, LoginCommand, LoginUseCase, LogoutCommand,
-    LogoutUseCase, RefreshCommand, RefreshTokenUseCase,
+    LogoutUseCase, RefreshCommand, RefreshTokenUseCase, SwitchTenantCommand,
+    SwitchTenantTokenResponse, SwitchTenantUseCase,
 };
 use crate::domain::models::{
     AuthError, AuthTokenResponse, ClientMeta, LoginOutcome, TenantSelectionOption,
@@ -14,7 +16,7 @@ use axum::{
 };
 use ikeda_core::error::AppError;
 use ikeda_core::response::ApiResponse;
-use ikeda_core::tenant::TenantContext;
+use ikeda_core::tenant::{AuthSource, TenantContext};
 use serde_json::json;
 use std::net::SocketAddr;
 
@@ -227,4 +229,93 @@ pub async fn change_password(
     let use_case = ChangePasswordUseCase::new(state.idp.clone());
     use_case.execute(ctx.tenant_id, user_id, cmd).await?;
     Ok(Json(ApiResponse::message("Password updated successfully")))
+}
+
+fn authorize_switch_tenant(ctx: &TenantContext) -> Result<uuid::Uuid, AppError> {
+    ctx.require_scope(SCOPE_PLATFORM_ADMIN)?;
+    if ctx.auth_source != AuthSource::Jwt {
+        return Err(AppError::Forbidden(
+            "Tenant switching requires an interactive JWT session".to_string(),
+        ));
+    }
+    ctx.user_id.ok_or_else(|| {
+        AppError::Forbidden("Tenant switching requires an authenticated user ID".to_string())
+    })
+}
+
+/// Issues a short-lived RS256 access token scoped to another active tenant (`platform:admin` JWT only).
+#[utoipa::path(
+    post,
+    path = "/v1/auth/switch-tenant",
+    tag = "Auth",
+    request_body = SwitchTenantCommand,
+    responses(
+        (status = 200, description = "Switched tenant access token issued", body = ApiResponse<SwitchTenantTokenResponse>),
+        (status = 401, description = "Unauthorized", body = ApiResponse<serde_json::Value>),
+        (status = 403, description = "Forbidden: requires platform:admin JWT session and active target tenant", body = ApiResponse<serde_json::Value>),
+        (status = 404, description = "Target tenant not found", body = ApiResponse<serde_json::Value>)
+    )
+)]
+pub async fn switch_tenant(
+    State(state): State<AppState>,
+    ctx: TenantContext,
+    Json(cmd): Json<SwitchTenantCommand>,
+) -> Result<impl IntoResponse, AppError> {
+    let actor_user_id = authorize_switch_tenant(&ctx)?;
+    let use_case = SwitchTenantUseCase::new(state.idp.clone(), state.tenant_repo.clone());
+    let token_response = use_case.execute(actor_user_id, cmd).await?;
+    Ok(Json(ApiResponse::ok(token_response)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[test]
+    fn authorize_switch_tenant_requires_platform_admin_jwt_with_user_id() {
+        let tid = Uuid::new_v4();
+        let uid = Uuid::new_v4();
+
+        let valid = TenantContext {
+            tenant_id: tid,
+            user_id: Some(uid),
+            scopes: vec!["platform:admin".to_string()],
+            auth_source: AuthSource::Jwt,
+        };
+        assert_eq!(authorize_switch_tenant(&valid).unwrap(), uid);
+
+        let tenant_admin = TenantContext {
+            tenant_id: tid,
+            user_id: Some(uid),
+            scopes: vec!["tenant:admin".to_string()],
+            auth_source: AuthSource::Jwt,
+        };
+        assert!(matches!(
+            authorize_switch_tenant(&tenant_admin),
+            Err(AppError::Forbidden(_))
+        ));
+
+        let api_key_ctx = TenantContext {
+            tenant_id: tid,
+            user_id: Some(uid),
+            scopes: vec!["platform:admin".to_string()],
+            auth_source: AuthSource::ApiKey,
+        };
+        assert!(matches!(
+            authorize_switch_tenant(&api_key_ctx),
+            Err(AppError::Forbidden(_))
+        ));
+
+        let no_user_id = TenantContext {
+            tenant_id: tid,
+            user_id: None,
+            scopes: vec!["platform:admin".to_string()],
+            auth_source: AuthSource::Jwt,
+        };
+        assert!(matches!(
+            authorize_switch_tenant(&no_user_id),
+            Err(AppError::Forbidden(_))
+        ));
+    }
 }

@@ -8,7 +8,9 @@ import {
   deleteSession,
   getSessionCount,
   getValidSession,
+  refreshSessionTokens,
 } from './auth/sessionStore.js';
+import { authClient } from './clients/authClient.js';
 import { bookingsClient } from './clients/bookingsClient.js';
 import { catalogClient } from './clients/catalogClient.js';
 import { crmClient } from './clients/crmClient.js';
@@ -215,40 +217,152 @@ describe('settingsRoutes — Session-Only Tenant Scoping & RBAC', () => {
     assert.equal(res.status, 403);
   });
 
-  it('never elevates raw Bearer requests with PLATFORM_ADMIN_API_KEY', async () => {
-    let capturedApiKeyOverride: string | undefined = 'SENTINEL';
+  it('never uses PLATFORM_ADMIN_API_KEY in GET or PATCH /api/settings (always forwards user JWT)', async () => {
+    let capturedGetOverride: string | undefined = 'SENTINEL';
+    let capturedPatchOverride: string | undefined = 'SENTINEL';
     const originalGetTenant = identityClient.getTenant;
+    const originalPatchTenant = identityClient.patchTenant;
+    const originalAudit = telemetryClient.emitAuditEventAsync;
     const originalPlatformKey = config.PLATFORM_ADMIN_API_KEY;
     (config as { PLATFORM_ADMIN_API_KEY?: string }).PLATFORM_ADMIN_API_KEY = 'ik_live_secret_admin';
 
     identityClient.getTenant = async (tenantId: string, opts) => {
-      capturedApiKeyOverride = opts?.apiKeyOverride;
+      capturedGetOverride = opts?.apiKeyOverride;
       return {
         id: tenantId,
         slug: 'barberia-norte',
         name: 'Barbería Norte',
         status: 'ACTIVE',
-        config: {},
+        config: { features: { telemetry: false } },
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
         deleted_at: null,
       };
     };
+    identityClient.patchTenant = async (tenantId: string, cmd, opts) => {
+      capturedPatchOverride = opts?.apiKeyOverride;
+      return {
+        id: tenantId,
+        slug: 'barberia-norte',
+        name: 'Barbería Norte',
+        status: 'ACTIVE',
+        config: { ...(cmd.config ?? {}), features: { telemetry: false } },
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        deleted_at: null,
+      };
+    };
+    telemetryClient.emitAuditEventAsync = () => {};
 
     try {
       const app = mountSettingsWithSession({
         tenantId: TENANT_A_ID,
         roles: ['tenant:admin'],
-        authMethod: 'bearer',
-        authorization: 'Bearer untrusted-raw-bearer',
+        authMethod: 'session',
+        authorization: 'Bearer user-session-jwt',
       });
 
-      const res = await app.request('/api/settings', { method: 'GET' });
-      assert.equal(res.status, 200);
-      assert.equal(capturedApiKeyOverride, undefined);
+      const getRes = await app.request('/api/settings', { method: 'GET' });
+      assert.equal(getRes.status, 200);
+      assert.equal(capturedGetOverride, undefined);
+      const getBody = (await getRes.json()) as {
+        data: { canEdit: boolean; canEditFeatures: boolean; settings: { features: { telemetry: boolean } } };
+      };
+      assert.equal(getBody.data.canEdit, true);
+      assert.equal(getBody.data.canEditFeatures, false);
+      assert.equal(getBody.data.settings.features.telemetry, false);
+
+      const patchRes = await app.request('/api/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ branding: { displayName: 'Nueva Marca' } }),
+      });
+      assert.equal(patchRes.status, 200);
+      assert.equal(capturedPatchOverride, undefined);
     } finally {
       identityClient.getTenant = originalGetTenant;
+      identityClient.patchTenant = originalPatchTenant;
+      telemetryClient.emitAuditEventAsync = originalAudit;
       (config as { PLATFORM_ADMIN_API_KEY?: string }).PLATFORM_ADMIN_API_KEY = originalPlatformKey;
+    }
+  });
+
+  it('blocks tenant:admin from modifying features in PATCH /api/settings with 403 and omits features on branding/locale updates', async () => {
+    let sentConfig: Record<string, unknown> | undefined;
+    const originalGetTenant = identityClient.getTenant;
+    const originalPatchTenant = identityClient.patchTenant;
+    const originalAudit = telemetryClient.emitAuditEventAsync;
+
+    identityClient.getTenant = async (tenantId: string) => ({
+      id: tenantId,
+      slug: 'anami',
+      name: 'Anami',
+      status: 'ACTIVE',
+      config: { features: { crm: true, telemetry: false } },
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      deleted_at: null,
+    });
+    identityClient.patchTenant = async (tenantId: string, cmd) => {
+      sentConfig = cmd.config;
+      return {
+        id: tenantId,
+        slug: 'anami',
+        name: 'Anami',
+        status: 'ACTIVE',
+        config: { ...(cmd.config ?? {}), features: { crm: true, telemetry: false } },
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        deleted_at: null,
+      };
+    };
+    telemetryClient.emitAuditEventAsync = () => {};
+
+    try {
+      const tenantAdminApp = mountSettingsWithSession({
+        tenantId: TENANT_A_ID,
+        roles: ['tenant:admin'],
+        authMethod: 'session',
+        authorization: 'Bearer tenant-admin-jwt',
+      });
+
+      const forbiddenRes = await tenantAdminApp.request('/api/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ features: { telemetry: true } }),
+      });
+      assert.equal(forbiddenRes.status, 403);
+
+      const allowedRes = await tenantAdminApp.request('/api/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          branding: { displayName: 'Anami Spa' },
+          locale: { currency: 'ARS' },
+        }),
+      });
+      assert.equal(allowedRes.status, 200);
+      assert.ok(sentConfig);
+      assert.equal('features' in sentConfig, false);
+
+      const platformAdminApp = mountSettingsWithSession({
+        tenantId: TENANT_A_ID,
+        roles: ['platform:admin'],
+        authMethod: 'session',
+        authorization: 'Bearer platform-admin-jwt',
+      });
+      const platformRes = await platformAdminApp.request('/api/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ features: { telemetry: true } }),
+      });
+      assert.equal(platformRes.status, 200);
+      const platformBody = (await platformRes.json()) as { data: { canEditFeatures: boolean } };
+      assert.equal(platformBody.data.canEditFeatures, true);
+    } finally {
+      identityClient.getTenant = originalGetTenant;
+      identityClient.patchTenant = originalPatchTenant;
+      telemetryClient.emitAuditEventAsync = originalAudit;
     }
   });
 });
@@ -1550,5 +1664,136 @@ describe('identityRoutes — Granular API Key Scope Validation & Anti-Escalation
       }),
     });
     assert.equal(createRes.status, 201);
+  });
+});
+
+describe('authRoutes — Platform Admin Tenant Switching (/auth/switch-tenant)', () => {
+  it('blocks tenant:admin from switching tenants with 403 and allows platform:admin to switch, refresh, and exit', async () => {
+    clearAllSessionsForTest();
+    const originalSwitch = authClient.switchTenant;
+    const originalRefresh = authClient.refresh;
+    const originalAudit = telemetryClient.emitAuditEventAsync;
+
+    authClient.switchTenant = async (_auth, targetTenantId) => ({
+      kind: 'ok',
+      data: {
+        access_token: `jwt-for-${targetTenantId}`,
+        token_type: 'Bearer',
+        expires_in: 900,
+        tenant_id: targetTenantId,
+        tenant_slug: targetTenantId === TENANT_B_ID ? 'anami' : 'kropy-home',
+        tenant_name: targetTenantId === TENANT_B_ID ? 'Anami Masoterapia' : 'Kropy',
+      },
+    });
+    authClient.refresh = async () => ({
+      access_token: `refreshed-home-jwt`,
+      refresh_token: 'rt-rotated',
+      token_type: 'Bearer',
+      expires_in: 900,
+      refresh_expires_in: 86_400,
+      user: {
+        id: 'admin-1',
+        tenant_id: TENANT_A_ID,
+        email: 'admin@kropy.cl',
+        full_name: 'Platform Admin',
+        roles: ['platform:admin'],
+      },
+    });
+    telemetryClient.emitAuditEventAsync = () => {};
+
+    try {
+      const app = new Hono();
+      app.route('/auth', authRoutes);
+
+      // Non-platform admin must be blocked with 403
+      const tenantAdminSession = await createSession({
+        access_token: 'tenant-admin-jwt',
+        refresh_token: 'rt-1',
+        token_type: 'Bearer',
+        expires_in: 900,
+        refresh_expires_in: 86_400,
+        user: {
+          id: 'user-2',
+          tenant_id: TENANT_A_ID,
+          email: 'owner@a.cl',
+          full_name: 'Owner',
+          roles: ['tenant:admin'],
+        },
+      });
+      const forbiddenRes = await app.request('/auth/switch-tenant', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: `${config.SESSION_COOKIE_NAME}=${tenantAdminSession.id}`,
+        },
+        body: JSON.stringify({ target_tenant_id: TENANT_B_ID }),
+      });
+      assert.equal(forbiddenRes.status, 403);
+
+      // Platform admin switches into Tenant B
+      const platformSession = await createSession({
+        access_token: 'home-jwt',
+        refresh_token: 'rt-home',
+        token_type: 'Bearer',
+        expires_in: 900,
+        refresh_expires_in: 86_400,
+        user: {
+          id: 'admin-1',
+          tenant_id: TENANT_A_ID,
+          email: 'admin@kropy.cl',
+          full_name: 'Platform Admin',
+          roles: ['platform:admin'],
+        },
+      });
+      const switchRes = await app.request('/auth/switch-tenant', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: `${config.SESSION_COOKIE_NAME}=${platformSession.id}`,
+        },
+        body: JSON.stringify({ target_tenant_id: TENANT_B_ID }),
+      });
+      assert.equal(switchRes.status, 200);
+      const switchBody = (await switchRes.json()) as {
+        user: {
+          tenant_id: string;
+          home_tenant_id: string;
+          impersonating_tenant: { id: string; slug: string; name: string } | null;
+        };
+      };
+      assert.equal(switchBody.user.tenant_id, TENANT_B_ID);
+      assert.equal(switchBody.user.home_tenant_id, TENANT_A_ID);
+      assert.equal(switchBody.user.impersonating_tenant?.slug, 'anami');
+
+      // Proactive token refresh preserves active switched tenant
+      const current = await getValidSession(platformSession.id);
+      assert.ok(current);
+      const refreshed = await refreshSessionTokens(current);
+      assert.ok(refreshed);
+      assert.equal(refreshed.user.tenant_id, TENANT_B_ID);
+      assert.equal(refreshed.accessToken, `jwt-for-${TENANT_B_ID}`);
+      assert.equal(refreshed.user.impersonating_tenant?.id, TENANT_B_ID);
+
+      // Exiting back to home tenant clears impersonation
+      const exitRes = await app.request('/auth/switch-tenant', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: `${config.SESSION_COOKIE_NAME}=${platformSession.id}`,
+        },
+        body: JSON.stringify({ target_tenant_id: null }),
+      });
+      assert.equal(exitRes.status, 200);
+      const exitBody = (await exitRes.json()) as {
+        user: { tenant_id: string; impersonating_tenant: null };
+      };
+      assert.equal(exitBody.user.tenant_id, TENANT_A_ID);
+      assert.equal(exitBody.user.impersonating_tenant, null);
+    } finally {
+      authClient.switchTenant = originalSwitch;
+      authClient.refresh = originalRefresh;
+      telemetryClient.emitAuditEventAsync = originalAudit;
+      clearAllSessionsForTest();
+    }
   });
 });

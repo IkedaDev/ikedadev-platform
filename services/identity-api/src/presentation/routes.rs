@@ -5,7 +5,8 @@ use super::tenant_handlers::{self, *};
 use super::user_handlers::{self, *};
 use crate::application::use_cases::{
     ChangePasswordCommand, CreateApiKeyCommand, CreateTenantCommand, CreateTenantUserCommand,
-    LoginCommand, LogoutCommand, RefreshCommand, UpdateTenantCommand,
+    LoginCommand, LogoutCommand, RefreshCommand, SwitchTenantCommand, SwitchTenantTokenResponse,
+    UpdateTenantCommand, UpdateTenantUserRolesCommand,
 };
 use crate::domain::models::{
     ApiKeySummary, AuthTokenResponse, AuthUserInfo, CreatedApiKey, CreatedTenantUser, Tenant,
@@ -16,7 +17,7 @@ use crate::domain::scopes::{
 };
 use axum::{
     extract::DefaultBodyLimit,
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post},
     Json, Router,
 };
 use ikeda_core::prelude::*;
@@ -43,6 +44,7 @@ pub struct HealthStatus {
         auth_handlers::refresh_token,
         auth_handlers::logout,
         auth_handlers::change_password,
+        auth_handlers::switch_tenant,
         tenant_handlers::list_tenants,
         tenant_handlers::create_tenant,
         tenant_handlers::get_tenant,
@@ -60,6 +62,7 @@ pub struct HealthStatus {
         api_key_handlers::revoke_api_key,
         user_handlers::create_user,
         user_handlers::list_users,
+        user_handlers::update_user_roles,
         user_handlers::delete_user
     ),
     components(
@@ -68,6 +71,9 @@ pub struct HealthStatus {
             PaginationMeta,
             ApiResponse<HealthStatus>,
             ApiResponse<AuthTokenResponse>,
+            ApiResponse<SwitchTenantTokenResponse>,
+            SwitchTenantCommand,
+            SwitchTenantTokenResponse,
             ApiResponse<Tenant>,
             PaginatedApiResponse<Tenant>,
             ApiResponse<CreatedApiKey>,
@@ -95,7 +101,8 @@ pub struct HealthStatus {
             CreateApiKeyCommand,
             TenantUser,
             CreatedTenantUser,
-            CreateTenantUserCommand
+            CreateTenantUserCommand,
+            UpdateTenantUserRolesCommand
         )
     ),
     tags(
@@ -154,6 +161,7 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
         .route("/v1/auth/refresh", post(refresh_token))
         .route("/v1/auth/logout", post(logout))
         .route("/v1/auth/change-password", post(change_password))
+        .route("/v1/auth/switch-tenant", post(switch_tenant))
         // Tenants (platform:admin)
         .route("/v1/tenants", get(list_tenants).post(create_tenant))
         .route(
@@ -183,6 +191,7 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
         // Tenant Users
         .route("/v1/users", post(create_user).get(list_users))
         .route("/v1/users/{id}", delete(delete_user))
+        .route("/v1/users/{id}/roles", patch(update_user_roles))
         // OpenAPI JSON + Swagger UI (prefix-aware for monolith nesting)
         .route("/openapi.json", get(move || async move { Json(openapi) }))
         .route(

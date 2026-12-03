@@ -19,6 +19,19 @@ export interface NativeAuthTokenResponse {
   user: NativeAuthUserInfo;
 }
 
+export interface SwitchTenantTokenResponse {
+  access_token: string;
+  token_type: string;
+  expires_in: number;
+  tenant_id: string;
+  tenant_slug: string;
+  tenant_name: string;
+}
+
+export type SwitchTenantUpstreamResult =
+  | { kind: 'ok'; data: SwitchTenantTokenResponse }
+  | { kind: 'error'; status: number; message: string };
+
 export interface TenantSelectionOption {
   slug: string;
   name: string;
@@ -197,6 +210,39 @@ export const authClient = {
     } catch {
       return {
         ok: false,
+        status: 503,
+        message: 'Servicio de identidad no disponible temporalmente.',
+      };
+    }
+  },
+
+  async switchTenant(
+    authorization: string,
+    targetTenantId: string,
+  ): Promise<SwitchTenantUpstreamResult> {
+    const headers = await buildAuthHeaders({ authorization });
+    try {
+      const res = await fetch(`${identityBaseUrl()}/v1/auth/switch-tenant`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ target_tenant_id: targetTenantId }),
+        signal: AbortSignal.timeout(AUTH_TIMEOUT_MS),
+      });
+      const raw = (await res.json().catch(() => null)) as {
+        message?: string;
+        data?: SwitchTenantTokenResponse;
+      } | null;
+      if (res.ok && raw?.data) {
+        return { kind: 'ok', data: raw.data };
+      }
+      return {
+        kind: 'error',
+        status: res.status || 502,
+        message: raw?.message ?? 'No se pudo cambiar al negocio seleccionado.',
+      };
+    } catch {
+      return {
+        kind: 'error',
         status: 503,
         message: 'Servicio de identidad no disponible temporalmente.',
       };

@@ -20,6 +20,14 @@ pub trait TenantUserRepository: Send + Sync {
     /// Lists all active users belonging to the tenant.
     async fn find_by_tenant(&self, tenant_id: Uuid) -> Result<Vec<TenantUser>, AppError>;
 
+    /// Replaces the roles/scopes array of an active user within the tenant.
+    async fn update_roles(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        roles: &[String],
+    ) -> Result<Option<TenantUser>, AppError>;
+
     /// Soft-deletes a user (`deleted_at = NOW()`, `is_active = false`).
     async fn soft_delete(&self, tenant_id: Uuid, id: Uuid) -> Result<bool, AppError>;
 }

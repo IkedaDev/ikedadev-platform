@@ -32,6 +32,11 @@ export {
   type ModalSize,
   type OpenModalOptions,
 } from './ModalProvider';
+export {
+  SearchableSelect,
+  type SearchableOption,
+  type SearchableSelectProps,
+} from './SearchableSelect';
 export { Skeleton, type SkeletonProps, type SkeletonVariant } from './Skeleton';
 export { StatCard, type StatCardProps } from './StatCard';
 export {

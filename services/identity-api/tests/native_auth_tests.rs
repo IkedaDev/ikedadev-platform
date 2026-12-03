@@ -151,6 +151,22 @@ impl TenantUserRepository for InMemAuthStore {
             .map(|(u, _)| u.clone())
             .collect())
     }
+    async fn update_roles(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        roles: &[String],
+    ) -> Result<Option<TenantUser>, AppError> {
+        let mut guard = self.users.lock().unwrap();
+        if let Some((u, _)) = guard
+            .iter_mut()
+            .find(|(u, _)| u.tenant_id == tenant_id && u.id == id && !u.is_deleted())
+        {
+            u.roles = roles.to_vec();
+            return Ok(Some(u.clone()));
+        }
+        Ok(None)
+    }
     async fn soft_delete(&self, tenant_id: Uuid, id: Uuid) -> Result<bool, AppError> {
         let mut guard = self.users.lock().unwrap();
         if let Some((u, _)) = guard

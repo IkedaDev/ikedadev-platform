@@ -1,13 +1,16 @@
 import { Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { z } from 'zod';
+import { isPlatformAdmin } from '../auth/permissions.js';
 import {
   createSession,
   deleteSession,
   getValidSession,
+  switchSessionTenant,
   updateSessionUserFlag,
 } from '../auth/sessionStore.js';
 import { authClient } from '../clients/authClient.js';
+import { telemetryClient } from '../clients/telemetryClient.js';
 import { config, parseAllowedOrigins } from '../config.js';
 
 const IS_HTTPS = config.BFF_PUBLIC_URL.startsWith('https://');
@@ -238,5 +241,105 @@ authRoutes.post('/change-password', async (c) => {
   return c.json({
     success: true,
     message: res.message,
+  });
+});
+
+const switchTenantSchema = z.object({
+  target_tenant_id: z
+    .string()
+    .uuid('target_tenant_id debe ser un UUID válido')
+    .nullable(),
+});
+
+// POST /auth/switch-tenant — Allows platform:admin to operate in another active tenant or return home
+authRoutes.post('/switch-tenant', async (c) => {
+  const origin = c.req.header('Origin');
+  if (origin && !ALLOWED_ORIGINS.includes(origin)) {
+    return c.json(
+      {
+        success: false,
+        code: 'FORBIDDEN_ORIGIN',
+        message: 'Origen no permitido.',
+      },
+      403,
+    );
+  }
+
+  const sessionId = getCookie(c, config.SESSION_COOKIE_NAME);
+  const session = await getValidSession(sessionId);
+  if (!session) {
+    return c.json(
+      {
+        success: false,
+        code: 'UNAUTHENTICATED',
+        message: 'Sesión expirada o no autenticada.',
+      },
+      401,
+    );
+  }
+
+  if (!isPlatformAdmin(session.user.roles)) {
+    return c.json(
+      {
+        success: false,
+        code: 'FORBIDDEN',
+        message: 'Solo un administrador de plataforma puede operar en otros negocios.',
+      },
+      403,
+    );
+  }
+
+  const rawBody = await c.req.json().catch(() => null);
+  const parsed = switchTenantSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message ?? 'target_tenant_id inválido.',
+      },
+      422,
+    );
+  }
+
+  const result = await switchSessionTenant(session, parsed.data.target_tenant_id);
+  if (!result.ok) {
+    return c.json(
+      {
+        success: false,
+        code: 'SWITCH_TENANT_FAILED',
+        message: result.message,
+      },
+      (result.status >= 400 && result.status <= 599 ? result.status : 502) as 400,
+    );
+  }
+
+  const updated = result.session;
+  const isImpersonating = Boolean(updated.impersonatingTenant);
+
+  telemetryClient.emitAuditEventAsync(
+    {
+      event_name: isImpersonating ? 'platform.tenant.switched' : 'platform.tenant.switch_exited',
+      resource_type: 'tenant',
+      resource_id: updated.user.tenant_id ?? undefined,
+      properties: {
+        home_tenant_id: updated.homeTenantId ?? null,
+        target_tenant_id: updated.user.tenant_id,
+        target_tenant_slug: updated.impersonatingTenant?.slug ?? null,
+      },
+    },
+    {
+      authorization: `Bearer ${updated.accessToken}`,
+      actorId: updated.user.id,
+      tenantId: updated.user.tenant_id ?? undefined,
+      roles: updated.user.roles,
+      authMethod: 'session',
+    },
+  );
+
+  return c.json({
+    authenticated: true,
+    user: updated.user,
+    expiresAt: new Date(updated.expiresAt).toISOString(),
   });
 });

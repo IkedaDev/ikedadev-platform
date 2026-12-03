@@ -1,10 +1,8 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { isTenantAdmin } from '../auth/permissions.js';
-import { UpstreamApiError } from '../clients/http.js';
+import { isPlatformAdmin, isTenantAdmin } from '../auth/permissions.js';
 import { identityClient } from '../clients/identityClient.js';
 import { telemetryClient } from '../clients/telemetryClient.js';
-import { config } from '../config.js';
 import { getAuthRequestContext as getCtx } from '../middleware/auth.js';
 import type {
   PublicBrandingPayload,
@@ -32,16 +30,6 @@ export function isSafeLogoUrl(value: string): boolean {
 
 function isValidTenantUuid(value: string | undefined): value is string {
   return typeof value === 'string' && UUID_REGEX.test(value) && value !== NIL_UUID;
-}
-
-/**
- * Only allow `PLATFORM_ADMIN_API_KEY` elevation when the user identity was established
- * via a server-verified BFF session cookie (obtained directly from identity-api native auth).
- * Raw `Authorization: Bearer` headers are NOT signature-verified in the BFF, so they MUST
- * be forwarded directly to `identity-api` for cryptographic RS256 JWKS verification.
- */
-function resolveSettingsApiKeyOverride(authMethod: 'session' | 'bearer' | undefined): string | undefined {
-  return authMethod === 'session' ? config.PLATFORM_ADMIN_API_KEY : undefined;
 }
 
 export const DEFAULT_TENANT_SETTINGS: TenantSettings = {
@@ -153,14 +141,6 @@ function normalizeSlug(slug: string): string {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function cloneDefaultSettings(): TenantSettings {
-  return {
-    branding: { ...DEFAULT_TENANT_SETTINGS.branding },
-    locale: { ...DEFAULT_TENANT_SETTINGS.locale },
-    features: { ...DEFAULT_TENANT_SETTINGS.features },
-  };
 }
 
 function isThemeMode(value: unknown): value is ThemeMode {
@@ -299,39 +279,23 @@ settingsRoutes.get('/', async (c) => {
     );
   }
 
-  const isAdmin = hasSettingsAdminRole(ctx.roles);
-  const apiKeyOverride = resolveSettingsApiKeyOverride(ctx.authMethod);
+  const canEdit = hasSettingsAdminRole(ctx.roles);
+  const canEditFeatures = isPlatformAdmin(ctx.roles);
 
-  try {
-    const tenant = await identityClient.getTenant(ctx.tenantId, {
-      ctx,
-      apiKeyOverride,
-    });
-    const settings = mergeTenantConfigWithDefaults(tenant.config);
-    cacheTenantBranding(tenant.slug, settings.branding);
+  const tenant = await identityClient.getTenant(ctx.tenantId, { ctx });
+  const settings = mergeTenantConfigWithDefaults(tenant.config);
+  cacheTenantBranding(tenant.slug, settings.branding);
 
-    const payload: TenantSettingsPayload = {
-      tenantId: tenant.id,
-      slug: tenant.slug,
-      name: tenant.name,
-      canEdit: isAdmin,
-      settings,
-    };
+  const payload: TenantSettingsPayload = {
+    tenantId: tenant.id,
+    slug: tenant.slug,
+    name: tenant.name,
+    canEdit,
+    canEditFeatures,
+    settings,
+  };
 
-    return c.json({ success: true, data: payload });
-  } catch (err) {
-    if (err instanceof UpstreamApiError && err.status === 403) {
-      const fallback: TenantSettingsPayload = {
-        tenantId: ctx.tenantId,
-        slug: '',
-        name: DEFAULT_TENANT_SETTINGS.branding.displayName,
-        canEdit: false,
-        settings: cloneDefaultSettings(),
-      };
-      return c.json({ success: true, data: fallback });
-    }
-    throw err;
-  }
+  return c.json({ success: true, data: payload });
 });
 
 // PATCH /api/settings — Authenticated tenant settings update (requires tenant:admin or platform:admin)
@@ -374,55 +338,74 @@ settingsRoutes.patch('/', async (c) => {
   }
 
   const patch = parsed.data;
-  const apiKeyOverride = resolveSettingsApiKeyOverride(ctx.authMethod);
+  const canEditFeatures = isPlatformAdmin(ctx.roles);
+
+  if (!canEditFeatures && patch.features !== undefined) {
+    return c.json(
+      {
+        success: false,
+        code: 'FORBIDDEN',
+        message: 'Solo un administrador de plataforma puede modificar los módulos activos del negocio.',
+      },
+      403,
+    );
+  }
 
   // Read existing tenant config first so we deep-merge without clobbering unrelated keys
-  const currentTenant = await identityClient.getTenant(ctx.tenantId, {
-    ctx,
-    apiKeyOverride,
-  });
+  const currentTenant = await identityClient.getTenant(ctx.tenantId, { ctx });
 
   const existingConfig = isPlainObject(currentTenant.config) ? currentTenant.config : {};
   const currentSettings = mergeTenantConfigWithDefaults(existingConfig);
 
-  const mergedSettings: TenantSettings = {
-    branding: {
-      ...currentSettings.branding,
-      ...(patch.branding ?? {}),
-    },
-    locale: {
-      ...currentSettings.locale,
-      ...(patch.locale ?? {}),
-    },
-    features: {
-      ...currentSettings.features,
-      ...(patch.features ?? {}),
-    },
+  const mergedBranding: TenantBrandingSettings = {
+    ...currentSettings.branding,
+    ...(patch.branding ?? {}),
+  };
+  const mergedLocale: TenantLocaleSettings = {
+    ...currentSettings.locale,
+    ...(patch.locale ?? {}),
   };
 
-  const mergedConfig: Record<string, unknown> = {
-    ...existingConfig,
-    branding: {
-      ...(isPlainObject(existingConfig.branding) ? existingConfig.branding : {}),
-      ...mergedSettings.branding,
-    },
-    locale: {
-      ...(isPlainObject(existingConfig.locale) ? existingConfig.locale : {}),
-      ...mergedSettings.locale,
-    },
-    features: {
-      ...(isPlainObject(existingConfig.features) ? existingConfig.features : {}),
-      ...mergedSettings.features,
-    },
-  };
+  let configToSend: Record<string, unknown>;
+  if (canEditFeatures) {
+    const mergedFeatures: TenantFeatureFlags = {
+      ...currentSettings.features,
+      ...(patch.features ?? {}),
+    };
+    configToSend = {
+      ...existingConfig,
+      branding: {
+        ...(isPlainObject(existingConfig.branding) ? existingConfig.branding : {}),
+        ...mergedBranding,
+      },
+      locale: {
+        ...(isPlainObject(existingConfig.locale) ? existingConfig.locale : {}),
+        ...mergedLocale,
+      },
+      features: {
+        ...(isPlainObject(existingConfig.features) ? existingConfig.features : {}),
+        ...mergedFeatures,
+      },
+    };
+  } else {
+    // tenant:admin self-service patch: never send `features` to identity-api;
+    // identity-api safely merges branding/locale while preserving DB `config.features`.
+    configToSend = {
+      branding: {
+        ...(isPlainObject(existingConfig.branding) ? existingConfig.branding : {}),
+        ...mergedBranding,
+      },
+      locale: {
+        ...(isPlainObject(existingConfig.locale) ? existingConfig.locale : {}),
+        ...mergedLocale,
+      },
+    };
+  }
 
   const updatedTenant = await identityClient.patchTenant(
     ctx.tenantId,
-    { config: mergedConfig },
-    {
-      ctx,
-      apiKeyOverride,
-    },
+    { config: configToSend },
+    { ctx },
   );
 
   const finalSettings = mergeTenantConfigWithDefaults(updatedTenant.config);
@@ -451,6 +434,7 @@ settingsRoutes.patch('/', async (c) => {
     slug: updatedTenant.slug,
     name: updatedTenant.name,
     canEdit: true,
+    canEditFeatures,
     settings: finalSettings,
   };
 

@@ -1,8 +1,16 @@
 import { Activity, Eye, Pencil, Plus, Trash2, Users } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { BffApiError, bffClient } from '../api/bffClient';
-import { usePermissions } from '../auth/permissions';
-import type { AuthUser, Client, Criteria, PaginationMeta, TelemetryEvent } from '../types/api';
+import { resolveEffectiveFeatures, usePermissions } from '../auth/permissions';
+import { useTheme } from '../context/ThemeProvider';
+import type {
+  AuthUser,
+  BffHealth,
+  Client,
+  Criteria,
+  PaginationMeta,
+  TelemetryEvent,
+} from '../types/api';
 import {
   Button,
   DataTable,
@@ -299,14 +307,20 @@ function ClientDrawerForm({ initialClient, onDirtyChange, onSaved, onCancel }: C
 
 interface Client360DrawerProps {
   client: Client;
+  showActivity: boolean;
   onEdit?: () => void;
 }
 
-function Client360Drawer({ client, onEdit }: Client360DrawerProps) {
+function Client360Drawer({ client, showActivity, onEdit }: Client360DrawerProps) {
   const [timeline, setTimeline] = useState<TelemetryEvent[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(showActivity);
 
   useEffect(() => {
+    if (!showActivity) {
+      setTimeline([]);
+      setLoading(false);
+      return;
+    }
     let active = true;
     setLoading(true);
     bffClient
@@ -323,7 +337,7 @@ function Client360Drawer({ client, onEdit }: Client360DrawerProps) {
     return () => {
       active = false;
     };
-  }, [client.id]);
+  }, [client.id, showActivity]);
 
   const customEntries = Object.entries(client.metadata ?? {});
 
@@ -387,53 +401,59 @@ function Client360Drawer({ client, onEdit }: Client360DrawerProps) {
         )}
       </div>
 
-      <div className="stack-sm">
-        <div className="row-between">
-          <h3 className="card-title">Historial de actividad</h3>
-          <StatusBadge label={`${timeline.length} registros`} tone="blue" />
-        </div>
+      {showActivity && (
+        <div className="stack-sm">
+          <div className="row-between">
+            <h3 className="card-title">Historial de actividad</h3>
+            <StatusBadge label={`${timeline.length} registros`} tone="blue" />
+          </div>
 
-        {loading ? (
-          <div className="stack-sm">
-            <Skeleton variant="line" />
-            <Skeleton variant="line" />
-            <Skeleton variant="line-sm" />
-          </div>
-        ) : timeline.length === 0 ? (
-          <EmptyState
-            title="Sin actividad registrada"
-            description="Las reservas e interacciones de este cliente aparecerán aquí."
-            icon={<Activity size={20} />}
-          />
-        ) : (
-          <div className="timeline-list">
-            {timeline.map((ev) => (
-              <div key={ev.id} className="timeline-item">
-                <span className="timeline-dot" />
-                <div className="row-between">
-                  <span className="text-sm font-semibold">{humanEventLabel(ev.event_name)}</span>
-                  <StatusBadge
-                    label={ev.kind === 'AUDIT' ? 'Cambio' : 'Interacción'}
-                    tone={ev.kind === 'AUDIT' ? 'amber' : 'blue'}
-                  />
+          {loading ? (
+            <div className="stack-sm">
+              <Skeleton variant="line" />
+              <Skeleton variant="line" />
+              <Skeleton variant="line-sm" />
+            </div>
+          ) : timeline.length === 0 ? (
+            <EmptyState
+              title="Sin actividad registrada"
+              description="Las reservas e interacciones de este cliente aparecerán aquí."
+              icon={<Activity size={20} />}
+            />
+          ) : (
+            <div className="timeline-list">
+              {timeline.map((ev) => (
+                <div key={ev.id} className="timeline-item">
+                  <span className="timeline-dot" />
+                  <div className="row-between">
+                    <span className="text-sm font-semibold">{humanEventLabel(ev.event_name)}</span>
+                    <StatusBadge
+                      label={ev.kind === 'AUDIT' ? 'Cambio' : 'Interacción'}
+                      tone={ev.kind === 'AUDIT' ? 'amber' : 'blue'}
+                    />
+                  </div>
+                  <span className="text-xs text-muted">{formatDateTime(ev.occurred_at)}</span>
                 </div>
-                <span className="text-xs text-muted">{formatDateTime(ev.occurred_at)}</span>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
 
 export interface ClientsViewProps {
   user: AuthUser;
+  health?: BffHealth | null;
 }
 
-export function ClientsView({ user }: ClientsViewProps) {
+export function ClientsView({ user, health }: ClientsViewProps) {
+  const { settings } = useTheme();
   const { can } = usePermissions(user);
   const canWrite = can('crm:write');
+  const canViewActivity =
+    resolveEffectiveFeatures(settings.features, health).telemetry && can('telemetry:read');
   const { openDrawer, closeDrawer } = useDrawer();
   const { confirm } = useModal();
   const { toast } = useToast();
@@ -521,12 +541,13 @@ export function ClientsView({ user }: ClientsViewProps) {
         content: (
           <Client360Drawer
             client={client}
+            showActivity={canViewActivity}
             onEdit={canWrite ? () => openClientDrawer(client) : undefined}
           />
         ),
       });
     },
-    [openDrawer, openClientDrawer, canWrite],
+    [openDrawer, openClientDrawer, canWrite, canViewActivity],
   );
 
   const handleDelete = useCallback(
@@ -666,7 +687,9 @@ export function ClientsView({ user }: ClientsViewProps) {
         <div>
           <h1 className="page-title">Clientes</h1>
           <p className="page-subtitle">
-            Administra tu cartera de clientes, datos de contacto e historial de actividad.
+            {canViewActivity
+              ? 'Administra tu cartera de clientes, datos de contacto e historial de actividad.'
+              : 'Administra tu cartera de clientes y sus datos de contacto.'}
           </p>
         </div>
         {canWrite && (

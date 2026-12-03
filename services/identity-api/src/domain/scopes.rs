@@ -333,6 +333,13 @@ pub fn is_allowed_api_key_scope(scope: &str) -> bool {
     OFFICIAL_SCOPE_SPECS.iter().any(|s| s.scope == scope) || LEGACY_COMPAT_SCOPES.contains(&scope)
 }
 
+/// Returns `true` if the scope is allowed as a granular permission on a `tenant_users` account.
+/// Excludes `identity:*` scopes so collaborators cannot manage users or API keys.
+#[must_use]
+pub fn is_allowed_user_granular_scope(scope: &str) -> bool {
+    is_allowed_api_key_scope(scope) && !scope.starts_with("identity:")
+}
+
 /// Builds the structured API Key scope catalog grouped by API and functionality.
 #[must_use]
 pub fn api_key_scope_catalog() -> ApiKeyScopeCatalog {

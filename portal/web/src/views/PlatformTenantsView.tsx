@@ -1,4 +1,5 @@
 import {
+  ArrowRightLeft,
   Building2,
   CheckCircle2,
   PauseCircle,
@@ -40,6 +41,8 @@ type StatusFilter = '' | 'ACTIVE' | 'SUSPENDED';
 
 export interface PlatformTenantsViewProps {
   user: AuthUser;
+  switchingTenant?: boolean;
+  onOperateTenant?: (tenant: PlatformTenant) => void;
 }
 
 const EMPTY_SUMMARY: PlatformTenantsSummary = {
@@ -49,7 +52,11 @@ const EMPTY_SUMMARY: PlatformTenantsSummary = {
   recent_30d: 0,
 };
 
-export function PlatformTenantsView({ user }: PlatformTenantsViewProps) {
+export function PlatformTenantsView({
+  user,
+  switchingTenant = false,
+  onOperateTenant,
+}: PlatformTenantsViewProps) {
   const { openDrawer, closeDrawer } = useDrawer();
   const { openModal, closeModal, confirm } = useModal();
   const { toast } = useToast();
@@ -233,7 +240,10 @@ export function PlatformTenantsView({ user }: PlatformTenantsViewProps) {
         sortValue: (t) => t.name.toLowerCase(),
         render: (t) => {
           const branding = getTenantBranding(t);
-          const isOwn =
+          const homeTenantId = user.home_tenant_id ?? user.tenant_id;
+          const isHome =
+            Boolean(homeTenantId) && t.id.toLowerCase() === homeTenantId?.toLowerCase();
+          const isCurrent =
             Boolean(user.tenant_id) && t.id.toLowerCase() === user.tenant_id?.toLowerCase();
           return (
             <div className="platform-tenant-cell">
@@ -251,7 +261,8 @@ export function PlatformTenantsView({ user }: PlatformTenantsViewProps) {
                   >
                     {branding.displayName || t.name}
                   </button>
-                  {isOwn && <StatusBadge label="Tu negocio" tone="blue" />}
+                  {isHome && <StatusBadge label="Tu negocio" tone="blue" />}
+                  {isCurrent && !isHome && <StatusBadge label="Operando aquí" tone="amber" />}
                 </div>
                 <code className="platform-slug-code">{t.slug}</code>
               </div>
@@ -319,13 +330,31 @@ export function PlatformTenantsView({ user }: PlatformTenantsViewProps) {
         header: 'Acciones',
         align: 'right',
         render: (t) => {
+          const homeTenantId = user.home_tenant_id ?? user.tenant_id;
           const isOwn =
+            (Boolean(homeTenantId) && t.id.toLowerCase() === homeTenantId?.toLowerCase()) ||
+            (Boolean(user.tenant_id) && t.id.toLowerCase() === user.tenant_id?.toLowerCase());
+          const isCurrent =
             Boolean(user.tenant_id) && t.id.toLowerCase() === user.tenant_id?.toLowerCase();
           const isBusy = busyRowId === t.id;
           const isActive = t.status === 'ACTIVE';
 
           return (
             <div className="row-xs row-end row-wrap">
+              {onOperateTenant && isActive && !isCurrent && (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  icon={<ArrowRightLeft size={14} />}
+                  disabled={switchingTenant || busyRowId !== null}
+                  isLoading={switchingTenant}
+                  onClick={() => onOperateTenant(t)}
+                  title={`Operar dentro de ${t.name}`}
+                >
+                  Operar
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="secondary"
@@ -368,7 +397,16 @@ export function PlatformTenantsView({ user }: PlatformTenantsViewProps) {
         },
       },
     ],
-    [user.tenant_id, busyRowId, openManageDrawer, handleToggleStatus, handleDeleteTenant],
+    [
+      user.tenant_id,
+      user.home_tenant_id,
+      busyRowId,
+      switchingTenant,
+      onOperateTenant,
+      openManageDrawer,
+      handleToggleStatus,
+      handleDeleteTenant,
+    ],
   );
 
   return (

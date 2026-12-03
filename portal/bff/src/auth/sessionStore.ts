@@ -1,9 +1,15 @@
 import crypto from 'node:crypto';
 import { authClient, type NativeAuthTokenResponse } from '../clients/authClient.js';
+import { isPlatformAdmin } from './permissions.js';
 import { MAX_SESSIONS, MemorySessionStore } from './sessionStore/memorySessionStore.js';
-import type { BffSession, SessionStore, SessionUser } from './sessionStore/types.js';
+import type {
+  BffSession,
+  ImpersonatedTenant,
+  SessionStore,
+  SessionUser,
+} from './sessionStore/types.js';
 
-export type { BffSession, SessionStore, SessionUser };
+export type { BffSession, ImpersonatedTenant, SessionStore, SessionUser };
 export { MAX_SESSIONS, MemorySessionStore };
 
 const SESSION_MAX_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours (aligned with cookie maxAge)
@@ -107,13 +113,22 @@ export async function createSession(
       ? tokens.refresh_expires_in * 1000
       : SESSION_MAX_TTL_MS;
 
+  const extractedUser = extractSessionUser(tokens.access_token, tokens.user);
+  const homeTenantId = extractedUser.tenant_id;
+
   const session: BffSession = {
     id,
     accessToken: tokens.access_token,
     refreshToken: tokens.refresh_token,
     expiresAt: now + tokens.expires_in * 1000,
     sessionExpiresAt: now + Math.min(SESSION_MAX_TTL_MS, refreshTtlMs),
-    user: extractSessionUser(tokens.access_token, tokens.user),
+    homeTenantId,
+    impersonatingTenant: null,
+    user: {
+      ...extractedUser,
+      home_tenant_id: homeTenantId,
+      impersonating_tenant: null,
+    },
   };
 
   await activeStore.set(session, options);
@@ -144,13 +159,50 @@ export async function refreshSessionTokens(session: BffSession): Promise<BffSess
       ? tokens.refresh_expires_in * 1000
       : SESSION_MAX_TTL_MS;
 
+  const baseUser = extractSessionUser(tokens.access_token, tokens.user);
+  const homeTenantId = stillExists.homeTenantId ?? baseUser.tenant_id;
+
+  let activeAccessToken = tokens.access_token;
+  let activeExpiresAt = now + tokens.expires_in * 1000;
+  let activeImpersonating: ImpersonatedTenant | null = null;
+  let activeTenantId = baseUser.tenant_id;
+
+  // Preserve active platform:admin tenant switch across proactive access token refresh
+  if (
+    stillExists.impersonatingTenant &&
+    stillExists.impersonatingTenant.id !== homeTenantId &&
+    isPlatformAdmin(baseUser.roles)
+  ) {
+    const switched = await authClient.switchTenant(
+      `Bearer ${tokens.access_token}`,
+      stillExists.impersonatingTenant.id,
+    );
+    if (switched.kind === 'ok') {
+      activeAccessToken = switched.data.access_token;
+      activeExpiresAt = now + switched.data.expires_in * 1000;
+      activeTenantId = switched.data.tenant_id;
+      activeImpersonating = {
+        id: switched.data.tenant_id,
+        slug: switched.data.tenant_slug,
+        name: switched.data.tenant_name,
+      };
+    }
+  }
+
   const updated: BffSession = {
     id: session.id,
-    accessToken: tokens.access_token,
+    accessToken: activeAccessToken,
     refreshToken: tokens.refresh_token,
-    expiresAt: now + tokens.expires_in * 1000,
+    expiresAt: activeExpiresAt,
     sessionExpiresAt: Math.min(session.sessionExpiresAt, now + refreshTtlMs),
-    user: extractSessionUser(tokens.access_token, tokens.user),
+    homeTenantId,
+    impersonatingTenant: activeImpersonating,
+    user: {
+      ...baseUser,
+      tenant_id: activeTenantId,
+      home_tenant_id: homeTenantId,
+      impersonating_tenant: activeImpersonating,
+    },
   };
   await activeStore.set(updated);
   return updated;
@@ -203,4 +255,69 @@ export async function updateSessionUserFlag(
     must_change_password: mustChangePassword,
   };
   await activeStore.set(session);
+}
+
+export async function switchSessionTenant(
+  session: BffSession,
+  targetTenantId: string | null,
+): Promise<
+  { ok: true; session: BffSession } | { ok: false; status: number; message: string }
+> {
+  if (!isPlatformAdmin(session.user.roles)) {
+    return {
+      ok: false,
+      status: 403,
+      message: 'Solo un administrador de plataforma puede operar en otros negocios.',
+    };
+  }
+
+  const homeTenantId = session.homeTenantId ?? session.user.tenant_id;
+  if (!homeTenantId) {
+    return {
+      ok: false,
+      status: 400,
+      message: 'La sesión actual no tiene un tenant base válido.',
+    };
+  }
+
+  const effectiveTargetId = targetTenantId ?? homeTenantId;
+  const isReturningHome = effectiveTargetId === homeTenantId;
+
+  const switched = await authClient.switchTenant(
+    `Bearer ${session.accessToken}`,
+    effectiveTargetId,
+  );
+  if (switched.kind !== 'ok') {
+    return {
+      ok: false,
+      status: switched.status,
+      message: switched.message,
+    };
+  }
+
+  const now = Date.now();
+  const nextImpersonating: ImpersonatedTenant | null = isReturningHome
+    ? null
+    : {
+        id: switched.data.tenant_id,
+        slug: switched.data.tenant_slug,
+        name: switched.data.tenant_name,
+      };
+
+  const updated: BffSession = {
+    ...session,
+    accessToken: switched.data.access_token,
+    expiresAt: now + switched.data.expires_in * 1000,
+    homeTenantId,
+    impersonatingTenant: nextImpersonating,
+    user: {
+      ...session.user,
+      tenant_id: switched.data.tenant_id,
+      home_tenant_id: homeTenantId,
+      impersonating_tenant: nextImpersonating,
+    },
+  };
+
+  await activeStore.set(updated);
+  return { ok: true, session: updated };
 }

@@ -160,6 +160,38 @@ impl TenantUserRepository for SqlxTenantUserRepository {
         Ok(rows.into_iter().map(Into::into).collect())
     }
 
+    async fn update_roles(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        roles: &[String],
+    ) -> Result<Option<TenantUser>, AppError> {
+        let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
+
+        let row = sqlx::query_as::<_, TenantUserRow>(
+            r#"
+            UPDATE tenant_users
+            SET roles = $3, updated_at = NOW()
+            WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL
+            RETURNING id, tenant_id, email, full_name, roles,
+                      is_active, must_change_password, last_login_at,
+                      created_at, updated_at, deleted_at
+            "#,
+        )
+        .bind(id)
+        .bind(tenant_id)
+        .bind(roles)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| AppError::DatabaseError(format!("Failed to update tenant user roles: {e}")))?;
+
+        tx.commit()
+            .await
+            .map_err(|e| AppError::DatabaseError(format!("Transaction commit failed: {e}")))?;
+
+        Ok(row.map(Into::into))
+    }
+
     async fn soft_delete(&self, tenant_id: Uuid, id: Uuid) -> Result<bool, AppError> {
         let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
 

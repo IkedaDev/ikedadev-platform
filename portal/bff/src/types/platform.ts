@@ -267,6 +267,13 @@ export interface CreateCalendarCommand {
   working_hours?: Record<string, unknown> | null;
 }
 
+export interface UpdateCalendarCommand {
+  name?: string;
+  timezone?: string;
+  allow_overlaps?: boolean;
+  working_hours?: Record<string, unknown> | null;
+}
+
 export interface EventRecord {
   id: string;
   tenant_id: string;
@@ -304,6 +311,17 @@ export interface CreateEventCommand {
   rrule?: string | null;
   status?: EventStatus;
   external_resource_id?: string | null;
+  metadata?: Record<string, unknown>;
+}
+
+export interface UpdateEventCommand {
+  title?: string;
+  description?: string | null;
+  starts_at?: string;
+  ends_at?: string;
+  timezone?: string;
+  rrule?: string | null;
+  status?: EventStatus;
   metadata?: Record<string, unknown>;
 }
 
@@ -398,6 +416,7 @@ export interface TenantSettingsPayload {
   slug: string;
   name: string;
   canEdit: boolean;
+  canEditFeatures: boolean;
   settings: TenantSettings;
 }
 

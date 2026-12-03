@@ -6,6 +6,8 @@ import type {
   CreateEventCommand,
   EventInstance,
   EventRecord,
+  UpdateCalendarCommand,
+  UpdateEventCommand,
 } from '../types/platform.js';
 import { ServiceHttpClient, type RequestContext } from './http.js';
 
@@ -27,6 +29,17 @@ export const eventsClient = {
 
   createCalendar(cmd: CreateCalendarCommand, ctx?: RequestContext): Promise<Calendar> {
     return http.requestData<Calendar>('POST', '/v1/calendars', { body: cmd, ctx });
+  },
+
+  updateCalendar(
+    id: string,
+    cmd: UpdateCalendarCommand,
+    ctx?: RequestContext,
+  ): Promise<Calendar> {
+    return http.requestData<Calendar>('PATCH', `/v1/calendars/${encodeURIComponent(id)}`, {
+      body: cmd,
+      ctx,
+    });
   },
 
   getCalendarAvailability(
@@ -60,6 +73,17 @@ export const eventsClient = {
 
   createEvent(cmd: CreateEventCommand, ctx?: RequestContext): Promise<EventRecord> {
     return http.requestData<EventRecord>('POST', '/v1/events', { body: cmd, ctx });
+  },
+
+  updateEvent(
+    id: string,
+    cmd: UpdateEventCommand,
+    ctx?: RequestContext,
+  ): Promise<EventRecord> {
+    return http.requestData<EventRecord>('PATCH', `/v1/events/${encodeURIComponent(id)}`, {
+      body: cmd,
+      ctx,
+    });
   },
 
   deleteEvent(id: string, ctx?: RequestContext): Promise<void> {

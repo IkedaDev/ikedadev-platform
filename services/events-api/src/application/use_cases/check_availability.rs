@@ -1,6 +1,8 @@
 use crate::domain::models::{AvailabilityResult, EventStatus, TimeRange};
 use crate::domain::repositories::{CalendarRepository, EventRepository};
-use crate::domain::services::{calculate_free_slots, expand_recurrence, merge_busy_intervals};
+use crate::domain::services::{
+    calculate_free_slots, expand_recurrence, merge_busy_intervals, non_working_intervals_for_range,
+};
 use chrono::Duration;
 use ikeda_core::error::AppError;
 use std::sync::Arc;
@@ -51,7 +53,7 @@ impl CheckAvailabilityUseCase {
         }
 
         // Verify calendar existence
-        let _calendar = self
+        let calendar = self
             .calendar_repo
             .find_by_id(tenant_id, query.calendar_id)
             .await?
@@ -92,10 +94,20 @@ impl CheckAvailabilityUseCase {
 
         let merged_busy = merge_busy_intervals(&busy_intervals);
 
+        let non_working = non_working_intervals_for_range(
+            calendar.working_hours.as_ref(),
+            &calendar.timezone,
+            &query.range,
+        )?;
+
+        let mut unavailable = Vec::with_capacity(merged_busy.len() + non_working.len());
+        unavailable.extend_from_slice(&merged_busy);
+        unavailable.extend_from_slice(&non_working);
+
         let duration_minutes = query.slot_duration_minutes.unwrap_or(30).max(5);
         let slot_duration = Duration::minutes(duration_minutes);
 
-        let available_slots = calculate_free_slots(&query.range, &merged_busy, slot_duration)?;
+        let available_slots = calculate_free_slots(&query.range, &unavailable, slot_duration)?;
 
         Ok(AvailabilityResult::new(
             query.calendar_id,

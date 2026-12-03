@@ -1,8 +1,16 @@
+export interface ImpersonatedTenant {
+  id: string;
+  slug: string;
+  name: string;
+}
+
 export interface SessionUser {
   id: string;
   email: string;
   name: string;
   tenant_id: string | null;
+  home_tenant_id?: string | null;
+  impersonating_tenant?: ImpersonatedTenant | null;
   roles: string[];
   must_change_password?: boolean;
 }
@@ -13,6 +21,8 @@ export interface BffSession {
   refreshToken?: string;
   expiresAt: number; // Access token expiration (Unix timestamp in ms)
   sessionExpiresAt: number; // Absolute BFF session expiration (Unix timestamp in ms)
+  homeTenantId?: string | null;
+  impersonatingTenant?: ImpersonatedTenant | null;
   user: SessionUser;
 }
 

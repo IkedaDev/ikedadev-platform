@@ -52,16 +52,14 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
   const loadSections = useCallback(async () => {
     setLoading(true);
     try {
-      const data = await bffClient.listSiteSections(
-        statusFilter === 'ALL' ? undefined : statusFilter,
-      );
+      const data = await bffClient.listSiteSections();
       setSections(data);
     } catch {
       // handled globally
     } finally {
       setLoading(false);
     }
-  }, [statusFilter]);
+  }, []);
 
   useEffect(() => {
     void loadSections();
@@ -72,6 +70,14 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
     const draft = sections.filter((s) => s.status === 'DRAFT').length;
     return { total: sections.length, published, draft };
   }, [sections]);
+
+  const visibleSections = useMemo(
+    () =>
+      statusFilter === 'ALL'
+        ? sections
+        : sections.filter((section) => section.status === statusFilter),
+    [sections, statusFilter],
+  );
 
   const handleCopyKey = async (key: string) => {
     try {
@@ -152,6 +158,7 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
   const handleToggleStatus = async (section: SiteSection) => {
     if (!canPublish || busyRowId) return;
     const nextStatus: SectionStatus = section.status === 'PUBLISHED' ? 'DRAFT' : 'PUBLISHED';
+    if (nextStatus === 'DRAFT' && section.is_structure_locked && !isPlatformAdmin) return;
 
     if (nextStatus === 'DRAFT') {
       const ok = await confirm({
@@ -269,13 +276,23 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
             </div>
           ))}
         </div>
-      ) : sections.length === 0 ? (
+      ) : visibleSections.length === 0 ? (
         <EmptyState
           icon={<Globe size={32} />}
-          title="Aún no hay secciones configuradas"
-          description="Crea la primera sección dinámica de tu sitio web (como Portada, Sobre Nosotros o Contacto) usando una plantilla o campos personalizados."
+          title={
+            sections.length === 0
+              ? 'Aún no hay secciones configuradas'
+              : statusFilter === 'PUBLISHED'
+                ? 'No hay secciones publicadas'
+                : 'No hay borradores'
+          }
+          description={
+            sections.length === 0
+              ? 'Crea la primera sección dinámica de tu sitio web (como Portada, Sobre Nosotros o Contacto) usando una plantilla o campos personalizados.'
+              : 'Cambia el filtro de estado para ver el resto de las secciones.'
+          }
           action={
-            canPublish ? (
+            sections.length === 0 && canPublish ? (
               <Button variant="primary" icon={<Plus size={16} />} onClick={openCreateSchema}>
                 Crear primera sección
               </Button>
@@ -284,10 +301,13 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
         />
       ) : (
         <div className="sections-grid">
-          {sections.map((section) => {
+          {visibleSections.map((section) => {
             const isBusy = busyRowId === section.id;
             const canEditContentForRow =
               canWrite && (canPublish || section.status === 'DRAFT');
+            const canToggleStatusForRow =
+              canPublish &&
+              (section.status === 'DRAFT' || !section.is_structure_locked || isPlatformAdmin);
             const canDeleteForRow =
               canPublish && (!section.is_structure_locked || isPlatformAdmin);
 
@@ -369,7 +389,7 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
                       </Button>
                     )}
 
-                    {canPublish && (
+                    {canToggleStatusForRow && (
                       <Button
                         type="button"
                         variant="ghost"

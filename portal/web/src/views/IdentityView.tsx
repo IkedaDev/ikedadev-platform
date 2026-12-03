@@ -1,4 +1,13 @@
-import { Check, Copy, KeyRound, ShieldCheck, Trash2, UserPlus, Users } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  KeyRound,
+  ShieldCheck,
+  SlidersHorizontal,
+  Trash2,
+  UserPlus,
+  Users,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { BffApiError, bffClient } from '../api/bffClient';
 import { usePermissions } from '../auth/permissions';
@@ -31,24 +40,390 @@ import {
 type IdentityTab = 'team' | 'integrations';
 
 function formatRoleLabel(roles: string[]): string {
-  if (roles.includes('tenant:admin') || roles.includes('platform:admin')) {
+  if (roles.includes('platform:admin')) {
+    return 'Plataforma';
+  }
+  if (roles.includes('tenant:admin')) {
     return 'Administrador';
   }
   return 'Colaborador';
 }
 
+interface UserScopeOption {
+  scope: string;
+  label: string;
+  description: string;
+}
+
+interface UserScopeGroup {
+  id: string;
+  label: string;
+  featureKey?: keyof TenantFeatures;
+  options: UserScopeOption[];
+}
+
+const USER_SCOPE_GROUPS: UserScopeGroup[] = [
+  {
+    id: 'crm',
+    label: 'Clientes',
+    featureKey: 'crm',
+    options: [
+      {
+        scope: 'crm:write',
+        label: 'Gestionar clientes',
+        description: 'Crear, editar y eliminar clientes (la lectura viene incluida).',
+      },
+    ],
+  },
+  {
+    id: 'bookings',
+    label: 'Agenda y Reservas',
+    featureKey: 'bookings',
+    options: [
+      {
+        scope: 'bookings:write',
+        label: 'Gestionar reservas',
+        description: 'Crear, confirmar, cancelar y eliminar reservas (activa Agenda automáticamente).',
+      },
+      {
+        scope: 'events:write',
+        label: 'Gestionar calendarios y eventos',
+        description: 'Crear calendarios, bloquear horarios y agendar eventos.',
+      },
+    ],
+  },
+  {
+    id: 'catalog',
+    label: 'Catálogo',
+    featureKey: 'catalog',
+    options: [
+      {
+        scope: 'catalog:write',
+        label: 'Gestionar catálogo',
+        description: 'Crear, editar y eliminar servicios, productos y categorías.',
+      },
+    ],
+  },
+  {
+    id: 'content',
+    label: 'Blog y Mi Sitio Web',
+    featureKey: 'content',
+    options: [
+      {
+        scope: 'content:read',
+        label: 'Ver contenido',
+        description: 'Acceder al blog y a las secciones del sitio web en modo lectura.',
+      },
+      {
+        scope: 'content:write',
+        label: 'Editar borradores',
+        description: 'Crear y editar artículos o secciones en estado borrador.',
+      },
+      {
+        scope: 'content:publish',
+        label: 'Publicar y administrar',
+        description: 'Publicar, archivar, editar publicados y configurar secciones no bloqueadas.',
+      },
+    ],
+  },
+  {
+    id: 'media',
+    label: 'Biblioteca de Medios',
+    featureKey: 'media',
+    options: [
+      {
+        scope: 'media:read',
+        label: 'Ver medios',
+        description: 'Explorar la biblioteca de imágenes y archivos del negocio.',
+      },
+      {
+        scope: 'media:write',
+        label: 'Subir archivos',
+        description: 'Subir imágenes a la biblioteca (excluye branding corporativo).',
+      },
+      {
+        scope: 'media:delete',
+        label: 'Eliminar archivos',
+        description: 'Eliminar archivos de la biblioteca de medios.',
+      },
+    ],
+  },
+  {
+    id: 'telemetry',
+    label: 'Actividad',
+    featureKey: 'telemetry',
+    options: [
+      {
+        scope: 'telemetry:read',
+        label: 'Ver actividad',
+        description: 'Consultar métricas y línea de tiempo de actividad.',
+      },
+      {
+        scope: 'telemetry:write',
+        label: 'Registrar actividad',
+        description: 'Enviar eventos de seguimiento y auditoría.',
+      },
+    ],
+  },
+];
+
+const USER_SCOPE_LABELS = new Map<string, string>(
+  USER_SCOPE_GROUPS.flatMap((g) => g.options.map((o) => [o.scope, o.label] as const)),
+);
+
+const DEFAULT_COLLABORATOR_SCOPES: readonly string[] = [
+  'crm:write',
+  'bookings:write',
+  'events:write',
+  'content:read',
+  'content:write',
+  'media:read',
+  'media:write',
+];
+
+function getVisibleUserScopeGroups(features?: TenantFeatures): UserScopeGroup[] {
+  return USER_SCOPE_GROUPS.filter((group) => {
+    if (!group.featureKey || !features) return true;
+    return features[group.featureKey] !== false;
+  });
+}
+
+function getDefaultScopesForFeatures(features?: TenantFeatures): string[] {
+  const allowed = new Set(
+    getVisibleUserScopeGroups(features).flatMap((g) => g.options.map((o) => o.scope)),
+  );
+  return DEFAULT_COLLABORATOR_SCOPES.filter((s) => allowed.has(s));
+}
+
+function extractGranularScopes(roles: string[]): string[] {
+  return roles.filter(
+    (r) =>
+      r !== 'tenant:member' &&
+      r !== 'staff' &&
+      r !== 'tenant:admin' &&
+      r !== 'platform:admin' &&
+      r !== '*' &&
+      USER_SCOPE_LABELS.has(r),
+  );
+}
+
+function toggleUserScope(current: string[], scope: string): string[] {
+  const next = new Set(current);
+  const adding = !next.has(scope);
+
+  if (adding) {
+    next.add(scope);
+    // Booking creation requires both bookings:write and events:write
+    if (scope === 'bookings:write') {
+      next.add('events:write');
+    }
+    if (scope === 'content:write') {
+      next.add('content:read');
+    }
+    if (scope === 'content:publish') {
+      next.add('content:read');
+      next.add('content:write');
+    }
+    if (scope === 'media:write') {
+      next.add('media:read');
+    }
+    if (scope === 'media:delete') {
+      next.add('media:read');
+      next.add('media:write');
+    }
+  } else {
+    next.delete(scope);
+    if (scope === 'events:write') {
+      next.delete('bookings:write');
+    }
+    if (scope === 'content:read') {
+      next.delete('content:write');
+      next.delete('content:publish');
+    }
+    if (scope === 'content:write') {
+      next.delete('content:publish');
+    }
+    if (scope === 'media:read') {
+      next.delete('media:write');
+      next.delete('media:delete');
+    }
+    if (scope === 'media:write') {
+      next.delete('media:delete');
+    }
+  }
+
+  return Array.from(next);
+}
+
+interface UserPermissionsSelectorProps {
+  selectedScopes: string[];
+  onChange: (scopes: string[]) => void;
+  tenantFeatures?: TenantFeatures;
+  disabled?: boolean;
+}
+
+function UserPermissionsSelector({
+  selectedScopes,
+  onChange,
+  tenantFeatures,
+  disabled = false,
+}: UserPermissionsSelectorProps) {
+  const groups = useMemo(() => getVisibleUserScopeGroups(tenantFeatures), [tenantFeatures]);
+  const selectedSet = useMemo(() => new Set(selectedScopes), [selectedScopes]);
+  const allVisibleScopes = useMemo(
+    () => groups.flatMap((g) => g.options.map((o) => o.scope)),
+    [groups],
+  );
+  const defaultOperational = useMemo(
+    () => getDefaultScopesForFeatures(tenantFeatures),
+    [tenantFeatures],
+  );
+
+  return (
+    <div className="stack-sm">
+      <div className="row-between row-wrap gap-xs">
+        <span className="text-sm font-semibold">Permisos granulares del colaborador</span>
+        <span className="text-xs text-muted">
+          {selectedScopes.length} {selectedScopes.length === 1 ? 'permiso' : 'permisos'}
+        </span>
+      </div>
+
+      <div className="scope-presets-row">
+        <button
+          type="button"
+          className="scope-preset-btn"
+          disabled={disabled}
+          onClick={() => onChange(defaultOperational)}
+        >
+          Operativo recomendado
+        </button>
+        <button
+          type="button"
+          className="scope-preset-btn"
+          disabled={disabled}
+          onClick={() => onChange(allVisibleScopes)}
+        >
+          Todos los módulos
+        </button>
+        <button
+          type="button"
+          className="scope-preset-btn"
+          disabled={disabled}
+          onClick={() => onChange([])}
+        >
+          Solo lectura
+        </button>
+      </div>
+
+      {selectedSet.has('bookings:write') && (
+        <div className="alert-banner alert-banner-info">
+          <div className="alert-banner-body text-xs">
+            Crear reservas requiere permisos de agenda (<code>events:write</code>), por lo que se
+            mantiene activo automáticamente junto con <code>bookings:write</code>.
+          </div>
+        </div>
+      )}
+
+      <div className="scope-groups-list">
+        {groups.map((group) => {
+          const groupSelectedCount = group.options.filter((o) => selectedSet.has(o.scope)).length;
+          return (
+            <div
+              key={group.id}
+              className={`scope-api-card ${groupSelectedCount > 0 ? 'has-selection' : ''}`}
+            >
+              <div className="scope-api-header">
+                <span className="font-semibold text-sm">{group.label}</span>
+                <span className="text-xs text-muted">
+                  {groupSelectedCount}/{group.options.length}
+                </span>
+              </div>
+              <div className="scope-api-body">
+                <div className="scope-checkbox-grid">
+                  {group.options.map((opt) => {
+                    const checked = selectedSet.has(opt.scope);
+                    return (
+                      <label
+                        key={opt.scope}
+                        className={`scope-checkbox-item ${checked ? 'is-checked' : ''}`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={disabled}
+                          onChange={() => onChange(toggleUserScope(selectedScopes, opt.scope))}
+                        />
+                        <div className="stack-xs min-w-0">
+                          <span className="text-sm font-medium">{opt.label}</span>
+                          <span className="text-xs text-muted">{opt.description}</span>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+interface UserPermissionsBadgesProps {
+  roles: string[];
+}
+
+function UserPermissionsBadges({ roles }: UserPermissionsBadgesProps) {
+  if (roles.includes('platform:admin')) {
+    return <StatusBadge label="Acceso de plataforma" tone="blue" />;
+  }
+  if (roles.includes('tenant:admin')) {
+    return <StatusBadge label="Acceso total" tone="blue" />;
+  }
+  const granular = extractGranularScopes(roles);
+  if (granular.length === 0) {
+    return <StatusBadge label="Solo lectura" tone="gray" />;
+  }
+  const visible = granular.slice(0, 3);
+  const remaining = granular.length - visible.length;
+  return (
+    <div className="scope-summary-cell row-xs row-wrap">
+      {visible.map((scope) => (
+        <span key={scope} className="scope-code-pill" title={scope}>
+          {USER_SCOPE_LABELS.get(scope) ?? scope}
+        </span>
+      ))}
+      {remaining > 0 && (
+        <span className="text-xs text-muted" title={granular.slice(3).join(', ')}>
+          +{remaining} más
+        </span>
+      )}
+    </div>
+  );
+}
+
 interface UserDrawerFormProps {
+  tenantFeatures?: TenantFeatures;
   onDirtyChange: (dirty: boolean) => void;
   onSaved: (created: TenantUser) => void;
   onCancel: () => void;
 }
 
-function UserDrawerForm({ onDirtyChange, onSaved, onCancel }: UserDrawerFormProps) {
+function UserDrawerForm({
+  tenantFeatures,
+  onDirtyChange,
+  onSaved,
+  onCancel,
+}: UserDrawerFormProps) {
   const { toast } = useToast();
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<'tenant:member' | 'tenant:admin'>('tenant:member');
+  const [selectedScopes, setSelectedScopes] = useState<string[]>(() =>
+    getDefaultScopesForFeatures(tenantFeatures),
+  );
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -65,13 +440,16 @@ function UserDrawerForm({ onDirtyChange, onSaved, onCancel }: UserDrawerFormProp
       return;
     }
 
+    const rolesToAssign =
+      role === 'tenant:admin' ? ['tenant:admin'] : ['tenant:member', ...selectedScopes];
+
     setSaving(true);
     try {
       const created = await bffClient.createUser({
         full_name: fullName.trim(),
         email: email.trim(),
         initial_password: trimmedPassword || undefined,
-        roles: [role],
+        roles: rolesToAssign,
       });
       toast.success(`Miembro "${fullName.trim()}" agregado al equipo.`);
       onDirtyChange(false);
@@ -138,9 +516,28 @@ function UserDrawerForm({ onDirtyChange, onSaved, onCancel }: UserDrawerFormProp
           onDirtyChange(true);
         }}
       >
-        <option value="tenant:member">Colaborador (gestión operativa diaria)</option>
+        <option value="tenant:member">Colaborador (permisos granulares por módulo)</option>
         <option value="tenant:admin">Administrador (acceso total y ajustes)</option>
       </Select>
+
+      {role === 'tenant:member' ? (
+        <UserPermissionsSelector
+          selectedScopes={selectedScopes}
+          onChange={(next) => {
+            setSelectedScopes(next);
+            onDirtyChange(true);
+          }}
+          tenantFeatures={tenantFeatures}
+          disabled={saving}
+        />
+      ) : (
+        <div className="alert-banner alert-banner-info">
+          <div className="alert-banner-body text-xs">
+            El rol Administrador tiene acceso total a todos los módulos habilitados, ajustes de
+            marca y gestión de equipo.
+          </div>
+        </div>
+      )}
 
       <div className="row-end">
         <Button variant="secondary" type="button" onClick={onCancel} disabled={saving}>
@@ -148,6 +545,118 @@ function UserDrawerForm({ onDirtyChange, onSaved, onCancel }: UserDrawerFormProp
         </Button>
         <Button variant="primary" type="submit" isLoading={saving}>
           Agregar miembro
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+interface EditUserPermissionsFormProps {
+  target: TenantUser;
+  callerIsPlatformAdmin: boolean;
+  tenantFeatures?: TenantFeatures;
+  onDirtyChange: (dirty: boolean) => void;
+  onSaved: (updated: TenantUser) => void;
+  onCancel: () => void;
+}
+
+function EditUserPermissionsForm({
+  target,
+  callerIsPlatformAdmin,
+  tenantFeatures,
+  onDirtyChange,
+  onSaved,
+  onCancel,
+}: EditUserPermissionsFormProps) {
+  const { toast } = useToast();
+  const initialRole: 'tenant:member' | 'tenant:admin' = target.roles.includes('tenant:admin')
+    ? 'tenant:admin'
+    : 'tenant:member';
+  const [role, setRole] = useState<'tenant:member' | 'tenant:admin'>(initialRole);
+  const [selectedScopes, setSelectedScopes] = useState<string[]>(() =>
+    extractGranularScopes(target.roles),
+  );
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    const nextRoles =
+      role === 'tenant:admin' ? ['tenant:admin'] : ['tenant:member', ...selectedScopes];
+
+    setSaving(true);
+    try {
+      const updated = await bffClient.updateUserRoles(target.id, nextRoles);
+      toast.success(
+        `Permisos de "${target.full_name}" actualizados. Los cambios aplicarán en su próximo inicio de sesión o refresco automático.`,
+      );
+      onDirtyChange(false);
+      onSaved(updated);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'No se pudieron actualizar los permisos.';
+      setFormError(msg);
+      if (!(err instanceof BffApiError && err.notified)) {
+        toast.error(msg);
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <form className="form-grid" onSubmit={handleSubmit}>
+      {formError && (
+        <div className="alert-banner alert-banner-danger" role="alert">
+          <div className="alert-banner-body">{formError}</div>
+        </div>
+      )}
+
+      <div className="stack-xs">
+        <div className="font-semibold">{target.full_name}</div>
+        <div className="text-xs text-muted">{target.email}</div>
+      </div>
+
+      {callerIsPlatformAdmin && (
+        <Select
+          label="Rol en el equipo"
+          value={role}
+          disabled={saving}
+          onChange={(e) => {
+            setRole(e.target.value as 'tenant:member' | 'tenant:admin');
+            onDirtyChange(true);
+          }}
+        >
+          <option value="tenant:member">Colaborador (permisos granulares por módulo)</option>
+          <option value="tenant:admin">Administrador (acceso total y ajustes)</option>
+        </Select>
+      )}
+
+      {role === 'tenant:member' ? (
+        <UserPermissionsSelector
+          selectedScopes={selectedScopes}
+          onChange={(next) => {
+            setSelectedScopes(next);
+            onDirtyChange(true);
+          }}
+          tenantFeatures={tenantFeatures}
+          disabled={saving}
+        />
+      ) : (
+        <div className="alert-banner alert-banner-info">
+          <div className="alert-banner-body text-xs">
+            El rol Administrador tiene acceso total a todos los módulos habilitados del negocio.
+            Para asignar permisos granulares específicos, cambia el rol a Colaborador.
+          </div>
+        </div>
+      )}
+
+      <div className="row-end">
+        <Button variant="secondary" type="button" onClick={onCancel} disabled={saving}>
+          Cancelar
+        </Button>
+        <Button variant="primary" type="submit" isLoading={saving}>
+          Guardar permisos
         </Button>
       </div>
     </form>
@@ -300,7 +809,7 @@ export interface IdentityViewProps {
 }
 
 export function IdentityView({ user }: IdentityViewProps) {
-  const { can } = usePermissions(user);
+  const { can, isPlatformAdmin } = usePermissions(user);
   const { settings } = useTheme();
   const canWrite = can('identity:write');
   const { openDrawer, closeDrawer } = useDrawer();
@@ -411,11 +920,12 @@ export function IdentityView({ user }: IdentityViewProps) {
     dirtyRef.current = false;
     openDrawer({
       title: 'Agregar miembro al equipo',
-      subtitle: 'Invita a una persona y define su nivel de acceso.',
-      size: 'sm',
+      subtitle: 'Invita a una persona y define su rol y permisos granulares.',
+      size: 'md',
       hasUnsavedChanges: () => dirtyRef.current,
       content: (
         <UserDrawerForm
+          tenantFeatures={settings.features}
           onDirtyChange={(dirty) => {
             dirtyRef.current = dirty;
           }}
@@ -430,7 +940,37 @@ export function IdentityView({ user }: IdentityViewProps) {
         />
       ),
     });
-  }, [openDrawer, closeDrawer, loadData, showGeneratedPasswordModal]);
+  }, [openDrawer, closeDrawer, loadData, showGeneratedPasswordModal, settings.features]);
+
+  const openEditUserPermissionsDrawer = useCallback(
+    (target: TenantUser) => {
+      dirtyRef.current = false;
+      openDrawer({
+        title: 'Permisos de miembro',
+        subtitle: isPlatformAdmin
+          ? 'Ajusta el rol y los permisos granulares de este miembro.'
+          : 'Activa o desactiva los módulos y acciones permitidas para este colaborador.',
+        size: 'md',
+        hasUnsavedChanges: () => dirtyRef.current,
+        content: (
+          <EditUserPermissionsForm
+            target={target}
+            callerIsPlatformAdmin={isPlatformAdmin}
+            tenantFeatures={settings.features}
+            onDirtyChange={(dirty) => {
+              dirtyRef.current = dirty;
+            }}
+            onCancel={() => closeDrawer(false)}
+            onSaved={() => {
+              closeDrawer(true);
+              void loadData();
+            }}
+          />
+        ),
+      });
+    },
+    [openDrawer, closeDrawer, loadData, isPlatformAdmin, settings.features],
+  );
 
   const openCreateApiKeyDrawer = useCallback(() => {
     dirtyRef.current = false;
@@ -535,10 +1075,16 @@ export function IdentityView({ user }: IdentityViewProps) {
           return (
             <StatusBadge
               label={roleLabel}
-              tone={roleLabel === 'Administrador' ? 'blue' : 'gray'}
+              tone={roleLabel === 'Colaborador' ? 'gray' : 'blue'}
             />
           );
         },
+      },
+      {
+        key: 'permissions',
+        header: 'Permisos',
+        hideOnMobile: true,
+        render: (u) => <UserPermissionsBadges roles={u.roles} />,
       },
       {
         key: 'status',
@@ -554,23 +1100,53 @@ export function IdentityView({ user }: IdentityViewProps) {
         key: 'actions',
         header: 'Acción',
         align: 'right',
-        render: (u) => (
-          <div className="row-end">
-            <Button
-              variant="danger"
-              size="sm"
-              icon={<Trash2 size={13} />}
-              onClick={() => handleDeleteUser(u)}
-              disabled={busyRowId === u.id}
-              isLoading={busyRowId === u.id}
-              aria-label={`Eliminar miembro ${u.full_name}`}
-              title="Eliminar acceso"
-            />
-          </div>
-        ),
+        render: (u) => {
+          const isSelf = u.id === user.id;
+          const targetIsPlatformAdmin =
+            u.roles.includes('platform:admin') || u.roles.includes('*');
+          const targetIsTenantAdmin = u.roles.includes('tenant:admin');
+          const canEditPermissions =
+            canWrite &&
+            !isSelf &&
+            !targetIsPlatformAdmin &&
+            (isPlatformAdmin || !targetIsTenantAdmin);
+
+          return (
+            <div className="row-xs row-end row-wrap">
+              {canEditPermissions && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={<SlidersHorizontal size={13} />}
+                  onClick={() => openEditUserPermissionsDrawer(u)}
+                  disabled={busyRowId === u.id}
+                >
+                  Permisos
+                </Button>
+              )}
+              <Button
+                variant="danger"
+                size="sm"
+                icon={<Trash2 size={13} />}
+                onClick={() => handleDeleteUser(u)}
+                disabled={busyRowId === u.id || isSelf || (targetIsPlatformAdmin && !isPlatformAdmin)}
+                isLoading={busyRowId === u.id}
+                aria-label={`Eliminar miembro ${u.full_name}`}
+                title={isSelf ? 'No puedes eliminar tu propia cuenta' : 'Eliminar acceso'}
+              />
+            </div>
+          );
+        },
       },
     ],
-    [busyRowId, handleDeleteUser],
+    [
+      busyRowId,
+      canWrite,
+      handleDeleteUser,
+      isPlatformAdmin,
+      openEditUserPermissionsDrawer,
+      user.id,
+    ],
   );
 
   const apiKeyColumns = useMemo<DataTableColumn<ApiKeySummary>[]>(

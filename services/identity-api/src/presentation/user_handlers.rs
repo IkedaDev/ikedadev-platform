@@ -3,9 +3,10 @@ use super::state::AppState;
 use super::tenant_handlers::SCOPE_PLATFORM_ADMIN;
 use crate::application::use_cases::{
     CreateTenantUserCommand, CreateTenantUserUseCase, DeleteTenantUserUseCase,
-    ListTenantUsersUseCase,
+    ListTenantUsersUseCase, UpdateTenantUserRolesCommand, UpdateTenantUserRolesUseCase,
 };
 use crate::domain::models::{CreatedTenantUser, TenantUser};
+use crate::domain::scopes::is_allowed_user_granular_scope;
 use axum::{
     extract::{Path, State},
     http::StatusCode,
@@ -56,6 +57,17 @@ fn is_valid_role_identifier(value: &str) -> bool {
 
 const MAX_ROLES_PER_USER: usize = 64;
 
+const ROLE_TENANT_MEMBER: &str = "tenant:member";
+const ROLE_STAFF: &str = "staff";
+
+fn is_allowed_base_or_granular_user_role(trimmed: &str) -> bool {
+    trimmed == ROLE_TENANT_MEMBER
+        || trimmed == ROLE_STAFF
+        || trimmed.eq_ignore_ascii_case(SCOPE_TENANT_ADMIN)
+        || trimmed.eq_ignore_ascii_case(SCOPE_PLATFORM_ADMIN)
+        || is_allowed_user_granular_scope(trimmed)
+}
+
 pub(crate) fn validate_and_authorize_roles(
     ctx: &TenantContext,
     roles: &[String],
@@ -87,6 +99,61 @@ pub(crate) fn validate_and_authorize_roles(
         if !is_valid_role_identifier(trimmed) {
             return Err(AppError::BadRequest(format!(
                 "Invalid role identifier '{role}': must be 1..=64 ASCII characters matching [a-zA-Z0-9:_-]"
+            )));
+        }
+        if !is_allowed_base_or_granular_user_role(trimmed) {
+            return Err(AppError::BadRequest(format!(
+                "Disallowed or unknown user scope '{role}'"
+            )));
+        }
+        if !normalized.iter().any(|r| r == trimmed) {
+            normalized.push(trimmed.to_string());
+        }
+    }
+    Ok(normalized)
+}
+
+pub(crate) fn validate_and_authorize_role_update(
+    ctx: &TenantContext,
+    roles: &[String],
+) -> Result<Vec<String>, AppError> {
+    if roles.is_empty() {
+        return Err(AppError::BadRequest(
+            "At least one role must be provided".to_string(),
+        ));
+    }
+    if roles.len() > MAX_ROLES_PER_USER {
+        return Err(AppError::BadRequest(format!(
+            "Too many roles: maximum {MAX_ROLES_PER_USER} allowed"
+        )));
+    }
+    let is_platform_admin = ctx.has_scope(SCOPE_PLATFORM_ADMIN);
+    let mut normalized = Vec::with_capacity(roles.len());
+    for role in roles {
+        let trimmed = role.trim();
+        if trimmed == "*" {
+            return Err(AppError::Forbidden(
+                "Wildcard '*' role cannot be assigned to user accounts".to_string(),
+            ));
+        }
+        if !is_platform_admin && trimmed.eq_ignore_ascii_case(SCOPE_PLATFORM_ADMIN) {
+            return Err(AppError::Forbidden(
+                "Cannot assign 'platform:admin' without 'platform:admin' scope".to_string(),
+            ));
+        }
+        if !is_platform_admin && trimmed.eq_ignore_ascii_case(SCOPE_TENANT_ADMIN) {
+            return Err(AppError::Forbidden(
+                "Only 'platform:admin' can promote a user to 'tenant:admin'".to_string(),
+            ));
+        }
+        if !is_valid_role_identifier(trimmed) {
+            return Err(AppError::BadRequest(format!(
+                "Invalid role identifier '{role}': must be 1..=64 ASCII characters matching [a-zA-Z0-9:_-]"
+            )));
+        }
+        if !is_allowed_base_or_granular_user_role(trimmed) {
+            return Err(AppError::BadRequest(format!(
+                "Disallowed or unknown user scope '{role}'"
             )));
         }
         if !normalized.iter().any(|r| r == trimmed) {
@@ -185,6 +252,49 @@ pub async fn delete_user(
     )))
 }
 
+/// Replaces the roles and granular scopes of an existing user within the tenant.
+#[utoipa::path(
+    patch,
+    path = "/v1/users/{id}/roles",
+    tag = "Users",
+    params(
+        ("id" = Uuid, Path, description = "Internal tenant user unique identifier")
+    ),
+    request_body = UpdateTenantUserRolesCommand,
+    responses(
+        (status = 200, description = "User roles updated successfully", body = ApiResponse<TenantUser>),
+        (status = 400, description = "Invalid roles payload or self-modification attempt", body = ApiResponse<serde_json::Value>),
+        (status = 403, description = "Forbidden: insufficient privileges or escalation attempt", body = ApiResponse<serde_json::Value>),
+        (status = 404, description = "User not found", body = ApiResponse<serde_json::Value>),
+        (status = 401, description = "Unauthorized", body = ApiResponse<serde_json::Value>)
+    )
+)]
+pub async fn update_user_roles(
+    State(state): State<AppState>,
+    ctx: TenantContext,
+    Path(id): Path<Uuid>,
+    Json(cmd): Json<UpdateTenantUserRolesCommand>,
+) -> Result<impl IntoResponse, AppError> {
+    if !ctx.has_scope(SCOPE_TENANT_ADMIN) && !ctx.has_scope(SCOPE_PLATFORM_ADMIN) {
+        return Err(AppError::Forbidden(
+            "Missing required scope: 'tenant:admin' or 'platform:admin'".to_string(),
+        ));
+    }
+    let normalized_roles = validate_and_authorize_role_update(&ctx, &cmd.roles)?;
+    let caller_is_platform_admin = ctx.has_scope(SCOPE_PLATFORM_ADMIN);
+    let use_case = UpdateTenantUserRolesUseCase::new(state.user_repo.clone());
+    let updated = use_case
+        .execute(
+            ctx.tenant_id,
+            id,
+            ctx.user_id,
+            caller_is_platform_admin,
+            normalized_roles,
+        )
+        .await?;
+    Ok(Json(ApiResponse::ok(updated)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,6 +378,14 @@ mod tests {
         }
         async fn find_by_tenant(&self, _tenant_id: Uuid) -> Result<Vec<TenantUser>, AppError> {
             Ok(Vec::new())
+        }
+        async fn update_roles(
+            &self,
+            _tenant_id: Uuid,
+            _id: Uuid,
+            _roles: &[String],
+        ) -> Result<Option<TenantUser>, AppError> {
+            Ok(None)
         }
         async fn soft_delete(&self, _tenant_id: Uuid, _id: Uuid) -> Result<bool, AppError> {
             Ok(true)

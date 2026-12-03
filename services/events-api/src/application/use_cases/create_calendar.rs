@@ -1,5 +1,6 @@
 use crate::domain::models::Calendar;
 use crate::domain::repositories::CalendarRepository;
+use crate::domain::services::validate_working_hours;
 use ikeda_core::error::AppError;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -52,6 +53,10 @@ impl CreateCalendarUseCase {
         }
 
         let allow_overlaps = cmd.allow_overlaps.unwrap_or(true);
+
+        if let Some(ref wh) = cmd.working_hours {
+            validate_working_hours(wh)?;
+        }
 
         let calendar = Calendar::new(tenant_id, name, timezone, allow_overlaps, cmd.working_hours);
 

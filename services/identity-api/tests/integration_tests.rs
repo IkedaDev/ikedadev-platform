@@ -517,6 +517,22 @@ async fn test_identity_rbac_privilege_escalation_and_cross_tenant_isolation() {
                 .cloned()
                 .collect())
         }
+        async fn update_roles(
+            &self,
+            tenant_id: Uuid,
+            id: Uuid,
+            roles: &[String],
+        ) -> Result<Option<TenantUser>, AppError> {
+            let mut guard = self.0.lock().unwrap();
+            if let Some(u) = guard
+                .iter_mut()
+                .find(|u| u.tenant_id == tenant_id && u.id == id && u.deleted_at.is_none())
+            {
+                u.roles = roles.to_vec();
+                return Ok(Some(u.clone()));
+            }
+            Ok(None)
+        }
         async fn soft_delete(&self, tenant_id: Uuid, id: Uuid) -> Result<bool, AppError> {
             let mut guard = self.0.lock().unwrap();
             if let Some(u) = guard
@@ -837,18 +853,55 @@ async fn test_identity_rbac_privilege_escalation_and_cross_tenant_isolation() {
         .unwrap();
     assert_eq!(res_del_b.status(), StatusCode::NOT_FOUND);
 
-    // 7. tenant:admin CANNOT read or patch /v1/tenants/{id} directly -> 403 Forbidden
-    let res_get_t = app
+    // 7. tenant:admin CANNOT read another tenant (cross-tenant) or patch restricted fields/features -> 403 Forbidden
+    let res_get_other = app
         .clone()
         .oneshot(
             Request::builder()
                 .method("GET")
-                .uri(format!("/v1/tenants/{tenant_a}"))
+                .uri(format!("/v1/tenants/{tenant_b}"))
                 .header(HEADER_API_KEY, "key-a-admin")
                 .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(res_get_t.status(), StatusCode::FORBIDDEN);
+    assert_eq!(res_get_other.status(), StatusCode::FORBIDDEN);
+
+    let res_patch_features = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/v1/tenants/{tenant_a}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, "key-a-admin")
+                .body(Body::from(
+                    serde_json::json!({
+                        "config": { "features": { "telemetry": true } }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_patch_features.status(), StatusCode::FORBIDDEN);
+
+    let res_patch_status = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/v1/tenants/{tenant_a}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, "key-a-admin")
+                .body(Body::from(
+                    serde_json::json!({ "status": "SUSPENDED" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_patch_status.status(), StatusCode::FORBIDDEN);
 }

@@ -22,11 +22,19 @@ export interface Criteria {
   pagination?: { page?: number; limit?: number };
 }
 
+export interface ImpersonatedTenant {
+  id: string;
+  slug: string;
+  name: string;
+}
+
 export interface AuthUser {
   id: string;
   email: string;
   name: string;
   tenant_id: string | null;
+  home_tenant_id?: string | null;
+  impersonating_tenant?: ImpersonatedTenant | null;
   roles: string[];
   must_change_password?: boolean;
 }
@@ -101,6 +109,7 @@ export interface TenantSettingsResponse {
   slug: string;
   name: string;
   canEdit: boolean;
+  canEditFeatures?: boolean;
   settings: TenantSettings;
 }
 
@@ -180,18 +189,51 @@ export interface CatalogItemMutationPayload {
   metadata?: Record<string, unknown>;
 }
 
+export type WorkingDayKey = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
+
+export interface WorkingHoursInterval {
+  start: string;
+  end: string;
+}
+
+export type WorkingHoursMap = Partial<Record<WorkingDayKey, WorkingHoursInterval[]>>;
+
 export interface Calendar {
   id: string;
   name: string;
   timezone: string;
   allow_overlaps: boolean;
-  working_hours: Record<string, unknown> | null;
+  working_hours: WorkingHoursMap | Record<string, unknown> | null;
   created_at: string;
 }
 
 export interface TimeRange {
   starts_at: string;
   ends_at: string;
+}
+
+export type CalendarEventStatus = 'CONFIRMED' | 'TENTATIVE' | 'CANCELLED';
+
+export interface CalendarEventInstance {
+  event_id: string;
+  calendar_id: string;
+  title: string;
+  time_range: TimeRange;
+  status: CalendarEventStatus;
+  is_recurring: boolean;
+  is_exception: boolean;
+}
+
+export interface CalendarEventRecord {
+  id: string;
+  calendar_id: string;
+  title: string;
+  description: string | null;
+  time_range: TimeRange;
+  timezone: string;
+  rrule: string | null;
+  status: CalendarEventStatus;
+  metadata: Record<string, unknown>;
 }
 
 export interface AvailabilityResult {

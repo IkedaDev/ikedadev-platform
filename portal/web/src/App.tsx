@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { bffClient, registerUnauthorizedHandler } from './api/bffClient';
+import { BffApiError, bffClient, registerUnauthorizedHandler } from './api/bffClient';
 import { tracker } from './api/tracker';
-import { can, canAccessSection } from './auth/permissions';
+import { can, canAccessSection, resolveEffectiveFeatures } from './auth/permissions';
 import { AppLayout } from './components/AppLayout';
 import { ChangePasswordForm } from './components/auth/ChangePasswordModal';
 import type { NavSection } from './components/Sidebar';
@@ -22,10 +22,10 @@ import { SiteSectionsView } from './views/SiteSectionsView';
 import { TelemetryView } from './views/TelemetryView';
 
 export function App() {
-  const { settings, reloadSettings, clearTenantState } = useTheme();
+  const { settings, isLoading: settingsLoading, reloadSettings, clearTenantState } = useTheme();
   const { confirm, openModal, closeModal, clearModals } = useModal();
   const { closeDrawer } = useDrawer();
-  const { clearToasts } = useToast();
+  const { toast, clearToasts } = useToast();
   const [section, setSection] = useState<NavSection>('dashboard');
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
@@ -124,15 +124,26 @@ export function App() {
     }
   }, [user, section, settings.features, health]);
 
-  // Preserve telemetry page view tracking on navigation (only when telemetry module is mounted and permitted)
-  const telemetryMounted = health !== null && health.upstreams.telemetry?.status !== 404;
+  // Preserve telemetry page view tracking on navigation (only when effective telemetry is enabled and permitted)
+  const effectiveFeatures = resolveEffectiveFeatures(settings.features, health);
+  const telemetryTrackingAllowed =
+    Boolean(user) &&
+    health !== null &&
+    !settingsLoading &&
+    effectiveFeatures.telemetry &&
+    can(user, 'telemetry:write');
+
   useEffect(() => {
-    if (!user || !telemetryMounted || !can(user, 'telemetry:write')) return;
+    tracker.setEnabled(telemetryTrackingAllowed);
+  }, [telemetryTrackingAllowed]);
+
+  useEffect(() => {
+    if (!user || !telemetryTrackingAllowed) return;
     tracker.trackPageView(section, {
       user_id: user.id,
       tenant_id: user.tenant_id,
     });
-  }, [section, user, telemetryMounted]);
+  }, [section, user, telemetryTrackingAllowed]);
 
   const handleSelectSection = useCallback(
     async (next: NavSection) => {
@@ -215,6 +226,40 @@ export function App() {
     }
   };
 
+  const [switchingTenant, setSwitchingTenant] = useState(false);
+
+  const handleSwitchTenant = useCallback(
+    async (targetTenantId: string | null) => {
+      if (switchingTenant) return;
+      setSwitchingTenant(true);
+      try {
+        const res = await bffClient.switchTenant(targetTenantId);
+        if (!res.authenticated || !res.user) {
+          throw new Error('No se pudo actualizar el contexto del negocio.');
+        }
+        settingsDirtyRef.current = false;
+        closeDrawer(true);
+        closeModal();
+        setUser(res.user);
+        await reloadSettings();
+        if (res.user.impersonating_tenant) {
+          setSection('dashboard');
+          toast.success(`Operando en "${res.user.impersonating_tenant.name}".`);
+        } else {
+          setSection('platform-tenants');
+          toast.info('Volviste a tu negocio principal.');
+        }
+      } catch (err) {
+        if (!(err instanceof BffApiError && err.notified)) {
+          toast.error(err instanceof Error ? err.message : 'No se pudo cambiar de negocio.');
+        }
+      } finally {
+        setSwitchingTenant(false);
+      }
+    },
+    [switchingTenant, closeDrawer, closeModal, reloadSettings, toast],
+  );
+
   if (!authChecked) {
     return (
       <div className="login-shell">
@@ -250,6 +295,10 @@ export function App() {
       user={user}
       onLogout={handleLogout}
       onChangePassword={() => openChangePasswordModal(false)}
+      onExitImpersonation={() => {
+        void handleSwitchTenant(null);
+      }}
+      exitingImpersonation={switchingTenant}
       health={health}
       healthLoading={healthLoading}
       onRefreshHealth={checkHealth}
@@ -264,7 +313,7 @@ export function App() {
         />
       )}
       {section === 'clients' && canAccessSection(user, 'clients', settings.features, health) && (
-        <ClientsView user={user} />
+        <ClientsView user={user} health={health} />
       )}
       {section === 'catalog' && canAccessSection(user, 'catalog', settings.features, health) && (
         <CatalogView user={user} />
@@ -292,7 +341,13 @@ export function App() {
       )}
       {section === 'platform-tenants' &&
         canAccessSection(user, 'platform-tenants', settings.features, health) && (
-          <PlatformTenantsView user={user} />
+          <PlatformTenantsView
+            user={user}
+            switchingTenant={switchingTenant}
+            onOperateTenant={(tenant) => {
+              void handleSwitchTenant(tenant.id);
+            }}
+          />
         )}
     </AppLayout>
   );

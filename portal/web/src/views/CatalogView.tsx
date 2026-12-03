@@ -42,7 +42,7 @@ const TYPE_FILTER_LABEL: Record<TypeFilter, string> = {
   BUNDLE: 'Paquetes',
 };
 
-const CURRENCY_OPTIONS = ['CLP', 'USD', 'EUR', 'MXN', 'ARS', 'COP', 'PEN'];
+const CURRENCY_OPTIONS = ['CLP', 'ARS'];
 const MAX_GALLERY_IMAGES = 8;
 
 interface SafeCatalogImageProps {

@@ -73,27 +73,16 @@ export const PLAN_PRESETS: PlanPreset[] = [
 
 export const CURRENCY_OPTIONS = [
   { value: 'CLP', label: 'CLP — Peso chileno' },
-  { value: 'USD', label: 'USD — Dólar estadounidense' },
-  { value: 'EUR', label: 'EUR — Euro' },
-  { value: 'MXN', label: 'MXN — Peso mexicano' },
   { value: 'ARS', label: 'ARS — Peso argentino' },
-  { value: 'COP', label: 'COP — Peso colombiano' },
-  { value: 'PEN', label: 'PEN — Sol peruano' },
 ];
 
 export const TIMEZONE_OPTIONS = [
   { value: 'America/Santiago', label: 'America/Santiago (Chile)' },
-  { value: 'America/Argentina/Buenos_Aires', label: 'America/Buenos_Aires (Argentina)' },
-  { value: 'America/Bogota', label: 'America/Bogota (Colombia)' },
-  { value: 'America/Lima', label: 'America/Lima (Perú)' },
-  { value: 'America/Mexico_City', label: 'America/Mexico_City (México)' },
-  { value: 'Europe/Madrid', label: 'Europe/Madrid (España)' },
-  { value: 'UTC', label: 'UTC' },
+  { value: 'America/Argentina/Buenos_Aires', label: 'America/Argentina/Buenos_Aires (Argentina)' },
 ];
 
 export const LANGUAGE_OPTIONS = [
   { value: 'es', label: 'Español (es)' },
-  { value: 'en', label: 'English (en)' },
 ];
 
 export const API_KEY_SCOPE_OPTIONS: Array<{ id: string; label: string }> = [

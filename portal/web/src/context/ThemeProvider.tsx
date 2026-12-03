@@ -38,6 +38,7 @@ export const KROPY_DEFAULT_SETTINGS: TenantSettings = {
     bookings: true,
     telemetry: true,
     content: true,
+    media: true,
   },
 };
 
@@ -51,6 +52,7 @@ export interface ThemeContextValue {
   settings: TenantSettings;
   tenantMeta: TenantMeta | null;
   canEditSettings: boolean;
+  canEditFeatures: boolean;
   resolvedTheme: 'light' | 'dark';
   isLoading: boolean;
   toggleTheme: () => void;
@@ -97,6 +99,44 @@ function getRelativeLuminance(hex: string): number {
 
 function getContrastColor(hex: string): '#ffffff' | '#020617' {
   return getRelativeLuminance(hex) > 0.42 ? '#020617' : '#ffffff';
+}
+
+function mixHex(hex: string, targetHex: string, ratio: number): string {
+  const a = hexToRgb(hex);
+  const b = hexToRgb(targetHex);
+  const clamp = (n: number) => Math.max(0, Math.min(255, Math.round(n)));
+  const toHex = (n: number) => n.toString(16).padStart(2, '0');
+  const r = clamp(a.r + (b.r - a.r) * ratio);
+  const g = clamp(a.g + (b.g - a.g) * ratio);
+  const bl = clamp(a.b + (b.b - a.b) * ratio);
+  return `#${toHex(r)}${toHex(g)}${toHex(bl)}`;
+}
+
+function getContrastRatio(hexA: string, hexB: string): number {
+  const l1 = getRelativeLuminance(hexA);
+  const l2 = getRelativeLuminance(hexB);
+  const lighter = Math.max(l1, l2);
+  const darker = Math.min(l1, l2);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+/**
+ * Returns a WCAG AA (>= 4.5:1) readable text color derived from the brand primary
+ * against the sidebar/surface background in both light and dark modes.
+ */
+function getReadablePrimaryText(hex: string, resolvedTheme: 'light' | 'dark'): string {
+  const surface = resolvedTheme === 'dark' ? '#171717' : '#ffffff';
+  const fallback = resolvedTheme === 'dark' ? '#f5f5f5' : '#020617';
+  if (getContrastRatio(hex, surface) >= 4.5) {
+    return hex;
+  }
+  for (let step = 1; step <= 10; step += 1) {
+    const candidate = mixHex(hex, fallback, step * 0.1);
+    if (getContrastRatio(candidate, surface) >= 4.5) {
+      return candidate;
+    }
+  }
+  return fallback;
 }
 
 function resolveSlugFromLocation(): string | null {
@@ -176,6 +216,7 @@ function applyCssVariables(branding: TenantBranding, resolvedTheme: 'light' | 'd
     root.style.removeProperty('--color-primary-hover');
     root.style.removeProperty('--color-primary-soft');
     root.style.removeProperty('--color-primary-contrast');
+    root.style.removeProperty('--color-primary-text');
   } else {
     const { r, g, b } = hexToRgb(primary);
     root.style.setProperty('--color-primary', primary);
@@ -187,6 +228,10 @@ function applyCssVariables(branding: TenantBranding, resolvedTheme: 'light' | 'd
         : `rgba(${r}, ${g}, ${b}, 0.10)`,
     );
     root.style.setProperty('--color-primary-contrast', getContrastColor(primary));
+    root.style.setProperty(
+      '--color-primary-text',
+      getReadablePrimaryText(primary, resolvedTheme),
+    );
   }
 
   if (isDefaultAccent) {
@@ -204,6 +249,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const [previewBranding, setPreviewBranding] = useState<Partial<TenantBranding> | null>(null);
   const [tenantMeta, setTenantMeta] = useState<TenantMeta | null>(null);
   const [canEditSettings, setCanEditSettings] = useState<boolean>(false);
+  const [canEditFeatures, setCanEditFeatures] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [localThemeOverride, setLocalThemeOverride] = useState<'light' | 'dark' | null>(() => {
     try {
@@ -238,10 +284,12 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         name: res.name,
       });
       setCanEditSettings(Boolean(res.canEdit));
+      setCanEditFeatures(Boolean(res.canEditFeatures));
     } catch {
       // Not authenticated or settings unavailable: try public branding by ?tenant= / subdomain
       setTenantMeta(null);
       setCanEditSettings(false);
+      setCanEditFeatures(false);
       const slug = resolveSlugFromLocation();
       if (slug) {
         try {
@@ -318,6 +366,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     setPreviewBranding(null);
     setTenantMeta(null);
     setCanEditSettings(false);
+    setCanEditFeatures(false);
     setLocalThemeOverride(null);
     try {
       window.localStorage.removeItem(LOCAL_THEME_KEY);
@@ -347,6 +396,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         name: res.name,
       });
       setCanEditSettings(Boolean(res.canEdit));
+      setCanEditFeatures(Boolean(res.canEditFeatures));
       return merged;
     },
     [],
@@ -360,6 +410,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       },
       tenantMeta,
       canEditSettings,
+      canEditFeatures,
       resolvedTheme,
       isLoading,
       toggleTheme,
@@ -374,6 +425,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       effectiveBranding,
       tenantMeta,
       canEditSettings,
+      canEditFeatures,
       resolvedTheme,
       isLoading,
       toggleTheme,

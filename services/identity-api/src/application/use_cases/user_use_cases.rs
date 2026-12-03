@@ -125,6 +125,104 @@ impl ListTenantUsersUseCase {
     }
 }
 
+/// Request payload for replacing the roles and granular scopes of an existing tenant user.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UpdateTenantUserRolesCommand {
+    /// Complete replacement list of roles/scopes for the user.
+    pub roles: Vec<String>,
+}
+
+/// Use case: updates roles/scopes of a user in `tenant_users` under RLS with strict anti-escalation.
+pub struct UpdateTenantUserRolesUseCase {
+    user_repo: Arc<dyn TenantUserRepository>,
+}
+
+impl UpdateTenantUserRolesUseCase {
+    #[must_use]
+    pub fn new(user_repo: Arc<dyn TenantUserRepository>) -> Self {
+        Self { user_repo }
+    }
+
+    pub async fn execute(
+        &self,
+        tenant_id: Uuid,
+        target_user_id: Uuid,
+        caller_user_id: Option<Uuid>,
+        caller_is_platform_admin: bool,
+        mut roles: Vec<String>,
+    ) -> Result<TenantUser, AppError> {
+        if caller_user_id == Some(target_user_id) {
+            return Err(AppError::BadRequest(
+                "You cannot modify your own roles".to_string(),
+            ));
+        }
+
+        if roles.is_empty() {
+            return Err(AppError::BadRequest(
+                "At least one role must be assigned to the user".to_string(),
+            ));
+        }
+
+        let Some(existing) = self.user_repo.find_by_id(tenant_id, target_user_id).await? else {
+            return Err(AppError::NotFound(format!(
+                "User with ID '{target_user_id}' not found"
+            )));
+        };
+
+        let target_is_platform_admin = existing
+            .roles
+            .iter()
+            .any(|r| r.trim().eq_ignore_ascii_case("platform:admin") || r.trim() == "*");
+        let target_is_tenant_admin = existing
+            .roles
+            .iter()
+            .any(|r| r.trim().eq_ignore_ascii_case("tenant:admin"));
+
+        if !caller_is_platform_admin {
+            if target_is_platform_admin {
+                return Err(AppError::Forbidden(
+                    "Cannot modify roles of a 'platform:admin' user without 'platform:admin' scope"
+                        .to_string(),
+                ));
+            }
+            if target_is_tenant_admin {
+                return Err(AppError::Forbidden(
+                    "Only 'platform:admin' can modify roles of a 'tenant:admin' user".to_string(),
+                ));
+            }
+            if roles.iter().any(|r| {
+                r.eq_ignore_ascii_case("tenant:admin")
+                    || r.eq_ignore_ascii_case("platform:admin")
+                    || r == "*"
+            }) {
+                return Err(AppError::Forbidden(
+                    "Only 'platform:admin' can promote a user to 'tenant:admin' or assign privileged roles"
+                        .to_string(),
+                ));
+            }
+        }
+
+        let has_admin_role = roles
+            .iter()
+            .any(|r| r.eq_ignore_ascii_case("tenant:admin") || r.eq_ignore_ascii_case("platform:admin"));
+        if !has_admin_role && !roles.iter().any(|r| r == "tenant:member") {
+            roles.insert(0, "tenant:member".to_string());
+        }
+
+        let Some(updated) = self
+            .user_repo
+            .update_roles(tenant_id, target_user_id, &roles)
+            .await?
+        else {
+            return Err(AppError::NotFound(format!(
+                "User with ID '{target_user_id}' not found"
+            )));
+        };
+
+        Ok(updated)
+    }
+}
+
 /// Use case: revokes active sessions via `IdentityProviderPort` and soft-deletes in `tenant_users`.
 pub struct DeleteTenantUserUseCase {
     user_repo: Arc<dyn TenantUserRepository>,

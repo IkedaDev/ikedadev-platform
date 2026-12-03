@@ -46,23 +46,12 @@ const CURATED_PALETTES: Array<{
 
 const CURRENCY_OPTIONS = [
   { value: 'CLP', label: 'CLP — Peso Chileno' },
-  { value: 'USD', label: 'USD — Dólar Estadounidense' },
-  { value: 'EUR', label: 'EUR — Euro' },
-  { value: 'MXN', label: 'MXN — Peso Mexicano' },
   { value: 'ARS', label: 'ARS — Peso Argentino' },
-  { value: 'COP', label: 'COP — Peso Colombiano' },
-  { value: 'PEN', label: 'PEN — Sol Peruano' },
 ];
 
 const DEFAULT_TIMEZONES = [
   'America/Santiago',
-  'America/Mexico_City',
-  'America/Bogota',
   'America/Argentina/Buenos_Aires',
-  'America/Lima',
-  'America/New_York',
-  'Europe/Madrid',
-  'UTC',
 ];
 
 const FEATURE_MODULES: Array<{
@@ -98,7 +87,12 @@ const FEATURE_MODULES: Array<{
   {
     key: 'content',
     label: 'Contenido / Blog',
-    description: 'Editor visual de artículos, categorías, biblioteca de medios y Deploy Hooks SSG.',
+    description: 'Editor visual de artículos, categorías, secciones web y Deploy Hooks SSG.',
+  },
+  {
+    key: 'media',
+    label: 'Biblioteca de Medios',
+    description: 'Gestión de imágenes, logotipos y activos digitales del negocio.',
   },
 ];
 
@@ -109,6 +103,7 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
     settings,
     tenantMeta,
     canEditSettings,
+    canEditFeatures,
     isLoading,
     updateSettings,
     applyPreview,
@@ -116,7 +111,8 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
   } = useTheme();
   const { toast } = useToast();
   const { openMediaPicker } = useMediaPicker();
-  const { canWriteMediaContext } = usePermissions(user);
+  const { isPlatformAdmin, canWriteMediaContext } = usePermissions(user);
+  const canEditModules = canEditFeatures && isPlatformAdmin;
 
   const [branding, setBranding] = useState<TenantBranding>({ ...settings.branding });
   const [locale, setLocale] = useState<TenantLocale>({ ...settings.locale });
@@ -177,7 +173,7 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
   };
 
   const handleToggleFeature = (key: keyof TenantFeatures) => {
-    if (!canEditSettings) return;
+    if (!canEditModules) return;
     setFeatures((prev) => ({
       ...prev,
       [key]: !prev[key],
@@ -231,7 +227,7 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
           timezone: locale.timezone,
           language: locale.language,
         },
-        features,
+        ...(canEditModules ? { features } : {}),
       });
 
       setBranding({ ...updated.branding });
@@ -249,7 +245,7 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
   };
 
   const displayName = branding.displayName.trim() || 'Kropy';
-  const enabledCount = Object.values(features).filter(Boolean).length;
+  const enabledCount = FEATURE_MODULES.filter((mod) => features[mod.key] !== false).length;
   const safePrimarySwatch = HEX_REGEX.test(branding.primaryColor)
     ? branding.primaryColor
     : KROPY_DEFAULT_BRANDING.primaryColor;
@@ -525,7 +521,7 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
 
               <Select
                 label="Idioma"
-                value={locale.language === 'en' ? 'es' : locale.language}
+                value="es"
                 onChange={(e) => {
                   setLocale((prev) => ({ ...prev, language: e.target.value }));
                   onDirtyChange?.(true);
@@ -533,9 +529,6 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
                 disabled={!canEditSettings}
               >
                 <option value="es">Español</option>
-                <option value="en" disabled>
-                  English (Próximamente)
-                </option>
               </Select>
             </div>
           </div>
@@ -548,7 +541,9 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
                 <div>
                   <h2 className="card-title">Módulos activos</h2>
                   <p className="card-subtitle">
-                    Elige qué secciones mostrar en el menú lateral para tu equipo.
+                    {canEditModules
+                      ? 'Elige qué secciones mostrar en el menú lateral para tu equipo.'
+                      : 'Módulos habilitados en tu plan. Contacta al administrador de plataforma para cambios.'}
                   </p>
                 </div>
               </div>
@@ -564,7 +559,7 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
                 return (
                   <label
                     key={mod.key}
-                    className={`module-toggle-card ${enabled ? 'is-enabled' : ''} ${!canEditSettings ? 'is-disabled' : ''}`}
+                    className={`module-toggle-card ${enabled ? 'is-enabled' : ''} ${!canEditModules ? 'is-disabled' : ''}`}
                   >
                     <div className="stack-xs">
                       <span className="font-semibold text-sm">{mod.label}</span>
@@ -575,7 +570,7 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
                       className="module-toggle-checkbox"
                       checked={enabled}
                       onChange={() => handleToggleFeature(mod.key)}
-                      disabled={!canEditSettings}
+                      disabled={!canEditModules}
                       aria-label={`Activar módulo ${mod.label}`}
                     />
                   </label>

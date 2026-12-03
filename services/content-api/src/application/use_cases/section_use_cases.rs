@@ -313,6 +313,16 @@ pub async fn update_section_status(
         .await?
         .ok_or_else(|| AppError::NotFound(format!("Section {id} not found")))?;
 
+    if existing.is_structure_locked
+        && cmd.status == SectionStatus::Draft
+        && !is_platform_admin(ctx)
+    {
+        return Err(AppError::Forbidden(
+            "Section structure is locked; only platform:admin can unpublish this section"
+                .to_string(),
+        ));
+    }
+
     if cmd.status == SectionStatus::Published {
         // Validate all required fields and sanitize content before publishing
         validate_and_sanitize_content(

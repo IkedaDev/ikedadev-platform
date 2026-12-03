@@ -8,7 +8,8 @@ pub use api_key_use_cases::{
 };
 pub use auth_use_cases::{
     ChangePasswordCommand, ChangePasswordUseCase, LoginCommand, LoginUseCase, LogoutCommand,
-    LogoutUseCase, RefreshCommand, RefreshTokenUseCase,
+    LogoutUseCase, RefreshCommand, RefreshTokenUseCase, SwitchTenantCommand,
+    SwitchTenantTokenResponse, SwitchTenantUseCase,
 };
 pub use tenant_use_cases::{
     CreateTenantCommand, CreateTenantUseCase, DeleteTenantUseCase, GetTenantUseCase,
@@ -16,5 +17,5 @@ pub use tenant_use_cases::{
 };
 pub use user_use_cases::{
     CreateTenantUserCommand, CreateTenantUserUseCase, DeleteTenantUserUseCase,
-    ListTenantUsersUseCase,
+    ListTenantUsersUseCase, UpdateTenantUserRolesCommand, UpdateTenantUserRolesUseCase,
 };

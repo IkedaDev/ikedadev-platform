@@ -4,11 +4,40 @@ import { canWriteEvents, forbiddenResponse } from '../auth/permissions.js';
 import { eventsClient } from '../clients/eventsClient.js';
 import { getAuthRequestContext as getCtx } from '../middleware/auth.js';
 
+const HHMM_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
+const HHMM_END_REGEX = /^(([01]\d|2[0-3]):[0-5]\d|24:00)$/;
+
+const workingIntervalSchema = z
+  .object({
+    start: z.string().regex(HHMM_REGEX, 'Formato de inicio inválido (HH:MM)'),
+    end: z.string().regex(HHMM_END_REGEX, 'Formato de término inválido (HH:MM)'),
+  })
+  .refine((v) => v.start < v.end, { message: 'La hora de inicio debe ser menor a la de término' });
+
+const workingHoursSchema = z
+  .object({
+    mon: z.array(workingIntervalSchema).optional(),
+    tue: z.array(workingIntervalSchema).optional(),
+    wed: z.array(workingIntervalSchema).optional(),
+    thu: z.array(workingIntervalSchema).optional(),
+    fri: z.array(workingIntervalSchema).optional(),
+    sat: z.array(workingIntervalSchema).optional(),
+    sun: z.array(workingIntervalSchema).optional(),
+  })
+  .strict();
+
 const createCalendarSchema = z.object({
   name: z.string().trim().min(1, 'El nombre del calendario es obligatorio'),
   timezone: z.string().min(1).optional().default('America/Santiago'),
   allow_overlaps: z.boolean().optional().default(false),
-  working_hours: z.record(z.unknown()).optional().nullable(),
+  working_hours: workingHoursSchema.optional().nullable(),
+});
+
+const updateCalendarSchema = z.object({
+  name: z.string().trim().min(1, 'El nombre del calendario es obligatorio').optional(),
+  timezone: z.string().trim().min(1).optional(),
+  allow_overlaps: z.boolean().optional(),
+  working_hours: workingHoursSchema.optional().nullable(),
 });
 
 export const calendarsRoutes = new Hono();
@@ -42,6 +71,40 @@ calendarsRoutes.post('/', async (c) => {
   }
   const created = await eventsClient.createCalendar(parsed.data, ctx);
   return c.json({ success: true, data: created }, 201);
+});
+
+// PATCH /api/calendars/:id
+calendarsRoutes.patch('/:id', async (c) => {
+  const ctx = getCtx(c);
+  if (!canWriteEvents(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para modificar calendarios.');
+  }
+  const id = c.req.param('id');
+  if (!UUID_REGEX.test(id)) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'id debe ser un UUID válido',
+      },
+      422,
+    );
+  }
+  const raw = await c.req.json().catch(() => null);
+  const parsed = updateCalendarSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Datos de calendario inválidos',
+        details: parsed.error.flatten().fieldErrors,
+      },
+      422,
+    );
+  }
+  const updated = await eventsClient.updateCalendar(id, parsed.data, ctx);
+  return c.json({ success: true, data: updated });
 });
 
 // GET /api/calendars/:id/availability?starts_at=...&ends_at=...&slot_duration_minutes=...

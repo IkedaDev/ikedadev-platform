@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   canReadIdentityUsers,
   forbiddenResponse,
+  isPlatformAdmin,
   isTenantAdmin,
 } from '../auth/permissions.js';
 import { identityClient } from '../clients/identityClient.js';
@@ -72,6 +73,81 @@ function isPrivilegedApiKeyScope(scope: string): boolean {
   return lower === 'platform:admin' || lower === 'tenant:admin' || scope === '*';
 }
 
+const ALLOWED_USER_GRANULAR_SCOPES = new Set<string>(
+  Array.from(ALLOWED_API_KEY_SCOPES).filter((s) => !s.startsWith('identity:')),
+);
+
+const updateUserRolesSchema = z.object({
+  roles: z
+    .array(z.string().trim().min(1))
+    .min(1, 'Debes asignar al menos un rol')
+    .max(64, 'Máximo 64 roles/permisos por usuario'),
+});
+
+function validateUserRolesPayload(
+  rawRoles: string[],
+  opts: { callerIsPlatformAdmin: boolean; mode: 'create' | 'update' },
+):
+  | { ok: true; roles: string[] }
+  | { ok: false; status: 400 | 403; code: string; message: string } {
+  const normalized: string[] = [];
+  for (const raw of rawRoles) {
+    const trimmed = raw.trim();
+    const lower = trimmed.toLowerCase();
+    if (!trimmed || !SCOPE_IDENTIFIER_REGEX.test(trimmed)) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_ROLE',
+        message: `Identificador de rol o permiso inválido: "${raw}".`,
+      };
+    }
+    if (trimmed === '*') {
+      return {
+        ok: false,
+        status: 403,
+        code: 'PRIVILEGE_ESCALATION_FORBIDDEN',
+        message: 'No está permitido asignar el comodín "*" a una cuenta de usuario.',
+      };
+    }
+    if (lower === 'platform:admin') {
+      if (!opts.callerIsPlatformAdmin) {
+        return {
+          ok: false,
+          status: 403,
+          code: 'PRIVILEGE_ESCALATION_FORBIDDEN',
+          message: 'Solo un platform:admin puede asignar el rol platform:admin.',
+        };
+      }
+    } else if (lower === 'tenant:admin') {
+      if (opts.mode === 'update' && !opts.callerIsPlatformAdmin) {
+        return {
+          ok: false,
+          status: 403,
+          code: 'PRIVILEGE_ESCALATION_FORBIDDEN',
+          message: 'Solo un platform:admin puede promover a un usuario a administrador.',
+        };
+      }
+    } else if (
+      trimmed !== 'tenant:member' &&
+      trimmed !== 'staff' &&
+      !ALLOWED_USER_GRANULAR_SCOPES.has(trimmed)
+    ) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'DISALLOWED_SCOPE',
+        message: `Permiso no permitido para cuentas de usuario: "${trimmed}".`,
+      };
+    }
+
+    if (!normalized.includes(trimmed)) {
+      normalized.push(trimmed);
+    }
+  }
+  return { ok: true, roles: normalized };
+}
+
 const createApiKeySchema = z.object({
   name: z.string().trim().min(1, 'El nombre de la API Key es obligatorio'),
   scopes: z
@@ -123,8 +199,75 @@ identityRoutes.post('/users', async (c) => {
       400,
     );
   }
-  const created = await identityClient.createUser(parsed.data, ctx);
+  const validatedRoles = validateUserRolesPayload(parsed.data.roles, {
+    callerIsPlatformAdmin: isPlatformAdmin(ctx.roles),
+    mode: 'create',
+  });
+  if (!validatedRoles.ok) {
+    return c.json(
+      {
+        success: false,
+        code: validatedRoles.code,
+        message: validatedRoles.message,
+      },
+      validatedRoles.status,
+    );
+  }
+  const created = await identityClient.createUser(
+    { ...parsed.data, roles: validatedRoles.roles },
+    ctx,
+  );
   return c.json({ success: true, data: created }, 201);
+});
+
+// PATCH /api/identity/users/:id/roles
+identityRoutes.patch('/users/:id/roles', async (c) => {
+  const ctx = getCtx(c);
+  if (!isTenantAdmin(ctx.roles)) {
+    return forbiddenResponse(
+      c,
+      'Se requiere rol tenant:admin o platform:admin para modificar permisos de usuarios.',
+    );
+  }
+  const id = c.req.param('id');
+  if (!UUID_REGEX.test(id)) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'id debe ser un UUID válido',
+      },
+      422,
+    );
+  }
+  const raw = await c.req.json().catch(() => null);
+  const parsed = updateUserRolesSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message ?? 'Lista de roles inválida',
+      },
+      400,
+    );
+  }
+  const validatedRoles = validateUserRolesPayload(parsed.data.roles, {
+    callerIsPlatformAdmin: isPlatformAdmin(ctx.roles),
+    mode: 'update',
+  });
+  if (!validatedRoles.ok) {
+    return c.json(
+      {
+        success: false,
+        code: validatedRoles.code,
+        message: validatedRoles.message,
+      },
+      validatedRoles.status,
+    );
+  }
+  const updated = await identityClient.updateUserRoles(id, validatedRoles.roles, ctx);
+  return c.json({ success: true, data: updated });
 });
 
 // DELETE /api/identity/users/:id

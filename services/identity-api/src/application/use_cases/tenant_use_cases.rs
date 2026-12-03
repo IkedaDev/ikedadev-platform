@@ -244,6 +244,55 @@ impl UpdateTenantUseCase {
 
         self.tenant_repo.update(&tenant).await
     }
+
+    /// Safely merges a tenant self-service `config` patch (branding/locale) into the existing
+    /// JSONB config while preserving `config.features` and all other unrelated keys intact.
+    pub async fn execute_self_config_patch(
+        &self,
+        tenant_id: Uuid,
+        patch_config: serde_json::Value,
+    ) -> Result<Tenant, AppError> {
+        let patch_obj = patch_config.as_object().ok_or_else(|| {
+            AppError::BadRequest("Tenant 'config' must be a JSON object".to_string())
+        })?;
+
+        if patch_obj.contains_key("features") {
+            return Err(AppError::Forbidden(
+                "Only 'platform:admin' can modify tenant features".to_string(),
+            ));
+        }
+
+        let mut tenant = self
+            .tenant_repo
+            .find_by_id(tenant_id)
+            .await?
+            .ok_or_else(|| AppError::NotFound(format!("Tenant '{tenant_id}' not found")))?;
+
+        let mut merged = tenant
+            .config
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+
+        for (key, value) in patch_obj {
+            if key == "features" {
+                continue;
+            }
+            match (merged.get_mut(key), value) {
+                (Some(serde_json::Value::Object(existing_sub)), serde_json::Value::Object(patch_sub)) => {
+                    for (sub_k, sub_v) in patch_sub {
+                        existing_sub.insert(sub_k.clone(), sub_v.clone());
+                    }
+                }
+                _ => {
+                    merged.insert(key.clone(), value.clone());
+                }
+            }
+        }
+
+        tenant.config = serde_json::Value::Object(merged);
+        self.tenant_repo.update(&tenant).await
+    }
 }
 
 /// Use case: soft-deletes a platform tenant (`deleted_at = NOW()`, `status = 'SUSPENDED'`).

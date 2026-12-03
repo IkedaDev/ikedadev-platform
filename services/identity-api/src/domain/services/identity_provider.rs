@@ -1,4 +1,4 @@
-use crate::domain::models::{AuthError, AuthTokenResponse, ClientMeta, LoginOutcome};
+use crate::domain::models::{AuthError, AuthTokenResponse, AuthUserInfo, ClientMeta, LoginOutcome};
 use async_trait::async_trait;
 use ikeda_core::error::AppError;
 use jsonwebtoken::jwk::JwkSet;
@@ -74,4 +74,14 @@ pub trait IdentityProviderPort: Send + Sync {
 
     /// Returns the public JWKS set for verifying issued RS256 access tokens.
     fn jwks(&self) -> JwkSet;
+
+    /// Issues a short-lived RS256 access token scoped to another active tenant for a `platform:admin`.
+    fn issue_switched_tenant_token(
+        &self,
+        _user_info: &AuthUserInfo,
+    ) -> Result<(String, u64), AppError> {
+        Err(AppError::InternalServerError(
+            "Tenant switching is not supported by this identity provider".to_string(),
+        ))
+    }
 }

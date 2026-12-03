@@ -1,5 +1,6 @@
 use crate::domain::models::Calendar;
 use crate::domain::repositories::CalendarRepository;
+use crate::domain::services::validate_working_hours;
 use ikeda_core::error::AppError;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -66,7 +67,12 @@ impl UpdateCalendarUseCase {
         }
 
         if let Some(working_hours) = cmd.working_hours {
-            calendar.working_hours = Some(working_hours);
+            validate_working_hours(&working_hours)?;
+            calendar.working_hours = if working_hours.is_null() {
+                None
+            } else {
+                Some(working_hours)
+            };
         }
 
         self.calendar_repo.update(tenant_id, &calendar).await

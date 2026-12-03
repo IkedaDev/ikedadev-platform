@@ -453,4 +453,11 @@ impl IdentityProviderPort for NativeIdentityProvider {
     fn jwks(&self) -> JwkSet {
         self.token_issuer.jwk_set()
     }
+
+    fn issue_switched_tenant_token(
+        &self,
+        user_info: &AuthUserInfo,
+    ) -> Result<(String, u64), AppError> {
+        self.token_issuer.issue_access_token(user_info)
+    }
 }

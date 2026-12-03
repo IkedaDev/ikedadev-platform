@@ -1,10 +1,10 @@
 import { ChevronDown, ChevronRight, Eye, EyeOff, KeyRound, Sparkles, Wand2 } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { BffApiError, bffClient } from '../../api/bffClient';
-import type { OnboardTenantResult, TenantFeatures } from '../../types/api';
+import type { ApiKeyScopeCatalog, OnboardTenantResult, TenantFeatures } from '../../types/api';
 import { Button, Input, Select, useToast } from '../../ui';
+import { ApiKeyScopeSelector } from '../identity/ApiKeyScopeSelector';
 import {
-  API_KEY_SCOPE_OPTIONS,
   CURRENCY_OPTIONS,
   DEFAULT_BRAND_ACCENT,
   DEFAULT_BRAND_PRIMARY,
@@ -58,10 +58,26 @@ export function OnboardTenantDrawer({
   const [apiKeyOpen, setApiKeyOpen] = useState(false);
   const [createApiKey, setCreateApiKey] = useState(false);
   const [apiKeyName, setApiKeyName] = useState('Integración Principal');
-  const [apiKeyScopes, setApiKeyScopes] = useState<string[]>(['crm:write', 'bookings:write']);
+  const [apiKeyScopes, setApiKeyScopes] = useState<string[]>(['content:sections:read']);
+  const [scopeCatalog, setScopeCatalog] = useState<ApiKeyScopeCatalog | null>(null);
 
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void bffClient
+      .listApiKeyScopes()
+      .then((catalog) => {
+        if (active) setScopeCatalog(catalog);
+      })
+      .catch(() => {
+        // Fallback catalog built into ApiKeyScopeSelector
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const markDirty = () => onDirtyChange(true);
 
@@ -80,13 +96,6 @@ export function OnboardTenantDrawer({
 
   const applyPreset = (presetFeatures: Required<TenantFeatures>) => {
     setFeatures({ ...presetFeatures });
-    markDirty();
-  };
-
-  const toggleScope = (scopeId: string) => {
-    setApiKeyScopes((prev) =>
-      prev.includes(scopeId) ? prev.filter((s) => s !== scopeId) : [...prev, scopeId],
-    );
     markDirty();
   };
 
@@ -116,9 +125,15 @@ export function OnboardTenantDrawer({
       }
     }
 
-    if (createApiKey && !apiKeyName.trim()) {
-      setFormError('Indica un nombre para la API Key inicial.');
-      return;
+    if (createApiKey) {
+      if (!apiKeyName.trim()) {
+        setFormError('Indica un nombre para la API Key inicial.');
+        return;
+      }
+      if (apiKeyScopes.length === 0) {
+        setFormError('Selecciona al menos un permiso para la API Key inicial.');
+        return;
+      }
     }
 
     setSaving(true);
@@ -459,21 +474,16 @@ export function OnboardTenantDrawer({
                     markDirty();
                   }}
                 />
-                <div className="stack-xs">
-                  <span className="field-label">Permisos (scopes)</span>
-                  <div className="platform-toggle-grid">
-                    {API_KEY_SCOPE_OPTIONS.map((scope) => (
-                      <label key={scope.id} className="platform-toggle-card">
-                        <input
-                          type="checkbox"
-                          checked={apiKeyScopes.includes(scope.id)}
-                          onChange={() => toggleScope(scope.id)}
-                        />
-                        <span className="text-sm">{scope.label}</span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
+                <ApiKeyScopeSelector
+                  catalog={scopeCatalog}
+                  selectedScopes={apiKeyScopes}
+                  onChange={(next) => {
+                    setApiKeyScopes(next);
+                    markDirty();
+                  }}
+                  tenantFeatures={features}
+                  disabled={saving}
+                />
               </>
             )}
           </div>
