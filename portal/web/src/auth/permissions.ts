@@ -27,12 +27,13 @@ export function resolveEffectiveFeatures(
     events: features.events !== false && isModuleMounted(up?.events),
     bookings: features.bookings !== false && isModuleMounted(up?.bookings),
     content: features.content !== false && isModuleMounted(up?.content),
-    media: isModuleMounted(up?.media),
+    media: features.media !== false && isModuleMounted(up?.media),
     telemetry: features.telemetry !== false && isModuleMounted(up?.telemetry),
   };
 }
 
 export type Permission =
+  | 'platform:tenants:manage'
   | 'admin:tenant'
   | 'settings:read'
   | 'settings:write'
@@ -66,6 +67,10 @@ function hasAny(set: Set<string>, allowed: readonly string[]): boolean {
   return allowed.some((r) => set.has(r));
 }
 
+export function isPlatformAdminRoles(roles: string[] | undefined | null): boolean {
+  return hasAny(buildRoleSet(roles), ['platform:admin']);
+}
+
 export function isAdminRoles(roles: string[] | undefined | null): boolean {
   return hasAny(buildRoleSet(roles), ['tenant:admin', 'platform:admin']);
 }
@@ -73,9 +78,13 @@ export function isAdminRoles(roles: string[] | undefined | null): boolean {
 export function can(user: AuthUser | null | undefined, permission: Permission): boolean {
   if (!user) return false;
   const set = buildRoleSet(user.roles);
+  const platformAdmin = hasAny(set, ['platform:admin']);
   const admin = hasAny(set, ['tenant:admin', 'platform:admin']);
 
   switch (permission) {
+    case 'platform:tenants:manage':
+      return platformAdmin;
+
     case 'admin:tenant':
     case 'settings:read':
     case 'settings:write':
@@ -157,6 +166,7 @@ export function canAccessSection(
     case 'bookings':
       return effective.bookings && can(user, 'bookings:read');
     case 'content':
+    case 'site-sections':
       return effective.content && can(user, 'content:read');
     case 'media':
       return effective.media && can(user, 'media:read');
@@ -166,12 +176,15 @@ export function canAccessSection(
       return can(user, 'identity:read');
     case 'settings':
       return can(user, 'settings:read');
+    case 'platform-tenants':
+      return can(user, 'platform:tenants:manage');
   }
 }
 
 export function usePermissions(user: AuthUser | null | undefined) {
   return useMemo(
     () => ({
+      isPlatformAdmin: isPlatformAdminRoles(user?.roles),
       isAdmin: isAdminRoles(user?.roles),
       can: (permission: Permission) => can(user, permission),
       canWriteMediaContext: (context: MediaContext) => canWriteMediaContext(user, context),

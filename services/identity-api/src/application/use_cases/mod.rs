@@ -11,8 +11,8 @@ pub use auth_use_cases::{
     LogoutUseCase, RefreshCommand, RefreshTokenUseCase,
 };
 pub use tenant_use_cases::{
-    CreateTenantCommand, CreateTenantUseCase, GetTenantUseCase, UpdateTenantCommand,
-    UpdateTenantUseCase,
+    CreateTenantCommand, CreateTenantUseCase, DeleteTenantUseCase, GetTenantUseCase,
+    ListTenantsQuery, ListTenantsUseCase, UpdateTenantCommand, UpdateTenantUseCase,
 };
 pub use user_use_cases::{
     CreateTenantUserCommand, CreateTenantUserUseCase, DeleteTenantUserUseCase,

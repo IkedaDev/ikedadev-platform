@@ -3,7 +3,9 @@ use crate::domain::models::{
     ApiKeyRecord, ApiKeySummary, AuthError, AuthTokenResponse, ClientMeta, LoginOutcome, Tenant,
     TenantUser,
 };
-use crate::domain::repositories::{ApiKeyRepository, TenantRepository, TenantUserRepository};
+use crate::domain::repositories::{
+    ApiKeyRepository, TenantListFilter, TenantRepository, TenantUserRepository,
+};
 use crate::domain::services::{CreateIdpUserInput, IdentityProviderPort, ProvisionedIdpUser};
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
@@ -45,6 +47,38 @@ impl TenantRepository for MockTenantRepo {
             .cloned())
     }
 
+    async fn list(&self, filter: &TenantListFilter) -> Result<(Vec<Tenant>, u64), AppError> {
+        let lock = self.tenants.lock().unwrap();
+        let filtered: Vec<Tenant> = lock
+            .iter()
+            .filter(|t| t.deleted_at.is_none())
+            .filter(|t| {
+                filter
+                    .status
+                    .as_ref()
+                    .is_none_or(|s| t.status.eq_ignore_ascii_case(s))
+            })
+            .filter(|t| {
+                filter.search.as_ref().is_none_or(|q| {
+                    let q = q.to_lowercase();
+                    t.name.to_lowercase().contains(&q) || t.slug.to_lowercase().contains(&q)
+                })
+            })
+            .filter(|t| {
+                filter
+                    .created_after
+                    .is_none_or(|after| t.created_at >= after)
+            })
+            .cloned()
+            .collect();
+        let total = filtered.len() as u64;
+        let start = usize::try_from(filter.page.saturating_sub(1).saturating_mul(filter.limit))
+            .unwrap_or(0);
+        let limit = usize::try_from(filter.limit).unwrap_or(20);
+        let page_items = filtered.into_iter().skip(start).take(limit).collect();
+        Ok((page_items, total))
+    }
+
     async fn update(&self, tenant: &Tenant) -> Result<Tenant, AppError> {
         let mut lock = self.tenants.lock().unwrap();
         if let Some(pos) = lock.iter().position(|t| t.id == tenant.id) {
@@ -52,6 +86,20 @@ impl TenantRepository for MockTenantRepo {
             Ok(tenant.clone())
         } else {
             Err(AppError::NotFound("Tenant not found".into()))
+        }
+    }
+
+    async fn soft_delete(&self, id: Uuid) -> Result<bool, AppError> {
+        let mut lock = self.tenants.lock().unwrap();
+        if let Some(t) = lock
+            .iter_mut()
+            .find(|t| t.id == id && t.deleted_at.is_none())
+        {
+            t.status = "SUSPENDED".to_string();
+            t.deleted_at = Some(Utc::now());
+            Ok(true)
+        } else {
+            Ok(false)
         }
     }
 }
@@ -257,6 +305,7 @@ async fn test_tenant_lifecycle_use_cases() {
         .execute(
             created.id,
             UpdateTenantCommand {
+                slug: None,
                 name: Some("Anami Studio SPA".to_string()),
                 status: Some("SUSPENDED".to_string()),
                 config: None,
@@ -349,4 +398,143 @@ async fn test_user_provisioning_and_native_idp_disable_on_delete() {
 
     let users_after = list_uc.execute(tenant_id).await.unwrap();
     assert!(users_after.is_empty());
+}
+
+#[tokio::test]
+async fn test_list_tenants_filtering_pagination_and_soft_delete() {
+    let repo = Arc::new(MockTenantRepo::default());
+    let create_uc = CreateTenantUseCase::new(repo.clone());
+    let update_uc = UpdateTenantUseCase::new(repo.clone());
+    let list_uc = ListTenantsUseCase::new(repo.clone());
+    let delete_uc = DeleteTenantUseCase::new(repo.clone());
+
+    let t1 = create_uc
+        .execute(CreateTenantCommand {
+            slug: "alpha-clinic".to_string(),
+            name: "Alpha Clinic".to_string(),
+            config: None,
+        })
+        .await
+        .unwrap();
+    let t2 = create_uc
+        .execute(CreateTenantCommand {
+            slug: "beta-studio".to_string(),
+            name: "Beta Studio".to_string(),
+            config: None,
+        })
+        .await
+        .unwrap();
+    let _t3 = create_uc
+        .execute(CreateTenantCommand {
+            slug: "gamma-shop".to_string(),
+            name: "Gamma Shop".to_string(),
+            config: None,
+        })
+        .await
+        .unwrap();
+
+    // Suspend beta-studio
+    update_uc
+        .execute(
+            t2.id,
+            UpdateTenantCommand {
+                status: Some("SUSPENDED".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    // Search filter
+    let (items, page, limit, total) = list_uc
+        .execute(ListTenantsQuery {
+            search: Some("alpha".to_string()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(page, 1);
+    assert_eq!(limit, 20);
+    assert_eq!(total, 1);
+    assert_eq!(items[0].id, t1.id);
+
+    // Status filter
+    let (suspended, _, _, total_suspended) = list_uc
+        .execute(ListTenantsQuery {
+            status: Some("SUSPENDED".to_string()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(total_suspended, 1);
+    assert_eq!(suspended[0].id, t2.id);
+
+    // Invalid limit rejected
+    let bad_limit = list_uc
+        .execute(ListTenantsQuery {
+            limit: Some(101),
+            ..Default::default()
+        })
+        .await;
+    assert!(matches!(bad_limit, Err(AppError::BadRequest(_))));
+
+    // Soft-delete excludes from list
+    delete_uc.execute(t1.id).await.unwrap();
+    let (_, _, _, total_after) = list_uc.execute(ListTenantsQuery::default()).await.unwrap();
+    assert_eq!(total_after, 2);
+
+    // Second delete returns NotFound
+    assert!(matches!(
+        delete_uc.execute(t1.id).await,
+        Err(AppError::NotFound(_))
+    ));
+}
+
+#[tokio::test]
+async fn test_update_tenant_slug_and_conflict() {
+    let repo = Arc::new(MockTenantRepo::default());
+    let create_uc = CreateTenantUseCase::new(repo.clone());
+    let update_uc = UpdateTenantUseCase::new(repo.clone());
+
+    let t1 = create_uc
+        .execute(CreateTenantCommand {
+            slug: "slug-one".to_string(),
+            name: "One".to_string(),
+            config: None,
+        })
+        .await
+        .unwrap();
+    let _t2 = create_uc
+        .execute(CreateTenantCommand {
+            slug: "slug-two".to_string(),
+            name: "Two".to_string(),
+            config: None,
+        })
+        .await
+        .unwrap();
+
+    // Conflict with existing slug
+    let conflict = update_uc
+        .execute(
+            t1.id,
+            UpdateTenantCommand {
+                slug: Some("slug-two".to_string()),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(matches!(conflict, Err(AppError::Conflict(_))));
+
+    // Valid slug update
+    let updated = update_uc
+        .execute(
+            t1.id,
+            UpdateTenantCommand {
+                slug: Some("slug-one-v2".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.slug, "slug-one-v2");
 }

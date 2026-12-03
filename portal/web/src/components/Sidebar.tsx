@@ -1,7 +1,9 @@
 import {
   Activity,
+  Building2,
   CalendarClock,
   FileText,
+  Globe,
   Image as ImageIcon,
   LayoutDashboard,
   Package,
@@ -23,17 +25,19 @@ export type NavSection =
   | 'catalog'
   | 'bookings'
   | 'content'
+  | 'site-sections'
   | 'media'
   | 'telemetry'
   | 'identity'
-  | 'settings';
+  | 'settings'
+  | 'platform-tenants';
 
 export interface NavItemConfig {
   id: NavSection;
   label: string;
   icon: typeof LayoutDashboard;
   featureKey?: keyof TenantFeatures;
-  section: 'main' | 'admin';
+  section: 'main' | 'admin' | 'platform';
 }
 
 export const NAV_ITEMS: NavItemConfig[] = [
@@ -49,8 +53,15 @@ export const NAV_ITEMS: NavItemConfig[] = [
   },
   {
     id: 'content',
-    label: 'Contenido / Blog',
+    label: 'Blog',
     icon: FileText,
+    featureKey: 'content',
+    section: 'main',
+  },
+  {
+    id: 'site-sections',
+    label: 'Mi Sitio Web',
+    icon: Globe,
     featureKey: 'content',
     section: 'main',
   },
@@ -69,6 +80,7 @@ export const NAV_ITEMS: NavItemConfig[] = [
   },
   { id: 'identity', label: 'Equipo y Accesos', icon: ShieldCheck, section: 'admin' },
   { id: 'settings', label: 'Ajustes', icon: Settings, section: 'admin' },
+  { id: 'platform-tenants', label: 'Negocios', icon: Building2, section: 'platform' },
 ];
 
 export interface SidebarProps {
@@ -114,6 +126,7 @@ export function Sidebar({
   );
   const mainItems = visibleItems.filter((item) => item.section === 'main');
   const adminItems = visibleItems.filter((item) => item.section === 'admin');
+  const platformItems = visibleItems.filter((item) => item.section === 'platform');
 
   const statusClass = !health ? 'offline' : health.status === 'healthy' ? 'ok' : 'degraded';
   const statusLabel = !health
@@ -174,6 +187,26 @@ export function Sidebar({
             <>
               <div className="sidebar-section-label">Administración</div>
               {adminItems.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`nav-item ${active === item.id ? 'active' : ''}`}
+                    onClick={() => handleSelect(item.id)}
+                  >
+                    <Icon size={18} />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </>
+          )}
+
+          {platformItems.length > 0 && (
+            <>
+              <div className="sidebar-section-label">Plataforma</div>
+              {platformItems.map((item) => {
                 const Icon = item.icon;
                 return (
                   <button

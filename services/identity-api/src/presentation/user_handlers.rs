@@ -54,7 +54,7 @@ fn is_valid_role_identifier(value: &str) -> bool {
 
 const MAX_ROLES_PER_USER: usize = 64;
 
-fn validate_and_authorize_roles(
+pub(crate) fn validate_and_authorize_roles(
     ctx: &TenantContext,
     roles: &[String],
 ) -> Result<Vec<String>, AppError> {
@@ -183,7 +183,9 @@ mod tests {
         ApiKeyRecord, ApiKeySummary, AuthError, AuthTokenResponse, ClientMeta, LoginOutcome,
         Tenant, TenantUser,
     };
-    use crate::domain::repositories::{ApiKeyRepository, TenantRepository, TenantUserRepository};
+    use crate::domain::repositories::{
+        ApiKeyRepository, TenantListFilter, TenantRepository, TenantUserRepository,
+    };
     use crate::domain::services::{CreateIdpUserInput, IdentityProviderPort, ProvisionedIdpUser};
     use crate::presentation::routes::create_router;
     use async_trait::async_trait;
@@ -208,8 +210,14 @@ mod tests {
         async fn find_by_slug(&self, _slug: &str) -> Result<Option<Tenant>, AppError> {
             Ok(None)
         }
+        async fn list(&self, _filter: &TenantListFilter) -> Result<(Vec<Tenant>, u64), AppError> {
+            Ok((Vec::new(), 0))
+        }
         async fn update(&self, tenant: &Tenant) -> Result<Tenant, AppError> {
             Ok(tenant.clone())
+        }
+        async fn soft_delete(&self, _id: Uuid) -> Result<bool, AppError> {
+            Ok(true)
         }
     }
 
@@ -434,5 +442,82 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test]
+    async fn test_platform_tenant_routes_forbid_non_platform_admin() {
+        let tenant_id = Uuid::new_v4();
+        let app = build_app_with_scopes(vec!["tenant:admin"]);
+
+        for (method, uri) in [
+            ("GET", "/v1/tenants".to_string()),
+            ("DELETE", format!("/v1/tenants/{tenant_id}")),
+            ("GET", format!("/v1/tenants/{tenant_id}/users")),
+            ("GET", format!("/v1/tenants/{tenant_id}/api-keys")),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(&uri)
+                        .header(HEADER_API_KEY, "k")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::FORBIDDEN,
+                "Expected 403 for {method} {uri}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_platform_admin_cannot_self_suspend_or_self_delete_active_tenant() {
+        let own_tenant_id = Uuid::new_v4();
+        let state = AppState::new(
+            Arc::new(DummyTenantRepo),
+            Arc::new(DummyUserRepo),
+            Arc::new(DummyApiKeyRepo),
+            Arc::new(DummyIdp),
+            Arc::new(ScopedApiKeyValidator {
+                tenant_id: own_tenant_id,
+                scopes: vec!["platform:admin".to_string()],
+            }),
+        );
+        let app = create_router(state);
+
+        // Self-suspend blocked -> 400
+        let suspend_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/v1/tenants/{own_tenant_id}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(HEADER_API_KEY, "k")
+                    .body(Body::from(r#"{"status":"SUSPENDED"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(suspend_resp.status(), StatusCode::BAD_REQUEST);
+
+        // Self-delete blocked -> 400
+        let delete_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/v1/tenants/{own_tenant_id}"))
+                    .header(HEADER_API_KEY, "k")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(delete_resp.status(), StatusCode::BAD_REQUEST);
     }
 }

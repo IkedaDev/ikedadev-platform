@@ -24,6 +24,7 @@ import { contentRoutes } from './routes/content.js';
 import { dashboardRoutes } from './routes/dashboard.js';
 import { identityRoutes } from './routes/identity.js';
 import { mediaRoutes } from './routes/media.js';
+import { platformTenantsRoutes } from './routes/platformTenants.js';
 import { publicBrandingRoutes, settingsRoutes } from './routes/settings.js';
 import { telemetryRoutes } from './routes/telemetry.js';
 
@@ -92,6 +93,7 @@ app.route('/api/identity', identityRoutes);
 app.route('/api/telemetry', telemetryRoutes);
 app.route('/api/content', contentRoutes);
 app.route('/api/media', mediaRoutes);
+app.route('/api/platform/tenants', platformTenantsRoutes);
 
 app.notFound((c) =>
   c.json(

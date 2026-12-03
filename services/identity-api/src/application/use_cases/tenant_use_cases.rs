@@ -1,10 +1,29 @@
 use crate::domain::models::Tenant;
-use crate::domain::repositories::TenantRepository;
+use crate::domain::repositories::{TenantListFilter, TenantRepository};
+use chrono::{DateTime, Utc};
 use ikeda_core::error::AppError;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
+
+const DEFAULT_PAGE: u64 = 1;
+const DEFAULT_LIMIT: u64 = 20;
+const MAX_LIMIT: u64 = 100;
+
+fn normalize_and_validate_slug(raw: &str) -> Result<String, AppError> {
+    let slug = raw.trim().to_lowercase();
+    if slug.is_empty()
+        || !slug
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    {
+        return Err(AppError::BadRequest(
+            "Tenant 'slug' must be non-empty and contain only lowercase alphanumeric characters or hyphens".to_string(),
+        ));
+    }
+    Ok(slug)
+}
 
 /// Request payload for provisioning a new platform tenant.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -20,12 +39,29 @@ pub struct CreateTenantCommand {
 /// Request payload for updating an existing tenant.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 pub struct UpdateTenantCommand {
+    /// Optional updated unique URL-safe slug.
+    pub slug: Option<String>,
     /// Optional updated display name.
     pub name: Option<String>,
     /// Optional updated status (`ACTIVE`, `SUSPENDED`, `INACTIVE`).
     pub status: Option<String>,
     /// Optional updated JSONB configuration object.
     pub config: Option<serde_json::Value>,
+}
+
+/// Query parameters for listing platform tenants.
+#[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+pub struct ListTenantsQuery {
+    /// Optional case-insensitive search against tenant name or slug.
+    pub search: Option<String>,
+    /// Optional status filter (`ACTIVE`, `SUSPENDED`).
+    pub status: Option<String>,
+    /// Optional lower-bound creation timestamp (ISO-8601 UTC) for KPI filtering.
+    pub created_after: Option<DateTime<Utc>>,
+    /// 1-based page number (defaults to 1).
+    pub page: Option<u64>,
+    /// Items per page, bounded to `1..=100` (defaults to 20).
+    pub limit: Option<u64>,
 }
 
 /// Use case: creates a new platform tenant.
@@ -39,16 +75,7 @@ impl CreateTenantUseCase {
     }
 
     pub async fn execute(&self, cmd: CreateTenantCommand) -> Result<Tenant, AppError> {
-        let slug = cmd.slug.trim().to_lowercase();
-        if slug.is_empty()
-            || !slug
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-        {
-            return Err(AppError::BadRequest(
-                "Tenant 'slug' must be non-empty and contain only lowercase alphanumeric characters or hyphens".to_string(),
-            ));
-        }
+        let slug = normalize_and_validate_slug(&cmd.slug)?;
 
         let name = cmd.name.trim().to_string();
         if name.is_empty() {
@@ -93,7 +120,65 @@ impl GetTenantUseCase {
     }
 }
 
-/// Use case: updates an existing tenant's display name, status, or config.
+/// Use case: lists platform tenants with filtering and pagination.
+pub struct ListTenantsUseCase {
+    tenant_repo: Arc<dyn TenantRepository>,
+}
+
+impl ListTenantsUseCase {
+    pub fn new(tenant_repo: Arc<dyn TenantRepository>) -> Self {
+        Self { tenant_repo }
+    }
+
+    pub async fn execute(
+        &self,
+        query: ListTenantsQuery,
+    ) -> Result<(Vec<Tenant>, u64, u64, u64), AppError> {
+        let page = query.page.unwrap_or(DEFAULT_PAGE);
+        if page == 0 {
+            return Err(AppError::BadRequest(
+                "Query parameter 'page' must be >= 1".to_string(),
+            ));
+        }
+        let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
+        if !(1..=MAX_LIMIT).contains(&limit) {
+            return Err(AppError::BadRequest(format!(
+                "Query parameter 'limit' must be between 1 and {MAX_LIMIT}"
+            )));
+        }
+
+        let search = query
+            .search
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let status = match query.status {
+            Some(raw) if !raw.trim().is_empty() => {
+                let upper = raw.trim().to_uppercase();
+                if !matches!(upper.as_str(), "ACTIVE" | "SUSPENDED" | "INACTIVE") {
+                    return Err(AppError::BadRequest(format!(
+                        "Invalid status filter '{raw}'. Expected ACTIVE, SUSPENDED, or INACTIVE"
+                    )));
+                }
+                Some(upper)
+            }
+            _ => None,
+        };
+
+        let filter = TenantListFilter {
+            search,
+            status,
+            created_after: query.created_after,
+            page,
+            limit,
+        };
+
+        let (tenants, total) = self.tenant_repo.list(&filter).await?;
+        Ok((tenants, page, limit, total))
+    }
+}
+
+/// Use case: updates an existing tenant's slug, display name, status, or config.
 pub struct UpdateTenantUseCase {
     tenant_repo: Arc<dyn TenantRepository>,
 }
@@ -113,6 +198,20 @@ impl UpdateTenantUseCase {
             .find_by_id(tenant_id)
             .await?
             .ok_or_else(|| AppError::NotFound(format!("Tenant '{tenant_id}' not found")))?;
+
+        if let Some(raw_slug) = cmd.slug {
+            let slug = normalize_and_validate_slug(&raw_slug)?;
+            if slug != tenant.slug {
+                if let Some(existing) = self.tenant_repo.find_by_slug(&slug).await? {
+                    if existing.id != tenant_id {
+                        return Err(AppError::Conflict(format!(
+                            "Tenant with slug '{slug}' already exists"
+                        )));
+                    }
+                }
+                tenant.slug = slug;
+            }
+        }
 
         if let Some(name) = cmd.name {
             let trimmed = name.trim();
@@ -144,5 +243,26 @@ impl UpdateTenantUseCase {
         }
 
         self.tenant_repo.update(&tenant).await
+    }
+}
+
+/// Use case: soft-deletes a platform tenant (`deleted_at = NOW()`, `status = 'SUSPENDED'`).
+pub struct DeleteTenantUseCase {
+    tenant_repo: Arc<dyn TenantRepository>,
+}
+
+impl DeleteTenantUseCase {
+    pub fn new(tenant_repo: Arc<dyn TenantRepository>) -> Self {
+        Self { tenant_repo }
+    }
+
+    pub async fn execute(&self, tenant_id: Uuid) -> Result<(), AppError> {
+        let deleted = self.tenant_repo.soft_delete(tenant_id).await?;
+        if !deleted {
+            return Err(AppError::NotFound(format!(
+                "Tenant '{tenant_id}' not found"
+            )));
+        }
+        Ok(())
     }
 }

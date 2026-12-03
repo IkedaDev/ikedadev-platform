@@ -12,6 +12,12 @@ pub enum WebhookEvent {
     ArticleUpdated,
     #[serde(rename = "article.unpublished")]
     ArticleUnpublished,
+    #[serde(rename = "section.published")]
+    SectionPublished,
+    #[serde(rename = "section.updated")]
+    SectionUpdated,
+    #[serde(rename = "section.unpublished")]
+    SectionUnpublished,
 }
 
 impl WebhookEvent {
@@ -21,6 +27,9 @@ impl WebhookEvent {
             Self::ArticlePublished => "article.published",
             Self::ArticleUpdated => "article.updated",
             Self::ArticleUnpublished => "article.unpublished",
+            Self::SectionPublished => "section.published",
+            Self::SectionUpdated => "section.updated",
+            Self::SectionUnpublished => "section.unpublished",
         }
     }
 }

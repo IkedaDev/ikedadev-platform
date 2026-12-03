@@ -68,6 +68,17 @@ ikedadev-platform/
 | **`bookings-api`** | `8084` | `bookings_db` | `http://localhost:8084/swagger-ui` | `http://localhost:8084/openapi.json` | `http://localhost:8084/health` |
 | **`telemetry-api`** | `8085` | `telemetry_db` | `http://localhost:8085/swagger-ui` | `http://localhost:8085/openapi.json` | `http://localhost:8085/health` |
 | **`content-api`** | `8086` | `content_db` | `http://localhost:8086/swagger-ui` | `http://localhost:8086/openapi.json` | `http://localhost:8086/health` |
+
+> **Secciones Dinámicas del Sitio Web (`site_sections`) en `content-api`:** Módulo schema-driven separado del Blog (`/v1/sections`, `/v1/sections/by-key/{key}`) con RLS, sanitización `ammonia` en campos `richtext`, soporte `repeater`, bloqueo de estructura (`is_structure_locked` por `platform:admin`), `ETag`/`Cache-Control` para **Astro SSR** y eventos `section.*` en Deploy Hooks para **Astro SSG**.
+
+```ts
+// Ejemplo Astro (SSR o SSG) consumiendo todas las secciones publicadas en 1 llamada
+const res = await fetch(`${import.meta.env.CONTENT_API_URL}/v1/sections?status=PUBLISHED`, {
+  headers: { 'X-Api-Key': import.meta.env.CONTENT_READ_API_KEY },
+});
+const { data: sections } = await res.json();
+const hero = sections.find((s: { section_key: string }) => s.section_key === 'hero')?.content;
+```
 | **`media-api`** | `8087` | `media_db` | `http://localhost:8087/swagger-ui` | `http://localhost:8087/openapi.json` | `http://localhost:8087/health` |
 | **Monolito Lite (`ikeda-monolith`)** | `8080` | Multi-DB (`lite` / `full`) | `/identity/.well-known/jwks.json` | `/<mod>/swagger-ui` | `http://localhost:8080/health` · `/ready` |
 | **PostgreSQL 17 / 16** | `5432` | Multi-DB (`events_db`, `crm_db`, `identity_db`, `catalog_db`, `bookings_db`, `telemetry_db`, `content_db`, `media_db`) | — | — | `pg_isready` |

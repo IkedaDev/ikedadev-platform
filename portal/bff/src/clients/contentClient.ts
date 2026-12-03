@@ -9,6 +9,8 @@ import type {
   PaginatedApiResponse,
   PreviewTokenResponse,
   PublishWebhook,
+  SectionStatus,
+  SiteSection,
   WebhookTestResult,
 } from '../types/platform.js';
 import { ServiceHttpClient, type RequestContext } from './http.js';
@@ -175,5 +177,56 @@ export const contentClient = {
       `/v1/webhooks/${encodeURIComponent(id)}/test`,
       { ctx },
     );
+  },
+
+  // Site Sections (Dynamic Website Sections)
+  listSections(status?: SectionStatus, ctx?: RequestContext): Promise<SiteSection[]> {
+    return http.requestData<SiteSection[]>('GET', '/v1/sections', {
+      ...(status ? { query: { status } } : {}),
+      ctx,
+    });
+  },
+
+  getSection(id: string, ctx?: RequestContext): Promise<SiteSection> {
+    return http.requestData<SiteSection>('GET', `/v1/sections/${encodeURIComponent(id)}`, { ctx });
+  },
+
+  getSectionByKey(key: string, ctx?: RequestContext): Promise<SiteSection> {
+    return http.requestData<SiteSection>(
+      'GET',
+      `/v1/sections/by-key/${encodeURIComponent(key)}`,
+      { ctx },
+    );
+  },
+
+  createSection(payload: Record<string, unknown>, ctx?: RequestContext): Promise<SiteSection> {
+    return http.requestData<SiteSection>('POST', '/v1/sections', { body: payload, ctx });
+  },
+
+  updateSection(
+    id: string,
+    payload: Record<string, unknown>,
+    ctx?: RequestContext,
+  ): Promise<SiteSection> {
+    return http.requestData<SiteSection>('PATCH', `/v1/sections/${encodeURIComponent(id)}`, {
+      body: payload,
+      ctx,
+    });
+  },
+
+  updateSectionStatus(
+    id: string,
+    payload: { status: SectionStatus },
+    ctx?: RequestContext,
+  ): Promise<SiteSection> {
+    return http.requestData<SiteSection>(
+      'PATCH',
+      `/v1/sections/${encodeURIComponent(id)}/status`,
+      { body: payload, ctx },
+    );
+  },
+
+  deleteSection(id: string, ctx?: RequestContext): Promise<void> {
+    return http.request<void>('DELETE', `/v1/sections/${encodeURIComponent(id)}`, { ctx });
   },
 };

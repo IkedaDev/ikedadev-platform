@@ -1,0 +1,412 @@
+import {
+  Check,
+  Copy,
+  Edit3,
+  Globe,
+  Layers,
+  Lock,
+  Plus,
+  RefreshCw,
+  Send,
+  Sliders,
+  Trash2,
+  Undo2,
+} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { bffClient } from '../api/bffClient';
+import { usePermissions } from '../auth/permissions';
+import { SectionContentDrawer } from '../components/sections/SectionContentDrawer';
+import { SectionSchemaDrawer } from '../components/sections/SectionSchemaDrawer';
+import type { AuthUser, SectionStatus, SiteSection } from '../types/api';
+import {
+  Button,
+  EmptyState,
+  Skeleton,
+  StatusBadge,
+  formatDateTime,
+  useDrawer,
+  useModal,
+  useToast,
+} from '../ui';
+
+export interface SiteSectionsViewProps {
+  user: AuthUser;
+}
+
+export function SiteSectionsView({ user }: SiteSectionsViewProps) {
+  const { can, isPlatformAdmin } = usePermissions(user);
+  const canWrite = can('content:write');
+  const canPublish = can('content:publish');
+
+  const { openDrawer, closeDrawer } = useDrawer();
+  const { confirm } = useModal();
+  const { toast } = useToast();
+  const drawerDirtyRef = useRef(false);
+
+  const [sections, setSections] = useState<SiteSection[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [statusFilter, setStatusFilter] = useState<'ALL' | SectionStatus>('ALL');
+  const [busyRowId, setBusyRowId] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const loadSections = useCallback(async () => {
+    setLoading(true);
+    try {
+      const data = await bffClient.listSiteSections(
+        statusFilter === 'ALL' ? undefined : statusFilter,
+      );
+      setSections(data);
+    } catch {
+      // handled globally
+    } finally {
+      setLoading(false);
+    }
+  }, [statusFilter]);
+
+  useEffect(() => {
+    void loadSections();
+  }, [loadSections]);
+
+  const stats = useMemo(() => {
+    const published = sections.filter((s) => s.status === 'PUBLISHED').length;
+    const draft = sections.filter((s) => s.status === 'DRAFT').length;
+    return { total: sections.length, published, draft };
+  }, [sections]);
+
+  const handleCopyKey = async (key: string) => {
+    try {
+      await navigator.clipboard.writeText(key);
+      setCopiedKey(key);
+      toast.success(`Clave "${key}" copiada al portapapeles`);
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+      }, 1800);
+    } catch {
+      toast.error('No se pudo copiar la clave al portapapeles.');
+    }
+  };
+
+  const openCreateSchema = () => {
+    drawerDirtyRef.current = false;
+    openDrawer({
+      title: 'Nueva sección del sitio web',
+      subtitle: 'Define una plantilla o construye los campos dinámicos para Astro.',
+      size: 'lg',
+      hasUnsavedChanges: () => drawerDirtyRef.current,
+      content: (
+        <SectionSchemaDrawer
+          isPlatformAdmin={isPlatformAdmin}
+          onSaved={() => void loadSections()}
+          onClose={() => closeDrawer(true)}
+          onDirtyChange={(d) => {
+            drawerDirtyRef.current = d;
+          }}
+        />
+      ),
+    });
+  };
+
+  const openEditSchema = (section: SiteSection) => {
+    drawerDirtyRef.current = false;
+    openDrawer({
+      title: `Configurar campos: ${section.title}`,
+      subtitle: 'Ajusta la estructura, orden y campos editables de esta sección.',
+      size: 'lg',
+      hasUnsavedChanges: () => drawerDirtyRef.current,
+      content: (
+        <SectionSchemaDrawer
+          section={section}
+          isPlatformAdmin={isPlatformAdmin}
+          onSaved={() => void loadSections()}
+          onClose={() => closeDrawer(true)}
+          onDirtyChange={(d) => {
+            drawerDirtyRef.current = d;
+          }}
+        />
+      ),
+    });
+  };
+
+  const openEditContent = (section: SiteSection) => {
+    drawerDirtyRef.current = false;
+    openDrawer({
+      title: section.title,
+      subtitle: 'Completa el contenido visible de esta sección en tu sitio web.',
+      size: 'lg',
+      hasUnsavedChanges: () => drawerDirtyRef.current,
+      content: (
+        <SectionContentDrawer
+          section={section}
+          canWrite={canWrite}
+          canPublish={canPublish}
+          onSaved={() => void loadSections()}
+          onClose={() => closeDrawer(true)}
+          onDirtyChange={(d) => {
+            drawerDirtyRef.current = d;
+          }}
+        />
+      ),
+    });
+  };
+
+  const handleToggleStatus = async (section: SiteSection) => {
+    if (!canPublish || busyRowId) return;
+    const nextStatus: SectionStatus = section.status === 'PUBLISHED' ? 'DRAFT' : 'PUBLISHED';
+
+    if (nextStatus === 'DRAFT') {
+      const ok = await confirm({
+        title: 'Despublicar sección',
+        message: `¿Deseas volver "${section.title}" a borrador? Dejará de estar disponible en el sitio público hasta que la publiques nuevamente.`,
+        confirmLabel: 'Pasar a borrador',
+        cancelLabel: 'Cancelar',
+      });
+      if (!ok) return;
+    }
+
+    setBusyRowId(section.id);
+    try {
+      await bffClient.updateSiteSectionStatus(section.id, nextStatus);
+      toast.success(
+        nextStatus === 'PUBLISHED'
+          ? 'Sección publicada. Se sincronizará la web vía Deploy Hook si está configurado.'
+          : 'Sección movida a borrador.',
+      );
+      await loadSections();
+    } catch {
+      // handled globally
+    } finally {
+      setBusyRowId(null);
+    }
+  };
+
+  const handleDelete = async (section: SiteSection) => {
+    if (!canPublish || busyRowId) return;
+    if (section.is_structure_locked && !isPlatformAdmin) return;
+
+    const ok = await confirm({
+      title: 'Eliminar sección',
+      message: `¿Seguro que deseas eliminar "${section.title}" (${section.section_key})? Esta acción la ocultará del sitio web.`,
+      variant: 'danger',
+      confirmLabel: 'Eliminar',
+      cancelLabel: 'Cancelar',
+    });
+    if (!ok) return;
+
+    setBusyRowId(section.id);
+    try {
+      await bffClient.deleteSiteSection(section.id);
+      toast.success('Sección eliminada');
+      await loadSections();
+    } catch {
+      // handled globally
+    } finally {
+      setBusyRowId(null);
+    }
+  };
+
+  return (
+    <div className="stack-lg">
+      <div className="page-header row-between row-wrap gap-md">
+        <div>
+          <h1 className="page-title">Mi Sitio Web</h1>
+          <p className="page-subtitle">
+            Administra las secciones dinámicas de tu sitio público (Portada, Nosotros, Contacto,
+            FAQs) de forma independiente al Blog.
+          </p>
+        </div>
+        <div className="row-sm row-wrap">
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={<RefreshCw size={15} />}
+            onClick={() => void loadSections()}
+            disabled={loading}
+          >
+            Actualizar
+          </Button>
+          {canPublish && (
+            <Button
+              variant="primary"
+              size="sm"
+              icon={<Plus size={15} />}
+              onClick={openCreateSchema}
+            >
+              Nueva sección
+            </Button>
+          )}
+        </div>
+      </div>
+
+      <div className="row-between row-wrap gap-sm">
+        <div className="row-xs row-wrap" role="tablist" aria-label="Filtrar secciones por estado">
+          {(
+            [
+              { id: 'ALL', label: `Todas (${stats.total})` },
+              { id: 'PUBLISHED', label: `Publicadas (${stats.published})` },
+              { id: 'DRAFT', label: `Borradores (${stats.draft})` },
+            ] as const
+          ).map((tab) => (
+            <Button
+              key={tab.id}
+              type="button"
+              size="sm"
+              variant={statusFilter === tab.id ? 'primary' : 'secondary'}
+              onClick={() => setStatusFilter(tab.id)}
+            >
+              {tab.label}
+            </Button>
+          ))}
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="sections-grid">
+          {[1, 2, 3].map((n) => (
+            <div key={n} className="section-card">
+              <Skeleton variant="line-lg" />
+              <Skeleton variant="line-sm" />
+              <Skeleton variant="card" />
+            </div>
+          ))}
+        </div>
+      ) : sections.length === 0 ? (
+        <EmptyState
+          icon={<Globe size={32} />}
+          title="Aún no hay secciones configuradas"
+          description="Crea la primera sección dinámica de tu sitio web (como Portada, Sobre Nosotros o Contacto) usando una plantilla o campos personalizados."
+          action={
+            canPublish ? (
+              <Button variant="primary" icon={<Plus size={16} />} onClick={openCreateSchema}>
+                Crear primera sección
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : (
+        <div className="sections-grid">
+          {sections.map((section) => {
+            const isBusy = busyRowId === section.id;
+            const canEditContentForRow =
+              canWrite && (canPublish || section.status === 'DRAFT');
+            const canDeleteForRow =
+              canPublish && (!section.is_structure_locked || isPlatformAdmin);
+
+            return (
+              <article key={section.id} className="section-card">
+                <div className="row-between row-wrap gap-xs">
+                  <div className="row-xs min-w-0">
+                    <h3 className="section-card-title truncate">{section.title}</h3>
+                    {section.is_structure_locked && (
+                      <span
+                        className="section-lock-pill"
+                        title="Estructura protegida por plataforma"
+                      >
+                        <Lock size={12} />
+                        <span>Bloqueada</span>
+                      </span>
+                    )}
+                  </div>
+                  <StatusBadge
+                    label={section.status === 'PUBLISHED' ? 'Publicada' : 'Borrador'}
+                    tone={section.status === 'PUBLISHED' ? 'emerald' : 'amber'}
+                  />
+                </div>
+
+                <div className="row-between row-wrap gap-xs">
+                  <button
+                    type="button"
+                    className="section-key-copy-btn"
+                    onClick={() => void handleCopyKey(section.section_key)}
+                    title="Copiar clave para conectar en Astro"
+                  >
+                    <code>{section.section_key}</code>
+                    {copiedKey === section.section_key ? (
+                      <Check size={13} />
+                    ) : (
+                      <Copy size={13} />
+                    )}
+                  </button>
+                  <span className="section-meta-pill">
+                    <Layers size={13} />
+                    <span>
+                      {section.fields_schema.length}{' '}
+                      {section.fields_schema.length === 1 ? 'campo' : 'campos'}
+                    </span>
+                  </span>
+                </div>
+
+                {section.description && (
+                  <p className="section-card-desc">{section.description}</p>
+                )}
+
+                <div className="section-card-footer">
+                  <span className="text-muted text-xs">
+                    Actualizada {formatDateTime(section.updated_at)}
+                  </span>
+
+                  <div className="row-xs row-wrap">
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      icon={<Edit3 size={14} />}
+                      disabled={isBusy}
+                      onClick={() => openEditContent(section)}
+                    >
+                      {canEditContentForRow ? 'Editar contenido' : 'Ver contenido'}
+                    </Button>
+
+                    {canPublish && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        icon={<Sliders size={14} />}
+                        disabled={isBusy}
+                        onClick={() => openEditSchema(section)}
+                      >
+                        Configurar campos
+                      </Button>
+                    )}
+
+                    {canPublish && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        icon={
+                          section.status === 'PUBLISHED' ? (
+                            <Undo2 size={14} />
+                          ) : (
+                            <Send size={14} />
+                          )
+                        }
+                        isLoading={isBusy}
+                        disabled={busyRowId !== null}
+                        onClick={() => void handleToggleStatus(section)}
+                      >
+                        {section.status === 'PUBLISHED' ? 'Despublicar' : 'Publicar'}
+                      </Button>
+                    )}
+
+                    {canDeleteForRow && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        icon={<Trash2 size={14} />}
+                        disabled={busyRowId !== null}
+                        onClick={() => void handleDelete(section)}
+                        aria-label={`Eliminar ${section.title}`}
+                      />
+                    )}
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

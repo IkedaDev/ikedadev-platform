@@ -55,8 +55,19 @@ impl TenantRepository for InMemTenantRepo {
             .find(|t| t.slug == slug)
             .cloned())
     }
+    async fn list(
+        &self,
+        _filter: &identity_api::domain::repositories::TenantListFilter,
+    ) -> Result<(Vec<Tenant>, u64), AppError> {
+        let items = self.0.lock().unwrap().clone();
+        let len = items.len() as u64;
+        Ok((items, len))
+    }
     async fn update(&self, tenant: &Tenant) -> Result<Tenant, AppError> {
         Ok(tenant.clone())
+    }
+    async fn soft_delete(&self, _id: Uuid) -> Result<bool, AppError> {
+        Ok(true)
     }
 }
 

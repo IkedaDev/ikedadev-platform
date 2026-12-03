@@ -19,7 +19,14 @@ export interface WebhooksTabProps {
   onRefresh: () => void;
 }
 
-const ALL_EVENTS = ['article.published', 'article.updated', 'article.unpublished'];
+const ALL_EVENTS = [
+  'article.published',
+  'article.updated',
+  'article.unpublished',
+  'section.published',
+  'section.updated',
+  'section.unpublished',
+];
 
 function WebhookForm({
   onSaved,

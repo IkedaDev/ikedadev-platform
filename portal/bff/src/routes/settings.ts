@@ -64,6 +64,7 @@ export const DEFAULT_TENANT_SETTINGS: TenantSettings = {
     bookings: true,
     telemetry: true,
     content: true,
+    media: true,
   },
 };
 
@@ -113,6 +114,7 @@ const featuresPatchSchema = z.object({
   bookings: z.boolean().optional(),
   telemetry: z.boolean().optional(),
   content: z.boolean().optional(),
+  media: z.boolean().optional(),
 });
 
 const patchSettingsSchema = z
@@ -165,7 +167,7 @@ function isThemeMode(value: unknown): value is ThemeMode {
   return value === 'light' || value === 'dark' || value === 'system';
 }
 
-function mergeTenantConfigWithDefaults(rawConfig: unknown): TenantSettings {
+export function mergeTenantConfigWithDefaults(rawConfig: unknown): TenantSettings {
   const cfg = isPlainObject(rawConfig) ? rawConfig : {};
   const rawBranding = isPlainObject(cfg.branding) ? cfg.branding : {};
   const rawLocale = isPlainObject(cfg.locale) ? cfg.locale : {};
@@ -234,6 +236,10 @@ function mergeTenantConfigWithDefaults(rawConfig: unknown): TenantSettings {
       typeof rawFeatures.content === 'boolean'
         ? rawFeatures.content
         : DEFAULT_TENANT_SETTINGS.features.content,
+    media:
+      typeof rawFeatures.media === 'boolean'
+        ? rawFeatures.media
+        : (DEFAULT_TENANT_SETTINGS.features.media ?? true),
   };
 
   return { branding, locale, features };

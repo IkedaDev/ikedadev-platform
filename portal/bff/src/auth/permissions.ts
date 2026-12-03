@@ -12,6 +12,10 @@ export function hasAnyRole(roles: string[] | undefined, allowed: readonly string
   return allowed.some((role) => set.has(role));
 }
 
+export function isPlatformAdmin(roles: string[] | undefined): boolean {
+  return hasAnyRole(roles, ['platform:admin']);
+}
+
 export function isTenantAdmin(roles: string[] | undefined): boolean {
   return hasAnyRole(roles, ['tenant:admin', 'platform:admin']);
 }

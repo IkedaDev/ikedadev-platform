@@ -98,6 +98,7 @@ pub fn build_with_pool(
     };
 
     let article_repo = Arc::new(infrastructure::SqlxArticleRepository::new(pool.clone()));
+    let section_repo = Arc::new(infrastructure::SqlxSectionRepository::new(pool.clone()));
     let taxonomy_repo = Arc::new(infrastructure::SqlxTaxonomyRepository::new(pool.clone()));
     let webhook_repo = Arc::new(infrastructure::SqlxWebhookRepository::new(pool.clone()));
 
@@ -141,6 +142,7 @@ pub fn build_with_pool(
 
     let mut state = presentation::AppState::new(
         article_repo,
+        section_repo,
         taxonomy_repo,
         webhook_repo,
         scheduler,

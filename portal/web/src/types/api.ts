@@ -81,6 +81,7 @@ export interface TenantFeatures {
   bookings: boolean;
   telemetry: boolean;
   content: boolean;
+  media?: boolean;
 }
 
 export interface TenantSettings {
@@ -483,4 +484,116 @@ export interface WebhookTestResult {
   webhook_id: string;
   status_code: number;
   ok: boolean;
+}
+
+export type PlatformTenantStatus = 'ACTIVE' | 'SUSPENDED' | 'INACTIVE' | string;
+
+export interface PlatformTenant {
+  id: string;
+  slug: string;
+  name: string;
+  status: PlatformTenantStatus;
+  config: {
+    branding?: Partial<TenantBranding>;
+    locale?: Partial<TenantLocale>;
+    features?: Partial<TenantFeatures>;
+    [key: string]: unknown;
+  };
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+export interface PlatformTenantsSummary {
+  total: number;
+  active: number;
+  suspended: number;
+  recent_30d: number;
+}
+
+export interface PlatformTenantsResponse {
+  success: boolean;
+  data: PlatformTenant[];
+  pagination: PaginationMeta;
+  summary: PlatformTenantsSummary;
+}
+
+export interface CreatedTenantUserResult {
+  user: TenantUser;
+  generated_password?: string | null;
+}
+
+export interface OnboardTenantPayload {
+  name: string;
+  slug: string;
+  branding?: Partial<TenantBranding>;
+  locale?: Partial<TenantLocale>;
+  features?: Partial<TenantFeatures>;
+  initialAdmin?: {
+    email: string;
+    fullName: string;
+    password?: string;
+  };
+  initialApiKey?: {
+    name: string;
+    scopes: string[];
+  };
+}
+
+export interface OnboardTenantResult {
+  tenant: PlatformTenant;
+  initialAdmin?: CreatedTenantUserResult;
+  initialApiKey?: CreatedApiKey;
+  warnings?: string[];
+}
+
+export interface UpdatePlatformTenantPayload {
+  name?: string;
+  slug?: string;
+  status?: 'ACTIVE' | 'SUSPENDED';
+  branding?: Partial<TenantBranding>;
+  locale?: Partial<TenantLocale>;
+  features?: Partial<TenantFeatures>;
+}
+
+export type SectionStatus = 'DRAFT' | 'PUBLISHED';
+
+export type SectionFieldType =
+  | 'text'
+  | 'textarea'
+  | 'richtext'
+  | 'image'
+  | 'url'
+  | 'email'
+  | 'phone'
+  | 'boolean'
+  | 'number'
+  | 'repeater';
+
+export interface SectionFieldDefinition {
+  key: string;
+  label: string;
+  type: SectionFieldType;
+  required?: boolean;
+  placeholder?: string | null;
+  help_text?: string | null;
+  fields?: SectionFieldDefinition[] | null;
+}
+
+export interface SiteSection {
+  id: string;
+  tenant_id: string;
+  section_key: string;
+  title: string;
+  description: string | null;
+  display_order: number;
+  fields_schema: SectionFieldDefinition[];
+  content: Record<string, unknown>;
+  status: SectionStatus;
+  is_structure_locked: boolean;
+  published_at: string | null;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
 }

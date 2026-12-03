@@ -1,6 +1,6 @@
 use crate::application::preview_token::PreviewTokenService;
 use crate::domain::ports::{
-    ArticleRepository, SchedulerPort, TaxonomyRepository, WebhookRepository,
+    ArticleRepository, SchedulerPort, SectionRepository, TaxonomyRepository, WebhookRepository,
 };
 use axum::extract::FromRef;
 use ikeda_core::tenant::{ApiKeyValidator, JwtValidator};
@@ -10,6 +10,7 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct AppState {
     pub article_repo: Arc<dyn ArticleRepository>,
+    pub section_repo: Arc<dyn SectionRepository>,
     pub taxonomy_repo: Arc<dyn TaxonomyRepository>,
     pub webhook_repo: Arc<dyn WebhookRepository>,
     pub scheduler: Arc<dyn SchedulerPort>,
@@ -23,6 +24,7 @@ pub struct AppState {
 impl AppState {
     pub fn new(
         article_repo: Arc<dyn ArticleRepository>,
+        section_repo: Arc<dyn SectionRepository>,
         taxonomy_repo: Arc<dyn TaxonomyRepository>,
         webhook_repo: Arc<dyn WebhookRepository>,
         scheduler: Arc<dyn SchedulerPort>,
@@ -37,6 +39,7 @@ impl AppState {
 
         Self {
             article_repo,
+            section_repo,
             taxonomy_repo,
             webhook_repo,
             scheduler,

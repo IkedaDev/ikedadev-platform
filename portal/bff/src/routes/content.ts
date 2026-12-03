@@ -5,11 +5,12 @@ import {
   canReadContent,
   canWriteContent,
   forbiddenResponse,
+  isPlatformAdmin,
 } from '../auth/permissions.js';
 import { contentClient } from '../clients/contentClient.js';
 import { telemetryClient } from '../clients/telemetryClient.js';
 import { getAuthRequestContext as getCtx } from '../middleware/auth.js';
-import type { ArticleStatus, Criteria } from '../types/platform.js';
+import type { ArticleStatus, Criteria, SectionStatus } from '../types/platform.js';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -76,24 +77,82 @@ const createTagSchema = z.object({
   slug: z.string().trim().max(100).optional(),
 });
 
+const WEBHOOK_EVENT_VALUES = [
+  'article.published',
+  'article.updated',
+  'article.unpublished',
+  'section.published',
+  'section.updated',
+  'section.unpublished',
+] as const;
+
 const createWebhookSchema = z.object({
   name: z.string().trim().min(1, 'El nombre es obligatorio').max(150),
   target_url: z.string().url('URL inválida'),
-  events: z
-    .array(z.enum(['article.published', 'article.updated', 'article.unpublished']))
-    .min(1)
-    .optional(),
+  events: z.array(z.enum(WEBHOOK_EVENT_VALUES)).min(1).optional(),
   is_active: z.boolean().optional(),
 });
 
 const updateWebhookSchema = z.object({
   name: z.string().trim().min(1).max(150).optional(),
   target_url: z.string().url('URL inválida').optional(),
-  events: z
-    .array(z.enum(['article.published', 'article.updated', 'article.unpublished']))
-    .min(1)
-    .optional(),
+  events: z.array(z.enum(WEBHOOK_EVENT_VALUES)).min(1).optional(),
   is_active: z.boolean().optional(),
+});
+
+const SCALAR_FIELD_TYPES = [
+  'text',
+  'textarea',
+  'richtext',
+  'image',
+  'url',
+  'email',
+  'phone',
+  'boolean',
+  'number',
+] as const;
+
+const subFieldDefinitionSchema = z.object({
+  key: z.string().trim().min(1).max(64),
+  label: z.string().trim().min(1).max(150),
+  type: z.enum(SCALAR_FIELD_TYPES),
+  required: z.boolean().optional().default(false),
+  placeholder: z.string().max(255).optional().nullable(),
+  help_text: z.string().max(500).optional().nullable(),
+});
+
+const sectionFieldDefinitionSchema = z.object({
+  key: z.string().trim().min(1).max(64),
+  label: z.string().trim().min(1).max(150),
+  type: z.enum([...SCALAR_FIELD_TYPES, 'repeater']),
+  required: z.boolean().optional().default(false),
+  placeholder: z.string().max(255).optional().nullable(),
+  help_text: z.string().max(500).optional().nullable(),
+  fields: z.array(subFieldDefinitionSchema).max(20).optional().nullable(),
+});
+
+const createSectionSchema = z.object({
+  section_key: z.string().trim().min(1, 'La clave de sección es obligatoria').max(100),
+  title: z.string().trim().min(1, 'El título es obligatorio').max(255),
+  description: z.string().max(1000).optional().nullable(),
+  display_order: z.coerce.number().int().optional(),
+  fields_schema: z.array(sectionFieldDefinitionSchema).max(50).optional().default([]),
+  content: z.record(z.unknown()).optional(),
+  is_structure_locked: z.boolean().optional(),
+});
+
+const updateSectionSchema = z.object({
+  section_key: z.string().trim().min(1).max(100).optional(),
+  title: z.string().trim().min(1).max(255).optional(),
+  description: z.string().max(1000).optional().nullable(),
+  display_order: z.coerce.number().int().optional(),
+  fields_schema: z.array(sectionFieldDefinitionSchema).max(50).optional(),
+  content: z.record(z.unknown()).optional(),
+  is_structure_locked: z.boolean().optional(),
+});
+
+const updateSectionStatusSchema = z.object({
+  status: z.enum(['DRAFT', 'PUBLISHED']),
 });
 
 export const contentRoutes = new Hono();
@@ -596,4 +655,232 @@ contentRoutes.post('/webhooks/:id/test', async (c) => {
   }
   const data = await contentClient.testWebhook(id, ctx);
   return c.json({ success: true, data });
+});
+
+// ============================================================================
+// Site Sections (Dynamic Website Sections)
+// ============================================================================
+
+contentRoutes.get('/sections', async (c) => {
+  const ctx = getCtx(c);
+  if (!canReadContent(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para ver las secciones del sitio web.');
+  }
+  const rawStatus = c.req.query('status')?.trim().toUpperCase();
+  if (rawStatus && rawStatus !== 'DRAFT' && rawStatus !== 'PUBLISHED') {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'status debe ser DRAFT o PUBLISHED',
+      },
+      422,
+    );
+  }
+  const data = await contentClient.listSections(rawStatus as SectionStatus | undefined, ctx);
+  return c.json({ success: true, data });
+});
+
+contentRoutes.get('/sections/by-key/:key', async (c) => {
+  const ctx = getCtx(c);
+  if (!canReadContent(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para consultar secciones del sitio web.');
+  }
+  const key = c.req.param('key').trim();
+  if (!key) {
+    return c.json(
+      { success: false, code: 'VALIDATION_ERROR', message: 'key es obligatorio' },
+      422,
+    );
+  }
+  const data = await contentClient.getSectionByKey(key, ctx);
+  return c.json({ success: true, data });
+});
+
+contentRoutes.get('/sections/:id', async (c) => {
+  const ctx = getCtx(c);
+  if (!canReadContent(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para consultar secciones del sitio web.');
+  }
+  const id = c.req.param('id');
+  if (!isValidUuid(id)) {
+    return c.json(
+      { success: false, code: 'VALIDATION_ERROR', message: 'ID de sección inválido' },
+      422,
+    );
+  }
+  const data = await contentClient.getSection(id, ctx);
+  return c.json({ success: true, data });
+});
+
+contentRoutes.post('/sections', async (c) => {
+  const ctx = getCtx(c);
+  if (!canPublishContent(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para crear secciones del sitio web.');
+  }
+  const raw = await c.req.json().catch(() => null);
+  const parsed = createSectionSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Datos de sección inválidos',
+        details: parsed.error.flatten().fieldErrors,
+      },
+      422,
+    );
+  }
+  if (parsed.data.is_structure_locked === true && !isPlatformAdmin(ctx.roles)) {
+    return forbiddenResponse(
+      c,
+      'Solo un administrador de plataforma puede bloquear la estructura de una sección.',
+    );
+  }
+  const section = await contentClient.createSection(parsed.data, ctx);
+
+  telemetryClient.emitAuditEventAsync(
+    {
+      event_name: 'content.section.created',
+      resource_type: 'site_section',
+      resource_id: section.id,
+      properties: {
+        section_key: section.section_key,
+        title: section.title,
+        is_structure_locked: section.is_structure_locked,
+      },
+    },
+    ctx,
+  );
+
+  return c.json({ success: true, data: section }, 201);
+});
+
+contentRoutes.patch('/sections/:id', async (c) => {
+  const ctx = getCtx(c);
+  if (!canWriteContent(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para editar secciones del sitio web.');
+  }
+  const id = c.req.param('id');
+  if (!isValidUuid(id)) {
+    return c.json(
+      { success: false, code: 'VALIDATION_ERROR', message: 'ID de sección inválido' },
+      422,
+    );
+  }
+  const raw = await c.req.json().catch(() => null);
+  const parsed = updateSectionSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Datos de actualización de sección inválidos',
+        details: parsed.error.flatten().fieldErrors,
+      },
+      422,
+    );
+  }
+
+  const touchesAdminMetadata =
+    parsed.data.section_key !== undefined ||
+    parsed.data.title !== undefined ||
+    parsed.data.description !== undefined ||
+    parsed.data.display_order !== undefined ||
+    parsed.data.fields_schema !== undefined ||
+    parsed.data.is_structure_locked !== undefined;
+
+  if (touchesAdminMetadata && !canPublishContent(ctx.roles)) {
+    return forbiddenResponse(
+      c,
+      'No tienes permisos para modificar la estructura o configuración de una sección.',
+    );
+  }
+  if (parsed.data.is_structure_locked !== undefined && !isPlatformAdmin(ctx.roles)) {
+    return forbiddenResponse(
+      c,
+      'Solo un administrador de plataforma puede modificar el bloqueo de estructura.',
+    );
+  }
+
+  const section = await contentClient.updateSection(id, parsed.data, ctx);
+  return c.json({ success: true, data: section });
+});
+
+contentRoutes.patch('/sections/:id/status', async (c) => {
+  const ctx = getCtx(c);
+  if (!canPublishContent(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para publicar o despublicar secciones.');
+  }
+  const id = c.req.param('id');
+  if (!isValidUuid(id)) {
+    return c.json(
+      { success: false, code: 'VALIDATION_ERROR', message: 'ID de sección inválido' },
+      422,
+    );
+  }
+  const raw = await c.req.json().catch(() => null);
+  const parsed = updateSectionStatusSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Estado de sección inválido',
+        details: parsed.error.flatten().fieldErrors,
+      },
+      422,
+    );
+  }
+
+  const section = await contentClient.updateSectionStatus(
+    id,
+    { status: parsed.data.status },
+    ctx,
+  );
+
+  telemetryClient.emitAuditEventAsync(
+    {
+      event_name:
+        section.status === 'PUBLISHED'
+          ? 'content.section.published'
+          : 'content.section.unpublished',
+      resource_type: 'site_section',
+      resource_id: section.id,
+      properties: {
+        section_key: section.section_key,
+        title: section.title,
+        status: section.status,
+      },
+    },
+    ctx,
+  );
+
+  return c.json({ success: true, data: section });
+});
+
+contentRoutes.delete('/sections/:id', async (c) => {
+  const ctx = getCtx(c);
+  if (!canPublishContent(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para eliminar secciones del sitio web.');
+  }
+  const id = c.req.param('id');
+  if (!isValidUuid(id)) {
+    return c.json(
+      { success: false, code: 'VALIDATION_ERROR', message: 'ID de sección inválido' },
+      422,
+    );
+  }
+  await contentClient.deleteSection(id, ctx);
+
+  telemetryClient.emitAuditEventAsync(
+    {
+      event_name: 'content.section.deleted',
+      resource_type: 'site_section',
+      resource_id: id,
+    },
+    ctx,
+  );
+
+  return c.json({ success: true });
 });

@@ -329,10 +329,36 @@ export interface Tenant {
   deleted_at: string | null;
 }
 
+export interface CreateTenantCommand {
+  slug: string;
+  name: string;
+  config?: Record<string, unknown>;
+}
+
 export interface UpdateTenantCommand {
+  slug?: string;
   name?: string;
   status?: string;
   config?: Record<string, unknown>;
+}
+
+export interface PlatformTenantsSummary {
+  total: number;
+  active: number;
+  suspended: number;
+  recent_30d: number;
+}
+
+export interface CreatedTenantUser {
+  user: TenantUser;
+  generated_password?: string | null;
+}
+
+export interface PlatformTenantOnboardingResult {
+  tenant: Tenant;
+  initialAdmin?: CreatedTenantUser;
+  initialApiKey?: CreatedApiKey;
+  warnings?: string[];
 }
 
 export type ThemeMode = 'light' | 'dark' | 'system';
@@ -358,6 +384,7 @@ export interface TenantFeatureFlags {
   bookings: boolean;
   telemetry: boolean;
   content: boolean;
+  media?: boolean;
 }
 
 export interface TenantSettings {
@@ -761,4 +788,46 @@ export interface WebhookTestResult {
   webhook_id: string;
   status_code: number;
   ok: boolean;
+}
+
+export type SectionStatus = 'DRAFT' | 'PUBLISHED';
+
+export type SectionFieldType =
+  | 'text'
+  | 'textarea'
+  | 'richtext'
+  | 'image'
+  | 'url'
+  | 'email'
+  | 'phone'
+  | 'boolean'
+  | 'number'
+  | 'repeater';
+
+export interface SectionFieldDefinition {
+  key: string;
+  label: string;
+  type: SectionFieldType;
+  required?: boolean;
+  placeholder?: string | null;
+  help_text?: string | null;
+  fields?: SectionFieldDefinition[] | null;
+}
+
+export interface SiteSection {
+  id: string;
+  tenant_id: string;
+  section_key: string;
+  title: string;
+  description: string | null;
+  display_order: number;
+  fields_schema: SectionFieldDefinition[];
+  content: Record<string, unknown>;
+  status: SectionStatus;
+  is_structure_locked: boolean;
+  published_at: string | null;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
 }

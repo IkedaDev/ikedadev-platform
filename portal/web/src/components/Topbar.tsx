@@ -33,13 +33,17 @@ export function Topbar({
   onOpenMobileMenu,
 }: TopbarProps) {
   const { settings, tenantMeta, resolvedTheme, toggleTheme } = useTheme();
-  const { isAdmin, can } = usePermissions(user);
+  const { isPlatformAdmin, isAdmin, can } = usePermissions(user);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   const activeItem = NAV_ITEMS.find((item) => item.id === active);
   const tenantLabel = tenantMeta?.name || settings.branding.displayName || 'Kropy';
-  const roleLabel = isAdmin ? 'Administrador' : 'Colaborador';
+  const roleLabel = isPlatformAdmin
+    ? 'Super Admin'
+    : isAdmin
+      ? 'Administrador'
+      : 'Colaborador';
   const canOpenSettings = can('settings:read');
 
   useEffect(() => {

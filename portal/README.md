@@ -23,7 +23,7 @@ Portal BFF (portal/bff — Hono + Zod + Node 22 :4000)
         ├──► catalog-api   (:8083)  Valida RS256 JWKS + claim `tenant_id` (RLS)
         ├──► bookings-api  (:8084)  Reservas multi-servicio (snapshots + estados + idempotencia)
         ├──► telemetry-api (:8085)  Eventos append-only (`TRACKING` / `AUDIT`), timeline y métricas (RLS)
-        ├──► content-api   (:8086)  Headless CMS (Artículos TipTap, SSR+SSG, Deploy Hooks, RLS)
+        ├──► content-api   (:8086)  Headless CMS (Blog TipTap + Secciones Dinámicas `site_sections`, SSR+SSG, Deploy Hooks, RLS)
         └──► media-api     (:8087)  Biblioteca de Medios transversal (Cloudflare R2/BYOS, cuotas, RLS)
 ```
 
@@ -44,7 +44,7 @@ Cada tenant almacena su configuración en la columna JSONB `tenants.config` de `
 
 - **Branding:** `displayName`, `logoUrl`, `primaryColor` (`#RRGGBB`), `accentColor`, `themeMode` (`light` | `dark` | `system`).
 - **Regionalización:** `currency` (`CLP`, `USD`, `EUR`, `MXN`, `ARS`, `COP`, `PEN`), `timezone` y `language` (`es`, `en`).
-- **Feature Toggles de Módulos (`features`):** `crm`, `catalog`, `events`, `bookings`, `telemetry`, `content`. Desactivar un módulo oculta su entrada en el `Sidebar` y protege la ruta automáticamente.
+- **Feature Toggles de Módulos (`features`):** `crm`, `catalog`, `events`, `bookings`, `telemetry`, `content`. Desactivar un módulo oculta su entrada en el `Sidebar` y protege la ruta automáticamente. Cuando `content` está activo, el portal habilita dos vistas independientes: **Blog** (artículos editoriales, taxonomías y Deploy Hooks) y **Mi Sitio Web** (`site-sections`, constructor visual de campos y editor dinámico de contenido para sitios Astro SSR/SSG).
 
 ### Endpoints de Configuración y Branding en `portal/bff`
 

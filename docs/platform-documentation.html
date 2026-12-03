@@ -776,9 +776,18 @@
           <tr><td><code>PATCH /v1/articles/{id}</code> · <code>PATCH /v1/articles/{id}/status</code></td><td>Edición con RBAC estricto (<code>staff</code> solo edita <code>DRAFT</code>), snapshots automáticos en <code>article_revisions</code> y publicación/programación QStash + Deploy Hooks.</td></tr>
           <tr><td><code>POST /v1/articles/{id}/preview-token</code> · <code>GET /v1/articles/preview</code></td><td>Vista previa temporal de borradores (30 min) mediante token HMAC/JWT firmado sin <code>TenantContext</code>.</td></tr>
           <tr><td><code>POST /v1/internal/qstash/publish</code></td><td>Callback interno verificado con <code>Upstash-Signature</code> para publicar artículos programados.</td></tr>
-          <tr><td><code>/v1/categories</code> · <code>/v1/tags</code> · <code>/v1/webhooks/*</code></td><td>Taxonomías editoriales y Deploy Hooks SSG.</td></tr>
+          <tr><td><code>/v1/categories</code> · <code>/v1/tags</code> · <code>/v1/webhooks/*</code></td><td>Taxonomías editoriales y Deploy Hooks SSG (eventos <code>article.*</code> y <code>section.*</code>).</td></tr>
+          <tr><td><code>GET/POST /v1/sections</code> · <code>GET /v1/sections/by-key/{key}</code></td><td>Secciones dinámicas schema-driven (<code>site_sections</code>) separadas del Blog: <code>ETag</code>/<code>304 Not Modified</code> y <code>Cache-Control</code> en <code>?status=PUBLISHED</code> y <code>by-key/{key}</code> (solo <code>PUBLISHED</code>).</td></tr>
+          <tr><td><code>PATCH /v1/sections/{id}</code> · <code>PATCH /v1/sections/{id}/status</code> · <code>DELETE /v1/sections/{id}</code></td><td>Validación y sanitización <code>ammonia</code> en <code>richtext</code> (raíz y <code>repeater</code>), bloqueo estructural <code>is_structure_locked</code> exclusivo de <code>platform:admin</code> y disparo de Deploy Hooks <code>section.*</code>.</td></tr>
         </tbody>
       </table>
+      <h3>Consumo en Astro (SSR / SSG)</h3>
+      <pre><code>// src/lib/sections.ts (Astro SSR o SSG - 0 KB de JS en el cliente)
+const res = await fetch(`${import.meta.env.CONTENT_API_URL}/v1/sections?status=PUBLISHED`, {
+  headers: { 'X-Api-Key': import.meta.env.CONTENT_READ_API_KEY },
+});
+const { data } = await res.json();
+export const sectionsByKey = Object.fromEntries(data.map((s) =&gt; [s.section_key, s.content]));</code></pre>
     </section>
 
     <!-- Media API -->

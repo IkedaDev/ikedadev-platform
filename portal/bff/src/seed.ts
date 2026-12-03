@@ -1148,6 +1148,8 @@ async function seedBarberiaNorteTenant(platformAuth: AuthOptions): Promise<void>
       catalog: true,
       events: true,
       bookings: true,
+      content: true,
+      media: true,
       telemetry: true,
     },
   };
@@ -1167,12 +1169,18 @@ async function seedBarberiaNorteTenant(platformAuth: AuthOptions): Promise<void>
     console.log(`  ✓ Tenant creado: ${createdTenant.name} (${createdTenant.slug} · ${createdTenant.id})`);
   } catch (err) {
     if (err instanceof UpstreamApiError && err.status === 409) {
-      console.log(`  ↺ Tenant "${BARBERIA_SLUG}" ya existe (409). Recuperando tenant_id vía login nativo...`);
-      const existingLogin = await getNativeLoginToken('admin@barberianorte.cl', 'Norte123!', BARBERIA_SLUG);
-      if (existingLogin) {
-        tenant2Id = existingLogin.tenantId;
+      console.log(`  ↺ Tenant "${BARBERIA_SLUG}" ya existe (409). Recuperando tenant_id vía GET /v1/tenants...`);
+      const listed = await identityHttp
+        .request<PaginatedApiResponse<Tenant>>('GET', '/v1/tenants', {
+          ...platformAuth,
+          query: { search: BARBERIA_SLUG, limit: 20 },
+        })
+        .catch(() => null);
+      const found = listed?.data.find((t) => t.slug === BARBERIA_SLUG);
+      if (found) {
+        tenant2Id = found.id;
         await identityHttp
-          .requestData<Tenant>('PATCH', `/v1/tenants/${tenant2Id}`, {
+          .requestData<Tenant>('PATCH', `/v1/tenants/${encodeURIComponent(tenant2Id)}`, {
             ...platformAuth,
             body: { name: 'Barbería Norte Studio', config: barberiaConfig },
           })
@@ -1184,13 +1192,35 @@ async function seedBarberiaNorteTenant(platformAuth: AuthOptions): Promise<void>
   }
 
   if (!tenant2Id) {
-    console.log('  ℹ Tenant barberia-norte ya existía sin usuario admin inicial; omitiendo seed aislado de Tenant 2.');
+    console.log('  ℹ No se pudo resolver tenant_id para barberia-norte; omitiendo seed aislado de Tenant 2.');
     return;
   }
 
-  const tenant2Login = await getNativeLoginToken('admin@barberianorte.cl', 'Norte123!', BARBERIA_SLUG);
+  let tenant2Login = await getNativeLoginToken('admin@barberianorte.cl', 'Norte123!', BARBERIA_SLUG);
   if (!tenant2Login) {
-    console.log('  ℹ Usuario admin@barberianorte.cl aún no provisionado en barberia-norte; omitiendo datos aislados de Tenant 2.');
+    console.log('  👤 Provisionando admin@barberianorte.cl en barberia-norte (RLS cross-tenant)...');
+    try {
+      await identityHttp.requestData('POST', `/v1/tenants/${encodeURIComponent(tenant2Id)}/users`, {
+        ...platformAuth,
+        body: {
+          email: 'admin@barberianorte.cl',
+          full_name: 'Carlos Mendoza',
+          initial_password: 'Norte123!',
+          roles: ['tenant:admin'],
+          must_change_password: false,
+        },
+      });
+      console.log('  ✓ Usuario admin@barberianorte.cl creado en barberia-norte.');
+    } catch (err) {
+      if (!(err instanceof UpstreamApiError && err.status === 409)) {
+        throw err;
+      }
+    }
+    tenant2Login = await getNativeLoginToken('admin@barberianorte.cl', 'Norte123!', BARBERIA_SLUG);
+  }
+
+  if (!tenant2Login) {
+    console.log('  ℹ No se pudo autenticar admin@barberianorte.cl en barberia-norte; omitiendo datos aislados de Tenant 2.');
     return;
   }
 

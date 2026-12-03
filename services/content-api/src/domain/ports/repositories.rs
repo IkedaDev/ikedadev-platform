@@ -1,6 +1,6 @@
 use crate::domain::models::{
     Article, ArticleRevision, ArticleSeo, ArticleStatus, ContentCategory, ContentTag,
-    PublishWebhook,
+    PublishWebhook, SectionFieldDefinition, SectionStatus, SiteSection,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -182,5 +182,61 @@ pub trait WebhookRepository: Send + Sync {
         id: Uuid,
         status_code: i16,
     ) -> Result<(), AppError>;
+    async fn soft_delete(&self, tenant_id: Uuid, id: Uuid) -> Result<(), AppError>;
+}
+
+#[derive(Debug, Clone)]
+pub struct CreateSectionData {
+    pub tenant_id: Uuid,
+    pub section_key: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub display_order: i32,
+    pub fields_schema: Vec<SectionFieldDefinition>,
+    pub content: serde_json::Value,
+    pub is_structure_locked: bool,
+    pub updated_by: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UpdateSectionData {
+    pub section_key: Option<String>,
+    pub title: Option<String>,
+    pub description: Option<Option<String>>,
+    pub display_order: Option<i32>,
+    pub fields_schema: Option<Vec<SectionFieldDefinition>>,
+    pub content: Option<serde_json::Value>,
+    pub is_structure_locked: Option<bool>,
+    pub updated_by: Option<Uuid>,
+}
+
+#[async_trait]
+pub trait SectionRepository: Send + Sync {
+    async fn create(&self, data: CreateSectionData) -> Result<SiteSection, AppError>;
+    async fn list(
+        &self,
+        tenant_id: Uuid,
+        status: Option<SectionStatus>,
+    ) -> Result<Vec<SiteSection>, AppError>;
+    async fn find_by_id(&self, tenant_id: Uuid, id: Uuid) -> Result<Option<SiteSection>, AppError>;
+    async fn find_by_key(
+        &self,
+        tenant_id: Uuid,
+        section_key: &str,
+    ) -> Result<Option<SiteSection>, AppError>;
+    async fn update(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        data: UpdateSectionData,
+    ) -> Result<SiteSection, AppError>;
+    async fn update_status(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        status: SectionStatus,
+        published_at: Option<DateTime<Utc>>,
+        updated_by: Option<Uuid>,
+    ) -> Result<SiteSection, AppError>;
     async fn soft_delete(&self, tenant_id: Uuid, id: Uuid) -> Result<(), AppError>;
 }

@@ -15,17 +15,25 @@ import type {
   ContentCategory,
   ContentTag,
   CreatedApiKey,
+  CreatedTenantUserResult,
   Criteria,
   DashboardSummary,
   EnrichedBooking,
   MediaAsset,
   MediaContext,
   MediaQuotaUsage,
+  OnboardTenantPayload,
+  OnboardTenantResult,
   PaginatedResponse,
+  PlatformTenant,
+  PlatformTenantsResponse,
   PresignedUpload,
   PreviewTokenResponse,
   PublicBrandingResponse,
   PublishWebhook,
+  SectionFieldDefinition,
+  SectionStatus,
+  SiteSection,
   TelemetryEvent,
   TelemetryEventKind,
   TelemetryMetricsSummary,
@@ -33,6 +41,7 @@ import type {
   TenantSettingsUpdate,
   TenantUser,
   TrackEventInput,
+  UpdatePlatformTenantPayload,
   WebhookTestResult,
 } from '../types/api';
 
@@ -803,4 +812,182 @@ export const bffClient = {
     );
     return res.data;
   },
+
+  // Platform Super Admin — Tenants
+  listPlatformTenants: (params?: {
+    search?: string;
+    status?: 'ACTIVE' | 'SUSPENDED' | '';
+    page?: number;
+    limit?: number;
+  }) =>
+    request<PlatformTenantsResponse>('GET', '/api/platform/tenants', {
+      query: {
+        search: params?.search,
+        status: params?.status || undefined,
+        page: params?.page,
+        limit: params?.limit,
+      },
+    }),
+
+  onboardPlatformTenant: async (payload: OnboardTenantPayload) => {
+    const res = await request<{ success: boolean; data: OnboardTenantResult }>(
+      'POST',
+      '/api/platform/tenants/onboard',
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  getPlatformTenant: async (id: string) => {
+    const res = await request<{ success: boolean; data: PlatformTenant }>(
+      'GET',
+      `/api/platform/tenants/${encodeURIComponent(id)}`,
+    );
+    return res.data;
+  },
+
+  updatePlatformTenant: async (id: string, payload: UpdatePlatformTenantPayload) => {
+    const res = await request<{ success: boolean; data: PlatformTenant }>(
+      'PATCH',
+      `/api/platform/tenants/${encodeURIComponent(id)}`,
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  deletePlatformTenant: (id: string) =>
+    request<{ success: boolean }>('DELETE', `/api/platform/tenants/${encodeURIComponent(id)}`),
+
+  listPlatformTenantUsers: async (tenantId: string) => {
+    const res = await request<{ success: boolean; data: TenantUser[] }>(
+      'GET',
+      `/api/platform/tenants/${encodeURIComponent(tenantId)}/users`,
+    );
+    return res.data;
+  },
+
+  createPlatformTenantUser: async (
+    tenantId: string,
+    payload: {
+      email: string;
+      full_name: string;
+      initial_password?: string;
+      roles?: string[];
+      must_change_password?: boolean;
+    },
+  ) => {
+    const res = await request<{ success: boolean; data: CreatedTenantUserResult }>(
+      'POST',
+      `/api/platform/tenants/${encodeURIComponent(tenantId)}/users`,
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  deletePlatformTenantUser: (tenantId: string, userId: string) =>
+    request<{ success: boolean }>(
+      'DELETE',
+      `/api/platform/tenants/${encodeURIComponent(tenantId)}/users/${encodeURIComponent(userId)}`,
+    ),
+
+  listPlatformTenantApiKeys: async (tenantId: string) => {
+    const res = await request<{ success: boolean; data: ApiKeySummary[] }>(
+      'GET',
+      `/api/platform/tenants/${encodeURIComponent(tenantId)}/api-keys`,
+    );
+    return res.data;
+  },
+
+  createPlatformTenantApiKey: async (
+    tenantId: string,
+    payload: { name: string; scopes: string[]; expires_at?: string | null },
+  ) => {
+    const res = await request<{ success: boolean; data: CreatedApiKey }>(
+      'POST',
+      `/api/platform/tenants/${encodeURIComponent(tenantId)}/api-keys`,
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  revokePlatformTenantApiKey: (tenantId: string, keyId: string) =>
+    request<{ success: boolean }>(
+      'DELETE',
+      `/api/platform/tenants/${encodeURIComponent(tenantId)}/api-keys/${encodeURIComponent(keyId)}`,
+    ),
+
+  // Site Sections (Dynamic Website Sections)
+  listSiteSections: async (status?: SectionStatus) => {
+    const res = await request<{ success: boolean; data: SiteSection[] }>(
+      'GET',
+      '/api/content/sections',
+      { query: status ? { status } : undefined },
+    );
+    return res.data;
+  },
+
+  getSiteSection: async (id: string) => {
+    const res = await request<{ success: boolean; data: SiteSection }>(
+      'GET',
+      `/api/content/sections/${encodeURIComponent(id)}`,
+    );
+    return res.data;
+  },
+
+  getSiteSectionByKey: async (key: string) => {
+    const res = await request<{ success: boolean; data: SiteSection }>(
+      'GET',
+      `/api/content/sections/by-key/${encodeURIComponent(key)}`,
+    );
+    return res.data;
+  },
+
+  createSiteSection: async (payload: {
+    section_key: string;
+    title: string;
+    description?: string | null;
+    display_order?: number;
+    fields_schema: SectionFieldDefinition[];
+    content?: Record<string, unknown>;
+    is_structure_locked?: boolean;
+  }) => {
+    const res = await request<{ success: boolean; data: SiteSection }>(
+      'POST',
+      '/api/content/sections',
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  updateSiteSection: async (
+    id: string,
+    payload: {
+      section_key?: string;
+      title?: string;
+      description?: string | null;
+      display_order?: number;
+      fields_schema?: SectionFieldDefinition[];
+      content?: Record<string, unknown>;
+      is_structure_locked?: boolean;
+    },
+  ) => {
+    const res = await request<{ success: boolean; data: SiteSection }>(
+      'PATCH',
+      `/api/content/sections/${encodeURIComponent(id)}`,
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  updateSiteSectionStatus: async (id: string, status: SectionStatus) => {
+    const res = await request<{ success: boolean; data: SiteSection }>(
+      'PATCH',
+      `/api/content/sections/${encodeURIComponent(id)}/status`,
+      { body: { status } },
+    );
+    return res.data;
+  },
+
+  deleteSiteSection: (id: string) =>
+    request<{ success: boolean }>('DELETE', `/api/content/sections/${encodeURIComponent(id)}`),
 };

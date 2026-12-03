@@ -7,13 +7,16 @@ use base64::Engine;
 use chrono::{Duration, Utc};
 use content_api::application::preview_token::PreviewTokenService;
 use content_api::application::use_cases::{
-    CreateArticleCommand, CreateCategoryCommand, CreateTagCommand, CreateWebhookCommand,
-    UpdateArticleCommand, UpdateArticleStatusCommand,
+    CreateArticleCommand, CreateCategoryCommand, CreateSectionCommand, CreateTagCommand,
+    CreateWebhookCommand, UpdateArticleCommand, UpdateArticleStatusCommand, UpdateSectionCommand,
+    UpdateSectionStatusCommand,
 };
-use content_api::domain::models::ArticleStatus;
+use content_api::domain::models::{
+    ArticleStatus, SectionFieldDefinition, SectionFieldType, SectionStatus,
+};
 use content_api::infrastructure::{
-    NoopScheduler, SqlxApiKeyValidator, SqlxArticleRepository, SqlxTaxonomyRepository,
-    SqlxWebhookRepository,
+    NoopScheduler, SqlxApiKeyValidator, SqlxArticleRepository, SqlxSectionRepository,
+    SqlxTaxonomyRepository, SqlxWebhookRepository,
 };
 use content_api::presentation::{create_router, ApiDoc, AppState};
 use ikeda_core::criteria::{
@@ -50,6 +53,10 @@ fn test_content_openapi_spec_generation() {
         "/v1/webhooks",
         "/v1/webhooks/{id}",
         "/v1/webhooks/{id}/test",
+        "/v1/sections",
+        "/v1/sections/by-key/{key}",
+        "/v1/sections/{id}",
+        "/v1/sections/{id}/status",
     ] {
         assert!(
             openapi.paths.paths.contains_key(path),
@@ -110,6 +117,7 @@ async fn test_content_rls_isolation_lifecycle_criteria_and_signed_endpoints() {
     let qstash_key = "test-integration-qstash-key";
     let state = AppState::new(
         Arc::new(SqlxArticleRepository::new(pool.clone())),
+        Arc::new(SqlxSectionRepository::new(pool.clone())),
         Arc::new(SqlxTaxonomyRepository::new(pool.clone())),
         Arc::new(SqlxWebhookRepository::new(pool.clone())),
         Arc::new(NoopScheduler::new(qstash_key)),
@@ -605,6 +613,327 @@ async fn test_content_rls_isolation_lifecycle_criteria_and_signed_endpoints() {
             Request::builder()
                 .method("GET")
                 .uri(format!("/v1/articles/{article_id}"))
+                .header(HEADER_API_KEY, &key_a)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_after_del.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn test_site_sections_rls_isolation_lifecycle_and_etag() {
+    let db_url = std::env::var("CONTENT_DATABASE_URL").unwrap_or_else(|_| {
+        "postgres://ikeda_app:ikeda_app_password@localhost:5432/content_db?sslmode=disable"
+            .to_string()
+    });
+
+    let pool = match sqlx::PgPool::connect(&db_url).await {
+        Ok(p) => p,
+        Err(_) => {
+            eprintln!("PostgreSQL content_db not reachable at {db_url}. Skipping live DB test.");
+            return;
+        }
+    };
+
+    let tenant_a = Uuid::new_v4();
+    let tenant_b = Uuid::new_v4();
+    let key_a = format!("ik_sec_a_{}", Uuid::new_v4().simple());
+    let key_b = format!("ik_sec_b_{}", Uuid::new_v4().simple());
+
+    for (tid, name, raw_key) in [
+        (tenant_a, "Tenant A Section Key", &key_a),
+        (tenant_b, "Tenant B Section Key", &key_b),
+    ] {
+        let mut tx = pool.begin().await.expect("Failed to begin section key tx");
+        sqlx::query("SELECT set_config('app.current_tenant', $1, true)")
+            .bind(tid.to_string())
+            .execute(&mut *tx)
+            .await
+            .expect("Failed to set RLS context");
+        sqlx::query(
+            r#"
+            INSERT INTO api_keys (tenant_id, name, key_prefix, key_hash, scopes, is_active)
+            VALUES ($1, $2, 'ik_sec_key', $3, '{"*"}', true)
+            "#,
+        )
+        .bind(tid)
+        .bind(name)
+        .bind(hash_api_key(raw_key))
+        .execute(&mut *tx)
+        .await
+        .expect("Failed to insert section API key");
+        tx.commit().await.expect("Failed to commit section key tx");
+    }
+
+    let state = AppState::new(
+        Arc::new(SqlxArticleRepository::new(pool.clone())),
+        Arc::new(SqlxSectionRepository::new(pool.clone())),
+        Arc::new(SqlxTaxonomyRepository::new(pool.clone())),
+        Arc::new(SqlxWebhookRepository::new(pool.clone())),
+        Arc::new(NoopScheduler::default()),
+        PreviewTokenService::new("test-integration-preview-secret"),
+        Arc::new(CachedApiKeyValidator::new(SqlxApiKeyValidator::new(pool))),
+    );
+    let app = create_router(state);
+
+    // 1. Tenant A creates a dynamic section in DRAFT
+    let res_create = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/sections")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_a)
+                .body(Body::from(
+                    serde_json::to_string(&CreateSectionCommand {
+                        section_key: "hero".to_string(),
+                        title: "Portada Principal".to_string(),
+                        description: Some("Hero del home en Astro".to_string()),
+                        display_order: Some(1),
+                        fields_schema: vec![
+                            SectionFieldDefinition {
+                                key: "headline".to_string(),
+                                label: "Titular".to_string(),
+                                field_type: SectionFieldType::Text,
+                                required: true,
+                                placeholder: None,
+                                help_text: None,
+                                fields: None,
+                            },
+                            SectionFieldDefinition {
+                                key: "bio".to_string(),
+                                label: "Bio".to_string(),
+                                field_type: SectionFieldType::Richtext,
+                                required: false,
+                                placeholder: None,
+                                help_text: None,
+                                fields: None,
+                            },
+                        ],
+                        content: Some(serde_json::json!({
+                            "headline": "Hola Astro",
+                            "bio": { "json": {}, "html": "<p>Seguro</p><script>alert(1)</script>" }
+                        })),
+                        is_structure_locked: Some(false),
+                    })
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_create.status(), StatusCode::CREATED);
+    let created_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res_create.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let section_id = created_json["data"]["id"].as_str().unwrap().to_string();
+    assert_eq!(created_json["data"]["status"], "DRAFT");
+    let sanitized_bio = created_json["data"]["content"]["bio"]["html"]
+        .as_str()
+        .unwrap();
+    assert!(sanitized_bio.contains("<p>Seguro</p>"));
+    assert!(!sanitized_bio.contains("<script"));
+
+    // 2. While DRAFT, GET /v1/sections/by-key/hero returns 404
+    let res_draft_by_key = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/sections/by-key/hero")
+                .header(HEADER_API_KEY, &key_a)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_draft_by_key.status(), StatusCode::NOT_FOUND);
+
+    // 3. Edit DRAFT content
+    let res_edit = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/v1/sections/{section_id}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_a)
+                .body(Body::from(
+                    serde_json::to_string(&UpdateSectionCommand {
+                        content: Some(serde_json::json!({
+                            "headline": "Hola Astro v2",
+                            "bio": { "json": {}, "html": "<p>Actualizado</p>" }
+                        })),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_edit.status(), StatusCode::OK);
+
+    // 4. Publish section
+    let res_pub = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/v1/sections/{section_id}/status"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_a)
+                .body(Body::from(
+                    serde_json::to_string(&UpdateSectionStatusCommand {
+                        status: SectionStatus::Published,
+                    })
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_pub.status(), StatusCode::OK);
+
+    // 5. RLS isolation: Tenant B cannot read Tenant A's section by id, by-key, or list
+    let res_b_id = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/v1/sections/{section_id}"))
+                .header(HEADER_API_KEY, &key_b)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_b_id.status(), StatusCode::NOT_FOUND);
+
+    let res_b_list = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/sections?status=PUBLISHED")
+                .header(HEADER_API_KEY, &key_b)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_b_list.status(), StatusCode::OK);
+    let b_list_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res_b_list.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(b_list_json["data"].as_array().unwrap().len(), 0);
+
+    // 6. Tenant A reads GET /v1/sections?status=PUBLISHED with ETag & Cache-Control + 304
+    let res_list_pub = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/sections?status=PUBLISHED")
+                .header(HEADER_API_KEY, &key_a)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_list_pub.status(), StatusCode::OK);
+    let list_etag = res_list_pub
+        .headers()
+        .get(header::ETAG)
+        .expect("Missing ETag on GET /v1/sections?status=PUBLISHED")
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(res_list_pub.headers().contains_key(header::CACHE_CONTROL));
+
+    let res_list_304 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/sections?status=PUBLISHED")
+                .header(HEADER_API_KEY, &key_a)
+                .header(header::IF_NONE_MATCH, &list_etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_list_304.status(), StatusCode::NOT_MODIFIED);
+
+    // 7. Tenant A reads GET /v1/sections/by-key/hero with ETag & 304
+    let res_by_key = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/sections/by-key/hero")
+                .header(HEADER_API_KEY, &key_a)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_by_key.status(), StatusCode::OK);
+    let key_etag = res_by_key
+        .headers()
+        .get(header::ETAG)
+        .expect("Missing ETag on GET /v1/sections/by-key/hero")
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(res_by_key.headers().contains_key(header::CACHE_CONTROL));
+
+    let res_key_304 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/sections/by-key/hero")
+                .header(HEADER_API_KEY, &key_a)
+                .header(header::IF_NONE_MATCH, &key_etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_key_304.status(), StatusCode::NOT_MODIFIED);
+
+    // 8. Soft Delete section -> subsequent GET returns 404
+    let res_del = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/v1/sections/{section_id}"))
+                .header(HEADER_API_KEY, &key_a)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_del.status(), StatusCode::NO_CONTENT);
+
+    let res_after_del = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/v1/sections/{section_id}"))
                 .header(HEADER_API_KEY, &key_a)
                 .body(Body::empty())
                 .unwrap(),

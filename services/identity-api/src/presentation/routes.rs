@@ -40,9 +40,17 @@ pub struct HealthStatus {
         auth_handlers::refresh_token,
         auth_handlers::logout,
         auth_handlers::change_password,
+        tenant_handlers::list_tenants,
         tenant_handlers::create_tenant,
         tenant_handlers::get_tenant,
         tenant_handlers::patch_tenant,
+        tenant_handlers::delete_tenant,
+        tenant_handlers::list_tenant_users,
+        tenant_handlers::create_tenant_user,
+        tenant_handlers::delete_tenant_user,
+        tenant_handlers::list_tenant_api_keys,
+        tenant_handlers::create_tenant_api_key,
+        tenant_handlers::revoke_tenant_api_key,
         api_key_handlers::create_api_key,
         api_key_handlers::list_api_keys,
         api_key_handlers::revoke_api_key,
@@ -53,9 +61,11 @@ pub struct HealthStatus {
     components(
         schemas(
             HealthStatus,
+            PaginationMeta,
             ApiResponse<HealthStatus>,
             ApiResponse<AuthTokenResponse>,
             ApiResponse<Tenant>,
+            PaginatedApiResponse<Tenant>,
             ApiResponse<CreatedApiKey>,
             ApiResponse<Vec<ApiKeySummary>>,
             ApiResponse<CreatedTenantUser>,
@@ -136,8 +146,27 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
         .route("/v1/auth/logout", post(logout))
         .route("/v1/auth/change-password", post(change_password))
         // Tenants (platform:admin)
-        .route("/v1/tenants", post(create_tenant))
-        .route("/v1/tenants/{id}", get(get_tenant).patch(patch_tenant))
+        .route("/v1/tenants", get(list_tenants).post(create_tenant))
+        .route(
+            "/v1/tenants/{id}",
+            get(get_tenant).patch(patch_tenant).delete(delete_tenant),
+        )
+        .route(
+            "/v1/tenants/{id}/users",
+            get(list_tenant_users).post(create_tenant_user),
+        )
+        .route(
+            "/v1/tenants/{id}/users/{user_id}",
+            delete(delete_tenant_user),
+        )
+        .route(
+            "/v1/tenants/{id}/api-keys",
+            get(list_tenant_api_keys).post(create_tenant_api_key),
+        )
+        .route(
+            "/v1/tenants/{id}/api-keys/{key_id}",
+            delete(revoke_tenant_api_key),
+        )
         // API Keys (tenant:admin or platform:admin)
         .route("/v1/api-keys", post(create_api_key).get(list_api_keys))
         .route("/v1/api-keys/{id}", delete(revoke_api_key))

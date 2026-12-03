@@ -1,16 +1,18 @@
 use super::article_handlers::{self, *};
+use super::section_handlers::{self, *};
 use super::state::AppState;
 use super::taxonomy_handlers::{self, *};
 use super::webhook_handlers::{self, *};
 use crate::application::preview_token::PreviewTokenResponse;
 use crate::application::use_cases::{
-    CreateArticleCommand, CreateCategoryCommand, CreateTagCommand, CreateWebhookCommand,
-    UpdateArticleCommand, UpdateArticleStatusCommand, UpdateCategoryCommand, UpdateWebhookCommand,
-    WebhookTestResult,
+    CreateArticleCommand, CreateCategoryCommand, CreateSectionCommand, CreateTagCommand,
+    CreateWebhookCommand, UpdateArticleCommand, UpdateArticleStatusCommand, UpdateCategoryCommand,
+    UpdateSectionCommand, UpdateSectionStatusCommand, UpdateWebhookCommand, WebhookTestResult,
 };
 use crate::domain::models::{
     Article, ArticleRevision, ArticleSeo, ArticleStatus, ContentCategory, ContentTag,
-    PublishWebhook, WebhookEvent,
+    PublishWebhook, SectionFieldDefinition, SectionFieldType, SectionStatus, SiteSection,
+    WebhookEvent,
 };
 use axum::{
     extract::DefaultBodyLimit,
@@ -57,7 +59,14 @@ pub struct HealthStatus {
         webhook_handlers::list_webhooks,
         webhook_handlers::update_webhook,
         webhook_handlers::delete_webhook,
-        webhook_handlers::test_webhook
+        webhook_handlers::test_webhook,
+        section_handlers::list_sections,
+        section_handlers::get_section_by_key,
+        section_handlers::get_section,
+        section_handlers::create_section,
+        section_handlers::update_section,
+        section_handlers::update_section_status,
+        section_handlers::delete_section
     ),
     components(
         schemas(
@@ -74,6 +83,8 @@ pub struct HealthStatus {
             ApiResponse<PublishWebhook>,
             ApiResponse<Vec<PublishWebhook>>,
             ApiResponse<WebhookTestResult>,
+            ApiResponse<SiteSection>,
+            ApiResponse<Vec<SiteSection>>,
             Article,
             ArticleStatus,
             ArticleSeo,
@@ -84,6 +95,10 @@ pub struct HealthStatus {
             PublishWebhook,
             WebhookEvent,
             WebhookTestResult,
+            SiteSection,
+            SectionStatus,
+            SectionFieldType,
+            SectionFieldDefinition,
             CreateArticleCommand,
             UpdateArticleCommand,
             UpdateArticleStatusCommand,
@@ -92,6 +107,9 @@ pub struct HealthStatus {
             CreateTagCommand,
             CreateWebhookCommand,
             UpdateWebhookCommand,
+            CreateSectionCommand,
+            UpdateSectionCommand,
+            UpdateSectionStatusCommand,
             Criteria,
             FilterCondition,
             FilterGroup,
@@ -106,6 +124,7 @@ pub struct HealthStatus {
     tags(
         (name = "Health", description = "Service lifecycle and readiness endpoints"),
         (name = "Articles", description = "Multi-tenant editorial articles with TipTap JSON, sanitized HTML, revisions, and preview tokens"),
+        (name = "Site Sections", description = "Schema-driven dynamic website sections for Astro SSR (ETag/Cache-Control) and SSG (Deploy Hooks)"),
         (name = "Taxonomy", description = "Editorial categories and tags per tenant"),
         (name = "Deploy Hooks", description = "SSG Deploy Hooks (Cloudflare Pages, Vercel, Netlify) with anti-SSRF protection"),
         (name = "Internal", description = "Signed Upstash QStash internal callbacks")
@@ -188,6 +207,16 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
             patch(update_webhook).delete(delete_webhook),
         )
         .route("/v1/webhooks/{id}/test", post(test_webhook))
+        // Site Sections (Dynamic Website Sections)
+        .route("/v1/sections", get(list_sections).post(create_section))
+        .route("/v1/sections/by-key/{key}", get(get_section_by_key))
+        .route(
+            "/v1/sections/{id}",
+            get(get_section)
+                .patch(update_section)
+                .delete(delete_section),
+        )
+        .route("/v1/sections/{id}/status", patch(update_section_status))
         // OpenAPI JSON + Swagger UI
         .route("/openapi.json", get(move || async move { Json(openapi) }))
         .route(

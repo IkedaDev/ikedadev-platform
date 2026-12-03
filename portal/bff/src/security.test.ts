@@ -29,6 +29,7 @@ import { clientsRoutes } from './routes/clients.js';
 import { contentRoutes } from './routes/content.js';
 import { identityRoutes } from './routes/identity.js';
 import { mediaRoutes } from './routes/media.js';
+import { platformTenantsRoutes } from './routes/platformTenants.js';
 import { requireAuth } from './middleware/auth.js';
 import {
   cacheTenantBranding,
@@ -1180,5 +1181,267 @@ describe('[BFF-13] Catalog Items — Image URL & Gallery Validation', () => {
     }
 
     assert.equal(fetchCalled, false);
+  });
+});
+
+describe('platformTenantsRoutes — Strict Super Admin RBAC, UUID Validation & Bearer-Only Isolation', () => {
+  function mountPlatformApp(roles: string[], tenantId = TENANT_A_ID) {
+    const app = new Hono();
+    app.use('/api/platform/tenants/*', async (c, next) => {
+      c.set('tenantId' as never, tenantId as never);
+      c.set('roles' as never, roles as never);
+      c.set('authMethod' as never, 'session' as never);
+      c.set('authorization' as never, 'Bearer platform-user-jwt' as never);
+      await next();
+    });
+    app.route('/api/platform/tenants', platformTenantsRoutes);
+    return app;
+  }
+
+  it('rejects tenant:admin and staff with 403 Forbidden across all /api/platform/tenants routes', async () => {
+    let fetchCalled = false;
+    globalThis.fetch = (async () => {
+      fetchCalled = true;
+      return new Response(JSON.stringify({ success: true, data: [] }), { status: 200 });
+    }) as typeof fetch;
+
+    for (const roles of [['tenant:admin'], ['tenant:member', 'crm:write']]) {
+      const app = mountPlatformApp(roles);
+      for (const [method, path] of [
+        ['GET', '/api/platform/tenants'],
+        ['POST', '/api/platform/tenants/onboard'],
+        ['GET', `/api/platform/tenants/${TENANT_B_ID}`],
+        ['PATCH', `/api/platform/tenants/${TENANT_B_ID}`],
+        ['DELETE', `/api/platform/tenants/${TENANT_B_ID}`],
+        ['GET', `/api/platform/tenants/${TENANT_B_ID}/users`],
+        ['GET', `/api/platform/tenants/${TENANT_B_ID}/api-keys`],
+      ] as const) {
+        const res = await app.request(path, {
+          method,
+          headers: { 'Content-Type': 'application/json' },
+          body: method === 'POST' || method === 'PATCH' ? '{}' : undefined,
+        });
+        assert.equal(res.status, 403, `Expected 403 for ${roles.join(',')} on ${method} ${path}`);
+      }
+    }
+    assert.equal(fetchCalled, false);
+  });
+
+  it('returns 422 VALIDATION_ERROR for invalid UUIDs in path params', async () => {
+    const app = mountPlatformApp(['platform:admin']);
+    const invalidPaths = [
+      ['GET', '/api/platform/tenants/not-a-uuid'],
+      ['PATCH', '/api/platform/tenants/not-a-uuid'],
+      ['DELETE', '/api/platform/tenants/not-a-uuid'],
+      ['GET', '/api/platform/tenants/not-a-uuid/users'],
+      ['DELETE', `/api/platform/tenants/${TENANT_B_ID}/users/not-a-uuid`],
+      ['GET', '/api/platform/tenants/not-a-uuid/api-keys'],
+      ['DELETE', `/api/platform/tenants/${TENANT_B_ID}/api-keys/not-a-uuid`],
+    ] as const;
+
+    for (const [method, path] of invalidPaths) {
+      const res = await app.request(path, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: method === 'PATCH' ? JSON.stringify({ name: 'Test' }) : undefined,
+      });
+      assert.equal(res.status, 422, `Expected 422 for ${method} ${path}`);
+    }
+  });
+
+  it('forwards exclusively Authorization Bearer (never X-Api-Key) and computes global KPI summary', async () => {
+    const capturedCalls: Array<{ url: string; headers: Record<string, string> }> = [];
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      capturedCalls.push({ url, headers });
+
+      const parsed = new URL(url);
+      let total = 12;
+      if (parsed.searchParams.get('status') === 'ACTIVE') total = 9;
+      else if (parsed.searchParams.get('status') === 'SUSPENDED') total = 3;
+      else if (parsed.searchParams.get('created_after')) total = 4;
+      else if (parsed.searchParams.get('search')) total = 1;
+
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: [],
+          pagination: {
+            page: 1,
+            limit: Number(parsed.searchParams.get('limit') ?? 20),
+            total_items: total,
+            total_pages: 1,
+            has_next_page: false,
+            has_prev_page: false,
+          },
+          timestamp: new Date().toISOString(),
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const app = mountPlatformApp(['platform:admin']);
+    const res = await app.request('/api/platform/tenants?search=anami&page=1&limit=10');
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as {
+      summary: { total: number; active: number; suspended: number; recent_30d: number };
+    };
+    assert.deepEqual(body.summary, {
+      total: 12,
+      active: 9,
+      suspended: 3,
+      recent_30d: 4,
+    });
+
+    assert.ok(capturedCalls.length >= 5);
+    for (const call of capturedCalls) {
+      const lowerKeys = Object.keys(call.headers).map((k) => k.toLowerCase());
+      assert.equal(call.headers['Authorization'], 'Bearer platform-user-jwt');
+      assert.equal(lowerKeys.includes('x-api-key'), false);
+    }
+  });
+
+  it('blocks self-suspension and self-deletion of own active tenant with 400', async () => {
+    let fetchCalled = false;
+    globalThis.fetch = (async () => {
+      fetchCalled = true;
+      return new Response(JSON.stringify({ success: true, data: {} }), { status: 200 });
+    }) as typeof fetch;
+
+    const app = mountPlatformApp(['platform:admin'], TENANT_A_ID);
+    const patchRes = await app.request(`/api/platform/tenants/${TENANT_A_ID}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'SUSPENDED' }),
+    });
+    assert.equal(patchRes.status, 400);
+
+    const delRes = await app.request(`/api/platform/tenants/${TENANT_A_ID}`, {
+      method: 'DELETE',
+    });
+    assert.equal(delRes.status, 400);
+    assert.equal(fetchCalled, false);
+  });
+});
+
+
+describe('Content Site Sections BFF Security (/api/content/sections/*)', () => {
+  function mountContentApp(roles: string[]) {
+    const app = new Hono();
+    app.use('/api/content/*', async (c, next) => {
+      c.set('tenantId' as never, TENANT_A_ID as never);
+      c.set('roles' as never, roles as never);
+      c.set('authMethod' as never, 'session' as never);
+      c.set('authorization' as never, 'Bearer section-user-jwt' as never);
+      await next();
+    });
+    app.route('/api/content', contentRoutes);
+    return app;
+  }
+
+  it('rejects invalid UUIDs on section endpoints with 422 before calling upstream', async () => {
+    let fetchCalled = false;
+    globalThis.fetch = (async () => {
+      fetchCalled = true;
+      return new Response(JSON.stringify({ success: true, data: {} }), { status: 200 });
+    }) as typeof fetch;
+
+    const app = mountContentApp(['tenant:admin']);
+    const checks = [
+      ['GET', '/api/content/sections/not-a-uuid'],
+      ['PATCH', '/api/content/sections/not-a-uuid'],
+      ['PATCH', '/api/content/sections/not-a-uuid/status'],
+      ['DELETE', '/api/content/sections/not-a-uuid'],
+    ] as const;
+
+    for (const [method, path] of checks) {
+      const res = await app.request(path, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: method === 'PATCH' ? JSON.stringify({ status: 'PUBLISHED' }) : undefined,
+      });
+      assert.equal(res.status, 422, `Expected 422 for ${method} ${path}`);
+    }
+    assert.equal(fetchCalled, false);
+  });
+
+  it('blocks staff from creating, publishing, altering structure, or deleting sections (403)', async () => {
+    let fetchCalled = false;
+    globalThis.fetch = (async () => {
+      fetchCalled = true;
+      return new Response(JSON.stringify({ success: true, data: {} }), { status: 200 });
+    }) as typeof fetch;
+
+    const app = mountContentApp(['staff', 'content:read', 'content:write']);
+    const validId = '44444444-4444-4444-8444-444444444444';
+
+    const createRes = await app.request('/api/content/sections', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ section_key: 'hero', title: 'Hero', fields_schema: [] }),
+    });
+    assert.equal(createRes.status, 403);
+
+    const patchMetaRes = await app.request(`/api/content/sections/${validId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Nuevo título' }),
+    });
+    assert.equal(patchMetaRes.status, 403);
+
+    const publishRes = await app.request(`/api/content/sections/${validId}/status`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'PUBLISHED' }),
+    });
+    assert.equal(publishRes.status, 403);
+
+    const deleteRes = await app.request(`/api/content/sections/${validId}`, {
+      method: 'DELETE',
+    });
+    assert.equal(deleteRes.status, 403);
+
+    assert.equal(fetchCalled, false);
+  });
+
+  it('blocks tenant:admin from setting is_structure_locked (403)', async () => {
+    let fetchCalled = false;
+    globalThis.fetch = (async () => {
+      fetchCalled = true;
+      return new Response(JSON.stringify({ success: true, data: {} }), { status: 200 });
+    }) as typeof fetch;
+
+    const app = mountContentApp(['tenant:admin']);
+    const res = await app.request('/api/content/sections', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        section_key: 'hero',
+        title: 'Hero',
+        fields_schema: [],
+        is_structure_locked: true,
+      }),
+    });
+    assert.equal(res.status, 403);
+    assert.equal(fetchCalled, false);
+  });
+
+  it('forwards exclusively Authorization Bearer and never X-Api-Key on /api/content/sections', async () => {
+    let capturedHeaders: Record<string, string> = {};
+    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+      capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
+      return new Response(JSON.stringify({ success: true, data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const app = mountContentApp(['tenant:admin']);
+    const res = await app.request('/api/content/sections?status=PUBLISHED');
+    assert.equal(res.status, 200);
+    const lowerKeys = Object.keys(capturedHeaders).map((k) => k.toLowerCase());
+    assert.equal(capturedHeaders['Authorization'], 'Bearer section-user-jwt');
+    assert.equal(lowerKeys.includes('x-api-key'), false);
   });
 });

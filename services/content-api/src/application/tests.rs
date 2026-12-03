@@ -495,3 +495,525 @@ async fn test_staff_cannot_publish_or_edit_published_or_create_webhooks() {
         scheduled_for: Utc::now() + Duration::hours(1),
     };
 }
+
+// ============================================================================
+// Site Sections Unit Tests (XSS, URL Validation, Schema Limits, RBAC & Lock)
+// ============================================================================
+
+struct MockSectionRepo {
+    section: Mutex<crate::domain::models::SiteSection>,
+}
+
+#[async_trait]
+impl crate::domain::ports::SectionRepository for MockSectionRepo {
+    async fn create(
+        &self,
+        data: crate::domain::ports::CreateSectionData,
+    ) -> Result<crate::domain::models::SiteSection, AppError> {
+        let now = Utc::now();
+        let created = crate::domain::models::SiteSection {
+            id: Uuid::new_v4(),
+            tenant_id: data.tenant_id,
+            section_key: data.section_key,
+            title: data.title,
+            description: data.description,
+            display_order: data.display_order,
+            fields_schema: data.fields_schema,
+            content: data.content,
+            status: crate::domain::models::SectionStatus::Draft,
+            is_structure_locked: data.is_structure_locked,
+            published_at: None,
+            updated_by: data.updated_by,
+            created_at: now,
+            updated_at: now,
+            deleted_at: None,
+        };
+        *self.section.lock().unwrap() = created.clone();
+        Ok(created)
+    }
+
+    async fn list(
+        &self,
+        _tenant_id: Uuid,
+        status: Option<crate::domain::models::SectionStatus>,
+    ) -> Result<Vec<crate::domain::models::SiteSection>, AppError> {
+        let s = self.section.lock().unwrap().clone();
+        if status.is_none() || status == Some(s.status) {
+            Ok(vec![s])
+        } else {
+            Ok(vec![])
+        }
+    }
+
+    async fn find_by_id(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+    ) -> Result<Option<crate::domain::models::SiteSection>, AppError> {
+        let s = self.section.lock().unwrap().clone();
+        if s.tenant_id == tenant_id && s.id == id {
+            Ok(Some(s))
+        } else {
+            Ok(None)
+        }
+    }
+
+    async fn find_by_key(
+        &self,
+        tenant_id: Uuid,
+        section_key: &str,
+    ) -> Result<Option<crate::domain::models::SiteSection>, AppError> {
+        let s = self.section.lock().unwrap().clone();
+        if s.tenant_id == tenant_id && s.section_key == section_key {
+            Ok(Some(s))
+        } else {
+            Ok(None)
+        }
+    }
+
+    async fn update(
+        &self,
+        _tenant_id: Uuid,
+        _id: Uuid,
+        data: crate::domain::ports::UpdateSectionData,
+    ) -> Result<crate::domain::models::SiteSection, AppError> {
+        let mut guard = self.section.lock().unwrap();
+        if let Some(key) = data.section_key {
+            guard.section_key = key;
+        }
+        if let Some(title) = data.title {
+            guard.title = title;
+        }
+        if let Some(schema) = data.fields_schema {
+            guard.fields_schema = schema;
+        }
+        if let Some(content) = data.content {
+            guard.content = content;
+        }
+        if let Some(locked) = data.is_structure_locked {
+            guard.is_structure_locked = locked;
+        }
+        guard.updated_at = Utc::now();
+        Ok(guard.clone())
+    }
+
+    async fn update_status(
+        &self,
+        _tenant_id: Uuid,
+        _id: Uuid,
+        status: crate::domain::models::SectionStatus,
+        published_at: Option<chrono::DateTime<Utc>>,
+        _updated_by: Option<Uuid>,
+    ) -> Result<crate::domain::models::SiteSection, AppError> {
+        let mut guard = self.section.lock().unwrap();
+        guard.status = status;
+        guard.published_at = published_at;
+        guard.updated_at = Utc::now();
+        Ok(guard.clone())
+    }
+
+    async fn soft_delete(&self, _tenant_id: Uuid, _id: Uuid) -> Result<(), AppError> {
+        Ok(())
+    }
+}
+
+fn sample_section(
+    tenant_id: Uuid,
+    status: crate::domain::models::SectionStatus,
+    locked: bool,
+) -> crate::domain::models::SiteSection {
+    use crate::domain::models::{SectionFieldDefinition, SectionFieldType};
+    crate::domain::models::SiteSection {
+        id: Uuid::new_v4(),
+        tenant_id,
+        section_key: "hero".to_string(),
+        title: "Portada".to_string(),
+        description: None,
+        display_order: 0,
+        fields_schema: vec![
+            SectionFieldDefinition {
+                key: "headline".to_string(),
+                label: "Titular".to_string(),
+                field_type: SectionFieldType::Text,
+                required: true,
+                placeholder: None,
+                help_text: None,
+                fields: None,
+            },
+            SectionFieldDefinition {
+                key: "body".to_string(),
+                label: "Cuerpo".to_string(),
+                field_type: SectionFieldType::Richtext,
+                required: false,
+                placeholder: None,
+                help_text: None,
+                fields: None,
+            },
+            SectionFieldDefinition {
+                key: "faqs".to_string(),
+                label: "FAQs".to_string(),
+                field_type: SectionFieldType::Repeater,
+                required: false,
+                placeholder: None,
+                help_text: None,
+                fields: Some(vec![
+                    SectionFieldDefinition {
+                        key: "question".to_string(),
+                        label: "Pregunta".to_string(),
+                        field_type: SectionFieldType::Text,
+                        required: true,
+                        placeholder: None,
+                        help_text: None,
+                        fields: None,
+                    },
+                    SectionFieldDefinition {
+                        key: "answer".to_string(),
+                        label: "Respuesta".to_string(),
+                        field_type: SectionFieldType::Richtext,
+                        required: false,
+                        placeholder: None,
+                        help_text: None,
+                        fields: None,
+                    },
+                ]),
+            },
+        ],
+        content: serde_json::json!({ "headline": "Bienvenido" }),
+        status,
+        is_structure_locked: locked,
+        published_at: None,
+        updated_by: None,
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        deleted_at: None,
+    }
+}
+
+#[test]
+fn test_section_xss_sanitization_top_level_and_repeater() {
+    use crate::domain::models::{SectionFieldDefinition, SectionFieldType};
+    use crate::domain::section_services::validate_and_sanitize_content;
+
+    let schema = vec![
+        SectionFieldDefinition {
+            key: "intro".to_string(),
+            label: "Intro".to_string(),
+            field_type: SectionFieldType::Richtext,
+            required: false,
+            placeholder: None,
+            help_text: None,
+            fields: None,
+        },
+        SectionFieldDefinition {
+            key: "faqs".to_string(),
+            label: "FAQs".to_string(),
+            field_type: SectionFieldType::Repeater,
+            required: false,
+            placeholder: None,
+            help_text: None,
+            fields: Some(vec![SectionFieldDefinition {
+                key: "answer".to_string(),
+                label: "Respuesta".to_string(),
+                field_type: SectionFieldType::Richtext,
+                required: false,
+                placeholder: None,
+                help_text: None,
+                fields: None,
+            }]),
+        },
+    ];
+
+    let dirty = serde_json::json!({
+        "intro": {
+            "json": { "type": "doc" },
+            "html": "<p>Hola</p><script>alert(1)</script><img src=x onerror=alert(2)>"
+        },
+        "faqs": [
+            {
+                "answer": {
+                    "json": { "type": "doc" },
+                    "html": "<p>Respuesta</p><iframe src=\"https://evil.test\"></iframe><a href=\"javascript:alert(3)\">click</a>"
+                }
+            }
+        ]
+    });
+
+    let clean = validate_and_sanitize_content(&schema, &dirty, false, false).unwrap();
+    let intro_html = clean["intro"]["html"].as_str().unwrap();
+    assert!(intro_html.contains("<p>Hola</p>"));
+    assert!(!intro_html.contains("<script"));
+    assert!(!intro_html.contains("onerror"));
+
+    let faq_html = clean["faqs"][0]["answer"]["html"].as_str().unwrap();
+    assert!(faq_html.contains("<p>Respuesta</p>"));
+    assert!(!faq_html.contains("<iframe"));
+    assert!(!faq_html.contains("javascript:"));
+}
+
+#[test]
+fn test_section_rejects_javascript_urls_in_image_and_url_fields() {
+    use crate::domain::models::{SectionFieldDefinition, SectionFieldType};
+    use crate::domain::section_services::validate_and_sanitize_content;
+
+    let schema = vec![
+        SectionFieldDefinition {
+            key: "cover".to_string(),
+            label: "Portada".to_string(),
+            field_type: SectionFieldType::Image,
+            required: false,
+            placeholder: None,
+            help_text: None,
+            fields: None,
+        },
+        SectionFieldDefinition {
+            key: "cta".to_string(),
+            label: "CTA".to_string(),
+            field_type: SectionFieldType::Url,
+            required: false,
+            placeholder: None,
+            help_text: None,
+            fields: None,
+        },
+    ];
+
+    let bad_img = serde_json::json!({ "cover": "javascript:alert(1)" });
+    assert!(matches!(
+        validate_and_sanitize_content(&schema, &bad_img, false, false),
+        Err(AppError::BadRequest(_))
+    ));
+
+    let bad_url = serde_json::json!({ "cta": "javascript:void(0)" });
+    assert!(matches!(
+        validate_and_sanitize_content(&schema, &bad_url, false, false),
+        Err(AppError::BadRequest(_))
+    ));
+
+    let good = serde_json::json!({
+        "cover": "https://cdn.example.com/hero.webp",
+        "cta": "https://example.com/contact"
+    });
+    assert!(validate_and_sanitize_content(&schema, &good, false, false).is_ok());
+}
+
+#[test]
+fn test_section_schema_validation_duplicates_nested_repeater_and_limits() {
+    use crate::domain::models::{SectionFieldDefinition, SectionFieldType};
+    use crate::domain::section_services::{validate_fields_schema, MAX_SECTION_FIELDS};
+
+    // Duplicate keys rejected
+    let dup = vec![
+        SectionFieldDefinition {
+            key: "title".to_string(),
+            label: "A".to_string(),
+            field_type: SectionFieldType::Text,
+            required: false,
+            placeholder: None,
+            help_text: None,
+            fields: None,
+        },
+        SectionFieldDefinition {
+            key: "title".to_string(),
+            label: "B".to_string(),
+            field_type: SectionFieldType::Text,
+            required: false,
+            placeholder: None,
+            help_text: None,
+            fields: None,
+        },
+    ];
+    assert!(matches!(
+        validate_fields_schema(&dup),
+        Err(AppError::BadRequest(_))
+    ));
+
+    // Nested repeater rejected (max depth 1)
+    let nested = vec![SectionFieldDefinition {
+        key: "outer".to_string(),
+        label: "Outer".to_string(),
+        field_type: SectionFieldType::Repeater,
+        required: false,
+        placeholder: None,
+        help_text: None,
+        fields: Some(vec![SectionFieldDefinition {
+            key: "inner".to_string(),
+            label: "Inner".to_string(),
+            field_type: SectionFieldType::Repeater,
+            required: false,
+            placeholder: None,
+            help_text: None,
+            fields: None,
+        }]),
+    }];
+    assert!(matches!(
+        validate_fields_schema(&nested),
+        Err(AppError::BadRequest(_))
+    ));
+
+    // > MAX_SECTION_FIELDS rejected
+    let too_many: Vec<SectionFieldDefinition> = (0..=MAX_SECTION_FIELDS)
+        .map(|i| SectionFieldDefinition {
+            key: format!("field_{i}"),
+            label: format!("Field {i}"),
+            field_type: SectionFieldType::Text,
+            required: false,
+            placeholder: None,
+            help_text: None,
+            fields: None,
+        })
+        .collect();
+    assert!(matches!(
+        validate_fields_schema(&too_many),
+        Err(AppError::BadRequest(_))
+    ));
+}
+
+#[tokio::test]
+async fn test_section_rbac_and_structure_lock() {
+    use crate::application::use_cases::section_use_cases::{
+        create_section, delete_section, get_section_by_key, update_section, CreateSectionCommand,
+        UpdateSectionCommand,
+    };
+    use crate::domain::models::{SectionFieldDefinition, SectionFieldType, SectionStatus};
+
+    let tid = Uuid::new_v4();
+    let staff_ctx = TenantContext::new(tid).with_scopes(vec![
+        "staff".to_string(),
+        "content:read".to_string(),
+        "content:write".to_string(),
+    ]);
+    let tenant_admin_ctx = TenantContext::new(tid).with_scopes(vec!["tenant:admin".to_string()]);
+    let platform_admin_ctx =
+        TenantContext::new(tid).with_scopes(vec!["platform:admin".to_string()]);
+    let webhook_repo: Arc<dyn WebhookRepository> = Arc::new(MockWebhookRepo);
+
+    // 1. Staff cannot create section -> 403
+    let draft_section = sample_section(tid, SectionStatus::Draft, false);
+    let repo = MockSectionRepo {
+        section: Mutex::new(draft_section.clone()),
+    };
+    let staff_create = create_section(
+        &repo,
+        &staff_ctx,
+        CreateSectionCommand {
+            section_key: "about".to_string(),
+            title: "About".to_string(),
+            description: None,
+            display_order: Some(1),
+            fields_schema: vec![],
+            content: None,
+            is_structure_locked: None,
+        },
+        false,
+    )
+    .await;
+    assert!(matches!(staff_create, Err(AppError::Forbidden(_))));
+
+    // 2. Staff CAN edit content of a DRAFT section
+    let staff_edit_draft = update_section(
+        &repo,
+        webhook_repo.clone(),
+        reqwest::Client::new(),
+        &staff_ctx,
+        draft_section.id,
+        UpdateSectionCommand {
+            content: Some(serde_json::json!({ "headline": "Editado por staff" })),
+            ..Default::default()
+        },
+        false,
+    )
+    .await;
+    assert!(staff_edit_draft.is_ok());
+
+    // 3. get_section_by_key returns 404 when section is DRAFT
+    let draft_by_key = get_section_by_key(&repo, &staff_ctx, "hero").await;
+    assert!(matches!(draft_by_key, Err(AppError::NotFound(_))));
+
+    // 4. Staff CANNOT edit content of a PUBLISHED section -> 403
+    let published_locked = sample_section(tid, SectionStatus::Published, true);
+    let pub_repo = MockSectionRepo {
+        section: Mutex::new(published_locked.clone()),
+    };
+    let staff_edit_pub = update_section(
+        &pub_repo,
+        webhook_repo.clone(),
+        reqwest::Client::new(),
+        &staff_ctx,
+        published_locked.id,
+        UpdateSectionCommand {
+            content: Some(serde_json::json!({ "headline": "Intento" })),
+            ..Default::default()
+        },
+        false,
+    )
+    .await;
+    assert!(matches!(staff_edit_pub, Err(AppError::Forbidden(_))));
+
+    // 5. tenant:admin CANNOT alter fields_schema or delete a structure-locked section -> 403
+    let new_schema = vec![SectionFieldDefinition {
+        key: "other".to_string(),
+        label: "Other".to_string(),
+        field_type: SectionFieldType::Text,
+        required: false,
+        placeholder: None,
+        help_text: None,
+        fields: None,
+    }];
+    let admin_alter_locked = update_section(
+        &pub_repo,
+        webhook_repo.clone(),
+        reqwest::Client::new(),
+        &tenant_admin_ctx,
+        published_locked.id,
+        UpdateSectionCommand {
+            fields_schema: Some(new_schema.clone()),
+            ..Default::default()
+        },
+        false,
+    )
+    .await;
+    assert!(matches!(admin_alter_locked, Err(AppError::Forbidden(_))));
+
+    let admin_del_locked = delete_section(
+        &pub_repo,
+        webhook_repo.clone(),
+        reqwest::Client::new(),
+        &tenant_admin_ctx,
+        published_locked.id,
+    )
+    .await;
+    assert!(matches!(admin_del_locked, Err(AppError::Forbidden(_))));
+
+    // 6. tenant:admin CAN edit content of a locked PUBLISHED section
+    let admin_edit_content = update_section(
+        &pub_repo,
+        webhook_repo.clone(),
+        reqwest::Client::new(),
+        &tenant_admin_ctx,
+        published_locked.id,
+        UpdateSectionCommand {
+            content: Some(serde_json::json!({ "headline": "Actualizado por tenant admin" })),
+            ..Default::default()
+        },
+        false,
+    )
+    .await;
+    assert!(admin_edit_content.is_ok());
+
+    // 7. platform:admin CAN alter fields_schema and unlock a structure-locked section
+    let platform_alter = update_section(
+        &pub_repo,
+        webhook_repo,
+        reqwest::Client::new(),
+        &platform_admin_ctx,
+        published_locked.id,
+        UpdateSectionCommand {
+            fields_schema: Some(new_schema),
+            is_structure_locked: Some(false),
+            ..Default::default()
+        },
+        false,
+    )
+    .await;
+    assert!(platform_alter.is_ok());
+    assert!(!platform_alter.unwrap().is_structure_locked);
+}

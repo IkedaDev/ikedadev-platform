@@ -7,5 +7,5 @@ pub mod tenant_user_repository;
 pub use api_key_repository::ApiKeyRepository;
 pub use credential_repository::CredentialRepository;
 pub use refresh_token_repository::{RefreshTokenRepository, RotateRefreshOutcome};
-pub use tenant_repository::TenantRepository;
+pub use tenant_repository::{TenantListFilter, TenantRepository};
 pub use tenant_user_repository::TenantUserRepository;

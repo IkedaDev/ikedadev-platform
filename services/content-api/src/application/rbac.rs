@@ -1,6 +1,12 @@
 use ikeda_core::error::AppError;
 use ikeda_core::tenant::TenantContext;
 
+/// Checks if the caller has platform-level super-admin privileges.
+#[must_use]
+pub fn is_platform_admin(ctx: &TenantContext) -> bool {
+    ctx.has_scope("platform:admin")
+}
+
 /// Checks if the caller has editorial publish/admin privileges.
 /// `staff` / `tenant:member` and plain `content:write` are NOT granted publish rights.
 #[must_use]

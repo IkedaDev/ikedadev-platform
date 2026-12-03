@@ -16,7 +16,9 @@ import { DashboardView } from './views/DashboardView';
 import { IdentityView } from './views/IdentityView';
 import { LoginView } from './views/LoginView';
 import { MediaView } from './views/MediaView';
+import { PlatformTenantsView } from './views/PlatformTenantsView';
 import { SettingsView } from './views/SettingsView';
+import { SiteSectionsView } from './views/SiteSectionsView';
 import { TelemetryView } from './views/TelemetryView';
 
 export function App() {
@@ -273,6 +275,10 @@ export function App() {
       {section === 'content' && canAccessSection(user, 'content', settings.features, health) && (
         <ContentView user={user} />
       )}
+      {section === 'site-sections' &&
+        canAccessSection(user, 'site-sections', settings.features, health) && (
+          <SiteSectionsView user={user} />
+        )}
       {section === 'media' && canAccessSection(user, 'media', settings.features, health) && (
         <MediaView user={user} />
       )}
@@ -284,6 +290,10 @@ export function App() {
       {section === 'settings' && canAccessSection(user, 'settings', settings.features, health) && (
         <SettingsView user={user} onDirtyChange={handleSettingsDirtyChange} />
       )}
+      {section === 'platform-tenants' &&
+        canAccessSection(user, 'platform-tenants', settings.features, health) && (
+          <PlatformTenantsView user={user} />
+        )}
     </AppLayout>
   );
 }

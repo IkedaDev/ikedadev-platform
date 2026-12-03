@@ -29,6 +29,19 @@ fn test_identity_openapi_spec_generation() {
     assert!(openapi.paths.paths.contains_key("/v1/auth/change-password"));
     assert!(openapi.paths.paths.contains_key("/v1/tenants"));
     assert!(openapi.paths.paths.contains_key("/v1/tenants/{id}"));
+    assert!(openapi.paths.paths.contains_key("/v1/tenants/{id}/users"));
+    assert!(openapi
+        .paths
+        .paths
+        .contains_key("/v1/tenants/{id}/users/{user_id}"));
+    assert!(openapi
+        .paths
+        .paths
+        .contains_key("/v1/tenants/{id}/api-keys"));
+    assert!(openapi
+        .paths
+        .paths
+        .contains_key("/v1/tenants/{id}/api-keys/{key_id}"));
     assert!(openapi.paths.paths.contains_key("/v1/api-keys"));
     assert!(openapi.paths.paths.contains_key("/v1/api-keys/{id}"));
     assert!(openapi.paths.paths.contains_key("/v1/users"));
@@ -431,6 +444,21 @@ async fn test_identity_rbac_privilege_escalation_and_cross_tenant_isolation() {
                 .find(|t| t.slug == slug && t.deleted_at.is_none())
                 .cloned())
         }
+        async fn list(
+            &self,
+            _filter: &identity_api::domain::repositories::TenantListFilter,
+        ) -> Result<(Vec<Tenant>, u64), AppError> {
+            let items: Vec<Tenant> = self
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|t| t.deleted_at.is_none())
+                .cloned()
+                .collect();
+            let len = items.len() as u64;
+            Ok((items, len))
+        }
         async fn update(&self, tenant: &Tenant) -> Result<Tenant, AppError> {
             let mut guard = self.0.lock().unwrap();
             if let Some(slot) = guard.iter_mut().find(|t| t.id == tenant.id) {
@@ -438,6 +466,18 @@ async fn test_identity_rbac_privilege_escalation_and_cross_tenant_isolation() {
                 return Ok(tenant.clone());
             }
             Err(AppError::NotFound("not found".to_string()))
+        }
+        async fn soft_delete(&self, id: Uuid) -> Result<bool, AppError> {
+            let mut guard = self.0.lock().unwrap();
+            if let Some(slot) = guard
+                .iter_mut()
+                .find(|t| t.id == id && t.deleted_at.is_none())
+            {
+                slot.status = "SUSPENDED".to_string();
+                slot.deleted_at = Some(chrono::Utc::now());
+                return Ok(true);
+            }
+            Ok(false)
         }
     }
 

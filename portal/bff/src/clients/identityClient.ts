@@ -2,8 +2,11 @@ import { config } from '../config.js';
 import type {
   ApiKeySummary,
   CreateApiKeyCommand,
+  CreateTenantCommand,
   CreateTenantUserCommand,
   CreatedApiKey,
+  CreatedTenantUser,
+  PaginatedApiResponse,
   Tenant,
   TenantUser,
   UpdateTenantCommand,
@@ -20,8 +23,33 @@ export interface IdentityTenantRequestOptions {
   apiKeyOverride?: string;
 }
 
+export interface ListTenantsParams {
+  search?: string;
+  status?: string;
+  created_after?: string;
+  page?: number;
+  limit?: number;
+}
+
 export const identityClient = {
   health: () => http.health(),
+
+  listTenants(
+    params: ListTenantsParams,
+    ctx?: RequestContext,
+  ): Promise<PaginatedApiResponse<Tenant>> {
+    return http.request<PaginatedApiResponse<Tenant>>('GET', '/v1/tenants', {
+      query: params as Record<string, string | number | boolean | undefined | null>,
+      ctx,
+    });
+  },
+
+  createTenant(cmd: CreateTenantCommand, ctx?: RequestContext): Promise<Tenant> {
+    return http.requestData<Tenant>('POST', '/v1/tenants', {
+      body: cmd,
+      ctx,
+    });
+  },
 
   getTenant(tenantId: string, opts?: IdentityTenantRequestOptions): Promise<Tenant> {
     return http.requestData<Tenant>('GET', `/v1/tenants/${encodeURIComponent(tenantId)}`, {
@@ -40,6 +68,66 @@ export const identityClient = {
       ctx: opts?.ctx,
       apiKeyOverride: opts?.apiKeyOverride,
     });
+  },
+
+  deleteTenant(tenantId: string, ctx?: RequestContext): Promise<void> {
+    return http.request<void>('DELETE', `/v1/tenants/${encodeURIComponent(tenantId)}`, { ctx });
+  },
+
+  listTenantUsers(tenantId: string, ctx?: RequestContext): Promise<TenantUser[]> {
+    return http.requestData<TenantUser[]>(
+      'GET',
+      `/v1/tenants/${encodeURIComponent(tenantId)}/users`,
+      { ctx },
+    );
+  },
+
+  createTenantUser(
+    tenantId: string,
+    cmd: CreateTenantUserCommand,
+    ctx?: RequestContext,
+  ): Promise<CreatedTenantUser> {
+    return http.requestData<CreatedTenantUser>(
+      'POST',
+      `/v1/tenants/${encodeURIComponent(tenantId)}/users`,
+      { body: cmd, ctx },
+    );
+  },
+
+  deleteTenantUser(tenantId: string, userId: string, ctx?: RequestContext): Promise<void> {
+    return http.request<void>(
+      'DELETE',
+      `/v1/tenants/${encodeURIComponent(tenantId)}/users/${encodeURIComponent(userId)}`,
+      { ctx },
+    );
+  },
+
+  listTenantApiKeys(tenantId: string, ctx?: RequestContext): Promise<ApiKeySummary[]> {
+    return http.requestData<ApiKeySummary[]>(
+      'GET',
+      `/v1/tenants/${encodeURIComponent(tenantId)}/api-keys`,
+      { ctx },
+    );
+  },
+
+  createTenantApiKey(
+    tenantId: string,
+    cmd: CreateApiKeyCommand,
+    ctx?: RequestContext,
+  ): Promise<CreatedApiKey> {
+    return http.requestData<CreatedApiKey>(
+      'POST',
+      `/v1/tenants/${encodeURIComponent(tenantId)}/api-keys`,
+      { body: cmd, ctx },
+    );
+  },
+
+  revokeTenantApiKey(tenantId: string, keyId: string, ctx?: RequestContext): Promise<void> {
+    return http.request<void>(
+      'DELETE',
+      `/v1/tenants/${encodeURIComponent(tenantId)}/api-keys/${encodeURIComponent(keyId)}`,
+      { ctx },
+    );
   },
 
   listUsers(ctx?: RequestContext): Promise<TenantUser[]> {

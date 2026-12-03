@@ -310,3 +310,89 @@ pub fn dispatch_deploy_hooks(
         }
     });
 }
+
+/// Dispatches all active Deploy Hooks subscribed to a `section.*` event asynchronously (best-effort).
+pub fn dispatch_section_webhooks_async(
+    webhook_repo: Arc<dyn WebhookRepository>,
+    http_client: reqwest::Client,
+    tenant_id: Uuid,
+    event: WebhookEvent,
+    section_id: Uuid,
+    section_key: String,
+) {
+    tokio::spawn(async move {
+        let event_name = event.as_str();
+        let hooks = match webhook_repo
+            .find_active_for_event(tenant_id, event_name)
+            .await
+        {
+            Ok(h) => h,
+            Err(err) => {
+                tracing::warn!(
+                    tenant_id = %tenant_id,
+                    event = event_name,
+                    error = %err,
+                    "Failed to load publish webhooks for section dispatch"
+                );
+                return;
+            }
+        };
+
+        let _ = http_client;
+        for hook in hooks {
+            let safe_url = match validate_webhook_target_url(&hook.target_url) {
+                Ok(u) => u,
+                Err(err) => {
+                    tracing::warn!(webhook_id = %hook.id, error = %err, "Skipping blocked webhook URL");
+                    continue;
+                }
+            };
+
+            let safe_client = match build_ssrf_safe_client(&safe_url).await {
+                Ok(c) => c,
+                Err(err) => {
+                    tracing::warn!(webhook_id = %hook.id, error = %err, "Skipping webhook blocked by DNS SSRF check");
+                    continue;
+                }
+            };
+
+            let payload = serde_json::json!({
+                "event": event_name,
+                "tenant_id": tenant_id,
+                "section_id": section_id,
+                "section_key": section_key,
+                "timestamp": Utc::now().to_rfc3339(),
+            });
+
+            let status_code: i16 = match safe_client
+                .post(&safe_url)
+                .timeout(Duration::from_secs(5))
+                .json(&payload)
+                .send()
+                .await
+            {
+                Ok(res) => i16::try_from(res.status().as_u16()).unwrap_or(500),
+                Err(err) => {
+                    tracing::warn!(
+                        webhook_id = %hook.id,
+                        event = event_name,
+                        error = %err,
+                        "Section deploy hook delivery failed"
+                    );
+                    0
+                }
+            };
+
+            if let Err(err) = webhook_repo
+                .record_delivery(tenant_id, hook.id, status_code)
+                .await
+            {
+                tracing::warn!(
+                    webhook_id = %hook.id,
+                    error = %err,
+                    "Failed to record webhook delivery status"
+                );
+            }
+        }
+    });
+}

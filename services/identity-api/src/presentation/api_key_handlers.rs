@@ -38,7 +38,7 @@ fn is_valid_scope_identifier(value: &str) -> bool {
 
 const MAX_SCOPES_PER_KEY: usize = 64;
 
-fn validate_and_authorize_scopes(
+pub(crate) fn validate_and_authorize_scopes(
     ctx: &TenantContext,
     scopes: &[String],
 ) -> Result<Vec<String>, AppError> {

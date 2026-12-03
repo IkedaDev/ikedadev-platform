@@ -1,0 +1,951 @@
+import {
+  Check,
+  Copy,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Palette,
+  PauseCircle,
+  PlayCircle,
+  Plus,
+  Settings2,
+  Trash2,
+  UserPlus,
+  Users,
+  Wand2,
+} from 'lucide-react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { BffApiError, bffClient } from '../../api/bffClient';
+import type {
+  ApiKeySummary,
+  PlatformTenant,
+  TenantFeatures,
+  TenantUser,
+} from '../../types/api';
+import {
+  Button,
+  Input,
+  Select,
+  Skeleton,
+  StatusBadge,
+  formatDateTime,
+  useModal,
+  useToast,
+} from '../../ui';
+import {
+  API_KEY_SCOPE_OPTIONS,
+  CURRENCY_OPTIONS,
+  LANGUAGE_OPTIONS,
+  MODULE_OPTIONS,
+  TIMEZONE_OPTIONS,
+  generateSecurePassword,
+  getTenantBranding,
+  getTenantFeatures,
+  getTenantLocale,
+  type FeatureKey,
+} from './platformHelpers';
+
+type ManageTab = 'general' | 'modules' | 'users' | 'api-keys';
+
+export interface ManageTenantDrawerProps {
+  tenant: PlatformTenant;
+  currentUserTenantId: string | null;
+  onDirtyChange: (dirty: boolean) => void;
+  onTenantUpdated: (updated: PlatformTenant) => void;
+}
+
+function OneTimeSecretModal({
+  title,
+  secretLabel,
+  secretValue,
+  email,
+  onClose,
+}: {
+  title: string;
+  secretLabel: string;
+  secretValue: string;
+  email?: string;
+  onClose: () => void;
+}) {
+  const { toast } = useToast();
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(secretValue);
+      setCopied(true);
+      toast.success(`${secretLabel} copiado al portapapeles.`);
+    } catch {
+      toast.error('No se pudo copiar automáticamente.');
+    }
+  };
+
+  return (
+    <div className="stack-md">
+      <div className="alert-banner alert-banner-warning" role="status">
+        <div className="alert-banner-body">
+          {title}. Este valor se muestra <strong>una sola vez</strong>; guárdalo ahora en un
+          lugar seguro.
+        </div>
+      </div>
+
+      {email && (
+        <div className="platform-credential-row">
+          <div className="min-w-0">
+            <div className="text-xs text-muted">Correo</div>
+            <code className="platform-code-value">{email}</code>
+          </div>
+        </div>
+      )}
+
+      <div className="platform-credential-row">
+        <div className="min-w-0">
+          <div className="text-xs text-muted">{secretLabel}</div>
+          <code className="platform-code-value">{secretValue}</code>
+        </div>
+        <Button
+          variant="primary"
+          size="sm"
+          icon={copied ? <Check size={14} /> : <Copy size={14} />}
+          onClick={() => void handleCopy()}
+        >
+          {copied ? 'Copiado' : 'Copiar'}
+        </Button>
+      </div>
+
+      <div className="row-end">
+        <Button variant="secondary" onClick={onClose}>
+          Cerrar
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+export function ManageTenantDrawer({
+  tenant: initialTenant,
+  currentUserTenantId,
+  onDirtyChange,
+  onTenantUpdated,
+}: ManageTenantDrawerProps) {
+  const { toast } = useToast();
+  const { confirm, openModal, closeModal } = useModal();
+
+  const [tenant, setTenant] = useState<PlatformTenant>(initialTenant);
+  const [tab, setTab] = useState<ManageTab>('general');
+
+  const isOwnTenant =
+    Boolean(currentUserTenantId) &&
+    tenant.id.toLowerCase() === currentUserTenantId?.toLowerCase();
+
+  // Tab 1: General & Status
+  const initialLocale = getTenantLocale(initialTenant);
+  const [name, setName] = useState(initialTenant.name);
+  const [slug, setSlug] = useState(initialTenant.slug);
+  const [currency, setCurrency] = useState(initialLocale.currency);
+  const [timezone, setTimezone] = useState(initialLocale.timezone);
+  const [language, setLanguage] = useState(initialLocale.language);
+  const [savingGeneral, setSavingGeneral] = useState(false);
+  const [togglingStatus, setTogglingStatus] = useState(false);
+
+  // Tab 2: Modules & Branding
+  const initialBranding = getTenantBranding(initialTenant);
+  const [features, setFeatures] = useState<Required<TenantFeatures>>(() =>
+    getTenantFeatures(initialTenant),
+  );
+  const [primaryColor, setPrimaryColor] = useState(initialBranding.primaryColor);
+  const [accentColor, setAccentColor] = useState(initialBranding.accentColor);
+  const [logoUrl, setLogoUrl] = useState(initialBranding.logoUrl);
+  const [savingModules, setSavingModules] = useState(false);
+
+  // Tab 3: Users
+  const [users, setUsers] = useState<TenantUser[]>([]);
+  const [usersLoading, setUsersLoading] = useState(false);
+  const [usersLoaded, setUsersLoaded] = useState(false);
+  const [showNewUserForm, setShowNewUserForm] = useState(false);
+  const [newUserName, setNewUserName] = useState('');
+  const [newUserEmail, setNewUserEmail] = useState('');
+  const [newUserRole, setNewUserRole] = useState<'tenant:admin' | 'tenant:member'>('tenant:admin');
+  const [newUserPassword, setNewUserPassword] = useState(() => generateSecurePassword(16));
+  const [showUserPwd, setShowUserPwd] = useState(false);
+  const [creatingUser, setCreatingUser] = useState(false);
+  const [busyUserId, setBusyUserId] = useState<string | null>(null);
+
+  // Tab 4: API Keys
+  const [apiKeys, setApiKeys] = useState<ApiKeySummary[]>([]);
+  const [keysLoading, setKeysLoading] = useState(false);
+  const [keysLoaded, setKeysLoaded] = useState(false);
+  const [showNewKeyForm, setShowNewKeyForm] = useState(false);
+  const [newKeyName, setNewKeyName] = useState('');
+  const [newKeyScopes, setNewKeyScopes] = useState<string[]>(['crm:write', 'bookings:write']);
+  const [creatingKey, setCreatingKey] = useState(false);
+  const [busyKeyId, setBusyKeyId] = useState<string | null>(null);
+
+  const loadUsers = useCallback(async () => {
+    setUsersLoading(true);
+    try {
+      const list = await bffClient.listPlatformTenantUsers(tenant.id);
+      setUsers(list);
+      setUsersLoaded(true);
+    } catch (err) {
+      if (!(err instanceof BffApiError && err.notified)) {
+        toast.error(err instanceof Error ? err.message : 'No se pudieron cargar los usuarios.');
+      }
+    } finally {
+      setUsersLoading(false);
+    }
+  }, [tenant.id, toast]);
+
+  const loadApiKeys = useCallback(async () => {
+    setKeysLoading(true);
+    try {
+      const list = await bffClient.listPlatformTenantApiKeys(tenant.id);
+      setApiKeys(list);
+      setKeysLoaded(true);
+    } catch (err) {
+      if (!(err instanceof BffApiError && err.notified)) {
+        toast.error(err instanceof Error ? err.message : 'No se pudieron cargar las API Keys.');
+      }
+    } finally {
+      setKeysLoading(false);
+    }
+  }, [tenant.id, toast]);
+
+  useEffect(() => {
+    if (tab === 'users' && !usersLoaded && !usersLoading) {
+      void loadUsers();
+    }
+    if (tab === 'api-keys' && !keysLoaded && !keysLoading) {
+      void loadApiKeys();
+    }
+  }, [tab, usersLoaded, usersLoading, loadUsers, keysLoaded, keysLoading, loadApiKeys]);
+
+  const handleSaveGeneral = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!name.trim() || !slug.trim()) {
+      toast.error('Nombre y slug son obligatorios.');
+      return;
+    }
+    setSavingGeneral(true);
+    try {
+      const updated = await bffClient.updatePlatformTenant(tenant.id, {
+        name: name.trim(),
+        slug: slug.trim().toLowerCase(),
+        locale: { currency, timezone, language },
+      });
+      setTenant(updated);
+      onDirtyChange(false);
+      onTenantUpdated(updated);
+      toast.success('Datos generales actualizados.');
+    } catch (err) {
+      if (!(err instanceof BffApiError && err.notified)) {
+        toast.error(err instanceof Error ? err.message : 'Error actualizando el negocio.');
+      }
+    } finally {
+      setSavingGeneral(false);
+    }
+  };
+
+  const handleToggleStatus = async () => {
+    if (isOwnTenant) return;
+    const isActive = tenant.status === 'ACTIVE';
+    const nextStatus = isActive ? 'SUSPENDED' : 'ACTIVE';
+    const ok = await confirm({
+      title: isActive ? `Suspender "${tenant.name}"` : `Reactivar "${tenant.name}"`,
+      message: isActive
+        ? 'Los usuarios y API Keys de este negocio no podrán operar hasta que sea reactivado. ¿Deseas continuar?'
+        : 'El negocio volverá a estar activo inmediatamente y sus usuarios podrán iniciar sesión. ¿Deseas continuar?',
+      variant: isActive ? 'danger' : 'primary',
+      confirmLabel: isActive ? 'Suspender negocio' : 'Reactivar negocio',
+      cancelLabel: 'Cancelar',
+    });
+    if (!ok) return;
+
+    setTogglingStatus(true);
+    try {
+      const updated = await bffClient.updatePlatformTenant(tenant.id, { status: nextStatus });
+      setTenant(updated);
+      onTenantUpdated(updated);
+      toast.success(
+        nextStatus === 'SUSPENDED'
+          ? `Negocio "${updated.name}" suspendido.`
+          : `Negocio "${updated.name}" reactivado.`,
+      );
+    } catch (err) {
+      if (!(err instanceof BffApiError && err.notified)) {
+        toast.error(err instanceof Error ? err.message : 'No se pudo cambiar el estado.');
+      }
+    } finally {
+      setTogglingStatus(false);
+    }
+  };
+
+  const handleSaveModules = async (e: FormEvent) => {
+    e.preventDefault();
+    setSavingModules(true);
+    try {
+      const updated = await bffClient.updatePlatformTenant(tenant.id, {
+        features,
+        branding: {
+          primaryColor,
+          accentColor,
+          logoUrl: logoUrl.trim(),
+        },
+      });
+      setTenant(updated);
+      onDirtyChange(false);
+      onTenantUpdated(updated);
+      toast.success('Módulos y branding actualizados.');
+    } catch (err) {
+      if (!(err instanceof BffApiError && err.notified)) {
+        toast.error(err instanceof Error ? err.message : 'Error guardando módulos y branding.');
+      }
+    } finally {
+      setSavingModules(false);
+    }
+  };
+
+  const handleCreateUser = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!newUserName.trim() || !newUserEmail.trim()) {
+      toast.error('Nombre y correo son obligatorios.');
+      return;
+    }
+    const pwd = newUserPassword.trim();
+    if (pwd && pwd.length < 8) {
+      toast.error('La contraseña temporal debe tener al menos 8 caracteres.');
+      return;
+    }
+    setCreatingUser(true);
+    try {
+      const created = await bffClient.createPlatformTenantUser(tenant.id, {
+        full_name: newUserName.trim(),
+        email: newUserEmail.trim(),
+        initial_password: pwd || undefined,
+        roles: [newUserRole],
+        must_change_password: true,
+      });
+      setUsers((prev) => [created.user, ...prev]);
+      setShowNewUserForm(false);
+      setNewUserName('');
+      setNewUserEmail('');
+      setNewUserPassword(generateSecurePassword(16));
+      toast.success(`Usuario "${created.user.full_name}" creado en ${tenant.name}.`);
+
+      const visiblePassword = created.generated_password || pwd;
+      if (visiblePassword) {
+        openModal({
+          title: 'Credenciales de acceso creadas',
+          size: 'sm',
+          content: (
+            <OneTimeSecretModal
+              title={`Usuario creado para ${tenant.name} (deberá cambiar contraseña al ingresar)`}
+              secretLabel="Contraseña temporal"
+              secretValue={visiblePassword}
+              email={created.user.email}
+              onClose={() => closeModal()}
+            />
+          ),
+        });
+      }
+    } catch (err) {
+      if (!(err instanceof BffApiError && err.notified)) {
+        toast.error(err instanceof Error ? err.message : 'No se pudo crear el usuario.');
+      }
+    } finally {
+      setCreatingUser(false);
+    }
+  };
+
+  const handleDeleteUser = async (user: TenantUser) => {
+    const ok = await confirm({
+      title: `Eliminar usuario "${user.full_name}"`,
+      message: `Se revocarán las sesiones activas de ${user.email} y perderá acceso a ${tenant.name}.`,
+      variant: 'danger',
+      confirmLabel: 'Eliminar usuario',
+      cancelLabel: 'Cancelar',
+    });
+    if (!ok) return;
+
+    setBusyUserId(user.id);
+    try {
+      await bffClient.deletePlatformTenantUser(tenant.id, user.id);
+      setUsers((prev) => prev.filter((u) => u.id !== user.id));
+      toast.success(`Usuario "${user.full_name}" eliminado.`);
+    } catch (err) {
+      if (!(err instanceof BffApiError && err.notified)) {
+        toast.error(err instanceof Error ? err.message : 'No se pudo eliminar el usuario.');
+      }
+    } finally {
+      setBusyUserId(null);
+    }
+  };
+
+  const handleCreateApiKey = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!newKeyName.trim()) {
+      toast.error('El nombre de la API Key es obligatorio.');
+      return;
+    }
+    setCreatingKey(true);
+    try {
+      const created = await bffClient.createPlatformTenantApiKey(tenant.id, {
+        name: newKeyName.trim(),
+        scopes: newKeyScopes,
+      });
+      setApiKeys((prev) => [created.key, ...prev]);
+      setShowNewKeyForm(false);
+      setNewKeyName('');
+      toast.success(`API Key "${created.key.name}" emitida.`);
+
+      openModal({
+        title: 'API Key creada',
+        size: 'sm',
+        content: (
+          <OneTimeSecretModal
+            title={`API Key "${created.key.name}" creada para ${tenant.name}`}
+            secretLabel="Secreto (X-Api-Key)"
+            secretValue={created.raw_key}
+            onClose={() => closeModal()}
+          />
+        ),
+      });
+    } catch (err) {
+      if (!(err instanceof BffApiError && err.notified)) {
+        toast.error(err instanceof Error ? err.message : 'No se pudo crear la API Key.');
+      }
+    } finally {
+      setCreatingKey(false);
+    }
+  };
+
+  const handleRevokeApiKey = async (key: ApiKeySummary) => {
+    const ok = await confirm({
+      title: `Revocar API Key "${key.name}"`,
+      message:
+        'Las integraciones que utilicen esta llave dejarán de autenticarse de inmediato. ¿Deseas revocarla?',
+      variant: 'danger',
+      confirmLabel: 'Revocar llave',
+      cancelLabel: 'Cancelar',
+    });
+    if (!ok) return;
+
+    setBusyKeyId(key.id);
+    try {
+      await bffClient.revokePlatformTenantApiKey(tenant.id, key.id);
+      setApiKeys((prev) =>
+        prev.map((k) =>
+          k.id === key.id ? { ...k, is_active: false, revoked_at: new Date().toISOString() } : k,
+        ),
+      );
+      toast.success(`API Key "${key.name}" revocada.`);
+    } catch (err) {
+      if (!(err instanceof BffApiError && err.notified)) {
+        toast.error(err instanceof Error ? err.message : 'No se pudo revocar la API Key.');
+      }
+    } finally {
+      setBusyKeyId(null);
+    }
+  };
+
+  const toggleFeature = (key: FeatureKey) => {
+    setFeatures((prev) => ({ ...prev, [key]: !prev[key] }));
+    onDirtyChange(true);
+  };
+
+  const toggleKeyScope = (scopeId: string) => {
+    setNewKeyScopes((prev) =>
+      prev.includes(scopeId) ? prev.filter((s) => s !== scopeId) : [...prev, scopeId],
+    );
+  };
+
+  return (
+    <div className="stack-md">
+      {/* Header summary */}
+      <div className="row-between row-wrap">
+        <div className="row-xs">
+          <StatusBadge
+            label={tenant.status === 'ACTIVE' ? 'Activo' : 'Suspendido'}
+            tone={tenant.status === 'ACTIVE' ? 'emerald' : 'red'}
+          />
+          <code className="platform-slug-code">{tenant.slug}</code>
+        </div>
+        <span className="text-xs text-muted">Creado: {formatDateTime(tenant.created_at)}</span>
+      </div>
+
+      {/* 4 Tabs */}
+      <div className="platform-tabs" role="tablist" aria-label="Gestión del negocio">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'general'}
+          className={`platform-tab-btn ${tab === 'general' ? 'is-active' : ''}`}
+          onClick={() => setTab('general')}
+        >
+          <Settings2 size={14} />
+          <span>General</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'modules'}
+          className={`platform-tab-btn ${tab === 'modules' ? 'is-active' : ''}`}
+          onClick={() => setTab('modules')}
+        >
+          <Palette size={14} />
+          <span>Módulos y Branding</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'users'}
+          className={`platform-tab-btn ${tab === 'users' ? 'is-active' : ''}`}
+          onClick={() => setTab('users')}
+        >
+          <Users size={14} />
+          <span>Usuarios</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'api-keys'}
+          className={`platform-tab-btn ${tab === 'api-keys' ? 'is-active' : ''}`}
+          onClick={() => setTab('api-keys')}
+        >
+          <KeyRound size={14} />
+          <span>API Keys</span>
+        </button>
+      </div>
+
+      {/* TAB 1: General & Status */}
+      {tab === 'general' && (
+        <div className="stack-lg">
+          <form className="stack-md" onSubmit={handleSaveGeneral}>
+            <div className="form-grid-2">
+              <Input
+                label="Nombre del negocio"
+                required
+                value={name}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  onDirtyChange(true);
+                }}
+              />
+              <Input
+                label="Slug"
+                required
+                value={slug}
+                onChange={(e) => {
+                  setSlug(e.target.value.toLowerCase());
+                  onDirtyChange(true);
+                }}
+              />
+            </div>
+
+            <div className="form-grid-3">
+              <Select
+                label="Moneda"
+                value={currency}
+                onChange={(e) => {
+                  setCurrency(e.target.value);
+                  onDirtyChange(true);
+                }}
+              >
+                {CURRENCY_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </Select>
+              <Select
+                label="Zona horaria"
+                value={timezone}
+                onChange={(e) => {
+                  setTimezone(e.target.value);
+                  onDirtyChange(true);
+                }}
+              >
+                {TIMEZONE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </Select>
+              <Select
+                label="Idioma"
+                value={language}
+                onChange={(e) => {
+                  setLanguage(e.target.value);
+                  onDirtyChange(true);
+                }}
+              >
+                {LANGUAGE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </Select>
+            </div>
+
+            <div className="row-end">
+              <Button type="submit" variant="primary" isLoading={savingGeneral}>
+                Guardar cambios
+              </Button>
+            </div>
+          </form>
+
+          <div className="platform-status-box">
+            <div className="stack-xs">
+              <strong>Estado operativo del negocio</strong>
+              <p className="text-sm text-muted">
+                {isOwnTenant
+                  ? 'Este es tu negocio activo actual. Por seguridad no puedes suspenderlo desde tu propia sesión.'
+                  : tenant.status === 'ACTIVE'
+                    ? 'Suspender el negocio bloquea el acceso de sus usuarios y API Keys sin eliminar sus datos.'
+                    : 'Este negocio se encuentra suspendido. Reactívalo para restablecer el acceso inmediatamente.'}
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant={tenant.status === 'ACTIVE' ? 'danger' : 'primary'}
+              size="sm"
+              disabled={isOwnTenant}
+              isLoading={togglingStatus}
+              icon={tenant.status === 'ACTIVE' ? <PauseCircle size={15} /> : <PlayCircle size={15} />}
+              onClick={() => void handleToggleStatus()}
+            >
+              {tenant.status === 'ACTIVE' ? 'Suspender negocio' : 'Reactivar negocio'}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: Modules & Branding */}
+      {tab === 'modules' && (
+        <form className="stack-lg" onSubmit={handleSaveModules}>
+          <div className="stack-sm">
+            <h4 className="platform-section-title">Módulos habilitados</h4>
+            <div className="platform-toggle-grid">
+              {MODULE_OPTIONS.map((mod) => (
+                <label key={mod.key} className="platform-toggle-card">
+                  <input
+                    type="checkbox"
+                    checked={features[mod.key]}
+                    onChange={() => toggleFeature(mod.key)}
+                  />
+                  <span className="platform-toggle-meta">
+                    <span className="platform-toggle-title">{mod.label}</span>
+                    <span className="text-xs text-muted">{mod.description}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+          </div>
+
+          <div className="stack-sm">
+            <h4 className="platform-section-title">Branding</h4>
+            <div className="form-grid-2">
+              <div className="stack-xs">
+                <label className="field-label" htmlFor="manage-primary-color">
+                  Color primario
+                </label>
+                <div className="platform-color-row">
+                  <input
+                    id="manage-primary-color"
+                    type="color"
+                    className="platform-color-picker"
+                    value={primaryColor}
+                    onChange={(e) => {
+                      setPrimaryColor(e.target.value);
+                      onDirtyChange(true);
+                    }}
+                  />
+                  <Input
+                    value={primaryColor}
+                    onChange={(e) => {
+                      setPrimaryColor(e.target.value);
+                      onDirtyChange(true);
+                    }}
+                    aria-label="Hexadecimal color primario"
+                  />
+                </div>
+              </div>
+
+              <div className="stack-xs">
+                <label className="field-label" htmlFor="manage-accent-color">
+                  Color de acento
+                </label>
+                <div className="platform-color-row">
+                  <input
+                    id="manage-accent-color"
+                    type="color"
+                    className="platform-color-picker"
+                    value={accentColor}
+                    onChange={(e) => {
+                      setAccentColor(e.target.value);
+                      onDirtyChange(true);
+                    }}
+                  />
+                  <Input
+                    value={accentColor}
+                    onChange={(e) => {
+                      setAccentColor(e.target.value);
+                      onDirtyChange(true);
+                    }}
+                    aria-label="Hexadecimal color de acento"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <Input
+              label="URL del logo (opcional)"
+              placeholder="https://cdn.negocio.cl/logo.webp"
+              value={logoUrl}
+              onChange={(e) => {
+                setLogoUrl(e.target.value);
+                onDirtyChange(true);
+              }}
+            />
+          </div>
+
+          <div className="row-end">
+            <Button type="submit" variant="primary" isLoading={savingModules}>
+              Guardar módulos y branding
+            </Button>
+          </div>
+        </form>
+      )}
+
+      {/* TAB 3: Users */}
+      {tab === 'users' && (
+        <div className="stack-md">
+          <div className="row-between row-wrap">
+            <span className="text-sm text-muted">
+              Usuarios registrados en <strong>{tenant.name}</strong> ({users.length})
+            </span>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              icon={<UserPlus size={14} />}
+              onClick={() => setShowNewUserForm((prev) => !prev)}
+            >
+              {showNewUserForm ? 'Cancelar' : 'Nuevo usuario'}
+            </Button>
+          </div>
+
+          {showNewUserForm && (
+            <form className="platform-inline-card stack-sm" onSubmit={handleCreateUser}>
+              <div className="form-grid-2">
+                <Input
+                  label="Nombre completo"
+                  required
+                  value={newUserName}
+                  onChange={(e) => setNewUserName(e.target.value)}
+                />
+                <Input
+                  label="Correo electrónico"
+                  type="email"
+                  required
+                  value={newUserEmail}
+                  onChange={(e) => setNewUserEmail(e.target.value)}
+                />
+              </div>
+              <div className="form-grid-2">
+                <Select
+                  label="Rol"
+                  value={newUserRole}
+                  onChange={(e) => setNewUserRole(e.target.value as 'tenant:admin' | 'tenant:member')}
+                >
+                  <option value="tenant:admin">Administrador del negocio (tenant:admin)</option>
+                  <option value="tenant:member">Colaborador (tenant:member)</option>
+                </Select>
+                <div className="input-action-row">
+                  <Input
+                    label="Contraseña temporal"
+                    type={showUserPwd ? 'text' : 'password'}
+                    value={newUserPassword}
+                    onChange={(e) => setNewUserPassword(e.target.value)}
+                  />
+                  <div className="row-xs platform-pwd-actions">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      icon={showUserPwd ? <EyeOff size={14} /> : <Eye size={14} />}
+                      onClick={() => setShowUserPwd((p) => !p)}
+                      aria-label={showUserPwd ? 'Ocultar' : 'Mostrar'}
+                    />
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      icon={<Wand2 size={14} />}
+                      onClick={() => {
+                        setNewUserPassword(generateSecurePassword(16));
+                        setShowUserPwd(true);
+                      }}
+                      title="Generar contraseña segura"
+                      aria-label="Generar contraseña segura"
+                    />
+                  </div>
+                </div>
+              </div>
+              <div className="row-end">
+                <Button type="submit" variant="primary" size="sm" isLoading={creatingUser}>
+                  Crear usuario
+                </Button>
+              </div>
+            </form>
+          )}
+
+          {usersLoading ? (
+            <div className="stack-sm">
+              <Skeleton variant="line-lg" />
+              <Skeleton variant="line-lg" />
+            </div>
+          ) : users.length === 0 ? (
+            <div className="platform-empty-box text-sm text-muted">
+              Aún no hay usuarios activos en este negocio.
+            </div>
+          ) : (
+            <div className="stack-xs">
+              {users.map((u) => (
+                <div key={u.id} className="platform-list-row">
+                  <div className="min-w-0">
+                    <div className="row-xs row-wrap">
+                      <strong className="text-sm">{u.full_name}</strong>
+                      <StatusBadge
+                        label={
+                          u.roles.includes('platform:admin')
+                            ? 'Super Admin'
+                            : u.roles.includes('tenant:admin')
+                              ? 'Admin'
+                              : 'Staff'
+                        }
+                        tone={u.roles.includes('tenant:admin') || u.roles.includes('platform:admin') ? 'emerald' : 'gray'}
+                      />
+                    </div>
+                    <div className="text-xs text-muted truncate">{u.email}</div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    icon={<Trash2 size={14} />}
+                    isLoading={busyUserId === u.id}
+                    disabled={busyUserId !== null}
+                    onClick={() => void handleDeleteUser(u)}
+                    title="Eliminar usuario"
+                    aria-label={`Eliminar a ${u.full_name}`}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 4: API Keys */}
+      {tab === 'api-keys' && (
+        <div className="stack-md">
+          <div className="row-between row-wrap">
+            <span className="text-sm text-muted">
+              Llaves M2M de <strong>{tenant.name}</strong> ({apiKeys.length})
+            </span>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              icon={<Plus size={14} />}
+              onClick={() => setShowNewKeyForm((prev) => !prev)}
+            >
+              {showNewKeyForm ? 'Cancelar' : 'Nueva API Key'}
+            </Button>
+          </div>
+
+          {showNewKeyForm && (
+            <form className="platform-inline-card stack-sm" onSubmit={handleCreateApiKey}>
+              <Input
+                label="Nombre de la API Key"
+                required
+                placeholder="Ej. Integración Sitio Web"
+                value={newKeyName}
+                onChange={(e) => setNewKeyName(e.target.value)}
+              />
+              <div className="stack-xs">
+                <span className="field-label">Permisos (scopes)</span>
+                <div className="platform-toggle-grid">
+                  {API_KEY_SCOPE_OPTIONS.map((scope) => (
+                    <label key={scope.id} className="platform-toggle-card">
+                      <input
+                        type="checkbox"
+                        checked={newKeyScopes.includes(scope.id)}
+                        onChange={() => toggleKeyScope(scope.id)}
+                      />
+                      <span className="text-sm">{scope.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+              <div className="row-end">
+                <Button type="submit" variant="primary" size="sm" isLoading={creatingKey}>
+                  Generar llave
+                </Button>
+              </div>
+            </form>
+          )}
+
+          {keysLoading ? (
+            <div className="stack-sm">
+              <Skeleton variant="line-lg" />
+              <Skeleton variant="line-lg" />
+            </div>
+          ) : apiKeys.length === 0 ? (
+            <div className="platform-empty-box text-sm text-muted">
+              Este negocio aún no tiene API Keys emitidas.
+            </div>
+          ) : (
+            <div className="stack-xs">
+              {apiKeys.map((k) => {
+                const revoked = !k.is_active || Boolean(k.revoked_at);
+                return (
+                  <div key={k.id} className="platform-list-row">
+                    <div className="min-w-0">
+                      <div className="row-xs row-wrap">
+                        <strong className="text-sm">{k.name}</strong>
+                        <code className="platform-slug-code">{k.key_prefix}…</code>
+                        <StatusBadge
+                          label={revoked ? 'Revocada' : 'Activa'}
+                          tone={revoked ? 'red' : 'emerald'}
+                        />
+                      </div>
+                      <div className="text-xs text-muted">
+                        Creada: {formatDateTime(k.created_at)}
+                        {k.scopes.length > 0 ? ` · ${k.scopes.length} permisos` : ''}
+                      </div>
+                    </div>
+                    {!revoked && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        icon={<Trash2 size={14} />}
+                        isLoading={busyKeyId === k.id}
+                        disabled={busyKeyId !== null}
+                        onClick={() => void handleRevokeApiKey(k)}
+                        title="Revocar API Key"
+                        aria-label={`Revocar ${k.name}`}
+                      />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
