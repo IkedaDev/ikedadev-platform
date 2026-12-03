@@ -22,8 +22,8 @@ pub struct UpdateClientCommand {
     pub address: Option<String>,
     /// Optional updated notes.
     pub notes: Option<String>,
-    /// Optional updated linked Keycloak user ID.
-    pub keycloak_user_id: Option<Uuid>,
+    /// Optional updated linked external/portal user ID.
+    pub external_user_id: Option<Uuid>,
     /// Optional updated active flag.
     pub is_active: Option<bool>,
     /// Optional updated JSONB metadata object.
@@ -104,8 +104,8 @@ impl UpdateClientUseCase {
             client.notes = normalize_optional_str(Some(notes));
         }
 
-        if let Some(keycloak_user_id) = cmd.keycloak_user_id {
-            client.keycloak_user_id = Some(keycloak_user_id);
+        if let Some(external_user_id) = cmd.external_user_id {
+            client.external_user_id = Some(external_user_id);
         }
 
         if let Some(is_active) = cmd.is_active {

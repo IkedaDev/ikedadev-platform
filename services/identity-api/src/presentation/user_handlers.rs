@@ -52,8 +52,19 @@ fn is_valid_role_identifier(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-'))
 }
 
-fn validate_and_authorize_roles(ctx: &TenantContext, roles: &[String]) -> Result<(), AppError> {
+const MAX_ROLES_PER_USER: usize = 64;
+
+fn validate_and_authorize_roles(
+    ctx: &TenantContext,
+    roles: &[String],
+) -> Result<Vec<String>, AppError> {
+    if roles.len() > MAX_ROLES_PER_USER {
+        return Err(AppError::BadRequest(format!(
+            "Too many roles: maximum {MAX_ROLES_PER_USER} allowed"
+        )));
+    }
     let is_platform_admin = ctx.has_scope(SCOPE_PLATFORM_ADMIN);
+    let mut normalized = Vec::with_capacity(roles.len());
     for role in roles {
         let trimmed = role.trim();
         if !is_platform_admin
@@ -69,8 +80,11 @@ fn validate_and_authorize_roles(ctx: &TenantContext, roles: &[String]) -> Result
                 "Invalid role identifier '{role}': must be 1..=64 ASCII characters matching [a-zA-Z0-9:_-]"
             )));
         }
+        if !normalized.iter().any(|r| r == trimmed) {
+            normalized.push(trimmed.to_string());
+        }
     }
-    Ok(())
+    Ok(normalized)
 }
 
 /// Provisions a new tenant user with Argon2id credentials and persists them in `tenant_users`.
@@ -90,10 +104,10 @@ fn validate_and_authorize_roles(ctx: &TenantContext, roles: &[String]) -> Result
 pub async fn create_user(
     State(state): State<AppState>,
     ctx: TenantContext,
-    Json(cmd): Json<CreateTenantUserCommand>,
+    Json(mut cmd): Json<CreateTenantUserCommand>,
 ) -> Result<impl IntoResponse, AppError> {
     require_tenant_or_platform_admin(&ctx)?;
-    validate_and_authorize_roles(&ctx, &cmd.roles)?;
+    cmd.roles = validate_and_authorize_roles(&ctx, &cmd.roles)?;
     let use_case = CreateTenantUserUseCase::new(state.user_repo.clone(), state.idp.clone());
     let created = use_case.execute(ctx.tenant_id, cmd).await?;
     Ok((
@@ -147,8 +161,16 @@ pub async fn delete_user(
     Path(id): Path<Uuid>,
 ) -> Result<impl IntoResponse, AppError> {
     require_tenant_or_platform_admin(&ctx)?;
+    if ctx.user_id == Some(id) {
+        return Err(AppError::BadRequest(
+            "You cannot delete your own user account".to_string(),
+        ));
+    }
+    let caller_is_platform_admin = ctx.has_scope(SCOPE_PLATFORM_ADMIN);
     let use_case = DeleteTenantUserUseCase::new(state.user_repo.clone(), state.idp.clone());
-    use_case.execute(ctx.tenant_id, id).await?;
+    use_case
+        .execute(ctx.tenant_id, id, caller_is_platform_admin)
+        .await?;
     Ok(Json(ApiResponse::message(
         "User disabled and deleted successfully",
     )))

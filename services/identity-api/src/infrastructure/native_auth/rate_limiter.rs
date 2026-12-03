@@ -67,8 +67,12 @@ impl InMemoryAuthRateLimiter {
             !q.is_empty()
         });
         if map.len() >= MAX_TRACKED_KEYS {
-            // Drop oldest arbitrary entry to preserve strict memory bound
-            if let Some(key) = map.keys().next().cloned() {
+            // Drop the entry with the oldest most-recent activity to preserve strict memory bound
+            if let Some(key) = map
+                .iter()
+                .min_by_key(|(_, q)| q.back().copied().unwrap_or(now))
+                .map(|(k, _)| k.clone())
+            {
                 map.remove(&key);
             }
         }

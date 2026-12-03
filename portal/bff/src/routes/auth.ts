@@ -13,18 +13,26 @@ import { config, parseAllowedOrigins } from '../config.js';
 const IS_HTTPS = config.BFF_PUBLIC_URL.startsWith('https://');
 const ALLOWED_ORIGINS = parseAllowedOrigins(config.CORS_ORIGIN);
 
+const maxPasswordUtf8Bytes = (value: string) => Buffer.byteLength(value, 'utf8') <= 128;
+
 const loginSchema = z.object({
   email: z.string().trim().email('Ingresa un correo electrónico válido'),
-  password: z.string().min(1, 'Ingresa tu contraseña').max(128),
+  password: z
+    .string()
+    .min(1, 'Ingresa tu contraseña')
+    .refine(maxPasswordUtf8Bytes, 'La contraseña excede el límite permitido de 128 bytes'),
   tenant_slug: z.string().trim().max(100).optional(),
 });
 
 const changePasswordSchema = z.object({
-  current_password: z.string().min(1, 'Ingresa tu contraseña actual').max(128),
+  current_password: z
+    .string()
+    .min(1, 'Ingresa tu contraseña actual')
+    .refine(maxPasswordUtf8Bytes, 'La contraseña excede el límite permitido de 128 bytes'),
   new_password: z
     .string()
     .min(8, 'La nueva contraseña debe tener al menos 8 caracteres')
-    .max(128),
+    .refine(maxPasswordUtf8Bytes, 'La nueva contraseña excede el límite permitido de 128 bytes'),
 });
 
 export const authRoutes = new Hono();

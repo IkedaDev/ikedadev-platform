@@ -11,7 +11,8 @@ pub struct FilterCondition {
     pub field: String,
     /// Comparison operator.
     pub operator: FilterOperator,
-    /// Comparison operand value.
+    /// Comparison operand value (optional for unary operators like `isNull` / `isNotNull`).
+    #[serde(default)]
     #[schema(value_type = Object)]
     pub value: serde_json::Value,
 }

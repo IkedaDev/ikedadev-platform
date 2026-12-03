@@ -416,7 +416,7 @@ impl ArticleRepository for SqlxArticleRepository {
         append_order_by(&mut data_qb, order_by_slice)?;
 
         let pagination = criteria.pagination.unwrap_or_default();
-        let limit = i64::try_from(pagination.limit).unwrap_or(20);
+        let limit = i64::try_from(pagination.sql_limit()).unwrap_or(20);
         let offset = i64::try_from(pagination.offset()).unwrap_or(0);
         data_qb.push(" LIMIT ");
         data_qb.push_bind(limit);
@@ -625,6 +625,21 @@ impl ArticleRepository for SqlxArticleRepository {
         keep_last: i64,
     ) -> Result<ArticleRevision, AppError> {
         let mut tx = begin_tenant_tx(&self.pool, data.tenant_id).await?;
+
+        // Serialize concurrent revision creation per article to prevent version_number collisions
+        let _ = sqlx::query(
+            r#"
+            SELECT id
+            FROM articles
+            WHERE id = $1 AND tenant_id = $2
+            FOR UPDATE
+            "#,
+        )
+        .bind(data.article_id)
+        .bind(data.tenant_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| map_sqlx_error(e, "Failed to lock article for revision"))?;
 
         let next_version: i32 = sqlx::query_scalar(
             r#"

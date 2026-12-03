@@ -122,8 +122,14 @@ pub fn create_router(state: AppState) -> Router {
 
 /// Builds and configures the presentation router with explicit mounting options.
 pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
-    let openapi = ApiDoc::openapi();
+    let mut openapi = ApiDoc::openapi();
+    if !opts.mount_prefix.is_empty() {
+        openapi.servers = Some(vec![utoipa::openapi::Server::new(
+            opts.mount_prefix.clone(),
+        )]);
+    }
     let openapi_url = opts.openapi_url();
+    let swagger_redirect = opts.swagger_ui_redirect_url();
 
     Router::new()
         // Health
@@ -150,7 +156,14 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
         .route("/v1/events/{id}/exceptions", post(create_event_exception))
         // OpenAPI JSON + Swagger UI
         .route("/openapi.json", get(move || async move { Json(openapi) }))
-        .merge(SwaggerUi::new("/swagger-ui").config(SwaggerConfig::from(openapi_url)))
+        .route(
+            "/swagger-ui",
+            get(move || async move { axum::response::Redirect::to(&swagger_redirect) }),
+        )
+        .nest(
+            "/swagger-ui/",
+            Router::from(SwaggerUi::new("/").config(SwaggerConfig::from(openapi_url))),
+        )
         .layer(DefaultBodyLimit::max(256 * 1024))
         .with_state(state)
 }

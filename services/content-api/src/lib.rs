@@ -43,7 +43,7 @@ impl Config {
         let preview_token_secret = std::env::var("PREVIEW_TOKEN_SECRET")
             .ok()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "dev-preview-token-secret-change-in-production".to_string());
+            .unwrap_or_default();
         let allow_http_urls = std::env::var("ALLOW_INSECURE_HTTP_URLS")
             .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
             .unwrap_or(false);
@@ -78,13 +78,25 @@ pub struct Module {
 }
 
 /// Builds the `content-api` router from an existing `PgPool` and shared auth validators.
-#[must_use]
 pub fn build_with_pool(
     pool: PgPool,
     cfg: &Config,
     auth: SharedAuth,
     opts: RouterOptions,
-) -> Module {
+) -> Result<Module, AppError> {
+    let preview_secret = if cfg.preview_token_secret.len() >= 32 {
+        cfg.preview_token_secret.clone()
+    } else if cfg!(feature = "dev-auth") {
+        tracing::warn!(
+            "PREVIEW_TOKEN_SECRET is missing or < 32 bytes; using dev-auth fallback secret"
+        );
+        "dev-preview-token-secret-at-least-32-bytes-long".to_string()
+    } else {
+        return Err(AppError::InternalServerError(
+            "PREVIEW_TOKEN_SECRET must be configured with at least 32 bytes".to_string(),
+        ));
+    };
+
     let article_repo = Arc::new(infrastructure::SqlxArticleRepository::new(pool.clone()));
     let taxonomy_repo = Arc::new(infrastructure::SqlxTaxonomyRepository::new(pool.clone()));
     let webhook_repo = Arc::new(infrastructure::SqlxWebhookRepository::new(pool.clone()));
@@ -95,10 +107,13 @@ pub fn build_with_pool(
         cfg.public_base_url.clone(),
     ) {
         (Some(token), Some(current_signing_key), Some(public_base_url)) => {
-            let callback_url = format!(
-                "{}/v1/internal/qstash/publish",
-                public_base_url.trim_end_matches('/')
-            );
+            let base = public_base_url.trim_end_matches('/');
+            let prefix = opts.mount_prefix.trim_end_matches('/');
+            let callback_url = if !prefix.is_empty() && !base.ends_with(prefix) {
+                format!("{base}{prefix}/v1/internal/qstash/publish")
+            } else {
+                format!("{base}/v1/internal/qstash/publish")
+            };
             tracing::info!(%callback_url, "Upstash QStash SchedulerPort enabled.");
             Arc::new(infrastructure::QStashScheduler::new(
                 reqwest::Client::new(),
@@ -112,11 +127,15 @@ pub fn build_with_pool(
             ))
         }
         _ => {
-            let dev_key = cfg
-                .qstash_current_signing_key
-                .clone()
-                .unwrap_or_else(|| "dev-qstash-signing-key".to_string());
-            Arc::new(infrastructure::NoopScheduler::new(dev_key))
+            let explicit_key = cfg.qstash_current_signing_key.clone();
+            if explicit_key.is_none() {
+                tracing::info!(
+                    "QStash not configured; NoopScheduler active with callback endpoint disabled."
+                );
+            }
+            Arc::new(infrastructure::NoopScheduler::with_optional_key(
+                explicit_key,
+            ))
         }
     };
 
@@ -125,7 +144,7 @@ pub fn build_with_pool(
         taxonomy_repo,
         webhook_repo,
         scheduler,
-        PreviewTokenService::new(cfg.preview_token_secret.clone()),
+        PreviewTokenService::new(preview_secret),
         auth.api_key_validator,
     )
     .with_allow_http_urls(cfg.allow_http_urls);
@@ -134,10 +153,10 @@ pub fn build_with_pool(
         state = state.with_jwt_validator(jwt);
     }
 
-    Module {
+    Ok(Module {
         router: build_router(state, opts),
         pool,
-    }
+    })
 }
 
 /// Connects to PostgreSQL and constructs the `content-api` module.
@@ -148,5 +167,5 @@ pub async fn build(cfg: Config, auth: SharedAuth, opts: RouterOptions) -> Result
         ..Default::default()
     })
     .await?;
-    Ok(build_with_pool(pool, &cfg, auth, opts))
+    build_with_pool(pool, &cfg, auth, opts)
 }

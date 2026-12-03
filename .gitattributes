@@ -1,0 +1,4 @@
+# Enforce LF line endings for Unix shell scripts executed inside Linux/Alpine containers
+*.sh text eol=lf
+*.sql text eol=lf
+Dockerfile text eol=lf

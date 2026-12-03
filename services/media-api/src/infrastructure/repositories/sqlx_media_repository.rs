@@ -86,6 +86,11 @@ impl SqlxMediaRepository {
 impl MediaRepository for SqlxMediaRepository {
     async fn create_pending(&self, data: CreatePendingMediaData) -> Result<MediaAsset, AppError> {
         let mut tx = begin_tenant_tx(&self.pool, data.tenant_id).await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))")
+            .bind(data.tenant_id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| map_sqlx_error(e, "Failed to lock tenant media quota"))?;
         let row = sqlx::query_as::<_, MediaRow>(
             r#"
             INSERT INTO media_assets (
@@ -324,7 +329,7 @@ impl MediaRepository for SqlxMediaRepository {
         append_order_by(&mut data_qb, order_by_slice)?;
 
         let pagination = criteria.pagination.unwrap_or_default();
-        let limit = i64::try_from(pagination.limit).unwrap_or(24);
+        let limit = i64::try_from(pagination.sql_limit()).unwrap_or(24);
         let offset = i64::try_from(pagination.offset()).unwrap_or(0);
         data_qb.push(" LIMIT ");
         data_qb.push_bind(limit);
@@ -500,7 +505,12 @@ impl MediaRepository for SqlxMediaRepository {
                 COALESCE(SUM(size_bytes), 0)::BIGINT AS used_bytes,
                 COUNT(*)::BIGINT AS asset_count
             FROM media_assets
-            WHERE tenant_id = $1 AND deleted_at IS NULL AND status = 'READY'
+            WHERE tenant_id = $1
+              AND deleted_at IS NULL
+              AND (
+                  status = 'READY'
+                  OR (status = 'PENDING' AND created_at > NOW() - INTERVAL '15 minutes')
+              )
             "#,
         )
         .bind(tenant_id)

@@ -16,7 +16,7 @@ fn resolve_client_field(field: &str) -> Result<ResolvedField, AppError> {
         "tax_id" => Ok(ResolvedField::new("tax_id", ColumnKind::Text)),
         "address" => Ok(ResolvedField::new("address", ColumnKind::Text)),
         "notes" => Ok(ResolvedField::new("notes", ColumnKind::Text)),
-        "keycloak_user_id" => Ok(ResolvedField::new("keycloak_user_id", ColumnKind::Uuid)),
+        "external_user_id" => Ok(ResolvedField::new("external_user_id", ColumnKind::Uuid)),
         "is_active" => Ok(ResolvedField::new("is_active", ColumnKind::Bool)),
         "created_at" => Ok(ResolvedField::new("created_at", ColumnKind::Timestamp)),
         "updated_at" => Ok(ResolvedField::new("updated_at", ColumnKind::Timestamp)),

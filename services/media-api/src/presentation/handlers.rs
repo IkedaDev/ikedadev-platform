@@ -143,8 +143,8 @@ pub async fn search_media(
         use_cases::search_media(state.media_repo.as_ref(), &ctx, &criteria).await?;
     Ok(PaginatedApiResponse::new(
         items,
-        pagination.page,
-        pagination.limit,
+        pagination.page.max(1),
+        pagination.sql_limit(),
         total,
     ))
 }

@@ -3,18 +3,12 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'reac
 import { BffApiError, bffClient } from '../../api/bffClient';
 import type { MediaAsset, MediaContext } from '../../types/api';
 import { Button, EmptyState, Input, Skeleton, useModal, useToast } from '../../ui';
+import { sanitizeImageUrl } from '../../utils/url';
 
 const ALLOWED_MIME = ['image/webp', 'image/jpeg', 'image/png', 'image/avif'];
 
 export function isSafeMediaUrl(raw: string): boolean {
-  try {
-    const parsed = new URL(raw.trim());
-    if (parsed.protocol === 'https:') return true;
-    if (parsed.protocol === 'http:' && import.meta.env.DEV) return true;
-    return false;
-  } catch {
-    return false;
-  }
+  return Boolean(sanitizeImageUrl(raw));
 }
 
 interface MediaPickerBodyProps {

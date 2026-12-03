@@ -8,7 +8,7 @@ use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use uuid::Uuid;
 
 /// Default TTL for the in-memory JWKS cache (5 minutes).
@@ -38,10 +38,10 @@ pub trait JwtValidator: Send + Sync {
     async fn validate_token(&self, token: &str) -> Result<AuthenticatedUser, AppError>;
 }
 
-/// Configuration for stateless RS256 JWT validation against a remote OIDC JWKS endpoint.
+/// Configuration for stateless RS256 JWT validation against a remote JWKS endpoint.
 #[derive(Debug, Clone)]
 pub struct JwksConfig {
-    /// OIDC JWKS endpoint URL (e.g. `https://auth.example.com/realms/ikeda/protocol/openid-connect/certs`).
+    /// JWKS endpoint URL (e.g. `http://identity-api:8082/.well-known/jwks.json`).
     pub jwks_uri: String,
     /// Expected token issuer (`iss` claim).
     pub issuer: String,
@@ -105,29 +105,25 @@ struct CachedJwkSet {
 }
 
 #[derive(Debug, Deserialize)]
-struct RealmAccess {
-    #[serde(default)]
-    roles: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
 struct JwtClaims {
     sub: Option<String>,
     scope: Option<String>,
     roles: Option<Vec<String>>,
-    realm_access: Option<RealmAccess>,
     #[serde(flatten)]
     extra: HashMap<String, serde_json::Value>,
 }
 
-/// Stateless RS256 JWT validator backed by an in-memory cached OIDC JWKS endpoint.
+/// Stateless RS256 JWT validator backed by an in-memory cached JWKS endpoint.
 ///
 /// Automatically fetches keys on cold start, refreshes when the cache TTL expires,
 /// and triggers an on-demand refresh when a token references an unknown `kid`.
+/// Concurrent refreshes are serialized via a single-flight lock, and transient upstream
+/// failures fall back to a stale cached key if present.
 pub struct JwksJwtValidator {
     config: JwksConfig,
     http_client: reqwest::Client,
     cache: Arc<RwLock<Option<CachedJwkSet>>>,
+    refresh_lock: Arc<Mutex<()>>,
 }
 
 impl JwksJwtValidator {
@@ -144,11 +140,12 @@ impl JwksJwtValidator {
             config,
             http_client,
             cache: Arc::new(RwLock::new(None)),
+            refresh_lock: Arc::new(Mutex::new(())),
         })
     }
 
     /// Creates a `JwksJwtValidator` pre-populated with a static `JwkSet` (useful for unit tests
-    /// or air-gapped environments).
+    /// or in-process monolith sharing).
     pub fn with_static_jwks(config: JwksConfig, jwks: JwkSet) -> Result<Self, AppError> {
         let validator = Self::new(config)?;
         let cached = CachedJwkSet {
@@ -197,8 +194,44 @@ impl JwksJwtValidator {
             }
         }
 
-        // 2. Cache miss, expired TTL, or unknown kid past cooldown -> refresh from JWKS URI
-        let jwks = self.refresh_jwks().await?;
+        // 2. Single-flight lock to prevent thundering herd on cold start / TTL expiry
+        let _refresh_guard = self.refresh_lock.lock().await;
+
+        // Re-check cache after acquiring lock (another request may have just refreshed it)
+        let stale_fallback: Option<Jwk> = {
+            let guard = self.cache.read().await;
+            if let Some(cached) = guard.as_ref() {
+                let elapsed = cached.fetched_at.elapsed();
+                if elapsed < self.config.cache_ttl {
+                    if let Some(jwk) = find_jwk(&cached.jwks, kid) {
+                        return Ok(jwk.clone());
+                    }
+                    if elapsed < self.config.refresh_cooldown {
+                        return Err(AppError::Unauthorized(
+                            "Unable to find matching JWK for token 'kid'".to_string(),
+                        ));
+                    }
+                }
+                find_jwk(&cached.jwks, kid).cloned()
+            } else {
+                None
+            }
+        };
+
+        // 3. Refresh from JWKS URI; fall back to stale cached key on transient upstream failure
+        let jwks = match self.refresh_jwks().await {
+            Ok(jwks) => jwks,
+            Err(err) => {
+                if let Some(jwk) = stale_fallback {
+                    tracing::warn!(
+                        jwks_uri = %self.config.jwks_uri,
+                        "JWKS refresh failed; falling back to stale cached key"
+                    );
+                    return Ok(jwk);
+                }
+                return Err(err);
+            }
+        };
 
         find_jwk(&jwks, kid).cloned().ok_or_else(|| {
             AppError::Unauthorized("Unable to find matching JWK for token 'kid'".to_string())
@@ -333,7 +366,7 @@ impl JwtValidator for JwksJwtValidator {
             )));
         }
 
-        // Unify OIDC `scope`, native `roles`, and legacy `realm_access.roles` without duplicates
+        // Unify OIDC `scope` and native `roles` without duplicates
         let mut seen = HashSet::new();
         let mut scopes = Vec::new();
 
@@ -347,15 +380,6 @@ impl JwtValidator for JwksJwtValidator {
 
         if let Some(roles) = claims.roles {
             for role in roles {
-                let trimmed = role.trim();
-                if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
-                    scopes.push(trimmed.to_string());
-                }
-            }
-        }
-
-        if let Some(realm_access) = claims.realm_access {
-            for role in realm_access.roles {
                 let trimmed = role.trim();
                 if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
                     scopes.push(trimmed.to_string());

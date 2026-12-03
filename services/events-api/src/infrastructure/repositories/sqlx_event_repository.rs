@@ -595,7 +595,7 @@ impl EventRepository for SqlxEventRepository {
     ) -> Result<Event, AppError> {
         let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
 
-        if !allow_overlaps {
+        if !allow_overlaps || event.external_resource_id.is_some() {
             lock_calendar_tx(&mut tx, tenant_id, event.calendar_id).await?;
         }
 

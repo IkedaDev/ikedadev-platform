@@ -540,7 +540,7 @@ async function seedDemoTenant(auth: AuthOptions): Promise<void> {
   });
   console.log('  ✓ Branding & ajustes actualizados en identity-api (#059669, CLP, America/Santiago)');
 
-  // 1.2 Team users via identity-api (provisions in Keycloak + identity_db)
+  // 1.2 Team users via identity-api (provisions Argon2id credentials in identity_db)
   try {
     const existingUsers = await identityHttp.requestData<TenantUser[]>('GET', '/v1/users', auth);
     const existingEmails = new Set(existingUsers.map((u) => u.email.toLowerCase()));

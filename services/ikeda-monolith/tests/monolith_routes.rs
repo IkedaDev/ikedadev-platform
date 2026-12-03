@@ -9,6 +9,10 @@ async fn test_monolith_lite_health_ready_and_mounted_prefixes() {
     std::env::set_var("JWT_DEV_EPHEMERAL_KEY", "true");
     std::env::set_var("APP_ENV", "test");
     std::env::set_var("ALLOW_LOCAL_MEDIA_STORAGE", "true");
+    std::env::set_var(
+        "PREVIEW_TOKEN_SECRET",
+        "test-preview-token-secret-at-least-32-bytes-long",
+    );
 
     let monolith = ikeda_monolith::build_from_env(true)
         .await
@@ -72,6 +76,46 @@ async fn test_monolith_lite_health_ready_and_mounted_prefixes() {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
+
+        // Swagger UI redirect must preserve the /crm mount prefix
+        let swagger_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/crm/swagger-ui")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(swagger_res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            swagger_res
+                .headers()
+                .get(axum::http::header::LOCATION)
+                .and_then(|v| v.to_str().ok()),
+            Some("/crm/swagger-ui/")
+        );
+
+        // OpenAPI spec must declare servers = [{ url: "/crm" }] for Try-it-out
+        let spec_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/crm/openapi.json")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(spec_res.status(), StatusCode::OK);
+        let spec_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(spec_res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(spec_json["servers"][0]["url"], "/crm");
     }
 
     #[cfg(feature = "events")]

@@ -27,8 +27,8 @@ struct QStashPublishResponse {
 
 #[derive(Debug, Deserialize)]
 struct UpstashSignatureClaims {
-    iss: Option<String>,
-    body: Option<String>,
+    iss: String,
+    body: String,
     #[allow(dead_code)]
     exp: Option<i64>,
 }
@@ -60,22 +60,18 @@ impl QStashScheduler {
         )
         .map_err(|_| AppError::Unauthorized("Invalid Upstash-Signature JWT".to_string()))?;
 
-        if let Some(ref iss) = token_data.claims.iss {
-            if iss != "Upstash" {
-                return Err(AppError::Unauthorized(
-                    "Invalid Upstash-Signature issuer".to_string(),
-                ));
-            }
+        if token_data.claims.iss != "Upstash" {
+            return Err(AppError::Unauthorized(
+                "Invalid Upstash-Signature issuer".to_string(),
+            ));
         }
 
-        if let Some(ref expected_body_hash) = token_data.claims.body {
-            let computed = URL_SAFE_NO_PAD.encode(Sha256::digest(raw_body));
-            let trimmed_expected = expected_body_hash.trim_end_matches('=');
-            if computed != trimmed_expected {
-                return Err(AppError::Unauthorized(
-                    "Upstash-Signature body digest mismatch".to_string(),
-                ));
-            }
+        let computed = URL_SAFE_NO_PAD.encode(Sha256::digest(raw_body));
+        let trimmed_expected = token_data.claims.body.trim_end_matches('=');
+        if computed != trimmed_expected {
+            return Err(AppError::Unauthorized(
+                "Upstash-Signature body digest mismatch".to_string(),
+            ));
         }
 
         Ok(())
@@ -153,24 +149,27 @@ impl SchedulerPort for QStashScheduler {
 }
 
 /// No-op / local dev scheduler when `QSTASH_TOKEN` is not configured.
-/// Still validates HS256 `Upstash-Signature` using a configured dev key if provided.
-#[derive(Debug, Clone)]
+/// Rejects QStash callbacks unless an explicit signing key is configured.
+#[derive(Debug, Clone, Default)]
 pub struct NoopScheduler {
-    signing_key: String,
-}
-
-impl Default for NoopScheduler {
-    fn default() -> Self {
-        Self {
-            signing_key: "dev-qstash-signing-key".to_string(),
-        }
-    }
+    signing_key: Option<String>,
 }
 
 impl NoopScheduler {
     pub fn new(signing_key: impl Into<String>) -> Self {
+        let key = signing_key.into();
         Self {
-            signing_key: signing_key.into(),
+            signing_key: if key.trim().is_empty() {
+                None
+            } else {
+                Some(key)
+            },
+        }
+    }
+
+    pub fn with_optional_key(signing_key: Option<String>) -> Self {
+        Self {
+            signing_key: signing_key.filter(|k| !k.trim().is_empty()),
         }
     }
 }
@@ -191,6 +190,11 @@ impl SchedulerPort for NoopScheduler {
     }
 
     fn verify_signature(&self, signature_header: &str, raw_body: &[u8]) -> Result<(), AppError> {
-        QStashScheduler::verify_with_key(&self.signing_key, signature_header, raw_body)
+        let Some(ref key) = self.signing_key else {
+            return Err(AppError::Unauthorized(
+                "QStash callback is disabled".to_string(),
+            ));
+        };
+        QStashScheduler::verify_with_key(key, signature_header, raw_body)
     }
 }

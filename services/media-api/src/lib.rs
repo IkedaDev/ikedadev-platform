@@ -22,7 +22,7 @@ pub struct Config {
     pub db_max_connections: u32,
     pub default_quotas: TenantQuotaLimits,
     pub allow_local_storage: bool,
-    pub local_media_base_url: String,
+    pub local_media_base_url: Option<String>,
     pub local_media_dir: PathBuf,
     pub local_media_signing_secret: String,
     pub local_cors_origin: String,
@@ -32,10 +32,6 @@ pub struct Config {
 impl Config {
     #[must_use]
     pub fn from_env() -> Self {
-        let port = std::env::var("PORT")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "8087".to_string());
         let database_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
             "postgres://ikeda_app:ikeda_app_password@localhost:5432/media_db?sslmode=disable"
                 .to_string()
@@ -63,8 +59,7 @@ impl Config {
             .unwrap_or(false);
         let local_media_base_url = std::env::var("LOCAL_MEDIA_BASE_URL")
             .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| format!("http://localhost:{port}/v1/media/local"));
+            .filter(|s| !s.trim().is_empty());
         let local_media_dir = PathBuf::from(
             std::env::var("LOCAL_MEDIA_DIR")
                 .ok()
@@ -153,9 +148,24 @@ pub fn build_with_pool(
             None,
         )
     } else if cfg.allow_local_storage {
+        let default_port = if opts.mount_prefix.is_empty() {
+            "8087"
+        } else {
+            "8080"
+        };
+        let port = std::env::var("PORT")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| default_port.to_string());
+        let base_url = cfg.local_media_base_url.clone().unwrap_or_else(|| {
+            format!(
+                "http://localhost:{port}{}/v1/media/local",
+                opts.mount_prefix
+            )
+        });
         let local = Arc::new(infrastructure::LocalDevObjectStorage::new(
             infrastructure::LocalMediaConfig {
-                base_url: cfg.local_media_base_url.clone(),
+                base_url,
                 storage_dir: cfg.local_media_dir.clone(),
                 signing_secret: cfg.local_media_signing_secret.clone(),
             },

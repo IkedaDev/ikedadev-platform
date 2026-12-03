@@ -17,7 +17,7 @@ export function isTenantAdmin(roles: string[] | undefined): boolean {
 }
 
 export function canReadIdentityUsers(roles: string[] | undefined): boolean {
-  return isTenantAdmin(roles) || hasAnyRole(roles, ['identity:read']);
+  return isTenantAdmin(roles);
 }
 
 export function canWriteEvents(roles: string[] | undefined): boolean {
@@ -49,10 +49,7 @@ export function canPublishContent(roles: string[] | undefined): boolean {
 }
 
 export function canWriteContent(roles: string[] | undefined): boolean {
-  return (
-    canPublishContent(roles) ||
-    hasAnyRole(roles, ['content:write', 'staff', 'tenant:member'])
-  );
+  return canPublishContent(roles) || hasAnyRole(roles, ['content:write']);
 }
 
 export function canReadContent(roles: string[] | undefined): boolean {
@@ -64,10 +61,7 @@ export function canDeleteMedia(roles: string[] | undefined): boolean {
 }
 
 export function canWriteMedia(roles: string[] | undefined): boolean {
-  return (
-    canDeleteMedia(roles) ||
-    hasAnyRole(roles, ['media:write', 'staff', 'tenant:member'])
-  );
+  return canDeleteMedia(roles) || hasAnyRole(roles, ['media:write']);
 }
 
 export function canReadMedia(roles: string[] | undefined): boolean {

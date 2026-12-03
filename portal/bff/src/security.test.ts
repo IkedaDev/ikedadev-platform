@@ -729,7 +729,7 @@ describe('[BFF-08] Booking Orchestration Resilience', () => {
     crmClient.getClient = async () => ({
       id: TENANT_A_ID,
       tenant_id: TENANT_A_ID,
-      keycloak_user_id: null,
+      external_user_id: null,
       full_name: 'Ana',
       email: 'ana@test.cl',
       phone: null,

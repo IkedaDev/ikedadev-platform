@@ -140,10 +140,26 @@ impl DeleteTenantUserUseCase {
         Self { user_repo, idp }
     }
 
-    pub async fn execute(&self, tenant_id: Uuid, id: Uuid) -> Result<(), AppError> {
+    pub async fn execute(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        caller_is_platform_admin: bool,
+    ) -> Result<(), AppError> {
         let Some(existing) = self.user_repo.find_by_id(tenant_id, id).await? else {
             return Err(AppError::NotFound(format!("User with ID '{id}' not found")));
         };
+
+        if !caller_is_platform_admin
+            && existing
+                .roles
+                .iter()
+                .any(|r| r.trim().eq_ignore_ascii_case("platform:admin") || r.trim() == "*")
+        {
+            return Err(AppError::Forbidden(
+                "Cannot delete a 'platform:admin' user without 'platform:admin' scope".to_string(),
+            ));
+        }
 
         self.idp.disable_user(tenant_id, existing.id).await?;
 

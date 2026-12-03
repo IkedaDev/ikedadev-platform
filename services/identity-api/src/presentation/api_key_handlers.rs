@@ -36,8 +36,19 @@ fn is_valid_scope_identifier(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-'))
 }
 
-fn validate_and_authorize_scopes(ctx: &TenantContext, scopes: &[String]) -> Result<(), AppError> {
+const MAX_SCOPES_PER_KEY: usize = 64;
+
+fn validate_and_authorize_scopes(
+    ctx: &TenantContext,
+    scopes: &[String],
+) -> Result<Vec<String>, AppError> {
+    if scopes.len() > MAX_SCOPES_PER_KEY {
+        return Err(AppError::BadRequest(format!(
+            "Too many scopes: maximum {MAX_SCOPES_PER_KEY} allowed"
+        )));
+    }
     let is_platform_admin = ctx.has_scope(SCOPE_PLATFORM_ADMIN);
+    let mut normalized = Vec::with_capacity(scopes.len());
     for scope in scopes {
         let trimmed = scope.trim();
         if !is_platform_admin
@@ -48,16 +59,16 @@ fn validate_and_authorize_scopes(ctx: &TenantContext, scopes: &[String]) -> Resu
                     .to_string(),
             ));
         }
-        if trimmed == "*" && is_platform_admin {
-            continue;
-        }
-        if !is_valid_scope_identifier(trimmed) {
+        if !(is_valid_scope_identifier(trimmed) || (trimmed == "*" && is_platform_admin)) {
             return Err(AppError::BadRequest(format!(
                 "Invalid scope identifier '{scope}': must be 1..=64 ASCII characters matching [a-zA-Z0-9:_-]"
             )));
         }
+        if !normalized.iter().any(|s| s == trimmed) {
+            normalized.push(trimmed.to_string());
+        }
     }
-    Ok(())
+    Ok(normalized)
 }
 
 /// Mints a new API key for the authenticated tenant, returning the plaintext secret ONCE.
@@ -76,10 +87,10 @@ fn validate_and_authorize_scopes(ctx: &TenantContext, scopes: &[String]) -> Resu
 pub async fn create_api_key(
     State(state): State<AppState>,
     ctx: TenantContext,
-    Json(cmd): Json<CreateApiKeyCommand>,
+    Json(mut cmd): Json<CreateApiKeyCommand>,
 ) -> Result<impl IntoResponse, AppError> {
     require_tenant_or_platform_admin(&ctx)?;
-    validate_and_authorize_scopes(&ctx, &cmd.scopes)?;
+    cmd.scopes = validate_and_authorize_scopes(&ctx, &cmd.scopes)?;
     let use_case = CreateApiKeyUseCase::new(state.api_key_repo.clone());
     let created = use_case.execute(ctx.tenant_id, cmd).await?;
     Ok((

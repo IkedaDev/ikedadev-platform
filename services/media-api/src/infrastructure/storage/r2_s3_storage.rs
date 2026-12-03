@@ -89,8 +89,8 @@ impl ObjectStoragePort for R2S3ObjectStorage {
     async fn generate_presigned_put(
         &self,
         storage_key: &str,
-        _mime_type: &str,
-        _size_bytes: i64,
+        mime_type: &str,
+        size_bytes: i64,
     ) -> Result<GeneratedPresignedPut, AppError> {
         let endpoint = self.endpoint();
         let parsed = Url::parse(&endpoint)
@@ -106,13 +106,15 @@ impl ObjectStoragePort for R2S3ObjectStorage {
         let credential_scope = format!("{date_stamp}/{region}/s3/aws4_request");
         let credential = format!("{}/{credential_scope}", self.config.access_key_id);
         let canonical_uri = format!("/{}/{}", self.config.bucket_name.trim(), storage_key);
+        let normalized_mime = mime_type.trim().to_ascii_lowercase();
+        let signed_headers = "content-length;content-type;host";
 
         let query_params = [
             ("X-Amz-Algorithm", "AWS4-HMAC-SHA256".to_string()),
             ("X-Amz-Credential", Self::percent_encode(&credential)),
             ("X-Amz-Date", amz_date.clone()),
             ("X-Amz-Expires", PRESIGN_EXPIRES_SECS.to_string()),
-            ("X-Amz-SignedHeaders", "host".to_string()),
+            ("X-Amz-SignedHeaders", Self::percent_encode(signed_headers)),
         ];
 
         let canonical_query = query_params
@@ -120,8 +122,10 @@ impl ObjectStoragePort for R2S3ObjectStorage {
             .map(|(k, v)| format!("{k}={v}"))
             .collect::<Vec<_>>()
             .join("&");
+        let canonical_headers =
+            format!("content-length:{size_bytes}\ncontent-type:{normalized_mime}\nhost:{host}\n");
         let canonical_request = format!(
-            "PUT\n{canonical_uri}\n{canonical_query}\nhost:{host}\n\nhost\nUNSIGNED-PAYLOAD"
+            "PUT\n{canonical_uri}\n{canonical_query}\n{canonical_headers}\n{signed_headers}\nUNSIGNED-PAYLOAD"
         );
         let hashed_req = hex::encode(Sha256::digest(canonical_request.as_bytes()));
         let string_to_sign =

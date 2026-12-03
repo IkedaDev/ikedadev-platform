@@ -22,6 +22,7 @@ import type {
   ThemeMode,
 } from '../types/api';
 import { BrandLogo, Button, Input, Select, StatusBadge, formatMoney, useToast } from '../ui';
+import { usePermissions } from '../auth/permissions';
 import { useMediaPicker } from '../components/shared/MediaPickerModal';
 import { sanitizeLogoUrl } from '../utils/url';
 
@@ -115,6 +116,7 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
   } = useTheme();
   const { toast } = useToast();
   const { openMediaPicker } = useMediaPicker();
+  const { canWriteMediaContext } = usePermissions(user);
 
   const [branding, setBranding] = useState<TenantBranding>({ ...settings.branding });
   const [locale, setLocale] = useState<TenantLocale>({ ...settings.locale });
@@ -371,9 +373,7 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
                       openMediaPicker({
                         context: 'branding',
                         title: 'Seleccionar logotipo del negocio',
-                        allowUpload: user.roles.some(
-                          (r) => r === 'tenant:admin' || r === 'platform:admin',
-                        ),
+                        allowUpload: canWriteMediaContext('branding'),
                         onSelect: (url) => updateBrandingField('logoUrl', url),
                       })
                     }

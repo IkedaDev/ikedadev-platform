@@ -84,7 +84,7 @@ export interface Client {
   tax_id: string | null;
   address: string | null;
   notes: string | null;
-  keycloak_user_id: string | null;
+  external_user_id: string | null;
   is_active: boolean;
   metadata: Record<string, unknown>;
   created_at: string;
@@ -99,7 +99,7 @@ export interface CreateClientCommand {
   tax_id?: string | null;
   address?: string | null;
   notes?: string | null;
-  keycloak_user_id?: string | null;
+  external_user_id?: string | null;
   is_active?: boolean;
   metadata?: Record<string, unknown>;
 }
@@ -111,7 +111,7 @@ export interface UpdateClientCommand {
   tax_id?: string | null;
   address?: string | null;
   notes?: string | null;
-  keycloak_user_id?: string | null;
+  external_user_id?: string | null;
   is_active?: boolean;
   metadata?: Record<string, unknown>;
 }

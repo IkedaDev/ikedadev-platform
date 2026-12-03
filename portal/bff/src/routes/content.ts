@@ -154,6 +154,9 @@ contentRoutes.get('/articles/preview', async (c) => {
 
 contentRoutes.get('/articles/by-slug/:slug', async (c) => {
   const ctx = getCtx(c);
+  if (!canReadContent(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para consultar artículos.');
+  }
   const slug = c.req.param('slug').trim();
   if (!slug) {
     return c.json(
@@ -166,6 +169,10 @@ contentRoutes.get('/articles/by-slug/:slug', async (c) => {
 });
 
 contentRoutes.get('/articles/:id', async (c) => {
+  const ctx = getCtx(c);
+  if (!canReadContent(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para consultar artículos.');
+  }
   const id = c.req.param('id');
   if (!isValidUuid(id)) {
     return c.json(
@@ -173,7 +180,6 @@ contentRoutes.get('/articles/:id', async (c) => {
       422,
     );
   }
-  const ctx = getCtx(c);
   const article = await contentClient.getArticle(id, ctx);
   return c.json({ success: true, data: article });
 });
@@ -321,6 +327,10 @@ contentRoutes.delete('/articles/:id', async (c) => {
 });
 
 contentRoutes.get('/articles/:id/revisions', async (c) => {
+  const ctx = getCtx(c);
+  if (!canReadContent(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para consultar revisiones.');
+  }
   const id = c.req.param('id');
   if (!isValidUuid(id)) {
     return c.json(
@@ -328,7 +338,6 @@ contentRoutes.get('/articles/:id/revisions', async (c) => {
       422,
     );
   }
-  const ctx = getCtx(c);
   const revisions = await contentClient.listRevisions(id, ctx);
   return c.json({ success: true, data: revisions });
 });
@@ -351,6 +360,10 @@ contentRoutes.post('/articles/:id/revisions/:revisionId/restore', async (c) => {
 });
 
 contentRoutes.post('/articles/:id/preview-token', async (c) => {
+  const ctx = getCtx(c);
+  if (!canWriteContent(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para generar enlaces de vista previa.');
+  }
   const id = c.req.param('id');
   if (!isValidUuid(id)) {
     return c.json(
@@ -358,7 +371,6 @@ contentRoutes.post('/articles/:id/preview-token', async (c) => {
       422,
     );
   }
-  const ctx = getCtx(c);
   const token = await contentClient.generatePreviewToken(id, ctx);
   return c.json({ success: true, data: token });
 });
@@ -369,6 +381,9 @@ contentRoutes.post('/articles/:id/preview-token', async (c) => {
 
 contentRoutes.get('/categories', async (c) => {
   const ctx = getCtx(c);
+  if (!canReadContent(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para consultar categorías editoriales.');
+  }
   const data = await contentClient.listCategories(ctx);
   return c.json({ success: true, data });
 });
@@ -442,6 +457,9 @@ contentRoutes.delete('/categories/:id', async (c) => {
 
 contentRoutes.get('/tags', async (c) => {
   const ctx = getCtx(c);
+  if (!canReadContent(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para consultar etiquetas.');
+  }
   const data = await contentClient.listTags(ctx);
   return c.json({ success: true, data });
 });

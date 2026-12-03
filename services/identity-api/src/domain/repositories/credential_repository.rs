@@ -30,6 +30,20 @@ pub trait CredentialRepository: Send + Sync {
         must_change_password: bool,
     ) -> Result<bool, AppError>;
 
+    /// Atomically updates the user's password hash and revokes other active refresh tokens
+    /// within a single RLS transaction. Returns `Ok(None)` when the repository does not
+    /// implement combined atomic execution (allowing callers to fall back to separate calls).
+    async fn update_password_and_revoke_sessions(
+        &self,
+        _tenant_id: Uuid,
+        _user_id: Uuid,
+        _password_hash: &str,
+        _must_change_password: bool,
+        _except_token_hash: Option<&str>,
+    ) -> Result<Option<bool>, AppError> {
+        Ok(None)
+    }
+
     /// Updates `last_login_at = NOW()` for the authenticated user under RLS.
     async fn touch_last_login(&self, tenant_id: Uuid, user_id: Uuid) -> Result<(), AppError>;
 }

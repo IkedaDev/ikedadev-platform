@@ -11,7 +11,7 @@ set -euo pipefail
 #   - Least-privilege Service Accounts:
 #       * github-deployer      (artifactregistry.writer, run.developer, iam.serviceAccountUser)
 #       * bff-invoker          (project-level roles/run.invoker for private Rust APIs)
-#       * platform-api-runtime (zero admin roles; runtime SA for the 6 Rust APIs)
+#       * platform-api-runtime (zero admin roles; runtime SA for the 8 Rust APIs)
 #   - Pub/Sub topic `billing-alerts` for the automated Billing Kill Switch
 #
 # Usage:

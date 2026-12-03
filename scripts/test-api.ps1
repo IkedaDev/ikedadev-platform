@@ -1,11 +1,11 @@
 ﻿# Automated API test script for IkedaDev Events API
 $ErrorActionPreference = "Stop"
 
-$BASE_URL = "http://localhost:8080"
-$TENANT_ID = [System.Guid]::NewGuid().ToString()
+$BASE_URL = if ($env:BASE_URL) { $env:BASE_URL } else { "http://localhost:8080" }
+$API_KEY = if ($env:LOCAL_DEV_API_KEY) { $env:LOCAL_DEV_API_KEY } else { "ik_live_dev_tenant_portal_local_2026" }
 
 Write-Host "`n🚀 Probando IkedaDev Events API ($BASE_URL)..." -ForegroundColor Cyan
-Write-Host "🔑 Usando Tenant ID: $TENANT_ID" -ForegroundColor Yellow
+Write-Host "🔑 Autenticando con X-Api-Key (LOCAL_DEV_API_KEY)" -ForegroundColor Yellow
 
 # 1. Health Check
 Write-Host "`n1️⃣ Verificando /health..." -ForegroundColor Green
@@ -24,14 +24,14 @@ $calBody = @{
     }
 } | ConvertTo-Json
 
-$calRes = Invoke-RestMethod -Uri "$BASE_URL/v1/calendars" -Method Post -Body ([System.Text.Encoding]::UTF8.GetBytes($calBody)) -ContentType "application/json; charset=utf-8" -Headers @{ "X-Tenant-Id" = $TENANT_ID }
+$calRes = Invoke-RestMethod -Uri "$BASE_URL/v1/calendars" -Method Post -Body ([System.Text.Encoding]::UTF8.GetBytes($calBody)) -ContentType "application/json; charset=utf-8" -Headers @{ "X-Api-Key" = $API_KEY }
 $CALENDAR_ID = $calRes.data.id
 Write-Host "✅ Calendario Creado: ID = $CALENDAR_ID" -ForegroundColor Cyan
 Write-Host ($calRes | ConvertTo-Json -Depth 5) -ForegroundColor Gray
 
 # 3. Listar Calendarios
 Write-Host "`n3️⃣ Listando Calendarios del Tenant..." -ForegroundColor Green
-$calsList = Invoke-RestMethod -Uri "$BASE_URL/v1/calendars" -Method Get -Headers @{ "X-Tenant-Id" = $TENANT_ID }
+$calsList = Invoke-RestMethod -Uri "$BASE_URL/v1/calendars" -Method Get -Headers @{ "X-Api-Key" = $API_KEY }
 Write-Host "Total calendarios encontrados: $($calsList.data.Count)" -ForegroundColor Cyan
 
 # 4. Crear Evento 1
@@ -50,7 +50,7 @@ $event1Body = @{
 } | ConvertTo-Json
 
 $event1Res = Invoke-RestMethod -Uri "$BASE_URL/v1/events" -Method Post -Body ([System.Text.Encoding]::UTF8.GetBytes($event1Body)) -ContentType "application/json; charset=utf-8" -Headers @{
-    "X-Tenant-Id" = $TENANT_ID
+    "X-Api-Key" = $API_KEY
     "Idempotency-Key" = "local-test-key-101"
 }
 Write-Host "✅ Evento 1 Creado: ID = $($event1Res.data.id)" -ForegroundColor Cyan
@@ -68,7 +68,7 @@ $eventConflictBody = @{
 } | ConvertTo-Json
 
 try {
-    Invoke-RestMethod -Uri "$BASE_URL/v1/events" -Method Post -Body ([System.Text.Encoding]::UTF8.GetBytes($eventConflictBody)) -ContentType "application/json; charset=utf-8" -Headers @{ "X-Tenant-Id" = $TENANT_ID }
+    Invoke-RestMethod -Uri "$BASE_URL/v1/events" -Method Post -Body ([System.Text.Encoding]::UTF8.GetBytes($eventConflictBody)) -ContentType "application/json; charset=utf-8" -Headers @{ "X-Api-Key" = $API_KEY }
     Write-Host "❌ Error: La colisión debió ser rechazada pero fue aceptada." -ForegroundColor Red
 } catch {
     Write-Host "🛡️ Éxito: El servidor rechazó la colisión correctamente con 409 Conflict." -ForegroundColor Yellow
@@ -81,7 +81,7 @@ $queryStart = $now.ToString("yyyy-MM-ddTHH:mm:ssZ")
 $queryEnd = $now.AddHours(6).ToString("yyyy-MM-ddTHH:mm:ssZ")
 
 $availUrl = "$BASE_URL/v1/calendars/$CALENDAR_ID/availability?starts_at=$queryStart&ends_at=$queryEnd&slot_duration_minutes=30"
-$availRes = Invoke-RestMethod -Uri $availUrl -Method Get -Headers @{ "X-Tenant-Id" = $TENANT_ID }
+$availRes = Invoke-RestMethod -Uri $availUrl -Method Get -Headers @{ "X-Api-Key" = $API_KEY }
 Write-Host "Slots disponibles encontrados: $($availRes.data.available_slots.Count)" -ForegroundColor Cyan
 Write-Host "Bloques ocupados: $($availRes.data.busy_slots.Count)" -ForegroundColor Cyan
 

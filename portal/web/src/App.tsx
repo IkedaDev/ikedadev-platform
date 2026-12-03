@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { bffClient, registerUnauthorizedHandler } from './api/bffClient';
 import { tracker } from './api/tracker';
-import { canAccessSection } from './auth/permissions';
+import { can, canAccessSection } from './auth/permissions';
 import { AppLayout } from './components/AppLayout';
 import { ChangePasswordForm } from './components/auth/ChangePasswordModal';
 import type { NavSection } from './components/Sidebar';
@@ -122,15 +122,15 @@ export function App() {
     }
   }, [user, section, settings.features, health]);
 
-  // Preserve telemetry page view tracking on navigation (only when telemetry module is active)
+  // Preserve telemetry page view tracking on navigation (only when telemetry module is mounted and permitted)
+  const telemetryMounted = health !== null && health.upstreams.telemetry?.status !== 404;
   useEffect(() => {
-    if (!user) return;
-    if (health?.upstreams.telemetry?.status === 404) return;
+    if (!user || !telemetryMounted || !can(user, 'telemetry:write')) return;
     tracker.trackPageView(section, {
       user_id: user.id,
       tenant_id: user.tenant_id,
     });
-  }, [section, user, health]);
+  }, [section, user, telemetryMounted]);
 
   const handleSelectSection = useCallback(
     async (next: NavSection) => {
@@ -153,7 +153,7 @@ export function App() {
       }
       setSection(next);
     },
-    [section, confirm, user, settings.features],
+    [section, confirm, user, settings.features, health],
   );
 
   const handleSettingsDirtyChange = useCallback((dirty: boolean) => {
@@ -166,6 +166,7 @@ export function App() {
         title: mandatory ? 'Actualiza tu contraseña' : 'Cambiar contraseña',
         size: 'sm',
         closeOnBackdrop: !mandatory,
+        dismissible: !mandatory,
         content: (
           <ChangePasswordForm
             mandatory={mandatory}
@@ -254,6 +255,7 @@ export function App() {
       {section === 'dashboard' && (
         <DashboardView
           user={user}
+          health={health}
           onNavigate={(next) => {
             void handleSelectSection(next);
           }}

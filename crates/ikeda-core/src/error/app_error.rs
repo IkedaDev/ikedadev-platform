@@ -70,6 +70,10 @@ pub enum AppError {
         errors: Vec<ValidationErrorDetail>,
     },
 
+    /// 429 Too Many Requests: Rate limit exceeded.
+    #[error("Too many requests: {0}")]
+    TooManyRequests(String),
+
     /// 500 Internal Server Error: Unexpected server-side failure.
     #[error("Internal server error: {0}")]
     InternalServerError(String),
@@ -90,6 +94,7 @@ impl AppError {
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Conflict(_) => StatusCode::CONFLICT,
             Self::UnprocessableEntity { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::TooManyRequests(_) => StatusCode::TOO_MANY_REQUESTS,
             Self::InternalServerError(_) | Self::DatabaseError(_) => {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
@@ -104,7 +109,8 @@ impl AppError {
             | Self::Unauthorized(msg)
             | Self::Forbidden(msg)
             | Self::NotFound(msg)
-            | Self::Conflict(msg) => msg.clone(),
+            | Self::Conflict(msg)
+            | Self::TooManyRequests(msg) => msg.clone(),
             Self::UnprocessableEntity { message, .. } => message.clone(),
             Self::InternalServerError(_) | Self::DatabaseError(_) => {
                 "An unexpected internal error occurred. Please try again later.".to_string()

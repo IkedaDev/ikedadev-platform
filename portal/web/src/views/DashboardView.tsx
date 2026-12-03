@@ -15,7 +15,13 @@ import { BffApiError, bffClient } from '../api/bffClient';
 import { usePermissions } from '../auth/permissions';
 import type { NavSection } from '../components/Sidebar';
 import { useTheme } from '../context/ThemeProvider';
-import type { AuthUser, BookingStatus, DashboardSummary, EnrichedBooking } from '../types/api';
+import type {
+  AuthUser,
+  BffHealth,
+  BookingStatus,
+  DashboardSummary,
+  EnrichedBooking,
+} from '../types/api';
 import {
   Button,
   DataTable,
@@ -30,6 +36,7 @@ import {
 
 interface DashboardViewProps {
   user: AuthUser;
+  health?: BffHealth | null;
   onNavigate?: (section: NavSection) => void;
 }
 
@@ -57,7 +64,7 @@ function bookingStatusTone(status: BookingStatus): StatusTone {
   }
 }
 
-export function DashboardView({ user, onNavigate }: DashboardViewProps) {
+export function DashboardView({ user, health, onNavigate }: DashboardViewProps) {
   const { settings } = useTheme();
   const { canAccessSection } = usePermissions(user);
   const { toast } = useToast();
@@ -173,11 +180,11 @@ export function DashboardView({ user, onNavigate }: DashboardViewProps) {
   );
 
   const showCrm =
-    canAccessSection('clients', settings.features) && data?.modules?.crm !== false;
+    canAccessSection('clients', settings.features, health) && data?.modules?.crm !== false;
   const showCatalog =
-    canAccessSection('catalog', settings.features) && data?.modules?.catalog !== false;
+    canAccessSection('catalog', settings.features, health) && data?.modules?.catalog !== false;
   const showBookings =
-    canAccessSection('bookings', settings.features) && data?.modules?.bookings !== false;
+    canAccessSection('bookings', settings.features, health) && data?.modules?.bookings !== false;
   const hasAnyKpi = showCrm || showCatalog || showBookings;
 
   return (
@@ -256,7 +263,7 @@ export function DashboardView({ user, onNavigate }: DashboardViewProps) {
               <p className="card-subtitle">Accede directamente a las herramientas de tu negocio.</p>
             </div>
             <div className="row-wrap">
-              {canAccessSection('bookings', settings.features) && (
+              {canAccessSection('bookings', settings.features, health) && (
                 <Button
                   variant="primary"
                   size="sm"
@@ -266,7 +273,7 @@ export function DashboardView({ user, onNavigate }: DashboardViewProps) {
                   Agenda y Reservas
                 </Button>
               )}
-              {canAccessSection('clients', settings.features) && (
+              {canAccessSection('clients', settings.features, health) && (
                 <Button
                   variant="secondary"
                   size="sm"
@@ -276,7 +283,7 @@ export function DashboardView({ user, onNavigate }: DashboardViewProps) {
                   Clientes
                 </Button>
               )}
-              {canAccessSection('catalog', settings.features) && (
+              {canAccessSection('catalog', settings.features, health) && (
                 <Button
                   variant="secondary"
                   size="sm"
@@ -286,7 +293,7 @@ export function DashboardView({ user, onNavigate }: DashboardViewProps) {
                   Catálogo
                 </Button>
               )}
-              {canAccessSection('content', settings.features) && (
+              {canAccessSection('content', settings.features, health) && (
                 <Button
                   variant="secondary"
                   size="sm"
@@ -296,7 +303,7 @@ export function DashboardView({ user, onNavigate }: DashboardViewProps) {
                   Contenido / Blog
                 </Button>
               )}
-              {canAccessSection('media', settings.features) && (
+              {canAccessSection('media', settings.features, health) && (
                 <Button
                   variant="secondary"
                   size="sm"
@@ -306,7 +313,7 @@ export function DashboardView({ user, onNavigate }: DashboardViewProps) {
                   Medios
                 </Button>
               )}
-              {canAccessSection('telemetry', settings.features) && (
+              {canAccessSection('telemetry', settings.features, health) && (
                 <Button
                   variant="secondary"
                   size="sm"
@@ -316,7 +323,7 @@ export function DashboardView({ user, onNavigate }: DashboardViewProps) {
                   Actividad
                 </Button>
               )}
-              {canAccessSection('settings', settings.features) && (
+              {canAccessSection('settings', settings.features, health) && (
                 <Button
                   variant="ghost"
                   size="sm"
@@ -348,7 +355,7 @@ export function DashboardView({ user, onNavigate }: DashboardViewProps) {
             emptyDescription="Aún no hay citas agendadas para los próximos 30 días."
             emptyIcon={<CalendarClock size={22} />}
             emptyAction={
-              onNavigate && canAccessSection('bookings', settings.features) ? (
+              onNavigate && canAccessSection('bookings', settings.features, health) ? (
                 <Button
                   variant="primary"
                   size="sm"

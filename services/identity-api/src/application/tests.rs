@@ -337,7 +337,10 @@ async fn test_user_provisioning_and_native_idp_disable_on_delete() {
     let users = list_uc.execute(tenant_id).await.unwrap();
     assert_eq!(users.len(), 1);
 
-    delete_uc.execute(tenant_id, created.user.id).await.unwrap();
+    delete_uc
+        .execute(tenant_id, created.user.id, false)
+        .await
+        .unwrap();
     assert_eq!(idp.disabled_users.lock().unwrap().len(), 1);
     assert_eq!(
         idp.disabled_users.lock().unwrap()[0],

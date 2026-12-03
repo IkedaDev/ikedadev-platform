@@ -189,9 +189,7 @@ async fn test_jwks_valid_token_extracts_user_tenant_and_scopes() {
         "tenant_id": tenant_id.to_string(),
         "exp": exp,
         "scope": "openid profile events:read",
-        "realm_access": {
-            "roles": ["tenant:admin", "events:read", "crm:write"]
-        }
+        "roles": ["tenant:admin", "events:read", "crm:write"]
     });
 
     let token = kp.sign(&claims);
@@ -334,7 +332,7 @@ async fn test_extractor_with_valid_bearer_jwt_ignores_spoofed_tenant_header() {
         "sub": user_id.to_string(),
         "tenant_id": real_tenant_id.to_string(),
         "exp": (Utc::now().timestamp() + 600) as usize,
-        "realm_access": { "roles": ["tenant:admin"] }
+        "roles": ["tenant:admin"]
     });
     let token = kp.sign(&claims);
 
@@ -796,5 +794,109 @@ async fn test_static_jwks_never_expires_and_reads_native_roles() {
             .filter(|s| s.as_str() == "tenant:admin")
             .count(),
         1
+    );
+}
+
+#[tokio::test]
+async fn test_jwks_falls_back_to_stale_cache_when_upstream_fails() {
+    use axum::{http::StatusCode, routing::get, Router};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let keypair = TestRsaKeyPair::generate("stale-kid-1");
+    let jwks_json = serde_json::to_string(&keypair.jwk_set).expect("serialize jwks");
+    let fail_now = Arc::new(AtomicBool::new(false));
+    let fail_handler = fail_now.clone();
+
+    let app = Router::new().route(
+        "/jwks.json",
+        get(move || {
+            let body = jwks_json.clone();
+            let flag = fail_handler.clone();
+            async move {
+                if flag.load(Ordering::SeqCst) {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        String::new(),
+                    )
+                } else {
+                    (
+                        StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        body,
+                    )
+                }
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock jwks listener");
+    let addr = listener.local_addr().expect("local addr");
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let issuer = "ikeda-identity";
+    let config = JwksConfig::new(format!("http://{addr}/jwks.json"), issuer)
+        .with_cache_ttl(Duration::from_millis(30));
+    let validator = JwksJwtValidator::new(config).expect("validator init failed");
+
+    let token = keypair.sign(&json!({
+        "iss": issuer,
+        "sub": Uuid::new_v4().to_string(),
+        "tenant_id": Uuid::new_v4().to_string(),
+        "roles": ["tenant:admin"],
+        "exp": (Utc::now() + chrono::Duration::minutes(10)).timestamp(),
+    }));
+
+    // Initial fetch succeeds and populates cache
+    validator
+        .validate_token(&token)
+        .await
+        .expect("initial validation must succeed");
+
+    // Flip upstream to 503 and let cache TTL expire
+    fail_now.store(true, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // Must fall back to stale cached key instead of failing with 401
+    validator
+        .validate_token(&token)
+        .await
+        .expect("must fall back to stale cached JWK when upstream returns 503");
+
+    server.abort();
+}
+
+#[test]
+fn test_filter_condition_is_null_deserializes_without_value_field() {
+    use crate::criteria::{FilterCondition, FilterOperator};
+
+    let cond: FilterCondition =
+        serde_json::from_str(r#"{"field":"deleted_at","operator":"isNull"}"#)
+            .expect("isNull condition without value field must deserialize");
+    assert_eq!(cond.field, "deleted_at");
+    assert_eq!(cond.operator, FilterOperator::IsNull);
+    assert_eq!(cond.value, serde_json::Value::Null);
+}
+
+#[test]
+fn test_router_options_swagger_ui_redirect_url() {
+    use crate::RouterOptions;
+
+    assert_eq!(
+        RouterOptions::standalone().swagger_ui_redirect_url(),
+        "/swagger-ui/"
+    );
+    assert_eq!(
+        RouterOptions::nested("/crm").swagger_ui_redirect_url(),
+        "/crm/swagger-ui/"
+    );
+    assert_eq!(
+        RouterOptions::nested("/crm/").swagger_ui_redirect_url(),
+        "/crm/swagger-ui/"
     );
 }

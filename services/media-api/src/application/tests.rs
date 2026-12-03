@@ -84,6 +84,17 @@ fn test_quota_calculations_and_enforcement() {
 fn test_rbac_matrix_and_branding_protection() {
     let tid = Uuid::new_v4();
 
+    // Bare `tenant:member` without explicit granular scopes must NOT get media read/write
+    let bare_member = TenantContext::new(tid).with_scopes(vec!["tenant:member".to_string()]);
+    assert!(matches!(
+        require_media_read(&bare_member),
+        Err(AppError::Forbidden(_))
+    ));
+    assert!(matches!(
+        require_media_write(&bare_member),
+        Err(AppError::Forbidden(_))
+    ));
+
     let staff = TenantContext::new(tid).with_scopes(vec![
         "tenant:member".to_string(),
         "media:read".to_string(),

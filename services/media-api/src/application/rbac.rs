@@ -18,10 +18,7 @@ pub fn has_media_delete(ctx: &TenantContext) -> bool {
 /// Checks if the caller has `media:write` privileges.
 #[must_use]
 pub fn has_media_write(ctx: &TenantContext) -> bool {
-    has_media_delete(ctx)
-        || ctx.has_scope("media:write")
-        || ctx.has_scope("staff")
-        || ctx.has_scope("tenant:member")
+    has_media_delete(ctx) || ctx.has_scope("media:write")
 }
 
 /// Checks if the caller has `media:read` privileges.

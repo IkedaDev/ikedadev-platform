@@ -310,7 +310,7 @@ function Client360Drawer({ client, onEdit }: Client360DrawerProps) {
     let active = true;
     setLoading(true);
     bffClient
-      .getClientTimeline(client.id, { page: 1, limit: 20 })
+      .getClientTimeline(client.id, { page: 1, limit: 20 }, { silent: true })
       .then((res) => {
         if (active) setTimeline(res.data ?? []);
       })

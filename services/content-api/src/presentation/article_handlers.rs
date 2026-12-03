@@ -149,8 +149,8 @@ pub async fn search_articles(
         article_use_cases::search_articles(state.article_repo.as_ref(), &ctx, &criteria).await?;
     Ok(PaginatedApiResponse::new(
         items,
-        pagination.page,
-        pagination.limit,
+        pagination.page.max(1),
+        pagination.sql_limit(),
         total,
     ))
 }

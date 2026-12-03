@@ -47,7 +47,7 @@ impl Config {
             .unwrap_or(10);
         let trust_forwarded_for = std::env::var("AUTH_TRUST_FORWARDED_FOR")
             .ok()
-            .is_none_or(|v| v.eq_ignore_ascii_case("true") || v == "1");
+            .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
 
         Self {
             database_url,

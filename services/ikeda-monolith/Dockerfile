@@ -10,7 +10,7 @@ RUN cargo chef prepare --recipe-path recipe.json
 # Stage 2: Dependencies Caching & Parametrized Feature Build
 # Usage:
 #   docker build -f services/ikeda-monolith/Dockerfile --build-arg FEATURES="lite" .
-#   docker build -f services/ikeda-monolith/Dockerfile --build-arg FEATURES="lite,content,media" .
+#   docker build -f services/ikeda-monolith/Dockerfile --build-arg FEATURES="identity,crm,events" .
 #   docker build -f services/ikeda-monolith/Dockerfile --build-arg FEATURES="full" .
 # ==============================================================================
 FROM lukemathwalker/cargo-chef:latest-rust-1-bookworm AS builder
@@ -41,6 +41,7 @@ RUN useradd -u 10001 -U -s /bin/sh appuser
 
 ENV PORT=8080 \
     HOST=0.0.0.0 \
+    APP_ENV=production \
     MONOLITH_DB_MAX_CONNECTIONS=4 \
     RUST_LOG=info,sqlx=warn,tower_http=info
 

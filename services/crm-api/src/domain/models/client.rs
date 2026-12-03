@@ -22,8 +22,8 @@ pub struct Client {
     pub address: Option<String>,
     /// Optional internal notes.
     pub notes: Option<String>,
-    /// Optional Keycloak user ID if the end-customer has portal access.
-    pub keycloak_user_id: Option<Uuid>,
+    /// Optional linked external/portal user ID.
+    pub external_user_id: Option<Uuid>,
     /// Whether the client record is currently active.
     pub is_active: bool,
     /// Flexible tenant-specific JSONB metadata.
@@ -46,7 +46,7 @@ pub struct NewClientParams {
     pub tax_id: Option<String>,
     pub address: Option<String>,
     pub notes: Option<String>,
-    pub keycloak_user_id: Option<Uuid>,
+    pub external_user_id: Option<Uuid>,
     pub is_active: bool,
     pub metadata: serde_json::Value,
 }
@@ -65,7 +65,7 @@ impl Client {
             tax_id: params.tax_id,
             address: params.address,
             notes: params.notes,
-            keycloak_user_id: params.keycloak_user_id,
+            external_user_id: params.external_user_id,
             is_active: params.is_active,
             metadata: params.metadata,
             created_at: now,

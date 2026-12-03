@@ -526,11 +526,12 @@ export const bffClient = {
       limit?: number;
       kind?: TelemetryEventKind;
     },
+    options?: { silent?: boolean },
   ) =>
     request<PaginatedResponse<TelemetryEvent>>(
       'GET',
       `/api/telemetry/clients/${encodeURIComponent(clientId)}/timeline`,
-      { query: params },
+      { query: params, silent: options?.silent },
     ),
 
   getTelemetryMetrics: async (params?: {

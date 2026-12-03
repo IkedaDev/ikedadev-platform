@@ -65,6 +65,17 @@ impl RouterOptions {
             format!("{}/openapi.json", self.mount_prefix)
         }
     }
+
+    /// Returns the public path to the service's `/swagger-ui/` directory (used for
+    /// prefix-preserving redirects from `/swagger-ui` when nested in `ikeda-monolith`).
+    #[must_use]
+    pub fn swagger_ui_redirect_url(&self) -> String {
+        if self.mount_prefix.is_empty() {
+            "/swagger-ui/".to_string()
+        } else {
+            format!("{}/swagger-ui/", self.mount_prefix)
+        }
+    }
 }
 
 /// Waits for `Ctrl+C` or `SIGTERM` (on Unix) to trigger Axum graceful shutdown.

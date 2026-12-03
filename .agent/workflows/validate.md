@@ -13,9 +13,10 @@ Ejecuta todos los gates de calidad en orden desde la raíz del repositorio antes
 cargo fmt --all -- --check
 ```
 
-2. **Linting estricto Rust (Workspace + variantes Lite y Full del Monolito)**
+2. **Linting estricto Rust (Workspace + variantes Zero-Feature, Lite y Full del Monolito)**
 ```bash
 cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy -p ikeda-monolith --no-default-features --all-targets -- -D warnings
 cargo clippy -p ikeda-monolith --no-default-features --features lite --all-targets -- -D warnings
 cargo clippy -p ikeda-monolith --no-default-features --features full --all-targets -- -D warnings
 ```
@@ -31,7 +32,7 @@ for p in meta["packages"]:
     if p["name"] in api_names:
         for d in p["dependencies"]:
             if d["name"] in api_names:
-                violations.append(f"{p[\"name\"]} -> {d[\"name\"]}")
+                violations.append(p["name"] + " -> " + d["name"])
 if violations:
     print("FORBIDDEN cross-service dependencies:", violations)
     sys.exit(1)
@@ -39,9 +40,10 @@ print("OK: zero cross-dependencies among services/*-api")
 '
 ```
 
-4. **Tests Rust (Workspace completo)**
+4. **Tests Rust (Workspace completo + Monolito Full)**
 ```bash
 cargo test --workspace
+cargo test -p ikeda-monolith --no-default-features --features full
 ```
 
 5. **Typecheck y Tests de Seguridad del BFF (`portal/bff`)**

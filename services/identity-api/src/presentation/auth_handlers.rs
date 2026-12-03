@@ -7,39 +7,45 @@ use crate::domain::models::{
     AuthError, AuthTokenResponse, ClientMeta, LoginOutcome, TenantSelectionOption,
 };
 use axum::{
-    extract::State,
+    extract::{ConnectInfo, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    Json,
+    Extension, Json,
 };
 use ikeda_core::error::AppError;
 use ikeda_core::response::ApiResponse;
 use ikeda_core::tenant::TenantContext;
 use serde_json::json;
+use std::net::SocketAddr;
 
 const GENERIC_LOGIN_ERROR_MSG: &str = "Invalid email or password";
 const GENERIC_REFRESH_ERROR_MSG: &str = "Invalid or expired refresh token";
 
-fn extract_client_meta(headers: &HeaderMap, trust_forwarded_for: bool) -> ClientMeta {
+fn extract_client_meta(
+    headers: &HeaderMap,
+    peer_addr: Option<SocketAddr>,
+    trust_forwarded_for: bool,
+) -> ClientMeta {
     let ip_address = if trust_forwarded_for {
         headers
             .get("x-forwarded-for")
             .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.split(',').next())
+            .and_then(|s| s.rsplit(',').next())
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string)
+            .or_else(|| {
+                headers
+                    .get("x-real-ip")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+            })
     } else {
         None
     }
-    .or_else(|| {
-        headers
-            .get("x-real-ip")
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-    });
+    .or_else(|| peer_addr.map(|addr| addr.ip().to_string()));
 
     let user_agent = headers
         .get(header::USER_AGENT)
@@ -128,10 +134,15 @@ pub async fn jwks_endpoint(State(state): State<AppState>) -> impl IntoResponse {
 )]
 pub async fn login(
     State(state): State<AppState>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     Json(cmd): Json<LoginCommand>,
 ) -> Response {
-    let meta = extract_client_meta(&headers, state.trust_forwarded_for);
+    let meta = extract_client_meta(
+        &headers,
+        peer.map(|Extension(ConnectInfo(addr))| addr),
+        state.trust_forwarded_for,
+    );
     let use_case = LoginUseCase::new(state.idp.clone());
     match use_case.execute(cmd, &meta).await {
         Ok(LoginOutcome::Authenticated(tokens)) => {
@@ -155,10 +166,15 @@ pub async fn login(
 )]
 pub async fn refresh_token(
     State(state): State<AppState>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     Json(cmd): Json<RefreshCommand>,
 ) -> Response {
-    let meta = extract_client_meta(&headers, state.trust_forwarded_for);
+    let meta = extract_client_meta(
+        &headers,
+        peer.map(|Extension(ConnectInfo(addr))| addr),
+        state.trust_forwarded_for,
+    );
     let use_case = RefreshTokenUseCase::new(state.idp.clone());
     match use_case.execute(cmd, &meta).await {
         Ok(tokens) => (StatusCode::OK, Json(ApiResponse::ok(tokens))).into_response(),

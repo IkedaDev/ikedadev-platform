@@ -129,13 +129,10 @@ impl PasswordHasherPort for Argon2PasswordHasher {
         .map_err(|e| AppError::InternalServerError(format!("Argon2id verify join error: {e}")))?
     }
 
-    async fn verify_dummy(&self, password: &str) -> Result<(), AppError> {
-        let bounded = if password.len() > MAX_PASSWORD_LEN {
-            &password[..MAX_PASSWORD_LEN]
-        } else {
-            password
-        };
-        let _ = self.verify_password(bounded, &self.dummy_hash).await?;
+    async fn verify_dummy(&self, _password: &str) -> Result<(), AppError> {
+        let _ = self
+            .verify_password("ikeda-invalid-dummy-attempt", &self.dummy_hash)
+            .await?;
         Ok(())
     }
 }

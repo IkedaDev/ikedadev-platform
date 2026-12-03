@@ -1,15 +1,61 @@
 use crate::application::rbac::require_content_publish;
 use crate::domain::models::{PublishWebhook, WebhookEvent};
 use crate::domain::ports::{CreateWebhookData, UpdateWebhookData, WebhookRepository};
-use crate::domain::services::{validate_webhook_events, validate_webhook_target_url};
+use crate::domain::services::{
+    is_blocked_ip, validate_webhook_events, validate_webhook_target_url,
+};
 use chrono::Utc;
 use ikeda_core::error::AppError;
 use ikeda_core::tenant::TenantContext;
 use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
+use url::Url;
 use utoipa::ToSchema;
 use uuid::Uuid;
+
+/// Resolves DNS for a validated webhook URL, rejects any non-public IP address,
+/// and returns a redirect-disabled `reqwest::Client` pinned to the verified IP
+/// to prevent both DNS-based SSRF and DNS rebinding.
+async fn build_ssrf_safe_client(safe_url: &str) -> Result<reqwest::Client, AppError> {
+    let parsed = Url::parse(safe_url)
+        .map_err(|_| AppError::BadRequest("target_url is not a valid URL".to_string()))?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| AppError::BadRequest("target_url must include a host".to_string()))?;
+    let port = parsed.port_or_known_default().unwrap_or(443);
+
+    let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|e| AppError::BadRequest(format!("Failed to resolve webhook host '{host}': {e}")))?
+        .collect();
+
+    if resolved.is_empty() {
+        return Err(AppError::BadRequest(format!(
+            "Webhook host '{host}' did not resolve to any IP address"
+        )));
+    }
+
+    for addr in &resolved {
+        if is_blocked_ip(addr.ip()) {
+            return Err(AppError::BadRequest(format!(
+                "SSRF protection blocked resolved non-public IP '{}' for host '{host}'",
+                addr.ip()
+            )));
+        }
+    }
+
+    let pinned = resolved[0];
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .resolve(host, pinned)
+        .build()
+        .map_err(|e| {
+            AppError::InternalServerError(format!("Failed to build webhook HTTP client: {e}"))
+        })
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CreateWebhookCommand {
@@ -146,6 +192,8 @@ pub async fn test_webhook(
         .ok_or_else(|| AppError::NotFound(format!("Webhook '{id}' not found")))?;
 
     let safe_url = validate_webhook_target_url(&webhook.target_url)?;
+    let _ = http_client;
+    let safe_client = build_ssrf_safe_client(&safe_url).await?;
     let payload = serde_json::json!({
         "event": "webhook.test",
         "tenant_id": ctx.tenant_id,
@@ -153,7 +201,7 @@ pub async fn test_webhook(
         "timestamp": Utc::now().to_rfc3339(),
     });
 
-    let status_code: i16 = match http_client
+    let status_code: i16 = match safe_client
         .post(&safe_url)
         .timeout(Duration::from_secs(5))
         .json(&payload)
@@ -204,11 +252,20 @@ pub fn dispatch_deploy_hooks(
             }
         };
 
+        let _ = http_client;
         for hook in hooks {
             let safe_url = match validate_webhook_target_url(&hook.target_url) {
                 Ok(u) => u,
                 Err(err) => {
                     tracing::warn!(webhook_id = %hook.id, error = %err, "Skipping blocked webhook URL");
+                    continue;
+                }
+            };
+
+            let safe_client = match build_ssrf_safe_client(&safe_url).await {
+                Ok(c) => c,
+                Err(err) => {
+                    tracing::warn!(webhook_id = %hook.id, error = %err, "Skipping webhook blocked by DNS SSRF check");
                     continue;
                 }
             };
@@ -221,7 +278,7 @@ pub fn dispatch_deploy_hooks(
                 "timestamp": Utc::now().to_rfc3339(),
             });
 
-            let status_code: i16 = match http_client
+            let status_code: i16 = match safe_client
                 .post(&safe_url)
                 .timeout(Duration::from_secs(5))
                 .json(&payload)

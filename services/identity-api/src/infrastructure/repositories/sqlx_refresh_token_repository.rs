@@ -167,6 +167,45 @@ impl RefreshTokenRepository for SqlxRefreshTokenRepository {
             return Ok(RotateRefreshOutcome::InvalidOrExpired);
         }
 
+        // Verify the owning user is still active and not soft-deleted BEFORE inserting a rotated token
+        let user_active: Option<bool> = sqlx::query_scalar(
+            r#"
+            SELECT (is_active AND deleted_at IS NULL)
+            FROM tenant_users
+            WHERE id = $1 AND tenant_id = $2
+            "#,
+        )
+        .bind(row.user_id)
+        .bind(tenant_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| AppError::DatabaseError(format!("Failed to verify user active state: {e}")))?;
+
+        if user_active != Some(true) {
+            sqlx::query(
+                r#"
+                UPDATE refresh_tokens
+                SET revoked_at = COALESCE(revoked_at, NOW())
+                WHERE family_id = $1 AND tenant_id = $2 AND revoked_at IS NULL
+                "#,
+            )
+            .bind(row.family_id)
+            .bind(tenant_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| {
+                AppError::DatabaseError(format!(
+                    "Failed to revoke refresh token family for inactive user: {e}"
+                ))
+            })?;
+
+            tx.commit()
+                .await
+                .map_err(|e| AppError::DatabaseError(format!("Transaction commit failed: {e}")))?;
+
+            return Ok(RotateRefreshOutcome::InvalidOrExpired);
+        }
+
         let new_id = Uuid::new_v4();
         let now = Utc::now();
 
@@ -225,24 +264,46 @@ impl RefreshTokenRepository for SqlxRefreshTokenRepository {
     async fn revoke_by_hash(&self, tenant_id: Uuid, token_hash: &str) -> Result<bool, AppError> {
         let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
 
-        let result = sqlx::query(
+        let family_id: Option<Uuid> = sqlx::query_scalar(
             r#"
-            UPDATE refresh_tokens
-            SET revoked_at = NOW()
-            WHERE token_hash = $1 AND tenant_id = $2 AND revoked_at IS NULL
+            SELECT family_id
+            FROM refresh_tokens
+            WHERE token_hash = $1 AND tenant_id = $2
             "#,
         )
         .bind(token_hash)
         .bind(tenant_id)
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await
-        .map_err(|e| AppError::DatabaseError(format!("Failed to revoke refresh token: {e}")))?;
+        .map_err(|e| {
+            AppError::DatabaseError(format!("Failed to look up refresh token family: {e}"))
+        })?;
+
+        let rows_affected = if let Some(fid) = family_id {
+            sqlx::query(
+                r#"
+                UPDATE refresh_tokens
+                SET revoked_at = NOW()
+                WHERE family_id = $1 AND tenant_id = $2 AND revoked_at IS NULL
+                "#,
+            )
+            .bind(fid)
+            .bind(tenant_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| {
+                AppError::DatabaseError(format!("Failed to revoke refresh token family: {e}"))
+            })?
+            .rows_affected()
+        } else {
+            0
+        };
 
         tx.commit()
             .await
             .map_err(|e| AppError::DatabaseError(format!("Transaction commit failed: {e}")))?;
 
-        Ok(result.rows_affected() > 0)
+        Ok(rows_affected > 0)
     }
 
     async fn revoke_all_for_user(

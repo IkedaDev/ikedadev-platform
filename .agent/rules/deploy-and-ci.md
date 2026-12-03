@@ -7,7 +7,7 @@
 - **Monolito Modular Lite (`docker-compose.lite.yml`, hardware mínimo < 1 GB RAM):**
   - Compilación parametrizada desde un único `services/ikeda-monolith/Dockerfile` (multi-stage `cargo-chef`, non-root `appuser` UID `10001`, sin `dev-auth`) mediante `ARG FEATURES`:
     - `docker build -f services/ikeda-monolith/Dockerfile --build-arg FEATURES="lite" .`
-    - `docker build -f services/ikeda-monolith/Dockerfile --build-arg FEATURES="lite,content,media" .`
+    - `docker build -f services/ikeda-monolith/Dockerfile --build-arg FEATURES="identity,crm,events" .`
     - `docker build -f services/ikeda-monolith/Dockerfile --build-arg FEATURES="full" .`
   - `docker-compose.lite.yml` levanta `postgres:16-alpine` (`shared_buffers=128MB`, `max_connections=40`, `ikeda_app` `NOBYPASSRLS`), `ikeda-monolith` (`MONOLITH_DB_MAX_CONNECTIONS=4`) y `portal-bff` apuntando a `http://ikeda-monolith:8080/<modulo>`, más perfiles opcionales `--profile web` y `--profile tunnel` (`cloudflared`).
 

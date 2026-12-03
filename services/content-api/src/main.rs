@@ -28,7 +28,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     })
     .await?;
     let auth = shared_auth_from_env(pool.clone(), "content-api").await?;
-    let module = content_api::build_with_pool(pool, &cfg, auth, RouterOptions::standalone());
+    let module = content_api::build_with_pool(pool, &cfg, auth, RouterOptions::standalone())?;
 
     let cors = CorsLayer::new()
         .allow_origin(Any)

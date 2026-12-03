@@ -1,5 +1,6 @@
 use crate::application::rbac::{
-    require_context_write_permission, require_media_delete, require_media_read, require_media_write,
+    is_tenant_admin, require_context_write_permission, require_media_delete, require_media_read,
+    require_media_write,
 };
 use crate::domain::models::{
     MediaAsset, MediaContext, PresignedUpload, TenantQuotaLimits, TenantQuotaUsage,
@@ -236,12 +237,18 @@ pub async fn delete_media(
 ) -> Result<(), AppError> {
     require_media_delete(ctx)?;
 
-    if permanent {
-        let existing = repo
-            .find_by_id_including_deleted(ctx.tenant_id, id)
-            .await?
-            .ok_or_else(|| AppError::NotFound(format!("Media asset '{id}' not found")))?;
+    let existing = repo
+        .find_by_id_including_deleted(ctx.tenant_id, id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("Media asset '{id}' not found")))?;
 
+    if existing.context == MediaContext::Branding && !is_tenant_admin(ctx) {
+        return Err(AppError::Forbidden(
+            "Only tenant:admin or platform:admin may delete 'branding' media assets".to_string(),
+        ));
+    }
+
+    if permanent {
         storage.delete_object(&existing.storage_key).await?;
         let _ = repo.hard_delete(ctx.tenant_id, id).await?;
         Ok(())
@@ -258,5 +265,14 @@ pub async fn restore_media(
     id: Uuid,
 ) -> Result<MediaAsset, AppError> {
     require_media_delete(ctx)?;
+    let existing = repo
+        .find_by_id_including_deleted(ctx.tenant_id, id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("Media asset '{id}' not found")))?;
+    if existing.context == MediaContext::Branding && !is_tenant_admin(ctx) {
+        return Err(AppError::Forbidden(
+            "Only tenant:admin or platform:admin may restore 'branding' media assets".to_string(),
+        ));
+    }
     repo.restore(ctx.tenant_id, id).await
 }

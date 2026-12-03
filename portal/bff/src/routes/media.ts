@@ -6,6 +6,7 @@ import {
   canWriteMedia,
   canWriteMediaContext,
   forbiddenResponse,
+  isTenantAdmin,
 } from '../auth/permissions.js';
 import { mediaClient } from '../clients/mediaClient.js';
 import { telemetryClient } from '../clients/telemetryClient.js';
@@ -66,6 +67,9 @@ mediaRoutes.get('/', async (c) => {
 
 mediaRoutes.get('/quota', async (c) => {
   const ctx = getCtx(c);
+  if (!canReadMedia(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para consultar la cuota de medios.');
+  }
   const data = await mediaClient.getQuota(ctx);
   return c.json({ success: true, data });
 });
@@ -136,6 +140,10 @@ mediaRoutes.post('/confirm', async (c) => {
 });
 
 mediaRoutes.get('/:id', async (c) => {
+  const ctx = getCtx(c);
+  if (!canReadMedia(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para consultar archivos multimedia.');
+  }
   const id = c.req.param('id');
   if (!isValidUuid(id)) {
     return c.json(
@@ -143,7 +151,6 @@ mediaRoutes.get('/:id', async (c) => {
       422,
     );
   }
-  const ctx = getCtx(c);
   const data = await mediaClient.getById(id, ctx);
   return c.json({ success: true, data });
 });
@@ -178,6 +185,15 @@ mediaRoutes.patch('/:id', async (c) => {
       c,
       'Solo un administrador puede asignar archivos al contexto de marca.',
     );
+  }
+  if (!isTenantAdmin(ctx.roles)) {
+    const existing = await mediaClient.getById(id, ctx);
+    if (existing.context === 'branding') {
+      return forbiddenResponse(
+        c,
+        'Solo un administrador puede modificar archivos de identidad de marca.',
+      );
+    }
   }
   const data = await mediaClient.update(id, parsed.data, ctx);
   return c.json({ success: true, data });

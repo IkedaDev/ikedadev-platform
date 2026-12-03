@@ -34,7 +34,7 @@ impl AppState {
             idp,
             api_key_validator,
             jwt_validator: None,
-            trust_forwarded_for: true,
+            trust_forwarded_for: false,
         }
     }
 

@@ -159,6 +159,12 @@ impl RsaKeyRing {
                         "JWT_PREVIOUS_KEY_ID is required when JWT_PREVIOUS_PUBLIC_KEY_PEM/FILE is set".to_string(),
                     )
                 })?;
+            if prev_kid == cfg.primary_kid {
+                return Err(AppError::InternalServerError(
+                    "JWT_PREVIOUS_KEY_ID must differ from JWT_KEY_ID for zero-downtime key rotation"
+                        .to_string(),
+                ));
+            }
             let prev_pub = parse_rsa_public_key(&prev_pem)?;
             keys.push(rsa_public_key_to_jwk(&prev_pub, &prev_kid));
         }
@@ -206,23 +212,37 @@ fn read_pem_file(path: &str) -> Result<String, AppError> {
 }
 
 fn parse_rsa_private_key(pem: &str) -> Result<RsaPrivateKey, AppError> {
-    RsaPrivateKey::from_pkcs8_pem(pem)
+    let key = RsaPrivateKey::from_pkcs8_pem(pem)
         .or_else(|_| RsaPrivateKey::from_pkcs1_pem(pem))
         .map_err(|e| {
             AppError::InternalServerError(format!(
                 "Invalid RSA private key PEM (expected PKCS#8 or PKCS#1): {e}"
             ))
-        })
+        })?;
+    if key.size() * 8 < 2048 {
+        return Err(AppError::InternalServerError(format!(
+            "RSA private key size ({} bits) is below the minimum required 2048 bits",
+            key.size() * 8
+        )));
+    }
+    Ok(key)
 }
 
 fn parse_rsa_public_key(pem: &str) -> Result<RsaPublicKey, AppError> {
-    RsaPublicKey::from_public_key_pem(pem)
+    let key = RsaPublicKey::from_public_key_pem(pem)
         .or_else(|_| RsaPublicKey::from_pkcs1_pem(pem))
         .map_err(|e| {
             AppError::InternalServerError(format!(
                 "Invalid RSA public key PEM (expected SPKI or PKCS#1): {e}"
             ))
-        })
+        })?;
+    if key.size() * 8 < 2048 {
+        return Err(AppError::InternalServerError(format!(
+            "RSA public key size ({} bits) is below the minimum required 2048 bits",
+            key.size() * 8
+        )));
+    }
+    Ok(key)
 }
 
 fn rsa_public_key_to_jwk(public_key: &RsaPublicKey, kid: &str) -> Jwk {

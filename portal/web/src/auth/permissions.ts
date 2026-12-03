@@ -112,25 +112,19 @@ export function can(user: AuthUser | null | undefined, permission: Permission): 
       return admin || hasAny(set, ['content:publish']);
 
     case 'content:write':
-      return admin || hasAny(set, ['content:publish', 'content:write', 'staff', 'tenant:member']);
+      return admin || hasAny(set, ['content:publish', 'content:write']);
 
     case 'content:read':
-      return (
-        admin ||
-        hasAny(set, ['content:publish', 'content:write', 'content:read', 'staff', 'tenant:member'])
-      );
+      return admin || hasAny(set, ['content:publish', 'content:write', 'content:read']);
 
     case 'media:delete':
       return admin || hasAny(set, ['media:delete']);
 
     case 'media:write':
-      return admin || hasAny(set, ['media:delete', 'media:write', 'staff', 'tenant:member']);
+      return admin || hasAny(set, ['media:delete', 'media:write']);
 
     case 'media:read':
-      return (
-        admin ||
-        hasAny(set, ['media:delete', 'media:write', 'media:read', 'staff', 'tenant:member'])
-      );
+      return admin || hasAny(set, ['media:delete', 'media:write', 'media:read']);
   }
 }
 

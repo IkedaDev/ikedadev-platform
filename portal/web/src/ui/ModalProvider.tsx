@@ -21,6 +21,8 @@ export interface OpenModalOptions {
   content: ReactNode;
   footer?: ReactNode;
   closeOnBackdrop?: boolean;
+  /** When false, disables Escape key, backdrop click, and top-right close button. */
+  dismissible?: boolean;
 }
 
 export interface ConfirmOptions {
@@ -157,13 +159,15 @@ export function ModalProvider({ children }: { children: ReactNode }) {
     if (stack.length === 0) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        const top = stack[stack.length - 1];
+        if (top?.dismissible === false) return;
         e.stopPropagation();
         closeModal();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [stack.length, closeModal]);
+  }, [stack, closeModal]);
 
   const value = useMemo<ModalContextValue>(
     () => ({ openModal, closeModal, clearModals, confirm, hasOpenModal: stack.length > 0 }),
@@ -184,7 +188,12 @@ export function ModalProvider({ children }: { children: ReactNode }) {
           onClick={(e) => {
             const startedOnBackdrop = backdropMouseDownIdRef.current === modal.id;
             backdropMouseDownIdRef.current = null;
-            if (startedOnBackdrop && e.target === e.currentTarget && modal.closeOnBackdrop !== false) {
+            if (
+              startedOnBackdrop &&
+              e.target === e.currentTarget &&
+              modal.dismissible !== false &&
+              modal.closeOnBackdrop !== false
+            ) {
               closeModal(modal.id);
             }
           }}
@@ -203,13 +212,15 @@ export function ModalProvider({ children }: { children: ReactNode }) {
                 <h2 className="modal-title">{modal.title}</h2>
                 {modal.subtitle && <p className="modal-subtitle">{modal.subtitle}</p>}
               </div>
-              <Button
-                variant="ghost"
-                size="sm"
-                icon={<X size={16} />}
-                onClick={() => closeModal(modal.id)}
-                aria-label="Cerrar modal"
-              />
+              {modal.dismissible !== false && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon={<X size={16} />}
+                  onClick={() => closeModal(modal.id)}
+                  aria-label="Cerrar modal"
+                />
+              )}
             </div>
             <div className="modal-body">{modal.content}</div>
             {modal.footer && <div className="modal-footer">{modal.footer}</div>}

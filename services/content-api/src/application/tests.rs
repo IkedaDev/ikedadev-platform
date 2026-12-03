@@ -120,11 +120,18 @@ fn test_article_state_machine() {
 #[test]
 fn test_rbac_matrix() {
     let tid = Uuid::new_v4();
-    let staff_ctx = TenantContext::new(tid).with_scopes(vec!["staff".to_string()]);
-    assert!(require_content_read(&staff_ctx).is_ok());
-    assert!(require_content_write(&staff_ctx).is_ok());
+    // Bare `staff` without explicit granular scopes must NOT get content read/write/publish
+    let bare_staff_ctx = TenantContext::new(tid).with_scopes(vec!["staff".to_string()]);
     assert!(matches!(
-        require_content_publish(&staff_ctx),
+        require_content_read(&bare_staff_ctx),
+        Err(AppError::Forbidden(_))
+    ));
+    assert!(matches!(
+        require_content_write(&bare_staff_ctx),
+        Err(AppError::Forbidden(_))
+    ));
+    assert!(matches!(
+        require_content_publish(&bare_staff_ctx),
         Err(AppError::Forbidden(_))
     ));
 

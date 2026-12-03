@@ -165,6 +165,78 @@ impl CredentialRepository for SqlxCredentialRepository {
         Ok(result.rows_affected() > 0)
     }
 
+    async fn update_password_and_revoke_sessions(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        password_hash: &str,
+        must_change_password: bool,
+        except_token_hash: Option<&str>,
+    ) -> Result<Option<bool>, AppError> {
+        let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
+
+        let result = sqlx::query(
+            r#"
+            UPDATE tenant_users
+            SET password_hash = $1,
+                password_updated_at = NOW(),
+                must_change_password = $2,
+                updated_at = NOW()
+            WHERE id = $3 AND tenant_id = $4 AND deleted_at IS NULL
+            "#,
+        )
+        .bind(password_hash)
+        .bind(must_change_password)
+        .bind(user_id)
+        .bind(tenant_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| AppError::DatabaseError(format!("Failed to update password hash: {e}")))?;
+
+        if result.rows_affected() == 0 {
+            tx.commit()
+                .await
+                .map_err(|e| AppError::DatabaseError(format!("Transaction commit failed: {e}")))?;
+            return Ok(Some(false));
+        }
+
+        if let Some(keep_hash) = except_token_hash {
+            sqlx::query(
+                r#"
+                UPDATE refresh_tokens
+                SET revoked_at = NOW()
+                WHERE tenant_id = $1 AND user_id = $2 AND revoked_at IS NULL AND token_hash <> $3
+                "#,
+            )
+            .bind(tenant_id)
+            .bind(user_id)
+            .bind(keep_hash)
+            .execute(&mut *tx)
+            .await
+        } else {
+            sqlx::query(
+                r#"
+                UPDATE refresh_tokens
+                SET revoked_at = NOW()
+                WHERE tenant_id = $1 AND user_id = $2 AND revoked_at IS NULL
+                "#,
+            )
+            .bind(tenant_id)
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await
+        }
+        .map_err(|e| {
+            AppError::DatabaseError(format!("Failed to revoke user refresh tokens: {e}"))
+        })?;
+
+        tx.commit()
+            .await
+            .map_err(|e| AppError::DatabaseError(format!("Transaction commit failed: {e}")))?;
+
+        Ok(Some(true))
+    }
+
     async fn touch_last_login(&self, tenant_id: Uuid, user_id: Uuid) -> Result<(), AppError> {
         let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
 

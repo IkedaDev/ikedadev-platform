@@ -10,13 +10,10 @@ pub fn has_content_publish(ctx: &TenantContext) -> bool {
         || ctx.has_scope("platform:admin")
 }
 
-/// Checks if the caller has editorial write privileges (creating/editing drafts, taxonomies, media).
+/// Checks if the caller has editorial write privileges (creating/editing drafts, taxonomies).
 #[must_use]
 pub fn has_content_write(ctx: &TenantContext) -> bool {
-    has_content_publish(ctx)
-        || ctx.has_scope("content:write")
-        || ctx.has_scope("staff")
-        || ctx.has_scope("tenant:member")
+    has_content_publish(ctx) || ctx.has_scope("content:write")
 }
 
 /// Checks if the caller has editorial read privileges.

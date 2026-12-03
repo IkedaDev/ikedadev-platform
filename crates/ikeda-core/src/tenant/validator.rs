@@ -8,6 +8,9 @@ use uuid::Uuid;
 /// Default TTL in seconds for cached API key validations (60 seconds).
 pub const DEFAULT_API_KEY_CACHE_TTL_SECS: u64 = 60;
 
+/// Maximum number of cached API key hashes kept in memory before sweeping/evicting.
+pub const MAX_API_KEY_CACHE_ENTRIES: usize = 10_000;
+
 /// Resolved authentication details for an authorized API key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthenticatedKey {
@@ -75,6 +78,18 @@ impl<V: ApiKeyValidator> ApiKeyValidator for CachedApiKeyValidator<V> {
         // 3. Update cache (store valid keys; evict stale entries if now revoked/invalid)
         let mut guard = self.cache.write().await;
         if let Some(ref auth) = result {
+            if guard.len() >= MAX_API_KEY_CACHE_ENTRIES {
+                guard.retain(|_, (inserted_at, _)| inserted_at.elapsed() < self.ttl);
+                if guard.len() >= MAX_API_KEY_CACHE_ENTRIES {
+                    if let Some(oldest_key) = guard
+                        .iter()
+                        .min_by_key(|(_, (inserted_at, _))| *inserted_at)
+                        .map(|(k, _)| k.clone())
+                    {
+                        guard.remove(&oldest_key);
+                    }
+                }
+            }
             guard.insert(key_hash.to_string(), (Instant::now(), auth.clone()));
         } else {
             guard.remove(key_hash);

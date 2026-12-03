@@ -995,3 +995,24 @@ async fn test_refresh_tokens_and_tenant_users_rls_isolation_on_postgres() {
         "Cross-tenant INSERT into refresh_tokens must be rejected by RLS WITH CHECK"
     );
 }
+
+#[tokio::test]
+async fn test_verify_dummy_handles_multibyte_utf8_over_128_bytes_without_panic() {
+    use identity_api::domain::services::PasswordHasherPort;
+    use identity_api::infrastructure::Argon2PasswordHasher;
+
+    let hasher = Argon2PasswordHasher::new().expect("hasher init");
+    // 127 ASCII bytes + 2-byte UTF-8 char 'é' -> byte 128 lands inside a multibyte char
+    let mut payload = "a".repeat(127);
+    payload.push('é');
+    payload.push_str("extra");
+
+    hasher
+        .verify_dummy(&payload)
+        .await
+        .expect("verify_dummy must never panic on multibyte UTF-8 boundaries");
+    hasher
+        .verify_dummy("")
+        .await
+        .expect("verify_dummy must handle empty password");
+}

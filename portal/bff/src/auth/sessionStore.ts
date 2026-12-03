@@ -51,23 +51,13 @@ export function decodeJwtPayload(token: string): Record<string, unknown> {
 }
 
 export function extractRolesFromClaims(claims: Record<string, unknown>): string[] {
-  const realmAccess = claims.realm_access as { roles?: unknown } | undefined;
   const rawRoles = Array.isArray(claims.roles)
     ? claims.roles
-    : Array.isArray(realmAccess?.roles)
-      ? realmAccess.roles
-      : typeof claims.scope === 'string'
-        ? claims.scope.split(/\s+/).filter(Boolean)
-        : [];
+    : typeof claims.scope === 'string'
+      ? claims.scope.split(/\s+/).filter(Boolean)
+      : [];
 
-  return rawRoles.filter(
-    (r): r is string =>
-      typeof r === 'string' &&
-      r.length > 0 &&
-      !r.startsWith('default-roles-') &&
-      r !== 'offline_access' &&
-      r !== 'uma_authorization',
-  );
+  return rawRoles.filter((r): r is string => typeof r === 'string' && r.trim().length > 0);
 }
 
 export function extractSessionUser(

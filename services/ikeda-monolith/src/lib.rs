@@ -10,7 +10,9 @@ use ikeda_core::tenant::{
     ApiKeyValidator, CachedApiKeyValidator, JwksConfig, JwksJwtValidator, JwtValidator,
     SqlxApiKeyValidator,
 };
-use ikeda_core::{ApiResponse, RouterOptions, SharedAuth};
+#[allow(unused_imports)]
+use ikeda_core::RouterOptions;
+use ikeda_core::{ApiResponse, SharedAuth};
 use serde::Serialize;
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use std::sync::Arc;
@@ -75,18 +77,37 @@ async fn liveness_handler() -> Json<ApiResponse<MonolithHealth>> {
 async fn readiness_handler(
     State(state): State<ReadinessState>,
 ) -> (StatusCode, Json<serde_json::Value>) {
+    let mut join_set = tokio::task::JoinSet::new();
+
+    for (name, pool) in state.pools.iter() {
+        let name = *name;
+        let pool = pool.clone();
+        join_set.spawn(async move {
+            let ok = tokio::time::timeout(
+                Duration::from_secs(2),
+                sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(&pool),
+            )
+            .await
+            .is_ok_and(|res| res.is_ok());
+            (name, ok)
+        });
+    }
+
     let mut db_checks = serde_json::Map::new();
     let mut all_ok = true;
 
-    for (name, pool) in state.pools.iter() {
-        let ok = sqlx::query_scalar::<_, i32>("SELECT 1")
-            .fetch_one(pool)
-            .await
-            .is_ok();
-        if !ok {
-            all_ok = false;
+    while let Some(res) = join_set.join_next().await {
+        match res {
+            Ok((name, ok)) => {
+                if !ok {
+                    all_ok = false;
+                }
+                db_checks.insert(name.to_string(), serde_json::Value::Bool(ok));
+            }
+            Err(_) => {
+                all_ok = false;
+            }
         }
-        db_checks.insert((*name).to_string(), serde_json::Value::Bool(ok));
     }
 
     let status = if all_ok {
@@ -174,6 +195,7 @@ pub async fn build_from_env(lazy_pools: bool) -> Result<MonolithApp, AppError> {
     ));
 
     // Optional remote JWKS override; otherwise reuse identity-api's in-process JWKS validator
+    #[allow(unused_mut)]
     let mut shared_jwt_validator: Option<Arc<dyn JwtValidator>> = None;
     if let Ok(jwks_uri) = std::env::var("JWKS_URI").or_else(|_| std::env::var("JWKS_URL")) {
         if !jwks_uri.trim().is_empty() {
@@ -191,6 +213,7 @@ pub async fn build_from_env(lazy_pools: bool) -> Result<MonolithApp, AppError> {
         }
     }
 
+    #[allow(unused_mut)]
     let mut router = Router::new();
     let mut pools: Vec<(&'static str, PgPool)> = Vec::new();
     let modules = compiled_modules();
@@ -217,6 +240,13 @@ pub async fn build_from_env(lazy_pools: bool) -> Result<MonolithApp, AppError> {
         router = router.nest("/identity", module.router);
     }
 
+    #[cfg(not(feature = "identity"))]
+    {
+        let _ = identity_url;
+        pools.push(("identity_auth", identity_pool));
+    }
+
+    #[allow(unused_variables)]
     let shared_auth = SharedAuth::new(shared_api_key_validator, shared_jwt_validator);
 
     #[cfg(feature = "crm")]
@@ -302,7 +332,7 @@ pub async fn build_from_env(lazy_pools: bool) -> Result<MonolithApp, AppError> {
             &cfg,
             shared_auth.clone(),
             RouterOptions::nested("/content"),
-        );
+        )?;
         pools.push(("content", module.pool));
         router = router.nest("/content", module.router);
     }

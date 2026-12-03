@@ -12,7 +12,7 @@ pub struct AppState {
     pub event_repo: Arc<dyn EventRepository>,
     /// Injected API key validator port for M2M authentication.
     pub api_key_validator: Arc<dyn ApiKeyValidator>,
-    /// Optional injected JWT validator port for Keycloak/OIDC Bearer authentication.
+    /// Optional injected JWT validator port for RS256 Bearer authentication.
     pub jwt_validator: Option<Arc<dyn JwtValidator>>,
 }
 

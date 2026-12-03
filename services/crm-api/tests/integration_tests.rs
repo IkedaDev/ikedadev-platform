@@ -85,7 +85,7 @@ async fn test_crm_rls_isolation_tax_id_uniqueness_and_criteria_search() {
         tax_id: Some(shared_tax_id.clone()),
         address: Some("Las Condes 100".to_string()),
         notes: Some("Cliente frecuente".to_string()),
-        keycloak_user_id: None,
+        external_user_id: None,
         is_active: Some(true),
         metadata: Some(serde_json::json!({ "tier": "vip", "city": "Santiago" })),
     };
@@ -118,7 +118,7 @@ async fn test_crm_rls_isolation_tax_id_uniqueness_and_criteria_search() {
         tax_id: Some(shared_tax_id.clone()),
         address: None,
         notes: None,
-        keycloak_user_id: None,
+        external_user_id: None,
         is_active: None,
         metadata: None,
     };
@@ -145,7 +145,7 @@ async fn test_crm_rls_isolation_tax_id_uniqueness_and_criteria_search() {
         tax_id: Some("18.765.432-1".to_string()),
         address: None,
         notes: None,
-        keycloak_user_id: None,
+        external_user_id: None,
         is_active: Some(true),
         metadata: Some(serde_json::json!({ "tier": "standard", "city": "Valparaiso" })),
     };
@@ -172,7 +172,7 @@ async fn test_crm_rls_isolation_tax_id_uniqueness_and_criteria_search() {
         tax_id: Some(shared_tax_id.clone()),
         address: None,
         notes: None,
-        keycloak_user_id: None,
+        external_user_id: None,
         is_active: Some(true),
         metadata: Some(serde_json::json!({ "tier": "vip", "city": "Santiago" })),
     };

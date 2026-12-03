@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
+import { isTenantAdmin } from '../auth/permissions.js';
 import { UpstreamApiError } from '../clients/http.js';
 import { identityClient } from '../clients/identityClient.js';
 import { telemetryClient } from '../clients/telemetryClient.js';
@@ -239,8 +240,7 @@ function mergeTenantConfigWithDefaults(rawConfig: unknown): TenantSettings {
 }
 
 function hasSettingsAdminRole(roles: string[] | undefined): boolean {
-  if (!roles || roles.length === 0) return false;
-  return roles.includes('tenant:admin') || roles.includes('platform:admin');
+  return isTenantAdmin(roles);
 }
 
 export function cacheTenantBranding(

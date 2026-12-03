@@ -249,6 +249,11 @@ impl IdentityProviderPort for NativeIdentityProvider {
         refresh_token: &str,
         meta: &ClientMeta,
     ) -> Result<AuthTokenResponse, AuthError> {
+        let ip = meta.ip_address.as_deref().unwrap_or("unknown");
+        if let RateLimitDecision::Limited { retry_after_secs } = self.rate_limiter.check(ip, "") {
+            return Err(AuthError::RateLimited { retry_after_secs });
+        }
+
         let trimmed = refresh_token.trim();
         if trimmed.is_empty() {
             return Err(AuthError::InvalidCredentials);
@@ -349,10 +354,25 @@ impl IdentityProviderPort for NativeIdentityProvider {
         new_password: &str,
         except_refresh_token: Option<&str>,
     ) -> Result<(), AppError> {
+        let rate_key = format!("change-pwd:{user_id}");
+        if let RateLimitDecision::Limited { retry_after_secs } =
+            self.rate_limiter.check("", &rate_key)
+        {
+            return Err(AppError::TooManyRequests(format!(
+                "Too many password change attempts. Retry after {retry_after_secs} seconds."
+            )));
+        }
+
         if new_password.len() < MIN_PASSWORD_LEN || new_password.len() > MAX_PASSWORD_LEN {
             return Err(AppError::BadRequest(format!(
                 "New password length must be between {MIN_PASSWORD_LEN} and {MAX_PASSWORD_LEN} characters"
             )));
+        }
+
+        if new_password == current_password {
+            return Err(AppError::BadRequest(
+                "New password must differ from the current password".to_string(),
+            ));
         }
 
         let Some((user, maybe_hash)) = self
@@ -372,6 +392,7 @@ impl IdentityProviderPort for NativeIdentityProvider {
         }
 
         let Some(existing_hash) = maybe_hash else {
+            self.rate_limiter.record_failure("", &rate_key);
             return Err(AppError::Unauthorized(
                 "Current password is incorrect".to_string(),
             ));
@@ -382,32 +403,51 @@ impl IdentityProviderPort for NativeIdentityProvider {
             .verify_password(current_password, &existing_hash)
             .await?;
         if !valid {
+            self.rate_limiter.record_failure("", &rate_key);
             return Err(AppError::Unauthorized(
                 "Current password is incorrect".to_string(),
             ));
         }
 
-        let new_hash = self.hasher.hash_password(new_password).await?;
-        let updated = self
-            .cred_repo
-            .update_password_hash(tenant_id, user_id, &new_hash, false)
-            .await?;
-        if !updated {
-            return Err(AppError::NotFound(format!(
-                "Active user '{user_id}' not found"
-            )));
-        }
+        self.rate_limiter.record_success(&rate_key);
 
-        // Revoke all other active refresh tokens for this user after password change
+        let new_hash = self.hasher.hash_password(new_password).await?;
         let except_hash = except_refresh_token
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(hash_refresh_token);
-        self.refresh_repo
-            .revoke_all_for_user(tenant_id, user_id, except_hash.as_deref())
-            .await?;
 
-        Ok(())
+        match self
+            .cred_repo
+            .update_password_and_revoke_sessions(
+                tenant_id,
+                user_id,
+                &new_hash,
+                false,
+                except_hash.as_deref(),
+            )
+            .await?
+        {
+            Some(true) => Ok(()),
+            Some(false) => Err(AppError::NotFound(format!(
+                "Active user '{user_id}' not found"
+            ))),
+            None => {
+                let updated = self
+                    .cred_repo
+                    .update_password_hash(tenant_id, user_id, &new_hash, false)
+                    .await?;
+                if !updated {
+                    return Err(AppError::NotFound(format!(
+                        "Active user '{user_id}' not found"
+                    )));
+                }
+                self.refresh_repo
+                    .revoke_all_for_user(tenant_id, user_id, except_hash.as_deref())
+                    .await?;
+                Ok(())
+            }
+        }
     }
 
     fn jwks(&self) -> JwkSet {

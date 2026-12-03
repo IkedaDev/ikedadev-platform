@@ -6,14 +6,12 @@ use crate::domain::models::{
 };
 use axum::{
     extract::DefaultBodyLimit,
-    http::{header, HeaderValue, Method},
     routing::{get, post, put},
     Json, Router,
 };
 use ikeda_core::prelude::*;
 use ikeda_core::RouterOptions;
 use serde::{Deserialize, Serialize};
-use tower_http::cors::CorsLayer;
 use utoipa::{OpenApi, ToSchema};
 use utoipa_swagger_ui::{Config as SwaggerConfig, SwaggerUi};
 
@@ -98,8 +96,14 @@ pub fn create_router(state: AppState) -> Router {
 }
 
 pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
-    let openapi = ApiDoc::openapi();
+    let mut openapi = ApiDoc::openapi();
+    if !opts.mount_prefix.is_empty() {
+        openapi.servers = Some(vec![utoipa::openapi::Server::new(
+            opts.mount_prefix.clone(),
+        )]);
+    }
     let openapi_url = opts.openapi_url();
+    let swagger_redirect = opts.swagger_ui_redirect_url();
 
     let mut router = Router::new()
         .route("/health", get(health_check))
@@ -114,32 +118,29 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
         )
         .route("/v1/media/{id}/restore", post(restore_media))
         .route("/openapi.json", get(move || async move { Json(openapi) }))
-        .merge(SwaggerUi::new("/swagger-ui").config(SwaggerConfig::from(openapi_url)))
+        .route(
+            "/swagger-ui",
+            get(move || async move { axum::response::Redirect::to(&swagger_redirect) }),
+        )
+        .nest(
+            "/swagger-ui/",
+            Router::from(SwaggerUi::new("/").config(SwaggerConfig::from(openapi_url))),
+        )
         .layer(DefaultBodyLimit::max(256 * 1024));
 
-    // Mount dev-only local upload/serve endpoints ONLY when LocalDevObjectStorage is explicitly enabled
+    // Mount dev-only local upload/serve endpoints ONLY when LocalDevObjectStorage is explicitly enabled.
+    // CORS is configured once at the outer binary layer to avoid stacked CorsLayer header conflicts.
     if state.local_storage.is_some() {
         let max_upload = usize::try_from(state.default_quotas.max_file_size_bytes)
             .unwrap_or(5 * 1024 * 1024)
             .saturating_add(64 * 1024);
-
-        let local_cors = match HeaderValue::from_str(state.local_cors_origin.trim()) {
-            Ok(origin) => CorsLayer::new()
-                .allow_origin(origin)
-                .allow_methods([Method::PUT, Method::GET, Method::OPTIONS])
-                .allow_headers([header::CONTENT_TYPE]),
-            Err(_) => CorsLayer::new()
-                .allow_methods([Method::PUT, Method::GET, Method::OPTIONS])
-                .allow_headers([header::CONTENT_TYPE]),
-        };
 
         let local_routes = Router::new()
             .route(
                 "/v1/media/local/{tenant_id}/{context}/{filename}",
                 put(upload_local_media).get(serve_local_media),
             )
-            .layer(DefaultBodyLimit::max(max_upload))
-            .layer(local_cors);
+            .layer(DefaultBodyLimit::max(max_upload));
 
         router = router.merge(local_routes);
     }

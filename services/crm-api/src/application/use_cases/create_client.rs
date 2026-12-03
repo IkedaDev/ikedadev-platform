@@ -21,8 +21,8 @@ pub struct CreateClientCommand {
     pub address: Option<String>,
     /// Optional internal notes.
     pub notes: Option<String>,
-    /// Optional linked Keycloak user ID.
-    pub keycloak_user_id: Option<Uuid>,
+    /// Optional linked external/portal user ID.
+    pub external_user_id: Option<Uuid>,
     /// Whether the client is active (defaults to `true`).
     pub is_active: Option<bool>,
     /// Optional flexible JSONB metadata.
@@ -100,7 +100,7 @@ impl CreateClientUseCase {
             tax_id,
             address,
             notes,
-            keycloak_user_id: cmd.keycloak_user_id,
+            external_user_id: cmd.external_user_id,
             is_active: cmd.is_active.unwrap_or(true),
             metadata,
         });

@@ -29,13 +29,19 @@ impl AppState {
         preview_tokens: PreviewTokenService,
         api_key_validator: Arc<dyn ApiKeyValidator>,
     ) -> Self {
+        let http_client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+
         Self {
             article_repo,
             taxonomy_repo,
             webhook_repo,
             scheduler,
             preview_tokens,
-            http_client: reqwest::Client::new(),
+            http_client,
             allow_http_urls: false,
             api_key_validator,
             jwt_validator: None,
