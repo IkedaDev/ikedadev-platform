@@ -4,13 +4,17 @@ use crate::application::use_cases::{
     CreateApiKeyCommand, CreateApiKeyUseCase, ListApiKeysUseCase, RevokeApiKeyUseCase,
 };
 use crate::domain::models::{ApiKeySummary, CreatedApiKey};
+use crate::domain::scopes::{
+    api_key_scope_catalog, is_allowed_api_key_scope, is_privileged_escalation_scope,
+    is_valid_scope_identifier, ApiKeyScopeCatalog,
+};
 use axum::{
     extract::{Path, State},
     http::StatusCode,
     response::IntoResponse,
     Json,
 };
-use ikeda_core::error::AppError;
+use ikeda_core::error::{AppError, ValidationErrorDetail};
 use ikeda_core::response::ApiResponse;
 use ikeda_core::tenant::TenantContext;
 use uuid::Uuid;
@@ -18,57 +22,118 @@ use uuid::Uuid;
 /// Required scope for tenant-level administration.
 pub const SCOPE_TENANT_ADMIN: &str = "tenant:admin";
 
-fn require_tenant_or_platform_admin(ctx: &TenantContext) -> Result<(), AppError> {
-    if ctx.has_scope(SCOPE_TENANT_ADMIN) || ctx.has_scope(SCOPE_PLATFORM_ADMIN) {
+/// Granular scope for reading tenant users and API keys.
+pub const SCOPE_IDENTITY_READ: &str = "identity:read";
+
+/// Granular scope for managing tenant users and API keys (never platform:admin).
+pub const SCOPE_IDENTITY_WRITE: &str = "identity:write";
+
+fn require_identity_read(ctx: &TenantContext) -> Result<(), AppError> {
+    if ctx.has_scope(SCOPE_IDENTITY_READ)
+        || ctx.has_scope(SCOPE_IDENTITY_WRITE)
+        || ctx.has_scope(SCOPE_TENANT_ADMIN)
+        || ctx.has_scope(SCOPE_PLATFORM_ADMIN)
+    {
         Ok(())
     } else {
         Err(AppError::Forbidden(
-            "Missing required scope: 'tenant:admin' or 'platform:admin'".to_string(),
+            "Missing required scope: 'identity:read', 'identity:write', 'tenant:admin', or 'platform:admin'"
+                .to_string(),
         ))
     }
 }
 
-fn is_valid_scope_identifier(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-'))
+fn require_identity_write(ctx: &TenantContext) -> Result<(), AppError> {
+    if ctx.has_scope(SCOPE_IDENTITY_WRITE)
+        || ctx.has_scope(SCOPE_TENANT_ADMIN)
+        || ctx.has_scope(SCOPE_PLATFORM_ADMIN)
+    {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden(
+            "Missing required scope: 'identity:write', 'tenant:admin', or 'platform:admin'"
+                .to_string(),
+        ))
+    }
 }
 
 const MAX_SCOPES_PER_KEY: usize = 64;
 
 pub(crate) fn validate_and_authorize_scopes(
-    ctx: &TenantContext,
+    _ctx: &TenantContext,
     scopes: &[String],
 ) -> Result<Vec<String>, AppError> {
-    if scopes.len() > MAX_SCOPES_PER_KEY {
-        return Err(AppError::BadRequest(format!(
-            "Too many scopes: maximum {MAX_SCOPES_PER_KEY} allowed"
-        )));
+    if scopes.is_empty() {
+        return Err(AppError::UnprocessableEntity {
+            message: "At least one scope must be selected for an API key".to_string(),
+            errors: vec![
+                ValidationErrorDetail::new("scopes", "scopes cannot be empty")
+                    .with_code("scopes_required"),
+            ],
+        });
     }
-    let is_platform_admin = ctx.has_scope(SCOPE_PLATFORM_ADMIN);
+    if scopes.len() > MAX_SCOPES_PER_KEY {
+        return Err(AppError::UnprocessableEntity {
+            message: format!("Too many scopes: maximum {MAX_SCOPES_PER_KEY} allowed"),
+            errors: vec![ValidationErrorDetail::new(
+                "scopes",
+                format!("Maximum {MAX_SCOPES_PER_KEY} scopes allowed per API key"),
+            )
+            .with_code("max_items")],
+        });
+    }
+
     let mut normalized = Vec::with_capacity(scopes.len());
     for scope in scopes {
         let trimmed = scope.trim();
-        if !is_platform_admin
-            && (trimmed.eq_ignore_ascii_case(SCOPE_PLATFORM_ADMIN) || trimmed == "*")
-        {
-            return Err(AppError::Forbidden(
-                "Cannot mint an API key with 'platform:admin' or wildcard scopes without 'platform:admin' scope"
-                    .to_string(),
-            ));
-        }
-        if !(is_valid_scope_identifier(trimmed) || (trimmed == "*" && is_platform_admin)) {
-            return Err(AppError::BadRequest(format!(
-                "Invalid scope identifier '{scope}': must be 1..=64 ASCII characters matching [a-zA-Z0-9:_-]"
+        if is_privileged_escalation_scope(trimmed) {
+            return Err(AppError::Forbidden(format!(
+                "Scope '{trimmed}' cannot be assigned to an API key (privileged scopes are not mintable)"
             )));
+        }
+        if !is_valid_scope_identifier(trimmed) {
+            return Err(AppError::UnprocessableEntity {
+                message: format!(
+                    "Invalid scope identifier '{scope}': must be 1..=64 ASCII characters matching [a-zA-Z0-9:_-]"
+                ),
+                errors: vec![ValidationErrorDetail::new(
+                    "scopes",
+                    format!("Invalid scope format: '{scope}'"),
+                )
+                .with_code("invalid_scope_format")],
+            });
+        }
+        if !is_allowed_api_key_scope(trimmed) {
+            return Err(AppError::UnprocessableEntity {
+                message: format!("Unknown or disallowed scope '{trimmed}'"),
+                errors: vec![ValidationErrorDetail::new(
+                    "scopes",
+                    format!("Scope '{trimmed}' is not in the official API key scope whitelist"),
+                )
+                .with_code("scope_not_allowed")],
+            });
         }
         if !normalized.iter().any(|s| s == trimmed) {
             normalized.push(trimmed.to_string());
         }
     }
     Ok(normalized)
+}
+
+/// Returns the official catalog of granular API key scopes grouped by API and functionality.
+#[utoipa::path(
+    get,
+    path = "/v1/api-keys/scopes",
+    tag = "API Keys",
+    responses(
+        (status = 200, description = "Official API key scope catalog", body = ApiResponse<ApiKeyScopeCatalog>),
+        (status = 403, description = "Forbidden: requires identity:read, tenant:admin, or platform:admin", body = ApiResponse<serde_json::Value>),
+        (status = 401, description = "Unauthorized", body = ApiResponse<serde_json::Value>)
+    )
+)]
+pub async fn list_api_key_scopes(ctx: TenantContext) -> Result<impl IntoResponse, AppError> {
+    require_identity_read(&ctx)?;
+    Ok(Json(ApiResponse::ok(api_key_scope_catalog())))
 }
 
 /// Mints a new API key for the authenticated tenant, returning the plaintext secret ONCE.
@@ -79,7 +144,8 @@ pub(crate) fn validate_and_authorize_scopes(
     request_body = CreateApiKeyCommand,
     responses(
         (status = 201, description = "API key minted (plaintext returned once)", body = ApiResponse<CreatedApiKey>),
-        (status = 403, description = "Forbidden: requires tenant:admin or platform:admin", body = ApiResponse<serde_json::Value>),
+        (status = 403, description = "Forbidden: requires identity:write, tenant:admin, or platform:admin; rejects privileged scopes", body = ApiResponse<serde_json::Value>),
+        (status = 422, description = "Validation error: empty or disallowed scopes", body = ApiResponse<serde_json::Value>),
         (status = 400, description = "Invalid payload", body = ApiResponse<serde_json::Value>),
         (status = 401, description = "Unauthorized", body = ApiResponse<serde_json::Value>)
     )
@@ -89,7 +155,7 @@ pub async fn create_api_key(
     ctx: TenantContext,
     Json(mut cmd): Json<CreateApiKeyCommand>,
 ) -> Result<impl IntoResponse, AppError> {
-    require_tenant_or_platform_admin(&ctx)?;
+    require_identity_write(&ctx)?;
     cmd.scopes = validate_and_authorize_scopes(&ctx, &cmd.scopes)?;
     let use_case = CreateApiKeyUseCase::new(state.api_key_repo.clone());
     let created = use_case.execute(ctx.tenant_id, cmd).await?;
@@ -109,7 +175,7 @@ pub async fn create_api_key(
     tag = "API Keys",
     responses(
         (status = 200, description = "List of API key summaries", body = ApiResponse<Vec<ApiKeySummary>>),
-        (status = 403, description = "Forbidden: requires tenant:admin or platform:admin", body = ApiResponse<serde_json::Value>),
+        (status = 403, description = "Forbidden: requires identity:read, tenant:admin, or platform:admin", body = ApiResponse<serde_json::Value>),
         (status = 401, description = "Unauthorized", body = ApiResponse<serde_json::Value>)
     )
 )]
@@ -117,7 +183,7 @@ pub async fn list_api_keys(
     State(state): State<AppState>,
     ctx: TenantContext,
 ) -> Result<impl IntoResponse, AppError> {
-    require_tenant_or_platform_admin(&ctx)?;
+    require_identity_read(&ctx)?;
     let use_case = ListApiKeysUseCase::new(state.api_key_repo.clone());
     let keys = use_case.execute(ctx.tenant_id).await?;
     Ok(Json(ApiResponse::ok(keys)))
@@ -133,7 +199,7 @@ pub async fn list_api_keys(
     ),
     responses(
         (status = 200, description = "API key revoked successfully", body = ApiResponse<serde_json::Value>),
-        (status = 403, description = "Forbidden: requires tenant:admin or platform:admin", body = ApiResponse<serde_json::Value>),
+        (status = 403, description = "Forbidden: requires identity:write, tenant:admin, or platform:admin", body = ApiResponse<serde_json::Value>),
         (status = 404, description = "API key not found", body = ApiResponse<serde_json::Value>),
         (status = 401, description = "Unauthorized", body = ApiResponse<serde_json::Value>)
     )
@@ -143,7 +209,7 @@ pub async fn revoke_api_key(
     ctx: TenantContext,
     Path(id): Path<Uuid>,
 ) -> Result<impl IntoResponse, AppError> {
-    require_tenant_or_platform_admin(&ctx)?;
+    require_identity_write(&ctx)?;
     let use_case = RevokeApiKeyUseCase::new(state.api_key_repo.clone());
     use_case.execute(ctx.tenant_id, id).await?;
     Ok(Json(ApiResponse::message("API key revoked successfully")))

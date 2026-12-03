@@ -1,0 +1,390 @@
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+/// Metadata for a single official granular API Key scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ScopeDefinition {
+    /// Canonical scope identifier (e.g. `"content:sections:read"`).
+    pub scope: String,
+    /// Owning microservice / API key (e.g. `"content"`, `"crm"`, `"media"`).
+    pub api: String,
+    /// Functional area within the API (e.g. `"blog"`, `"sections"`, `"webhooks"`, `"general"`).
+    pub feature: String,
+    /// Action verb (e.g. `"read"`, `"write"`, `"publish"`, `"delete"`).
+    pub action: String,
+    /// Human-readable description of what this scope authorizes.
+    pub description: String,
+}
+
+/// Functional grouping of scopes inside an API (e.g. Blog, Site Sections, Deploy Hooks).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ScopeFeatureGroup {
+    /// Machine identifier of the feature within the API.
+    pub id: String,
+    /// Human-readable label for UI display.
+    pub label: String,
+    /// Scopes belonging to this feature.
+    pub scopes: Vec<ScopeDefinition>,
+}
+
+/// Top-level grouping of scopes by microservice API.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ScopeApiGroup {
+    /// API identifier (e.g. `"content"`, `"media"`, `"crm"`).
+    pub api: String,
+    /// Human-readable API label.
+    pub label: String,
+    /// Optional tenant `settings.features` key associated with this module.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feature_flag: Option<String>,
+    /// Functional subgroups within this API.
+    pub features: Vec<ScopeFeatureGroup>,
+}
+
+/// Structured catalog of official mintable API key scopes returned by `GET /v1/api-keys/scopes`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ApiKeyScopeCatalog {
+    /// Scopes organized hierarchically by API and functionality.
+    pub groups: Vec<ScopeApiGroup>,
+    /// Flat list of all official granular scopes.
+    pub scopes: Vec<ScopeDefinition>,
+}
+
+struct ScopeSpec {
+    scope: &'static str,
+    api: &'static str,
+    api_label: &'static str,
+    feature_flag: Option<&'static str>,
+    feature: &'static str,
+    feature_label: &'static str,
+    action: &'static str,
+    description: &'static str,
+}
+
+const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
+    // 1. Content API — Blog
+    ScopeSpec {
+        scope: "content:blog:read",
+        api: "content",
+        api_label: "Contenido",
+        feature_flag: Some("content"),
+        feature: "blog",
+        feature_label: "Blog (Artículos, Revisiones y Taxonomías)",
+        action: "read",
+        description: "Leer artículos, categorías, etiquetas, revisiones y tokens de vista previa.",
+    },
+    ScopeSpec {
+        scope: "content:blog:write",
+        api: "content",
+        api_label: "Contenido",
+        feature_flag: Some("content"),
+        feature: "blog",
+        feature_label: "Blog (Artículos, Revisiones y Taxonomías)",
+        action: "write",
+        description: "Crear y editar borradores (DRAFT) y gestionar categorías y etiquetas.",
+    },
+    ScopeSpec {
+        scope: "content:blog:publish",
+        api: "content",
+        api_label: "Contenido",
+        feature_flag: Some("content"),
+        feature: "blog",
+        feature_label: "Blog (Artículos, Revisiones y Taxonomías)",
+        action: "publish",
+        description: "Publicar, programar, archivar, restaurar revisiones, editar publicados y eliminar artículos.",
+    },
+    // 1. Content API — Site Sections
+    ScopeSpec {
+        scope: "content:sections:read",
+        api: "content",
+        api_label: "Contenido",
+        feature_flag: Some("content"),
+        feature: "sections",
+        feature_label: "Mi Sitio Web (Secciones Dinámicas)",
+        action: "read",
+        description: "Leer secciones publicadas y borradores del sitio web.",
+    },
+    ScopeSpec {
+        scope: "content:sections:write",
+        api: "content",
+        api_label: "Contenido",
+        feature_flag: Some("content"),
+        feature: "sections",
+        feature_label: "Mi Sitio Web (Secciones Dinámicas)",
+        action: "write",
+        description: "Editar el contenido de secciones en estado borrador (DRAFT).",
+    },
+    ScopeSpec {
+        scope: "content:sections:publish",
+        api: "content",
+        api_label: "Contenido",
+        feature_flag: Some("content"),
+        feature: "sections",
+        feature_label: "Mi Sitio Web (Secciones Dinámicas)",
+        action: "publish",
+        description: "Crear secciones, editar estructura no bloqueada, publicar/despublicar y eliminar.",
+    },
+    // 1. Content API — Deploy Hooks
+    ScopeSpec {
+        scope: "content:webhooks:read",
+        api: "content",
+        api_label: "Contenido",
+        feature_flag: Some("content"),
+        feature: "webhooks",
+        feature_label: "Deploy Hooks (Webhooks SSG)",
+        action: "read",
+        description: "Listar webhooks de despliegue configurados.",
+    },
+    ScopeSpec {
+        scope: "content:webhooks:write",
+        api: "content",
+        api_label: "Contenido",
+        feature_flag: Some("content"),
+        feature: "webhooks",
+        feature_label: "Deploy Hooks (Webhooks SSG)",
+        action: "write",
+        description: "Crear, editar, probar y eliminar webhooks de despliegue.",
+    },
+    // 2. Media API
+    ScopeSpec {
+        scope: "media:read",
+        api: "media",
+        api_label: "Medios",
+        feature_flag: Some("media"),
+        feature: "general",
+        feature_label: "Biblioteca de Medios",
+        action: "read",
+        description: "Listar, buscar archivos multimedia y consultar cuota de almacenamiento.",
+    },
+    ScopeSpec {
+        scope: "media:write",
+        api: "media",
+        api_label: "Medios",
+        feature_flag: Some("media"),
+        feature: "general",
+        feature_label: "Biblioteca de Medios",
+        action: "write",
+        description: "Subir archivos (presign/confirm) y editar texto alternativo fuera de branding.",
+    },
+    ScopeSpec {
+        scope: "media:delete",
+        api: "media",
+        api_label: "Medios",
+        feature_flag: Some("media"),
+        feature: "general",
+        feature_label: "Biblioteca de Medios",
+        action: "delete",
+        description: "Enviar a papelera, restaurar y purgar archivos permanentemente.",
+    },
+    // 3. CRM API
+    ScopeSpec {
+        scope: "crm:read",
+        api: "crm",
+        api_label: "CRM",
+        feature_flag: Some("crm"),
+        feature: "general",
+        feature_label: "Clientes",
+        action: "read",
+        description: "Consultar y buscar clientes del tenant.",
+    },
+    ScopeSpec {
+        scope: "crm:write",
+        api: "crm",
+        api_label: "CRM",
+        feature_flag: Some("crm"),
+        feature: "general",
+        feature_label: "Clientes",
+        action: "write",
+        description: "Crear, editar y eliminar clientes.",
+    },
+    // 4. Catalog API
+    ScopeSpec {
+        scope: "catalog:read",
+        api: "catalog",
+        api_label: "Catálogo",
+        feature_flag: Some("catalog"),
+        feature: "general",
+        feature_label: "Servicios, Productos y Categorías",
+        action: "read",
+        description: "Leer categorías, ítems, variantes y consultas batch.",
+    },
+    ScopeSpec {
+        scope: "catalog:write",
+        api: "catalog",
+        api_label: "Catálogo",
+        feature_flag: Some("catalog"),
+        feature: "general",
+        feature_label: "Servicios, Productos y Categorías",
+        action: "write",
+        description: "Crear, editar y eliminar categorías, ítems y variantes.",
+    },
+    // 5. Events API
+    ScopeSpec {
+        scope: "events:read",
+        api: "events",
+        api_label: "Agenda / Eventos",
+        feature_flag: Some("events"),
+        feature: "general",
+        feature_label: "Calendarios y Disponibilidad",
+        action: "read",
+        description: "Leer calendarios, eventos y bloques de disponibilidad.",
+    },
+    ScopeSpec {
+        scope: "events:write",
+        api: "events",
+        api_label: "Agenda / Eventos",
+        feature_flag: Some("events"),
+        feature: "general",
+        feature_label: "Calendarios y Disponibilidad",
+        action: "write",
+        description: "Crear, editar y eliminar calendarios, eventos y excepciones.",
+    },
+    // 6. Bookings API
+    ScopeSpec {
+        scope: "bookings:read",
+        api: "bookings",
+        api_label: "Reservas",
+        feature_flag: Some("bookings"),
+        feature: "general",
+        feature_label: "Gestión de Reservas",
+        action: "read",
+        description: "Consultar y buscar reservas del tenant.",
+    },
+    ScopeSpec {
+        scope: "bookings:write",
+        api: "bookings",
+        api_label: "Reservas",
+        feature_flag: Some("bookings"),
+        feature: "general",
+        feature_label: "Gestión de Reservas",
+        action: "write",
+        description: "Crear, confirmar, completar, cancelar y eliminar reservas.",
+    },
+    // 7. Telemetry API
+    ScopeSpec {
+        scope: "telemetry:read",
+        api: "telemetry",
+        api_label: "Telemetría",
+        feature_flag: Some("telemetry"),
+        feature: "general",
+        feature_label: "Actividad y Métricas",
+        action: "read",
+        description: "Consultar timeline de clientes, búsqueda de eventos y métricas.",
+    },
+    ScopeSpec {
+        scope: "telemetry:write",
+        api: "telemetry",
+        api_label: "Telemetría",
+        feature_flag: Some("telemetry"),
+        feature: "general",
+        feature_label: "Actividad y Métricas",
+        action: "write",
+        description: "Ingestar eventos de tracking y auditoría (individual y batch).",
+    },
+    // 8. Identity API
+    ScopeSpec {
+        scope: "identity:read",
+        api: "identity",
+        api_label: "Identidad",
+        feature_flag: None,
+        feature: "general",
+        feature_label: "Usuarios y Claves del Tenant",
+        action: "read",
+        description: "Leer usuarios y API Keys del tenant.",
+    },
+    ScopeSpec {
+        scope: "identity:write",
+        api: "identity",
+        api_label: "Identidad",
+        feature_flag: None,
+        feature: "general",
+        feature_label: "Usuarios y Claves del Tenant",
+        action: "write",
+        description: "Gestionar usuarios y API Keys del tenant (nunca privilegios de administrador).",
+    },
+];
+
+/// Legacy broad content scopes still accepted in API Key creation for backwards compatibility.
+const LEGACY_COMPAT_SCOPES: &[&str] = &["content:read", "content:write", "content:publish"];
+
+/// Checks whether a scope string matches the strict format `^[a-zA-Z0-9:_-]{1,64}$`.
+#[must_use]
+pub fn is_valid_scope_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-'))
+}
+
+/// Returns `true` if the scope represents an administrative or wildcard privilege
+/// that must NEVER be minted into an API Key (prevents privilege escalation).
+#[must_use]
+pub fn is_privileged_escalation_scope(scope: &str) -> bool {
+    scope.eq_ignore_ascii_case("platform:admin")
+        || scope.eq_ignore_ascii_case("tenant:admin")
+        || scope == "*"
+}
+
+/// Returns `true` if the scope is present in the official API Key whitelist
+/// (granular scopes + legacy compatible broad content scopes).
+#[must_use]
+pub fn is_allowed_api_key_scope(scope: &str) -> bool {
+    OFFICIAL_SCOPE_SPECS.iter().any(|s| s.scope == scope) || LEGACY_COMPAT_SCOPES.contains(&scope)
+}
+
+/// Builds the structured API Key scope catalog grouped by API and functionality.
+#[must_use]
+pub fn api_key_scope_catalog() -> ApiKeyScopeCatalog {
+    let mut groups: Vec<ScopeApiGroup> = Vec::new();
+    let mut flat_scopes: Vec<ScopeDefinition> = Vec::with_capacity(OFFICIAL_SCOPE_SPECS.len());
+
+    for spec in OFFICIAL_SCOPE_SPECS {
+        let def = ScopeDefinition {
+            scope: spec.scope.to_string(),
+            api: spec.api.to_string(),
+            feature: spec.feature.to_string(),
+            action: spec.action.to_string(),
+            description: spec.description.to_string(),
+        };
+        flat_scopes.push(def.clone());
+
+        let api_group = match groups.iter_mut().find(|g| g.api == spec.api) {
+            Some(existing) => existing,
+            None => {
+                groups.push(ScopeApiGroup {
+                    api: spec.api.to_string(),
+                    label: spec.api_label.to_string(),
+                    feature_flag: spec.feature_flag.map(ToString::to_string),
+                    features: Vec::new(),
+                });
+                match groups.last_mut() {
+                    Some(g) => g,
+                    None => continue,
+                }
+            }
+        };
+
+        let feature_group = match api_group.features.iter_mut().find(|f| f.id == spec.feature) {
+            Some(existing) => existing,
+            None => {
+                api_group.features.push(ScopeFeatureGroup {
+                    id: spec.feature.to_string(),
+                    label: spec.feature_label.to_string(),
+                    scopes: Vec::new(),
+                });
+                match api_group.features.last_mut() {
+                    Some(f) => f,
+                    None => continue,
+                }
+            }
+        };
+
+        feature_group.scopes.push(def);
+    }
+
+    ApiKeyScopeCatalog {
+        groups,
+        scopes: flat_scopes,
+    }
+}

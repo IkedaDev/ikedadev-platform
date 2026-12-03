@@ -31,6 +31,23 @@ pub(crate) fn require_catalog_write(ctx: &TenantContext) -> Result<(), AppError>
     }
 }
 
+pub(crate) fn require_catalog_read(ctx: &TenantContext) -> Result<(), AppError> {
+    if ctx.has_scope("catalog:read")
+        || ctx.has_scope("catalog:write")
+        || ctx.has_scope("tenant:admin")
+        || ctx.has_scope("platform:admin")
+        || ctx.has_scope("tenant:member")
+        || ctx.has_scope("staff")
+    {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden(
+            "Missing required scope: 'catalog:read', 'catalog:write', 'tenant:admin', or 'platform:admin'"
+                .to_string(),
+        ))
+    }
+}
+
 /// Creates a new catalog item (`SERVICE`, `PRODUCT`, or `BUNDLE`).
 #[utoipa::path(
     post,
@@ -81,6 +98,7 @@ pub async fn get_item(
     tenant: TenantContext,
     Path(id): Path<Uuid>,
 ) -> Result<impl IntoResponse, AppError> {
+    require_catalog_read(&tenant)?;
     let uc = GetCatalogItemUseCase::new(state.item_repo.clone());
     let item = uc.execute(tenant.tenant_id, id).await?;
     Ok(Json(ApiResponse::ok(item)))
@@ -160,6 +178,7 @@ pub async fn search_items(
     tenant: TenantContext,
     Json(criteria): Json<Criteria>,
 ) -> Result<impl IntoResponse, AppError> {
+    require_catalog_read(&tenant)?;
     let uc = SearchCatalogItemsUseCase::new(state.item_repo.clone());
     let page = uc.execute(tenant.tenant_id, criteria).await?;
     Ok(Json(page))
@@ -182,6 +201,7 @@ pub async fn batch_get_items(
     tenant: TenantContext,
     Json(query): Json<BatchCatalogItemsQuery>,
 ) -> Result<impl IntoResponse, AppError> {
+    require_catalog_read(&tenant)?;
     let uc = GetCatalogItemsBatchUseCase::new(state.item_repo.clone());
     let items = uc.execute(tenant.tenant_id, query.ids).await?;
     Ok(Json(ApiResponse::ok(items)))
@@ -365,5 +385,30 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp413.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test]
+    async fn test_api_key_without_catalog_read_gets_403_on_read() {
+        let state = AppState::new(
+            Arc::new(DummyCatRepo),
+            Arc::new(DummyItemRepo),
+            Arc::new(ScopedValidator {
+                scopes: vec!["content:sections:read".into()],
+            }),
+        );
+        let app = create_router(state);
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/categories")
+                    .header(HEADER_API_KEY, "k")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
     }
 }

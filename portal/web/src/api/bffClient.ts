@@ -1,4 +1,5 @@
 import type {
+  ApiKeyScopeCatalog,
   ApiKeySummary,
   Article,
   ArticleRevision,
@@ -486,6 +487,14 @@ export const bffClient = {
 
   deleteUser: (id: string) =>
     request<{ success: boolean }>('DELETE', `/api/identity/users/${id}`),
+
+  listApiKeyScopes: async () => {
+    const res = await request<{ success: boolean; data: ApiKeyScopeCatalog }>(
+      'GET',
+      '/api/identity/api-keys/scopes',
+    );
+    return res.data;
+  },
 
   listApiKeys: async () => {
     const res = await request<{ success: boolean; data: ApiKeySummary[] }>(

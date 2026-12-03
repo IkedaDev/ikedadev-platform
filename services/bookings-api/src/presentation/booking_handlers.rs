@@ -35,6 +35,23 @@ fn require_bookings_write(ctx: &TenantContext) -> Result<(), AppError> {
     }
 }
 
+fn require_bookings_read(ctx: &TenantContext) -> Result<(), AppError> {
+    if ctx.has_scope("bookings:read")
+        || ctx.has_scope("bookings:write")
+        || ctx.has_scope("tenant:admin")
+        || ctx.has_scope("platform:admin")
+        || ctx.has_scope("tenant:member")
+        || ctx.has_scope("staff")
+    {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden(
+            "Missing required scope: 'bookings:read', 'bookings:write', 'tenant:admin', or 'platform:admin'"
+                .to_string(),
+        ))
+    }
+}
+
 /// Creates a new multi-service booking with frozen commercial snapshots and optional `Idempotency-Key`.
 #[utoipa::path(
     post,
@@ -108,6 +125,7 @@ pub async fn get_booking(
     tenant: TenantContext,
     Path(id): Path<Uuid>,
 ) -> Result<impl IntoResponse, AppError> {
+    require_bookings_read(&tenant)?;
     let uc = GetBookingUseCase::new(state.booking_repo.clone());
     let booking = uc.execute(tenant.tenant_id, id).await?;
     Ok(Json(ApiResponse::ok(booking)))
@@ -216,6 +234,7 @@ pub async fn search_bookings(
     tenant: TenantContext,
     Json(criteria): Json<Criteria>,
 ) -> Result<impl IntoResponse, AppError> {
+    require_bookings_read(&tenant)?;
     let uc = SearchBookingsUseCase::new(state.booking_repo.clone());
     let response = uc.execute(tenant.tenant_id, criteria).await?;
     Ok(Json(response))

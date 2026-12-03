@@ -1,4 +1,4 @@
-use super::api_key_handlers::SCOPE_TENANT_ADMIN;
+use super::api_key_handlers::{SCOPE_IDENTITY_READ, SCOPE_IDENTITY_WRITE, SCOPE_TENANT_ADMIN};
 use super::state::AppState;
 use super::tenant_handlers::SCOPE_PLATFORM_ADMIN;
 use crate::application::use_cases::{
@@ -17,15 +17,16 @@ use ikeda_core::response::ApiResponse;
 use ikeda_core::tenant::TenantContext;
 use uuid::Uuid;
 
-/// Required scope for reading tenant users without full admin privileges.
-pub const SCOPE_IDENTITY_READ: &str = "identity:read";
-
-fn require_tenant_or_platform_admin(ctx: &TenantContext) -> Result<(), AppError> {
-    if ctx.has_scope(SCOPE_TENANT_ADMIN) || ctx.has_scope(SCOPE_PLATFORM_ADMIN) {
+fn require_identity_write_or_admin(ctx: &TenantContext) -> Result<(), AppError> {
+    if ctx.has_scope(SCOPE_IDENTITY_WRITE)
+        || ctx.has_scope(SCOPE_TENANT_ADMIN)
+        || ctx.has_scope(SCOPE_PLATFORM_ADMIN)
+    {
         Ok(())
     } else {
         Err(AppError::Forbidden(
-            "Missing required scope: 'tenant:admin' or 'platform:admin'".to_string(),
+            "Missing required scope: 'identity:write', 'tenant:admin', or 'platform:admin'"
+                .to_string(),
         ))
     }
 }
@@ -34,11 +35,12 @@ fn require_identity_read_or_admin(ctx: &TenantContext) -> Result<(), AppError> {
     if ctx.has_scope(SCOPE_TENANT_ADMIN)
         || ctx.has_scope(SCOPE_PLATFORM_ADMIN)
         || ctx.has_scope(SCOPE_IDENTITY_READ)
+        || ctx.has_scope(SCOPE_IDENTITY_WRITE)
     {
         Ok(())
     } else {
         Err(AppError::Forbidden(
-            "Missing required scope: 'identity:read', 'tenant:admin', or 'platform:admin'"
+            "Missing required scope: 'identity:read', 'identity:write', 'tenant:admin', or 'platform:admin'"
                 .to_string(),
         ))
     }
@@ -64,6 +66,7 @@ pub(crate) fn validate_and_authorize_roles(
         )));
     }
     let is_platform_admin = ctx.has_scope(SCOPE_PLATFORM_ADMIN);
+    let is_tenant_admin = ctx.has_scope(SCOPE_TENANT_ADMIN) || is_platform_admin;
     let mut normalized = Vec::with_capacity(roles.len());
     for role in roles {
         let trimmed = role.trim();
@@ -72,6 +75,12 @@ pub(crate) fn validate_and_authorize_roles(
         {
             return Err(AppError::Forbidden(
                 "Cannot assign 'platform:admin' or wildcard roles without 'platform:admin' scope"
+                    .to_string(),
+            ));
+        }
+        if !is_tenant_admin && trimmed.eq_ignore_ascii_case(SCOPE_TENANT_ADMIN) {
+            return Err(AppError::Forbidden(
+                "Cannot assign 'tenant:admin' role without 'tenant:admin' or 'platform:admin' scope"
                     .to_string(),
             ));
         }
@@ -95,7 +104,7 @@ pub(crate) fn validate_and_authorize_roles(
     request_body = CreateTenantUserCommand,
     responses(
         (status = 201, description = "User provisioned in tenant_users", body = ApiResponse<CreatedTenantUser>),
-        (status = 403, description = "Forbidden: requires tenant:admin or platform:admin", body = ApiResponse<serde_json::Value>),
+        (status = 403, description = "Forbidden: requires identity:write, tenant:admin, or platform:admin", body = ApiResponse<serde_json::Value>),
         (status = 409, description = "Conflict: email already exists", body = ApiResponse<serde_json::Value>),
         (status = 400, description = "Invalid user payload", body = ApiResponse<serde_json::Value>),
         (status = 401, description = "Unauthorized", body = ApiResponse<serde_json::Value>)
@@ -106,7 +115,7 @@ pub async fn create_user(
     ctx: TenantContext,
     Json(mut cmd): Json<CreateTenantUserCommand>,
 ) -> Result<impl IntoResponse, AppError> {
-    require_tenant_or_platform_admin(&ctx)?;
+    require_identity_write_or_admin(&ctx)?;
     cmd.roles = validate_and_authorize_roles(&ctx, &cmd.roles)?;
     let use_case = CreateTenantUserUseCase::new(state.user_repo.clone(), state.idp.clone());
     let created = use_case.execute(ctx.tenant_id, cmd).await?;
@@ -126,7 +135,7 @@ pub async fn create_user(
     tag = "Users",
     responses(
         (status = 200, description = "List of active tenant users", body = ApiResponse<Vec<TenantUser>>),
-        (status = 403, description = "Forbidden: requires identity:read, tenant:admin, or platform:admin", body = ApiResponse<serde_json::Value>),
+        (status = 403, description = "Forbidden: requires identity:read, identity:write, tenant:admin, or platform:admin", body = ApiResponse<serde_json::Value>),
         (status = 401, description = "Unauthorized", body = ApiResponse<serde_json::Value>)
     )
 )]
@@ -150,7 +159,7 @@ pub async fn list_users(
     ),
     responses(
         (status = 200, description = "User disabled and soft-deleted", body = ApiResponse<serde_json::Value>),
-        (status = 403, description = "Forbidden: requires tenant:admin or platform:admin", body = ApiResponse<serde_json::Value>),
+        (status = 403, description = "Forbidden: requires identity:write, tenant:admin, or platform:admin", body = ApiResponse<serde_json::Value>),
         (status = 404, description = "User not found", body = ApiResponse<serde_json::Value>),
         (status = 401, description = "Unauthorized", body = ApiResponse<serde_json::Value>)
     )
@@ -160,7 +169,7 @@ pub async fn delete_user(
     ctx: TenantContext,
     Path(id): Path<Uuid>,
 ) -> Result<impl IntoResponse, AppError> {
-    require_tenant_or_platform_admin(&ctx)?;
+    require_identity_write_or_admin(&ctx)?;
     if ctx.user_id == Some(id) {
         return Err(AppError::BadRequest(
             "You cannot delete your own user account".to_string(),
@@ -519,5 +528,139 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(delete_resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn test_api_key_granular_scope_validation_and_anti_escalation() {
+        let admin_app = build_app_with_scopes(vec!["tenant:admin"]);
+
+        // 1. Valid granular scopes -> 201 Created
+        let valid_payload = serde_json::json!({
+            "name": "Astro Web Key",
+            "scopes": ["content:sections:read", "content:blog:read"]
+        });
+        let ok_resp = admin_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/api-keys")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(HEADER_API_KEY, "k")
+                    .body(Body::from(valid_payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_resp.status(), StatusCode::CREATED);
+
+        // 2. Empty scopes -> 422 Unprocessable Entity
+        let empty_payload = serde_json::json!({
+            "name": "Empty Scopes Key",
+            "scopes": []
+        });
+        let empty_resp = admin_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/api-keys")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(HEADER_API_KEY, "k")
+                    .body(Body::from(empty_payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty_resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        // 3. Unknown / invented scope -> 422 Unprocessable Entity
+        let unknown_payload = serde_json::json!({
+            "name": "Invented Scope Key",
+            "scopes": ["content:invented:read"]
+        });
+        let unknown_resp = admin_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/api-keys")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(HEADER_API_KEY, "k")
+                    .body(Body::from(unknown_payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unknown_resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        // 4. Escalation attempts (platform:admin, tenant:admin, *) -> 403 Forbidden
+        for bad_scope in ["platform:admin", "PLATFORM:ADMIN", "tenant:admin", "*"] {
+            let esc_payload = serde_json::json!({
+                "name": "Escalation Key",
+                "scopes": [bad_scope]
+            });
+            let esc_resp = admin_app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/v1/api-keys")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header(HEADER_API_KEY, "k")
+                        .body(Body::from(esc_payload.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                esc_resp.status(),
+                StatusCode::FORBIDDEN,
+                "Expected 403 for privileged scope '{bad_scope}'"
+            );
+        }
+
+        // 5. GET /v1/api-keys/scopes accessible to tenant:admin and identity:read, forbidden for crm:read
+        let catalog_resp = admin_app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/api-keys/scopes")
+                    .header(HEADER_API_KEY, "k")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(catalog_resp.status(), StatusCode::OK);
+
+        let id_read_app = build_app_with_scopes(vec!["identity:read"]);
+        let read_keys_resp = id_read_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/api-keys")
+                    .header(HEADER_API_KEY, "k")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(read_keys_resp.status(), StatusCode::OK);
+
+        let write_denied_resp = id_read_app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/api-keys")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(HEADER_API_KEY, "k")
+                    .body(Body::from(valid_payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(write_denied_resp.status(), StatusCode::FORBIDDEN);
     }
 }

@@ -450,8 +450,34 @@ export interface CreatedApiKey {
 
 export interface CreateApiKeyCommand {
   name: string;
-  scopes?: string[];
+  scopes: string[];
   expires_at?: string | null;
+}
+
+export interface ScopeDefinition {
+  scope: string;
+  api: string;
+  feature: string;
+  action: string;
+  description: string;
+}
+
+export interface ScopeFeatureGroup {
+  id: string;
+  label: string;
+  scopes: ScopeDefinition[];
+}
+
+export interface ScopeApiGroup {
+  api: string;
+  label: string;
+  feature_flag?: string | null;
+  features: ScopeFeatureGroup[];
+}
+
+export interface ApiKeyScopeCatalog {
+  groups: ScopeApiGroup[];
+  scopes: ScopeDefinition[];
 }
 
 // ============================================================================

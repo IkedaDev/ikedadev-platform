@@ -1,5 +1,6 @@
 import { config } from '../config.js';
 import type {
+  ApiKeyScopeCatalog,
   ApiKeySummary,
   CreateApiKeyCommand,
   CreateTenantCommand,
@@ -140,6 +141,10 @@ export const identityClient = {
 
   deleteUser(id: string, ctx?: RequestContext): Promise<void> {
     return http.request<void>('DELETE', `/v1/users/${encodeURIComponent(id)}`, { ctx });
+  },
+
+  listApiKeyScopes(ctx?: RequestContext): Promise<ApiKeyScopeCatalog> {
+    return http.requestData<ApiKeyScopeCatalog>('GET', '/v1/api-keys/scopes', { ctx });
   },
 
   listApiKeys(ctx?: RequestContext): Promise<ApiKeySummary[]> {

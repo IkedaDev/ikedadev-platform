@@ -257,7 +257,7 @@ async fn test_identity_scopes_api_keys_users_and_rls_on_postgres() {
                 .body(Body::from(
                     serde_json::to_string(&CreateApiKeyCommand {
                         name: "Minted Runtime Key".to_string(),
-                        scopes: vec!["tenant:admin".to_string()],
+                        scopes: vec!["identity:read".to_string()],
                         expires_at: None,
                     })
                     .unwrap(),

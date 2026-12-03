@@ -38,6 +38,23 @@ pub(crate) fn require_events_write(ctx: &TenantContext) -> Result<(), AppError> 
     }
 }
 
+pub(crate) fn require_events_read(ctx: &TenantContext) -> Result<(), AppError> {
+    if ctx.has_scope("events:read")
+        || ctx.has_scope("events:write")
+        || ctx.has_scope("tenant:admin")
+        || ctx.has_scope("platform:admin")
+        || ctx.has_scope("tenant:member")
+        || ctx.has_scope("staff")
+    {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden(
+            "Missing required scope: 'events:read', 'events:write', 'tenant:admin', or 'platform:admin'"
+                .to_string(),
+        ))
+    }
+}
+
 /// Query parameters for fetching events within a date range.
 #[derive(Debug, Clone, Deserialize, IntoParams, ToSchema)]
 pub struct EventQueryParams {
@@ -137,6 +154,7 @@ pub async fn list_events_by_range(
     tenant: TenantContext,
     Query(params): Query<EventQueryParams>,
 ) -> Result<impl IntoResponse, AppError> {
+    require_events_read(&tenant)?;
     let range = TimeRange::new(params.starts_at, params.ends_at)?;
     let query = FindEventsByRangeQuery {
         calendar_id: params.calendar_id,
@@ -167,6 +185,7 @@ pub async fn search_events(
     tenant: TenantContext,
     Json(req): Json<EventSearchRequest>,
 ) -> Result<impl IntoResponse, AppError> {
+    require_events_read(&tenant)?;
     let range = TimeRange::new(req.starts_at, req.ends_at)?;
     let criteria = req.criteria.unwrap_or_default();
 
@@ -218,6 +237,7 @@ pub async fn get_event(
     tenant: TenantContext,
     Path(id): Path<Uuid>,
 ) -> Result<impl IntoResponse, AppError> {
+    require_events_read(&tenant)?;
     let event = state
         .event_repo
         .find_by_id(tenant.tenant_id, id)
@@ -335,6 +355,7 @@ pub async fn get_calendar_availability(
     Path(id): Path<Uuid>,
     Query(params): Query<AvailabilityQueryParams>,
 ) -> Result<impl IntoResponse, AppError> {
+    require_events_read(&tenant)?;
     let range = TimeRange::new(params.starts_at, params.ends_at)?;
     let query = CheckAvailabilityQuery {
         calendar_id: id,

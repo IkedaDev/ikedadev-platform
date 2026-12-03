@@ -1,4 +1,4 @@
-use crate::application::rbac::require_content_publish;
+use crate::application::rbac::{require_webhooks_read, require_webhooks_write};
 use crate::domain::models::{PublishWebhook, WebhookEvent};
 use crate::domain::ports::{CreateWebhookData, UpdateWebhookData, WebhookRepository};
 use crate::domain::services::{
@@ -87,7 +87,7 @@ pub async fn create_webhook(
     ctx: &TenantContext,
     cmd: CreateWebhookCommand,
 ) -> Result<PublishWebhook, AppError> {
-    require_content_publish(ctx)?;
+    require_webhooks_write(ctx)?;
 
     let name = cmd.name.trim().to_string();
     if name.is_empty() || name.len() > 150 {
@@ -120,7 +120,7 @@ pub async fn list_webhooks(
     repo: &dyn WebhookRepository,
     ctx: &TenantContext,
 ) -> Result<Vec<PublishWebhook>, AppError> {
-    require_content_publish(ctx)?;
+    require_webhooks_read(ctx)?;
     repo.list(ctx.tenant_id).await
 }
 
@@ -130,7 +130,7 @@ pub async fn update_webhook(
     id: Uuid,
     cmd: UpdateWebhookCommand,
 ) -> Result<PublishWebhook, AppError> {
-    require_content_publish(ctx)?;
+    require_webhooks_write(ctx)?;
 
     let name = match cmd.name {
         Some(raw) => {
@@ -173,7 +173,7 @@ pub async fn delete_webhook(
     ctx: &TenantContext,
     id: Uuid,
 ) -> Result<(), AppError> {
-    require_content_publish(ctx)?;
+    require_webhooks_write(ctx)?;
     repo.soft_delete(ctx.tenant_id, id).await
 }
 
@@ -184,7 +184,7 @@ pub async fn test_webhook(
     ctx: &TenantContext,
     id: Uuid,
 ) -> Result<WebhookTestResult, AppError> {
-    require_content_publish(ctx)?;
+    require_webhooks_write(ctx)?;
 
     let webhook = repo
         .find_by_id(ctx.tenant_id, id)

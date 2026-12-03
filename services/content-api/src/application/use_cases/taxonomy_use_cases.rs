@@ -1,4 +1,4 @@
-use crate::application::rbac::{require_content_read, require_content_write};
+use crate::application::rbac::{require_blog_read, require_blog_write};
 use crate::domain::models::{ContentCategory, ContentTag};
 use crate::domain::ports::{
     CreateCategoryData, CreateTagData, TaxonomyRepository, UpdateCategoryData,
@@ -38,7 +38,7 @@ pub async fn create_category(
     ctx: &TenantContext,
     cmd: CreateCategoryCommand,
 ) -> Result<ContentCategory, AppError> {
-    require_content_write(ctx)?;
+    require_blog_write(ctx)?;
 
     let name = cmd.name.trim().to_string();
     if name.is_empty() || name.len() > 150 {
@@ -77,7 +77,7 @@ pub async fn list_categories(
     repo: &dyn TaxonomyRepository,
     ctx: &TenantContext,
 ) -> Result<Vec<ContentCategory>, AppError> {
-    require_content_read(ctx)?;
+    require_blog_read(ctx)?;
     repo.list_categories(ctx.tenant_id).await
 }
 
@@ -87,7 +87,7 @@ pub async fn update_category(
     id: Uuid,
     cmd: UpdateCategoryCommand,
 ) -> Result<ContentCategory, AppError> {
-    require_content_write(ctx)?;
+    require_blog_write(ctx)?;
 
     let name = match cmd.name {
         Some(raw) => {
@@ -135,7 +135,7 @@ pub async fn delete_category(
     ctx: &TenantContext,
     id: Uuid,
 ) -> Result<(), AppError> {
-    require_content_write(ctx)?;
+    require_blog_write(ctx)?;
     repo.soft_delete_category(ctx.tenant_id, id).await
 }
 
@@ -144,7 +144,7 @@ pub async fn create_tag(
     ctx: &TenantContext,
     cmd: CreateTagCommand,
 ) -> Result<ContentTag, AppError> {
-    require_content_write(ctx)?;
+    require_blog_write(ctx)?;
 
     let name = cmd.name.trim().to_string();
     if name.is_empty() || name.len() > 100 {
@@ -176,7 +176,7 @@ pub async fn list_tags(
     repo: &dyn TaxonomyRepository,
     ctx: &TenantContext,
 ) -> Result<Vec<ContentTag>, AppError> {
-    require_content_read(ctx)?;
+    require_blog_read(ctx)?;
     repo.list_tags(ctx.tenant_id).await
 }
 
@@ -185,6 +185,6 @@ pub async fn delete_tag(
     ctx: &TenantContext,
     id: Uuid,
 ) -> Result<(), AppError> {
-    require_content_write(ctx)?;
+    require_blog_write(ctx)?;
     repo.soft_delete_tag(ctx.tenant_id, id).await
 }

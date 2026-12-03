@@ -11,6 +11,9 @@ use crate::domain::models::{
     ApiKeySummary, AuthTokenResponse, AuthUserInfo, CreatedApiKey, CreatedTenantUser, Tenant,
     TenantSelectionOption, TenantUser,
 };
+use crate::domain::scopes::{
+    ApiKeyScopeCatalog, ScopeApiGroup, ScopeDefinition, ScopeFeatureGroup,
+};
 use axum::{
     extract::DefaultBodyLimit,
     routing::{delete, get, post},
@@ -51,6 +54,7 @@ pub struct HealthStatus {
         tenant_handlers::list_tenant_api_keys,
         tenant_handlers::create_tenant_api_key,
         tenant_handlers::revoke_tenant_api_key,
+        api_key_handlers::list_api_key_scopes,
         api_key_handlers::create_api_key,
         api_key_handlers::list_api_keys,
         api_key_handlers::revoke_api_key,
@@ -68,6 +72,11 @@ pub struct HealthStatus {
             PaginatedApiResponse<Tenant>,
             ApiResponse<CreatedApiKey>,
             ApiResponse<Vec<ApiKeySummary>>,
+            ApiResponse<ApiKeyScopeCatalog>,
+            ApiKeyScopeCatalog,
+            ScopeApiGroup,
+            ScopeFeatureGroup,
+            ScopeDefinition,
             ApiResponse<CreatedTenantUser>,
             ApiResponse<TenantUser>,
             ApiResponse<Vec<TenantUser>>,
@@ -167,7 +176,8 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
             "/v1/tenants/{id}/api-keys/{key_id}",
             delete(revoke_tenant_api_key),
         )
-        // API Keys (tenant:admin or platform:admin)
+        // API Keys (identity:read / identity:write / tenant:admin / platform:admin)
+        .route("/v1/api-keys/scopes", get(list_api_key_scopes))
         .route("/v1/api-keys", post(create_api_key).get(list_api_keys))
         .route("/v1/api-keys/{id}", delete(revoke_api_key))
         // Tenant Users

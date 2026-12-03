@@ -1445,3 +1445,110 @@ describe('Content Site Sections BFF Security (/api/content/sections/*)', () => {
     assert.equal(lowerKeys.includes('x-api-key'), false);
   });
 });
+
+describe('identityRoutes — Granular API Key Scope Validation & Anti-Escalation', () => {
+  function mountIdentityApp(roles: string[]) {
+    const app = new Hono();
+    app.use('/api/identity/*', async (c, next) => {
+      c.set('tenantId' as never, TENANT_A_ID as never);
+      c.set('roles' as never, roles as never);
+      c.set('authMethod' as never, 'session' as never);
+      c.set('authorization' as never, 'Bearer identity-admin-jwt' as never);
+      await next();
+    });
+    app.route('/api/identity', identityRoutes);
+    return app;
+  }
+
+  it('rejects empty scopes (422) and invented scopes (422) without calling identity-api', async () => {
+    let fetchCalled = false;
+    globalThis.fetch = (async () => {
+      fetchCalled = true;
+      return new Response(JSON.stringify({ success: true, data: {} }), { status: 201 });
+    }) as typeof fetch;
+
+    const app = mountIdentityApp(['tenant:admin']);
+
+    const emptyRes = await app.request('/api/identity/api-keys', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Empty Key', scopes: [] }),
+    });
+    assert.equal(emptyRes.status, 422);
+
+    const unknownRes = await app.request('/api/identity/api-keys', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Unknown Key', scopes: ['content:invented:read'] }),
+    });
+    assert.equal(unknownRes.status, 422);
+    assert.equal(fetchCalled, false);
+  });
+
+  it('blocks privileged scopes (platform:admin, tenant:admin, *) with 403', async () => {
+    let fetchCalled = false;
+    globalThis.fetch = (async () => {
+      fetchCalled = true;
+      return new Response(JSON.stringify({ success: true, data: {} }), { status: 201 });
+    }) as typeof fetch;
+
+    const app = mountIdentityApp(['tenant:admin']);
+    for (const badScope of ['platform:admin', 'tenant:admin', '*']) {
+      const res = await app.request('/api/identity/api-keys', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Evil Key', scopes: [badScope] }),
+      });
+      assert.equal(res.status, 403, `Expected 403 for ${badScope}`);
+    }
+    assert.equal(fetchCalled, false);
+  });
+
+  it('allows valid granular scopes (201) and exposes GET /api/identity/api-keys/scopes', async () => {
+    globalThis.fetch = (async (input: unknown) => {
+      const url = String(input);
+      if (url.endsWith('/v1/api-keys/scopes')) {
+        return new Response(
+          JSON.stringify({ success: true, data: { groups: [], scopes: [] } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            raw_key: 'ik_live_test_1234',
+            key: {
+              id: TENANT_A_ID,
+              tenant_id: TENANT_A_ID,
+              name: 'Astro Web',
+              key_prefix: 'ik_live_test',
+              scopes: ['content:sections:read'],
+              is_active: true,
+              expires_at: null,
+              last_used_at: null,
+              created_at: new Date().toISOString(),
+              revoked_at: null,
+            },
+          },
+        }),
+        { status: 201, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const app = mountIdentityApp(['tenant:admin']);
+
+    const catalogRes = await app.request('/api/identity/api-keys/scopes');
+    assert.equal(catalogRes.status, 200);
+
+    const createRes = await app.request('/api/identity/api-keys', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Astro Web',
+        scopes: ['content:sections:read'],
+      }),
+    });
+    assert.equal(createRes.status, 201);
+  });
+});

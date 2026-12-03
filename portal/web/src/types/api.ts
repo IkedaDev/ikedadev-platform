@@ -307,6 +307,32 @@ export interface CreatedApiKey {
   raw_key: string;
 }
 
+export interface ScopeDefinition {
+  scope: string;
+  api: string;
+  feature: string;
+  action: string;
+  description: string;
+}
+
+export interface ScopeFeatureGroup {
+  id: string;
+  label: string;
+  scopes: ScopeDefinition[];
+}
+
+export interface ScopeApiGroup {
+  api: string;
+  label: string;
+  feature_flag?: string | null;
+  features: ScopeFeatureGroup[];
+}
+
+export interface ApiKeyScopeCatalog {
+  groups: ScopeApiGroup[];
+  scopes: ScopeDefinition[];
+}
+
 export type TelemetryEventKind = 'TRACKING' | 'AUDIT';
 
 export interface TelemetryEvent {

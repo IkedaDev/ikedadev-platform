@@ -635,15 +635,35 @@
           <tr><td><code>POST /v1/tenants</code></td><td><span class="badge b-red">platform:admin</span></td><td>Aprovisiona un nuevo cliente SaaS (tenant) con slug único y configuración JSONB.</td></tr>
           <tr><td><code>GET /v1/tenants/{id}</code></td><td><span class="badge b-red">platform:admin</span></td><td>Obtiene metadatos y estado (<code>ACTIVE</code>, <code>SUSPENDED</code>) de un tenant.</td></tr>
           <tr><td><code>PATCH /v1/tenants/{id}</code></td><td><span class="badge b-red">platform:admin</span></td><td>Actualiza nombre, estado o configuración JSONB del tenant.</td></tr>
-          <tr><td><code>POST /v1/api-keys</code></td><td><span class="badge b-amber">tenant:admin</span></td><td>Genera una llave de 256 bits, guarda su hash SHA-256 y devuelve <code>raw_key</code> <strong>una única vez</strong>.</td></tr>
-          <tr><td><code>GET /v1/api-keys</code></td><td><span class="badge b-amber">tenant:admin</span></td><td>Lista las llaves del tenant exponiendo solo <code>key_prefix</code>, scopes y fechas (nunca el hash).</td></tr>
-          <tr><td><code>DELETE /v1/api-keys/{id}</code></td><td><span class="badge b-amber">tenant:admin</span></td><td>Revoca inmediatamente una llave (<code>is_active = false, revoked_at = NOW()</code>).</td></tr>
+          <tr><td><code>GET /v1/api-keys/scopes</code></td><td><span class="badge b-amber">identity:read / tenant:admin</span></td><td>Devuelve el catálogo oficial de scopes granulares permitidos agrupados por API y funcionalidad.</td></tr>
+          <tr><td><code>POST /v1/api-keys</code></td><td><span class="badge b-amber">identity:write / tenant:admin</span></td><td>Genera una llave de 256 bits validada contra la whitelist oficial (mínimo 1 scope; prohíbe <code>tenant:admin</code>, <code>platform:admin</code> y <code>*</code>), guarda su hash SHA-256 y devuelve <code>raw_key</code> <strong>una única vez</strong>.</td></tr>
+          <tr><td><code>GET /v1/api-keys</code></td><td><span class="badge b-amber">identity:read / tenant:admin</span></td><td>Lista las llaves del tenant exponiendo solo <code>key_prefix</code>, scopes y fechas (nunca el hash).</td></tr>
+          <tr><td><code>DELETE /v1/api-keys/{id}</code></td><td><span class="badge b-amber">identity:write / tenant:admin</span></td><td>Revoca inmediatamente una llave (<code>is_active = false, revoked_at = NOW()</code>).</td></tr>
           <tr><td><code>GET /.well-known/jwks.json</code></td><td><span class="badge b-green">Público</span></td><td>Publica el JWKS RS256 estándar (llave activa + llave anterior opcional para rotación sin downtime).</td></tr>
           <tr><td><code>POST /v1/auth/login</code> · <code>/refresh</code> · <code>/logout</code></td><td><span class="badge b-green">Público</span></td><td>Auth Nativo con Argon2id, rate limiting, anti-enumeración, rotación de refresh tokens con detección de robo por <code>family_id</code>.</td></tr>
           <tr><td><code>POST /v1/auth/change-password</code></td><td><span class="badge b-blue">Autenticado</span></td><td>Actualiza la contraseña con Argon2id y revoca los demás refresh tokens activos del usuario.</td></tr>
           <tr><td><code>POST /v1/users</code></td><td><span class="badge b-blue">Autenticado</span></td><td>Provisiona usuario con hash Argon2id en <code>tenant_users</code> (contraseña inicial o generada con <code>must_change_password</code>).</td></tr>
           <tr><td><code>GET /v1/users</code></td><td><span class="badge b-blue">Autenticado</span></td><td>Lista usuarios activos del tenant bajo aislamiento RLS.</td></tr>
           <tr><td><code>DELETE /v1/users/{id}</code></td><td><span class="badge b-blue">Autenticado</span></td><td>Revoca refresh tokens activos y realiza Soft Delete en <code>tenant_users</code>.</td></tr>
+        </tbody>
+      </table>
+
+      <h3>Taxonomía de Scopes Granulares para API Keys (<code>X-Api-Key</code>)</h3>
+      <table>
+        <thead>
+          <tr><th>API</th><th>Funcionalidad</th><th>Scopes Permitidos</th><th>Retrocompatibilidad</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>content-api</code></td><td>Blog (Artículos, Revisiones, Taxonomías)</td><td><code>content:blog:read</code>, <code>content:blog:write</code>, <code>content:blog:publish</code></td><td><code>content:read</code>, <code>content:write</code>, <code>content:publish</code></td></tr>
+          <tr><td><code>content-api</code></td><td>Mi Sitio Web (<code>site_sections</code>)</td><td><code>content:sections:read</code>, <code>content:sections:write</code>, <code>content:sections:publish</code></td><td><code>content:read</code>, <code>content:write</code>, <code>content:publish</code></td></tr>
+          <tr><td><code>content-api</code></td><td>Deploy Hooks (Webhooks SSG)</td><td><code>content:webhooks:read</code>, <code>content:webhooks:write</code></td><td><code>content:read</code>, <code>content:publish</code></td></tr>
+          <tr><td><code>media-api</code></td><td>Biblioteca de Medios</td><td><code>media:read</code>, <code>media:write</code>, <code>media:delete</code></td><td><code>branding</code> restringido a <code>tenant:admin</code>/<code>platform:admin</code></td></tr>
+          <tr><td><code>crm-api</code></td><td>Clientes</td><td><code>crm:read</code>, <code>crm:write</code></td><td><code>tenant:admin</code> / <code>platform:admin</code></td></tr>
+          <tr><td><code>catalog-api</code></td><td>Categorías, Ítems y Variantes</td><td><code>catalog:read</code>, <code>catalog:write</code></td><td><code>tenant:admin</code> / <code>platform:admin</code></td></tr>
+          <tr><td><code>events-api</code></td><td>Calendarios, Eventos y Disponibilidad</td><td><code>events:read</code>, <code>events:write</code></td><td><code>tenant:admin</code> / <code>platform:admin</code></td></tr>
+          <tr><td><code>bookings-api</code></td><td>Reservas</td><td><code>bookings:read</code>, <code>bookings:write</code></td><td><code>tenant:admin</code> / <code>platform:admin</code></td></tr>
+          <tr><td><code>telemetry-api</code></td><td>Timeline y Métricas</td><td><code>telemetry:read</code>, <code>telemetry:write</code></td><td><code>tenant:admin</code> / <code>platform:admin</code></td></tr>
+          <tr><td><code>identity-api</code></td><td>Usuarios y API Keys del Tenant</td><td><code>identity:read</code>, <code>identity:write</code></td><td>Prohíbe emitir <code>tenant:admin</code>, <code>platform:admin</code> y <code>*</code></td></tr>
         </tbody>
       </table>
     </section>

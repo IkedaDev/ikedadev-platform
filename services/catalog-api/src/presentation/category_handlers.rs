@@ -1,4 +1,4 @@
-use super::item_handlers::require_catalog_write;
+use super::item_handlers::{require_catalog_read, require_catalog_write};
 use super::state::AppState;
 use crate::application::use_cases::{
     CreateCategoryCommand, CreateCategoryUseCase, DeleteCategoryUseCase, ListCategoriesUseCase,
@@ -60,6 +60,7 @@ pub async fn list_categories(
     State(state): State<AppState>,
     tenant: TenantContext,
 ) -> Result<impl IntoResponse, AppError> {
+    require_catalog_read(&tenant)?;
     let uc = ListCategoriesUseCase::new(state.category_repo.clone());
     let categories = uc.execute(tenant.tenant_id).await?;
     Ok(Json(ApiResponse::ok(categories)))

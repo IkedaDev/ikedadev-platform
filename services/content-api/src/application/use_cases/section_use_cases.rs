@@ -1,6 +1,6 @@
 use crate::application::rbac::{
-    has_content_publish, is_platform_admin, require_content_publish, require_content_read,
-    require_content_write,
+    has_sections_publish, is_platform_admin, require_sections_publish, require_sections_read,
+    require_sections_write,
 };
 use crate::application::use_cases::webhook_use_cases::dispatch_section_webhooks_async;
 use crate::domain::models::{SectionFieldDefinition, SectionStatus, SiteSection, WebhookEvent};
@@ -60,7 +60,7 @@ pub async fn create_section(
     cmd: CreateSectionCommand,
     allow_http_urls: bool,
 ) -> Result<SiteSection, AppError> {
-    require_content_publish(ctx)?;
+    require_sections_publish(ctx)?;
 
     let title = cmd.title.trim().to_string();
     if title.is_empty() || title.len() > 255 {
@@ -112,7 +112,7 @@ pub async fn list_sections(
     ctx: &TenantContext,
     status: Option<SectionStatus>,
 ) -> Result<Vec<SiteSection>, AppError> {
-    require_content_read(ctx)?;
+    require_sections_read(ctx)?;
     repo.list(ctx.tenant_id, status).await
 }
 
@@ -121,7 +121,7 @@ pub async fn get_section(
     ctx: &TenantContext,
     id: Uuid,
 ) -> Result<SiteSection, AppError> {
-    require_content_read(ctx)?;
+    require_sections_read(ctx)?;
     repo.find_by_id(ctx.tenant_id, id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("Section {id} not found")))
@@ -134,7 +134,7 @@ pub async fn get_section_by_key(
     ctx: &TenantContext,
     raw_key: &str,
 ) -> Result<SiteSection, AppError> {
-    require_content_read(ctx)?;
+    require_sections_read(ctx)?;
     let key = normalize_section_key(raw_key)?;
     let section = repo
         .find_by_key(ctx.tenant_id, &key)
@@ -160,14 +160,14 @@ pub async fn update_section(
     cmd: UpdateSectionCommand,
     allow_http_urls: bool,
 ) -> Result<SiteSection, AppError> {
-    require_content_write(ctx)?;
+    require_sections_write(ctx)?;
 
     let existing = repo
         .find_by_id(ctx.tenant_id, id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("Section {id} not found")))?;
 
-    let can_publish = has_content_publish(ctx);
+    let can_publish = has_sections_publish(ctx);
     let platform_admin = is_platform_admin(ctx);
 
     let touches_admin_metadata = cmd.section_key.is_some()
@@ -306,7 +306,7 @@ pub async fn update_section_status(
     cmd: UpdateSectionStatusCommand,
     allow_http_urls: bool,
 ) -> Result<SiteSection, AppError> {
-    require_content_publish(ctx)?;
+    require_sections_publish(ctx)?;
 
     let existing = repo
         .find_by_id(ctx.tenant_id, id)
@@ -372,7 +372,7 @@ pub async fn delete_section(
     ctx: &TenantContext,
     id: Uuid,
 ) -> Result<(), AppError> {
-    require_content_publish(ctx)?;
+    require_sections_publish(ctx)?;
 
     let existing = repo
         .find_by_id(ctx.tenant_id, id)

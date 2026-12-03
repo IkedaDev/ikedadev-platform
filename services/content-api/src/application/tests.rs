@@ -1017,3 +1017,156 @@ async fn test_section_rbac_and_structure_lock() {
     assert!(platform_alter.is_ok());
     assert!(!platform_alter.unwrap().is_structure_locked);
 }
+
+#[tokio::test]
+async fn test_granular_content_scopes_isolation_and_backwards_compatibility() {
+    use crate::application::use_cases::article_use_cases::get_article;
+    use crate::application::use_cases::section_use_cases::{
+        create_section, list_sections, CreateSectionCommand,
+    };
+    use crate::application::use_cases::taxonomy_use_cases::{list_categories, list_tags};
+    use crate::application::use_cases::webhook_use_cases::list_webhooks;
+    use crate::domain::models::{ContentCategory, ContentTag, SectionStatus};
+    use crate::domain::ports::{
+        CreateCategoryData, CreateTagData, TaxonomyRepository, UpdateCategoryData,
+    };
+
+    struct EmptyTaxonomyRepo;
+    #[async_trait]
+    impl TaxonomyRepository for EmptyTaxonomyRepo {
+        async fn create_category(
+            &self,
+            _data: CreateCategoryData,
+        ) -> Result<ContentCategory, AppError> {
+            unimplemented!()
+        }
+        async fn list_categories(
+            &self,
+            _tenant_id: Uuid,
+        ) -> Result<Vec<ContentCategory>, AppError> {
+            Ok(vec![])
+        }
+        async fn update_category(
+            &self,
+            _tenant_id: Uuid,
+            _id: Uuid,
+            _data: UpdateCategoryData,
+        ) -> Result<ContentCategory, AppError> {
+            unimplemented!()
+        }
+        async fn soft_delete_category(&self, _tenant_id: Uuid, _id: Uuid) -> Result<(), AppError> {
+            unimplemented!()
+        }
+        async fn create_tag(&self, _data: CreateTagData) -> Result<ContentTag, AppError> {
+            unimplemented!()
+        }
+        async fn list_tags(&self, _tenant_id: Uuid) -> Result<Vec<ContentTag>, AppError> {
+            Ok(vec![])
+        }
+        async fn soft_delete_tag(&self, _tenant_id: Uuid, _id: Uuid) -> Result<(), AppError> {
+            unimplemented!()
+        }
+    }
+
+    let tid = Uuid::new_v4();
+    let sample_art = sample_article(tid, ArticleStatus::Published);
+    let art_id = sample_art.id;
+    let article_repo = MockArticleRepo {
+        article: Mutex::new(sample_art),
+    };
+    let section_repo = MockSectionRepo {
+        section: Mutex::new(sample_section(tid, SectionStatus::Published, false)),
+    };
+    let taxonomy_repo = EmptyTaxonomyRepo;
+    let webhook_repo = MockWebhookRepo;
+
+    let sections_only =
+        TenantContext::new(tid).with_scopes(vec!["content:sections:read".to_string()]);
+    let blog_only = TenantContext::new(tid).with_scopes(vec!["content:blog:read".to_string()]);
+    let webhooks_only =
+        TenantContext::new(tid).with_scopes(vec!["content:webhooks:read".to_string()]);
+    let legacy_read = TenantContext::new(tid).with_scopes(vec!["content:read".to_string()]);
+
+    // 1. content:sections:read -> allowed on sections, forbidden on blog/taxonomies/webhooks & section writes
+    assert!(list_sections(&section_repo, &sections_only, None)
+        .await
+        .is_ok());
+    assert!(matches!(
+        get_article(&article_repo, &sections_only, art_id).await,
+        Err(AppError::Forbidden(_))
+    ));
+    assert!(matches!(
+        list_categories(&taxonomy_repo, &sections_only).await,
+        Err(AppError::Forbidden(_))
+    ));
+    assert!(matches!(
+        list_tags(&taxonomy_repo, &sections_only).await,
+        Err(AppError::Forbidden(_))
+    ));
+    assert!(matches!(
+        list_webhooks(&webhook_repo, &sections_only).await,
+        Err(AppError::Forbidden(_))
+    ));
+    assert!(matches!(
+        create_section(
+            &section_repo,
+            &sections_only,
+            CreateSectionCommand {
+                section_key: "hero".to_string(),
+                title: "Hero".to_string(),
+                description: None,
+                display_order: None,
+                fields_schema: vec![],
+                content: None,
+                is_structure_locked: None,
+            },
+            false,
+        )
+        .await,
+        Err(AppError::Forbidden(_))
+    ));
+
+    // 2. content:blog:read -> allowed on articles & taxonomies, forbidden on sections & webhooks
+    assert!(get_article(&article_repo, &blog_only, art_id).await.is_ok());
+    assert!(list_categories(&taxonomy_repo, &blog_only).await.is_ok());
+    assert!(list_tags(&taxonomy_repo, &blog_only).await.is_ok());
+    assert!(matches!(
+        list_sections(&section_repo, &blog_only, None).await,
+        Err(AppError::Forbidden(_))
+    ));
+    assert!(matches!(
+        list_webhooks(&webhook_repo, &blog_only).await,
+        Err(AppError::Forbidden(_))
+    ));
+
+    // 3. content:webhooks:read -> allowed on list_webhooks, forbidden on create_webhook & blog/sections
+    assert!(list_webhooks(&webhook_repo, &webhooks_only).await.is_ok());
+    assert!(matches!(
+        create_webhook(
+            &webhook_repo,
+            &webhooks_only,
+            CreateWebhookCommand {
+                name: "Test".to_string(),
+                target_url: "https://api.vercel.com/v1/integrations/deploy/prj/tok".to_string(),
+                events: None,
+                is_active: None,
+            },
+        )
+        .await,
+        Err(AppError::Forbidden(_))
+    ));
+    assert!(matches!(
+        list_sections(&section_repo, &webhooks_only, None).await,
+        Err(AppError::Forbidden(_))
+    ));
+
+    // 4. Legacy content:read -> backwards-compatible access across blog, sections & webhooks read
+    assert!(get_article(&article_repo, &legacy_read, art_id)
+        .await
+        .is_ok());
+    assert!(list_sections(&section_repo, &legacy_read, None)
+        .await
+        .is_ok());
+    assert!(list_categories(&taxonomy_repo, &legacy_read).await.is_ok());
+    assert!(list_webhooks(&webhook_repo, &legacy_read).await.is_ok());
+}

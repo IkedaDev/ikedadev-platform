@@ -117,6 +117,23 @@ CREATE POLICY tenant_isolation_<tabla> ON <tabla>
 - El traductor de `Criteria` a SQLx (`ikeda-core` con feature `sqlx`) valida todos los campos contra una whitelist por entidad, escapa wildcards `ILIKE` (`ESCAPE '\'`), limita la profundidad de anidamiento y usa parámetros vinculados (`push_bind`).
 - El feature flag `dev-auth` está **deshabilitado por defecto** en todos los `Cargo.toml` y `Dockerfile`.
 
+### 🔑 Taxonomía de Scopes Granulares para API Keys (`X-Api-Key`)
+
+`POST /v1/api-keys` exige al menos 1 scope válido perteneciente a la whitelist oficial (`GET /v1/api-keys/scopes`) y prohíbe emitir scopes administrativos o comodín (`tenant:admin`, `platform:admin`, `*`):
+
+| API | Funcionalidad | Scopes granulares | Retrocompatibilidad |
+| :--- | :--- | :--- | :--- |
+| **`content-api`** | **Blog** (Artículos, Revisiones, Taxonomías) | `content:blog:read`, `content:blog:write`, `content:blog:publish` | `content:read`, `content:write`, `content:publish` |
+| **`content-api`** | **Mi Sitio Web** (`site_sections`) | `content:sections:read`, `content:sections:write`, `content:sections:publish` | `content:read`, `content:write`, `content:publish` |
+| **`content-api`** | **Deploy Hooks** (Webhooks SSG) | `content:webhooks:read`, `content:webhooks:write` | `content:read` (lectura), `content:publish` (lectura y escritura) |
+| **`media-api`** | Biblioteca de Medios | `media:read`, `media:write`, `media:delete` | `tenant:admin` / `platform:admin` (requerido en contexto `branding`) |
+| **`crm-api`** | Clientes | `crm:read`, `crm:write` | `tenant:admin` / `platform:admin` |
+| **`catalog-api`** | Categorías, Ítems y Variantes | `catalog:read`, `catalog:write` | `tenant:admin` / `platform:admin` |
+| **`events-api`** | Calendarios, Eventos y Disponibilidad | `events:read`, `events:write` | `tenant:admin` / `platform:admin` |
+| **`bookings-api`** | Reservas | `bookings:read`, `bookings:write` | `tenant:admin` / `platform:admin` |
+| **`telemetry-api`** | Tracking, Auditoría y Métricas | `telemetry:read`, `telemetry:write` | `tenant:admin` / `platform:admin` |
+| **`identity-api`** | Usuarios y API Keys del Tenant | `identity:read`, `identity:write` | Nunca permite escalar a `tenant:admin`, `platform:admin` ni `*` |
+
 ---
 
 ## 🐳 Levantar el Entorno Local

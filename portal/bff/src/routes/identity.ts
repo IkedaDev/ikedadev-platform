@@ -25,9 +25,59 @@ const createUserSchema = z.object({
   must_change_password: z.boolean().optional(),
 });
 
+const SCOPE_IDENTIFIER_REGEX = /^[a-zA-Z0-9:_-]{1,64}$/;
+
+const ALLOWED_API_KEY_SCOPES = new Set<string>([
+  // Content — Blog
+  'content:blog:read',
+  'content:blog:write',
+  'content:blog:publish',
+  // Content — Site Sections
+  'content:sections:read',
+  'content:sections:write',
+  'content:sections:publish',
+  // Content — Deploy Hooks
+  'content:webhooks:read',
+  'content:webhooks:write',
+  // Content — Legacy broad scopes (backwards compatibility)
+  'content:read',
+  'content:write',
+  'content:publish',
+  // Media
+  'media:read',
+  'media:write',
+  'media:delete',
+  // CRM
+  'crm:read',
+  'crm:write',
+  // Catalog
+  'catalog:read',
+  'catalog:write',
+  // Events
+  'events:read',
+  'events:write',
+  // Bookings
+  'bookings:read',
+  'bookings:write',
+  // Telemetry
+  'telemetry:read',
+  'telemetry:write',
+  // Identity
+  'identity:read',
+  'identity:write',
+]);
+
+function isPrivilegedApiKeyScope(scope: string): boolean {
+  const lower = scope.toLowerCase();
+  return lower === 'platform:admin' || lower === 'tenant:admin' || scope === '*';
+}
+
 const createApiKeySchema = z.object({
   name: z.string().trim().min(1, 'El nombre de la API Key es obligatorio'),
-  scopes: z.array(z.string()).optional().default([]),
+  scopes: z
+    .array(z.string().trim())
+    .min(1, 'Debes seleccionar al menos un permiso para la API Key')
+    .max(64, 'Máximo 64 permisos por API Key'),
   expires_at: z.string().datetime().optional().nullable(),
 });
 
@@ -105,6 +155,19 @@ identityRoutes.delete('/users/:id', async (c) => {
   return c.json({ success: true, message: 'Usuario deshabilitado y eliminado' });
 });
 
+// GET /api/identity/api-keys/scopes
+identityRoutes.get('/api-keys/scopes', async (c) => {
+  const ctx = getCtx(c);
+  if (!isTenantAdmin(ctx.roles)) {
+    return forbiddenResponse(
+      c,
+      'Se requiere rol tenant:admin para consultar el catálogo de permisos.',
+    );
+  }
+  const catalog = await identityClient.listApiKeyScopes(ctx);
+  return c.json({ success: true, data: catalog });
+});
+
 // GET /api/identity/api-keys
 identityRoutes.get('/api-keys', async (c) => {
   const ctx = getCtx(c);
@@ -141,13 +204,45 @@ identityRoutes.post('/api-keys', async (c) => {
     return c.json(
       {
         success: false,
+        code: 'VALIDATION_ERROR',
         message: 'Datos de API Key inválidos',
         errors: parsed.error.flatten().fieldErrors,
       },
-      400,
+      422,
     );
   }
-  const created = await identityClient.createApiKey(parsed.data, ctx);
+
+  const normalizedScopes: string[] = [];
+  for (const scope of parsed.data.scopes) {
+    if (isPrivilegedApiKeyScope(scope)) {
+      return forbiddenResponse(
+        c,
+        `El permiso "${scope}" no está permitido para API Keys.`,
+      );
+    }
+    if (!SCOPE_IDENTIFIER_REGEX.test(scope) || !ALLOWED_API_KEY_SCOPES.has(scope)) {
+      return c.json(
+        {
+          success: false,
+          code: 'VALIDATION_ERROR',
+          message: `Permiso no válido o no permitido: "${scope}"`,
+          errors: { scopes: [`Permiso no permitido: ${scope}`] },
+        },
+        422,
+      );
+    }
+    if (!normalizedScopes.includes(scope)) {
+      normalizedScopes.push(scope);
+    }
+  }
+
+  const created = await identityClient.createApiKey(
+    {
+      ...parsed.data,
+      scopes: normalizedScopes,
+    },
+    ctx,
+  );
   return c.json({ success: true, data: created }, 201);
 });
 

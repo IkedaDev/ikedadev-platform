@@ -29,6 +29,23 @@ fn require_crm_write(ctx: &TenantContext) -> Result<(), AppError> {
     }
 }
 
+fn require_crm_read(ctx: &TenantContext) -> Result<(), AppError> {
+    if ctx.has_scope("crm:read")
+        || ctx.has_scope("crm:write")
+        || ctx.has_scope("tenant:admin")
+        || ctx.has_scope("platform:admin")
+        || ctx.has_scope("tenant:member")
+        || ctx.has_scope("staff")
+    {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden(
+            "Missing required scope: 'crm:read', 'crm:write', 'tenant:admin', or 'platform:admin'"
+                .to_string(),
+        ))
+    }
+}
+
 /// Creates a new client within the authenticated tenant.
 #[utoipa::path(
     post,
@@ -73,6 +90,7 @@ pub async fn get_client(
     tenant: TenantContext,
     Path(id): Path<Uuid>,
 ) -> Result<impl IntoResponse, AppError> {
+    require_crm_read(&tenant)?;
     let use_case = GetClientUseCase::new(state.client_repo.clone());
     let client = use_case.execute(tenant.tenant_id, id).await?;
     Ok(Json(ApiResponse::ok(client)))
@@ -149,6 +167,7 @@ pub async fn search_clients(
     tenant: TenantContext,
     Json(criteria): Json<Criteria>,
 ) -> Result<impl IntoResponse, AppError> {
+    require_crm_read(&tenant)?;
     let use_case = SearchClientsUseCase::new(state.client_repo.clone());
     let page = use_case.execute(tenant.tenant_id, criteria).await?;
     Ok(Json(page))

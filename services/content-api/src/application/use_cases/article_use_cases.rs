@@ -1,6 +1,6 @@
 use crate::application::preview_token::{PreviewTokenResponse, PreviewTokenService};
 use crate::application::rbac::{
-    has_content_publish, require_content_publish, require_content_read, require_content_write,
+    has_blog_publish, require_blog_publish, require_blog_read, require_blog_write,
 };
 use crate::application::use_cases::webhook_use_cases::dispatch_deploy_hooks;
 use crate::domain::models::{Article, ArticleRevision, ArticleSeo, ArticleStatus, WebhookEvent};
@@ -75,7 +75,7 @@ pub async fn create_article(
     cmd: CreateArticleCommand,
     allow_http_urls: bool,
 ) -> Result<Article, AppError> {
-    require_content_write(ctx)?;
+    require_blog_write(ctx)?;
 
     let title = cmd.title.trim().to_string();
     if title.is_empty() || title.len() > 255 {
@@ -160,7 +160,7 @@ pub async fn get_article(
     ctx: &TenantContext,
     id: Uuid,
 ) -> Result<Article, AppError> {
-    require_content_read(ctx)?;
+    require_blog_read(ctx)?;
     repo.find_by_id(ctx.tenant_id, id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("Article '{id}' not found")))
@@ -172,7 +172,7 @@ pub async fn get_article_by_slug(
     ctx: &TenantContext,
     slug: &str,
 ) -> Result<Article, AppError> {
-    require_content_read(ctx)?;
+    require_blog_read(ctx)?;
     let normalized = slug.trim().to_ascii_lowercase();
     if normalized.is_empty() {
         return Err(AppError::BadRequest("slug cannot be empty".to_string()));
@@ -188,7 +188,7 @@ pub async fn search_articles(
     ctx: &TenantContext,
     criteria: &Criteria,
 ) -> Result<(Vec<Article>, u64), AppError> {
-    require_content_read(ctx)?;
+    require_blog_read(ctx)?;
     repo.search(ctx.tenant_id, criteria).await
 }
 
@@ -208,14 +208,14 @@ pub async fn update_article(
     cmd: UpdateArticleCommand,
     allow_http_urls: bool,
 ) -> Result<Article, AppError> {
-    require_content_write(ctx)?;
+    require_blog_write(ctx)?;
 
     let existing = repo
         .find_by_id(ctx.tenant_id, id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("Article '{id}' not found")))?;
 
-    if existing.status != ArticleStatus::Draft && !has_content_publish(ctx) {
+    if existing.status != ArticleStatus::Draft && !has_blog_publish(ctx) {
         return Err(AppError::Forbidden(format!(
             "Only users with 'content:publish' may edit articles in '{}' status",
             existing.status.as_str()
@@ -350,7 +350,7 @@ pub async fn update_article_status(
     id: Uuid,
     cmd: UpdateArticleStatusCommand,
 ) -> Result<Article, AppError> {
-    require_content_publish(ctx)?;
+    require_blog_publish(ctx)?;
 
     let existing = repo
         .find_by_id(ctx.tenant_id, id)
@@ -431,7 +431,7 @@ pub async fn delete_article(
     ctx: &TenantContext,
     id: Uuid,
 ) -> Result<(), AppError> {
-    require_content_publish(ctx)?;
+    require_blog_publish(ctx)?;
 
     let deleted = repo.soft_delete(ctx.tenant_id, id).await?;
     if deleted.status == ArticleStatus::Published {
@@ -453,7 +453,7 @@ pub async fn list_article_revisions(
     ctx: &TenantContext,
     article_id: Uuid,
 ) -> Result<Vec<ArticleRevision>, AppError> {
-    require_content_read(ctx)?;
+    require_blog_read(ctx)?;
     let _ = repo
         .find_by_id(ctx.tenant_id, article_id)
         .await?
@@ -471,7 +471,7 @@ pub async fn restore_article_revision(
     article_id: Uuid,
     revision_id: Uuid,
 ) -> Result<Article, AppError> {
-    require_content_publish(ctx)?;
+    require_blog_publish(ctx)?;
 
     let existing = repo
         .find_by_id(ctx.tenant_id, article_id)
@@ -542,7 +542,7 @@ pub async fn generate_preview_token(
     ctx: &TenantContext,
     article_id: Uuid,
 ) -> Result<PreviewTokenResponse, AppError> {
-    require_content_read(ctx)?;
+    require_blog_read(ctx)?;
     let article = repo
         .find_by_id(ctx.tenant_id, article_id)
         .await?

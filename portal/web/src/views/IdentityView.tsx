@@ -2,7 +2,19 @@ import { Check, Copy, KeyRound, ShieldCheck, Trash2, UserPlus, Users } from 'luc
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { BffApiError, bffClient } from '../api/bffClient';
 import { usePermissions } from '../auth/permissions';
-import type { ApiKeySummary, AuthUser, CreatedApiKey, TenantUser } from '../types/api';
+import {
+  ApiKeyScopeBadges,
+  ApiKeyScopeSelector,
+} from '../components/identity/ApiKeyScopeSelector';
+import { useTheme } from '../context/ThemeProvider';
+import type {
+  ApiKeyScopeCatalog,
+  ApiKeySummary,
+  AuthUser,
+  CreatedApiKey,
+  TenantFeatures,
+  TenantUser,
+} from '../types/api';
 import {
   Button,
   DataTable,
@@ -18,40 +30,11 @@ import {
 
 type IdentityTab = 'team' | 'integrations';
 
-const PERMISSION_OPTIONS: Array<{ id: string; label: string; description: string }> = [
-  { id: 'crm:write', label: 'Gestión de clientes', description: 'Crear, editar y consultar clientes' },
-  {
-    id: 'catalog:write',
-    label: 'Gestión de catálogo',
-    description: 'Administrar categorías, servicios y productos',
-  },
-  {
-    id: 'events:write',
-    label: 'Gestión de agenda y reservas',
-    description: 'Consultar disponibilidad y crear reservas',
-  },
-  {
-    id: 'telemetry:read',
-    label: 'Lectura de actividad',
-    description: 'Consultar historial y métricas de uso',
-  },
-];
-
 function formatRoleLabel(roles: string[]): string {
   if (roles.includes('tenant:admin') || roles.includes('platform:admin')) {
     return 'Administrador';
   }
   return 'Colaborador';
-}
-
-function formatPermissionLabel(scope: string): string {
-  const found = PERMISSION_OPTIONS.find((p) => p.id === scope);
-  if (found) return found.label;
-  if (scope.startsWith('crm')) return 'Clientes';
-  if (scope.startsWith('catalog')) return 'Catálogo';
-  if (scope.startsWith('events') || scope.startsWith('bookings')) return 'Agenda y reservas';
-  if (scope.startsWith('telemetry')) return 'Actividad';
-  return scope;
 }
 
 interface UserDrawerFormProps {
@@ -172,28 +155,27 @@ function UserDrawerForm({ onDirtyChange, onSaved, onCancel }: UserDrawerFormProp
 }
 
 interface ApiKeyDrawerFormProps {
+  catalog: ApiKeyScopeCatalog | null;
+  tenantFeatures?: TenantFeatures;
   onDirtyChange: (dirty: boolean) => void;
   onCreated: (created: CreatedApiKey) => void;
   onCancel: () => void;
 }
 
-function ApiKeyDrawerForm({ onDirtyChange, onCreated, onCancel }: ApiKeyDrawerFormProps) {
+function ApiKeyDrawerForm({
+  catalog,
+  tenantFeatures,
+  onDirtyChange,
+  onCreated,
+  onCancel,
+}: ApiKeyDrawerFormProps) {
   const { toast } = useToast();
   const [name, setName] = useState('');
   const [selectedPermissions, setSelectedPermissions] = useState<string[]>([
-    'crm:write',
-    'catalog:write',
-    'events:write',
+    'content:sections:read',
   ]);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-
-  const togglePermission = (id: string) => {
-    setSelectedPermissions((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
-    );
-    onDirtyChange(true);
-  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -243,27 +225,19 @@ function ApiKeyDrawerForm({ onDirtyChange, onCreated, onCancel }: ApiKeyDrawerFo
           setName(e.target.value);
           onDirtyChange(true);
         }}
-        placeholder="Ej: Sitio web de reservas"
+        placeholder="Ej: Sitio web Astro (producción)"
       />
 
-      <div className="field">
-        <span className="field-label">Permisos asignados</span>
-        <div className="card card-compact stack-sm">
-          {PERMISSION_OPTIONS.map((perm) => (
-            <label key={perm.id} className="checkbox-row">
-              <input
-                type="checkbox"
-                checked={selectedPermissions.includes(perm.id)}
-                onChange={() => togglePermission(perm.id)}
-              />
-              <div className="stack-xs">
-                <span className="text-sm font-semibold">{perm.label}</span>
-                <span className="text-xs text-muted">{perm.description}</span>
-              </div>
-            </label>
-          ))}
-        </div>
-      </div>
+      <ApiKeyScopeSelector
+        catalog={catalog}
+        selectedScopes={selectedPermissions}
+        onChange={(next) => {
+          setSelectedPermissions(next);
+          onDirtyChange(true);
+        }}
+        tenantFeatures={tenantFeatures}
+        disabled={saving}
+      />
 
       <div className="row-end">
         <Button variant="secondary" type="button" onClick={onCancel} disabled={saving}>
@@ -327,6 +301,7 @@ export interface IdentityViewProps {
 
 export function IdentityView({ user }: IdentityViewProps) {
   const { can } = usePermissions(user);
+  const { settings } = useTheme();
   const canWrite = can('identity:write');
   const { openDrawer, closeDrawer } = useDrawer();
   const { openModal, closeModal, confirm } = useModal();
@@ -335,6 +310,7 @@ export function IdentityView({ user }: IdentityViewProps) {
   const [activeTab, setActiveTab] = useState<IdentityTab>('team');
   const [users, setUsers] = useState<TenantUser[]>([]);
   const [apiKeys, setApiKeys] = useState<ApiKeySummary[]>([]);
+  const [scopeCatalog, setScopeCatalog] = useState<ApiKeyScopeCatalog | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -345,12 +321,16 @@ export function IdentityView({ user }: IdentityViewProps) {
     setLoading(true);
     setError(null);
     try {
-      const [u, k] = await Promise.all([
+      const [u, k, catalog] = await Promise.all([
         bffClient.listUsers(),
         canWrite ? bffClient.listApiKeys() : Promise.resolve<ApiKeySummary[]>([]),
+        canWrite
+          ? bffClient.listApiKeyScopes().catch(() => null)
+          : Promise.resolve<ApiKeyScopeCatalog | null>(null),
       ]);
       setUsers(u);
       setApiKeys(k);
+      if (catalog) setScopeCatalog(catalog);
     } catch (err) {
       setError(
         err instanceof Error
@@ -456,11 +436,13 @@ export function IdentityView({ user }: IdentityViewProps) {
     dirtyRef.current = false;
     openDrawer({
       title: 'Nueva clave de integración',
-      subtitle: 'Permite conectar aplicaciones externas de forma segura.',
-      size: 'sm',
+      subtitle: 'Asigna únicamente los permisos granulares que necesita la aplicación externa.',
+      size: 'md',
       hasUnsavedChanges: () => dirtyRef.current,
       content: (
         <ApiKeyDrawerForm
+          catalog={scopeCatalog}
+          tenantFeatures={settings.features}
           onDirtyChange={(dirty) => {
             dirtyRef.current = dirty;
           }}
@@ -473,7 +455,7 @@ export function IdentityView({ user }: IdentityViewProps) {
         />
       ),
     });
-  }, [openDrawer, closeDrawer, loadData, showRevealModal]);
+  }, [openDrawer, closeDrawer, loadData, showRevealModal, scopeCatalog, settings.features]);
 
   const handleDeleteUser = useCallback(
     async (user: TenantUser) => {
@@ -609,16 +591,7 @@ export function IdentityView({ user }: IdentityViewProps) {
         key: 'scopes',
         header: 'Permisos',
         hideOnMobile: true,
-        render: (k) =>
-          k.scopes.length > 0 ? (
-            <div className="chip-list">
-              {k.scopes.map((s) => (
-                <StatusBadge key={s} label={formatPermissionLabel(s)} tone="blue" />
-              ))}
-            </div>
-          ) : (
-            <span className="text-muted">—</span>
-          ),
+        render: (k) => <ApiKeyScopeBadges scopes={k.scopes} />,
       },
       {
         key: 'created_at',

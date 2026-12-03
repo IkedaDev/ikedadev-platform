@@ -1,4 +1,4 @@
-use super::event_handlers::require_events_write;
+use super::event_handlers::{require_events_read, require_events_write};
 use super::state::AppState;
 use crate::application::use_cases::{
     CreateCalendarCommand, CreateCalendarUseCase, DeleteCalendarUseCase, UpdateCalendarCommand,
@@ -55,6 +55,7 @@ pub async fn list_calendars(
     State(state): State<AppState>,
     tenant: TenantContext,
 ) -> Result<impl IntoResponse, AppError> {
+    require_events_read(&tenant)?;
     let calendars = state.calendar_repo.find_by_tenant(tenant.tenant_id).await?;
 
     Ok(Json(ApiResponse::ok(calendars)))
@@ -79,6 +80,7 @@ pub async fn get_calendar(
     tenant: TenantContext,
     Path(id): Path<Uuid>,
 ) -> Result<impl IntoResponse, AppError> {
+    require_events_read(&tenant)?;
     let calendar = state
         .calendar_repo
         .find_by_id(tenant.tenant_id, id)
