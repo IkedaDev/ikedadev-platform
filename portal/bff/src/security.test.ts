@@ -902,7 +902,7 @@ describe('[BFF-08] Booking Orchestration Resilience', () => {
           clientId: TENANT_A_ID,
           calendarId: TENANT_B_ID,
           catalogItemIds: [item1, item2Missing],
-          startsAt: '2026-12-01T15:00:00.000Z',
+          startsAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
         }),
       });
       assert.equal(res.status, 404);

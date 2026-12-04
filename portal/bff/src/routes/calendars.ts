@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { canWriteEvents, forbiddenResponse } from '../auth/permissions.js';
+import { canWriteEvents, forbiddenResponse, isTenantAdmin } from '../auth/permissions.js';
 import { eventsClient } from '../clients/eventsClient.js';
 import { getAuthRequestContext as getCtx } from '../middleware/auth.js';
 
@@ -54,8 +54,8 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 // POST /api/calendars
 calendarsRoutes.post('/', async (c) => {
   const ctx = getCtx(c);
-  if (!canWriteEvents(ctx.roles)) {
-    return forbiddenResponse(c, 'No tienes permisos para crear calendarios.');
+  if (!isTenantAdmin(ctx.roles)) {
+    return forbiddenResponse(c, 'Solo administradores pueden crear calendarios.');
   }
   const raw = await c.req.json().catch(() => null);
   const parsed = createCalendarSchema.safeParse(raw);

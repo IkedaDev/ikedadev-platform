@@ -4499,14 +4499,19 @@ textarea {
   min-width: 0;
 }
 
-.bcal-fav-btn {
-  height: 40px;
-  width: 40px;
+.btn.bcal-fav-btn {
+  height: 42px;
+  width: 42px;
   padding: 0;
   flex-shrink: 0;
+  color: var(--color-text-muted);
 }
 
-.bcal-fav-btn.is-favorite {
+.btn.bcal-fav-btn:hover:not(:disabled) {
+  color: var(--color-warning);
+}
+
+.btn.bcal-fav-btn.is-favorite {
   color: var(--color-warning);
   border-color: color-mix(in srgb, var(--color-warning) 45%, transparent);
   background-color: var(--color-warning-soft);
@@ -4623,8 +4628,8 @@ textarea {
 
 
 /* Working Hours Editor & Free Calendar Events */
-.bcal-hours-btn {
-  height: 40px;
+.btn.bcal-hours-btn {
+  height: 42px;
   flex-shrink: 0;
 }
 

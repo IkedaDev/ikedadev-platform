@@ -151,7 +151,7 @@ export function CalendarEventDrawer({
           timezone: calendar.timezone || 'America/Santiago',
           rrule: presetToRrule(recurrence),
         });
-        toast.success(`Horario bloqueado: "${title.trim()}".`);
+        toast.success(`Evento guardado: "${title.trim()}".`);
       }
       onDirtyChange(false);
       onSaved();
@@ -327,7 +327,7 @@ export function CalendarEventDrawer({
           </Button>
           {canWriteEvents && (
             <Button variant="primary" type="submit" isLoading={saving} disabled={deleting}>
-              {existingInstance ? 'Guardar cambios' : 'Bloquear horario'}
+              {existingInstance ? 'Guardar cambios' : 'Guardar evento'}
             </Button>
           )}
         </div>

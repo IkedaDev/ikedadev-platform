@@ -136,6 +136,7 @@ interface BookingDrawerFormProps {
   defaultCalendarId: string;
   defaultStartsAtLocal: string;
   defaultCurrency: string;
+  canBookPast: boolean;
   onDirtyChange: (dirty: boolean) => void;
   onSaved: () => void;
   onCancel: () => void;
@@ -157,6 +158,7 @@ function BookingDrawerForm({
   defaultCalendarId,
   defaultStartsAtLocal,
   defaultCurrency,
+  canBookPast,
   onDirtyChange,
   onSaved,
   onCancel,
@@ -291,6 +293,17 @@ function BookingDrawerForm({
 
     if (!calendarId || !clientId || selectedItemIds.length === 0 || !startsAtLocal) {
       setFormError('Selecciona calendario, cliente, al menos un servicio y la fecha/hora.');
+      return;
+    }
+
+    const parsedStart = new Date(startsAtLocal);
+    if (Number.isNaN(parsedStart.getTime())) {
+      setFormError('La fecha y hora de inicio no es válida.');
+      return;
+    }
+    const PAST_TOLERANCE_MS = 5 * 60 * 1000;
+    if (!canBookPast && parsedStart.getTime() < Date.now() - PAST_TOLERANCE_MS) {
+      setFormError('No puedes agendar reservas en un horario anterior a la hora actual.');
       return;
     }
 
@@ -482,6 +495,7 @@ function BookingDrawerForm({
         label="Fecha y hora de inicio"
         required
         type="datetime-local"
+        min={!canBookPast ? toLocalDateTimeInputValue(new Date().toISOString()) : undefined}
         value={startsAtLocal}
         onChange={(e) => {
           setStartsAtLocal(e.target.value);
@@ -780,16 +794,109 @@ function CalendarDrawerForm({
   );
 }
 
+interface CalendarSlotDrawerProps {
+  selectedCalendar: Calendar;
+  calendars: Calendar[];
+  clients: Client[];
+  catalogItems: CatalogItem[];
+  defaultStartsAtLocal: string;
+  defaultCurrency: string;
+  canCreateBooking: boolean;
+  canWriteEvents: boolean;
+  canBookPast: boolean;
+  initialMode: 'booking' | 'event';
+  onDirtyChange: (dirty: boolean) => void;
+  onSaved: () => void;
+  onCancel: () => void;
+}
+
+function CalendarSlotDrawer({
+  selectedCalendar,
+  calendars,
+  clients,
+  catalogItems,
+  defaultStartsAtLocal,
+  defaultCurrency,
+  canCreateBooking,
+  canWriteEvents,
+  canBookPast,
+  initialMode,
+  onDirtyChange,
+  onSaved,
+  onCancel,
+}: CalendarSlotDrawerProps) {
+  const [mode, setMode] = useState<'booking' | 'event'>(initialMode);
+  const showModeTabs = canCreateBooking && canWriteEvents;
+
+  return (
+    <div className="stack-md">
+      {showModeTabs && (
+        <div className="tabs" role="tablist" aria-label="Tipo de registro en agenda">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'booking'}
+            className={`tab-btn ${mode === 'booking' ? 'active' : ''}`}
+            onClick={() => {
+              setMode('booking');
+              onDirtyChange(false);
+            }}
+          >
+            Reserva (con servicio)
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'event'}
+            className={`tab-btn ${mode === 'event' ? 'active' : ''}`}
+            onClick={() => {
+              setMode('event');
+              onDirtyChange(false);
+            }}
+          >
+            Evento libre
+          </button>
+        </div>
+      )}
+
+      {mode === 'booking' && canCreateBooking ? (
+        <BookingDrawerForm
+          calendars={calendars}
+          clients={clients}
+          catalogItems={catalogItems}
+          defaultCalendarId={selectedCalendar.id}
+          defaultStartsAtLocal={defaultStartsAtLocal}
+          defaultCurrency={defaultCurrency}
+          canBookPast={canBookPast}
+          onDirtyChange={onDirtyChange}
+          onSaved={onSaved}
+          onCancel={onCancel}
+        />
+      ) : (
+        <CalendarEventDrawer
+          calendar={selectedCalendar}
+          existingInstance={null}
+          defaultStartsAtLocal={defaultStartsAtLocal}
+          canWriteEvents={canWriteEvents}
+          onDirtyChange={onDirtyChange}
+          onSaved={onSaved}
+          onCancel={onCancel}
+        />
+      )}
+    </div>
+  );
+}
+
 export interface BookingsViewProps {
   user: AuthUser;
 }
 
 export function BookingsView({ user }: BookingsViewProps) {
   const { settings } = useTheme();
-  const { can } = usePermissions(user);
+  const { can, isAdmin } = usePermissions(user);
   const canWriteBookings = can('bookings:write');
   const canWriteEvents = can('events:write');
-  const canCreateCalendar = settings.features.events !== false && canWriteEvents;
+  const canCreateCalendar = settings.features.events !== false && isAdmin;
   const canCreateBooking = canWriteBookings && canWriteEvents;
   const { openDrawer, closeDrawer } = useDrawer();
   const { confirm } = useModal();
@@ -972,6 +1079,7 @@ export function BookingsView({ user }: BookingsViewProps) {
             defaultCalendarId={selectedCalendarId}
             defaultStartsAtLocal={defaultStart}
             defaultCurrency={settings.locale.currency}
+            canBookPast={isAdmin}
             onDirtyChange={(dirty) => {
               dirtyRef.current = dirty;
             }}
@@ -992,6 +1100,7 @@ export function BookingsView({ user }: BookingsViewProps) {
       catalogItems,
       selectedCalendarId,
       settings.locale.currency,
+      isAdmin,
       loadBookings,
       loadAvailability,
     ],
@@ -1176,7 +1285,7 @@ export function BookingsView({ user }: BookingsViewProps) {
       if (!existing && !canWriteEvents) return;
       dirtyRef.current = false;
       openDrawer({
-        title: existing ? 'Evento del calendario' : 'Bloquear horario / Nuevo evento',
+        title: existing ? 'Evento del calendario' : 'Nuevo evento',
         subtitle: selectedCalendar.name,
         size: 'md',
         hasUnsavedChanges: () => dirtyRef.current,
@@ -1199,6 +1308,62 @@ export function BookingsView({ user }: BookingsViewProps) {
       });
     },
     [selectedCalendar, canWriteEvents, openDrawer, closeDrawer, loadBookings, loadAvailability],
+  );
+
+  const openSlotDrawer = useCallback(
+    (prefillStartsAt: string) => {
+      if (!selectedCalendar) return;
+      if (!canCreateBooking && !canWriteEvents) return;
+
+      const parsedStart = new Date(prefillStartsAt);
+      const isPast = !Number.isNaN(parsedStart.getTime()) && parsedStart.getTime() < Date.now();
+      const initialMode: 'booking' | 'event' =
+        !canCreateBooking || (!isAdmin && isPast && canWriteEvents) ? 'event' : 'booking';
+
+      dirtyRef.current = false;
+      openDrawer({
+        title: 'Agendar o crear evento',
+        subtitle: selectedCalendar.name,
+        size: 'md',
+        hasUnsavedChanges: () => dirtyRef.current,
+        content: (
+          <CalendarSlotDrawer
+            selectedCalendar={selectedCalendar}
+            calendars={calendars}
+            clients={clients}
+            catalogItems={catalogItems}
+            defaultStartsAtLocal={prefillStartsAt}
+            defaultCurrency={settings.locale.currency}
+            canCreateBooking={canCreateBooking}
+            canWriteEvents={canWriteEvents}
+            canBookPast={isAdmin}
+            initialMode={initialMode}
+            onDirtyChange={(dirty) => {
+              dirtyRef.current = dirty;
+            }}
+            onCancel={() => closeDrawer(false)}
+            onSaved={() => {
+              closeDrawer(true);
+              void Promise.all([loadBookings(), loadAvailability()]);
+            }}
+          />
+        ),
+      });
+    },
+    [
+      selectedCalendar,
+      canCreateBooking,
+      canWriteEvents,
+      isAdmin,
+      openDrawer,
+      closeDrawer,
+      calendars,
+      clients,
+      catalogItems,
+      settings.locale.currency,
+      loadBookings,
+      loadAvailability,
+    ],
   );
 
   return (
@@ -1226,7 +1391,7 @@ export function BookingsView({ user }: BookingsViewProps) {
               icon={<CalendarOff size={15} />}
               onClick={() => openCalendarEventDrawer(null)}
             >
-              Bloquear horario
+              Nuevo evento
             </Button>
           )}
           <Button
@@ -1301,12 +1466,12 @@ export function BookingsView({ user }: BookingsViewProps) {
                   ))}
                 </Select>
                 <Button
-                  variant={isSelectedFavorite ? 'secondary' : 'ghost'}
-                  size="sm"
+                  variant="secondary"
+                  size="md"
                   type="button"
                   className={`bcal-fav-btn ${isSelectedFavorite ? 'is-favorite' : ''}`}
                   disabled={!selectedCalendarId}
-                  icon={<Star size={15} fill={isSelectedFavorite ? 'currentColor' : 'none'} />}
+                  icon={<Star size={16} fill={isSelectedFavorite ? 'currentColor' : 'none'} />}
                   onClick={handleToggleFavoriteCalendar}
                   aria-label={
                     isSelectedFavorite
@@ -1322,10 +1487,10 @@ export function BookingsView({ user }: BookingsViewProps) {
                 {canWriteEvents && selectedCalendar && (
                   <Button
                     variant="secondary"
-                    size="sm"
+                    size="md"
                     type="button"
                     className="bcal-hours-btn"
-                    icon={<SlidersHorizontal size={14} />}
+                    icon={<SlidersHorizontal size={15} />}
                     onClick={openWorkingHoursDrawer}
                     title="Configurar horario de atención y colación"
                   >
@@ -1397,6 +1562,8 @@ export function BookingsView({ user }: BookingsViewProps) {
             anchorDate={calendarAnchor}
             isLoading={loading || bookingsLoading}
             canCreateBooking={canCreateBooking}
+            canCreateEvent={canWriteEvents && Boolean(selectedCalendar)}
+            canBookPast={isAdmin}
             statusLabels={BOOKING_STATUS_LABEL}
             statusTone={bookingStatusTone}
             onToggleShowAvailable={() => setShowAvailableSlots((prev) => !prev)}
@@ -1412,9 +1579,7 @@ export function BookingsView({ user }: BookingsViewProps) {
             onSelectBooking={openBookingDetailDrawer}
             onSelectCalendarEvent={(ev) => openCalendarEventDrawer(ev)}
             onSelectEmptySlot={(startsAtLocal) => {
-              if (canCreateBooking) {
-                openBookingDrawer(startsAtLocal);
-              }
+              openSlotDrawer(startsAtLocal);
             }}
           />
         </>

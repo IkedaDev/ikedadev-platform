@@ -4,6 +4,7 @@ import {
   canWriteBookings,
   canWriteEvents,
   forbiddenResponse,
+  isTenantAdmin,
 } from '../auth/permissions.js';
 import { bookingsClient } from '../clients/bookingsClient.js';
 import { catalogClient } from '../clients/catalogClient.js';
@@ -260,6 +261,20 @@ bookingsRoutes.post('/', async (c) => {
   }
 
   const { clientId, calendarId, catalogItemIds, startsAt, notes, metadata } = parsed.data;
+  const PAST_BOOKING_TOLERANCE_MS = 5 * 60 * 1000;
+  if (
+    !isTenantAdmin(ctx.roles) &&
+    new Date(startsAt).getTime() < Date.now() - PAST_BOOKING_TOLERANCE_MS
+  ) {
+    return c.json(
+      {
+        success: false,
+        code: 'PAST_BOOKING_NOT_ALLOWED',
+        message: 'No puedes agendar reservas en un horario anterior a la hora actual.',
+      },
+      422,
+    );
+  }
   const idempotencyKey = c.req.header('Idempotency-Key')?.trim() || undefined;
 
   // Step 1: Parallel fetch of client, catalog items (batch), and calendar

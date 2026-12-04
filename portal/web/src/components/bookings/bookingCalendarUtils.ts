@@ -189,27 +189,50 @@ export function formatBookingTimeRange(startsAtIso: string, endsAtIso: string): 
 
 /**
  * Computes visible hour rows for week/day views.
- * Defaults to 08:00–21:00 and expands automatically if any booking or calendar event falls outside that range.
+ * Uses the calendar's configured `workingHours` bounds when present (falling back to 08:00–21:00),
+ * and expands automatically if any booking or calendar event falls outside that range.
  */
 export function computeVisibleHours(
   bookings: EnrichedBooking[],
   calendarEvents: CalendarEventInstance[] = [],
+  workingHours?: Calendar['working_hours'] | null,
 ): number[] {
-  let minHour = DEFAULT_START_HOUR;
-  let maxHour = DEFAULT_END_HOUR;
+  let minHour: number | null = null;
+  let maxHour: number | null = null;
+
+  if (workingHours && typeof workingHours === 'object') {
+    for (const rawDay of Object.values(workingHours)) {
+      if (!Array.isArray(rawDay)) continue;
+      for (const item of rawDay) {
+        if (!item || typeof item !== 'object') continue;
+        const iv = item as WorkingHoursInterval;
+        if (typeof iv.start !== 'string' || typeof iv.end !== 'string') continue;
+        const s = parseHhmmMinutes(iv.start);
+        const e = parseHhmmMinutes(iv.end);
+        if (s === null || e === null || e <= s) continue;
+        const startH = Math.min(23, Math.max(0, Math.floor(s / 60)));
+        const endH = Math.min(23, Math.max(0, Math.floor((e - 1) / 60)));
+        if (minHour === null || startH < minHour) minHour = startH;
+        if (maxHour === null || endH > maxHour) maxHour = endH;
+      }
+    }
+  }
+
+  let resolvedMin = minHour ?? DEFAULT_START_HOUR;
+  let resolvedMax = maxHour ?? DEFAULT_END_HOUR;
 
   const inspectRange = (startsAtIso: string, endsAtIso: string) => {
     const start = new Date(startsAtIso);
     const end = new Date(endsAtIso);
     if (!Number.isNaN(start.getTime())) {
       const sHour = start.getHours();
-      if (sHour < minHour) minHour = sHour;
-      if (sHour > maxHour) maxHour = sHour;
+      if (sHour < resolvedMin) resolvedMin = sHour;
+      if (sHour > resolvedMax) resolvedMax = sHour;
     }
     if (!Number.isNaN(end.getTime())) {
       const eHour = end.getMinutes() > 0 ? end.getHours() + 1 : end.getHours();
       const clampedEnd = Math.min(23, Math.max(0, eHour));
-      if (clampedEnd > maxHour) maxHour = clampedEnd;
+      if (clampedEnd > resolvedMax) resolvedMax = clampedEnd;
     }
   };
 
@@ -221,7 +244,7 @@ export function computeVisibleHours(
   }
 
   const hours: number[] = [];
-  for (let h = Math.max(0, minHour); h <= Math.min(23, maxHour); h += 1) {
+  for (let h = Math.max(0, resolvedMin); h <= Math.min(23, resolvedMax); h += 1) {
     hours.push(h);
   }
   return hours;
@@ -339,13 +362,16 @@ export function formatAvailableSlotsForClipboard(params: {
   slotDurationMinutes: number;
   minHour: number;
   maxHour: number;
+  now?: Date;
 }): string | null {
   const { slots, days, calendarName, slotDurationMinutes, minHour, maxHour } = params;
+  const nowMs = (params.now ?? new Date()).getTime();
   const byDay = new Map<string, TimeRange[]>();
 
   for (const slot of slots) {
     const start = new Date(slot.starts_at);
     if (Number.isNaN(start.getTime())) continue;
+    if (start.getTime() < nowMs) continue;
     const hour = start.getHours();
     if (hour < minHour || hour > maxHour) continue;
     const key = toLocalDateKey(start);

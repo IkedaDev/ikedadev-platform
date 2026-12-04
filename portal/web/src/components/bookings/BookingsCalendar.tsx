@@ -55,6 +55,8 @@ export interface BookingsCalendarProps {
   anchorDate: Date;
   isLoading: boolean;
   canCreateBooking: boolean;
+  canCreateEvent: boolean;
+  canBookPast: boolean;
   statusLabels: Record<BookingStatus, string>;
   statusTone: (status: BookingStatus) => StatusTone;
   onToggleShowAvailable: () => void;
@@ -81,6 +83,8 @@ export function BookingsCalendar({
   anchorDate,
   isLoading,
   canCreateBooking,
+  canCreateEvent,
+  canBookPast,
   statusLabels,
   statusTone,
   onToggleShowAvailable,
@@ -103,8 +107,11 @@ export function BookingsCalendar({
     [anchorDate, periodMode],
   );
 
-  const todayKey = toLocalDateKey(new Date());
-  const nowHour = new Date().getHours();
+  const nowDate = new Date();
+  const nowMs = nowDate.getTime();
+  const todayKey = toLocalDateKey(nowDate);
+  const nowHour = nowDate.getHours();
+  const canInteractWithSlot = canCreateBooking || canCreateEvent;
 
   const bookingsByDay = useMemo(() => groupBookingsByDateKey(bookings), [bookings]);
   const bookingsByDayHour = useMemo(() => groupBookingsByDateAndHour(bookings), [bookings]);
@@ -114,8 +121,8 @@ export function BookingsCalendar({
     [calendarEvents],
   );
   const visibleHours = useMemo(
-    () => computeVisibleHours(bookings, calendarEvents),
-    [bookings, calendarEvents],
+    () => computeVisibleHours(bookings, calendarEvents, workingHours),
+    [bookings, calendarEvents, workingHours],
   );
 
   const minVisibleHour = visibleHours[0] ?? 8;
@@ -138,12 +145,15 @@ export function BookingsCalendar({
   };
 
   const handleEmptySlotClick = (day: Date, hour: number) => {
-    if (!canCreateBooking) return;
+    if (!canInteractWithSlot) return;
+    const slotStart = new Date(day.getFullYear(), day.getMonth(), day.getDate(), hour, 0, 0, 0);
+    if (!canBookPast && !canCreateEvent && slotStart.getTime() < Date.now()) return;
     onSelectEmptySlot(buildLocalDateTimeInput(day, hour, 0));
   };
 
   const handleAvailableSlotClick = (slot: TimeRange) => {
     if (!canCreateBooking) return;
+    if (!canBookPast && new Date(slot.starts_at).getTime() < Date.now()) return;
     const localVal = toLocalDateTimeInput(slot.starts_at);
     if (localVal) {
       onSelectEmptySlot(localVal);
@@ -344,7 +354,7 @@ export function BookingsCalendar({
                     'bcal-month-cell',
                     !isCurrentMonth ? 'is-outside' : '',
                     isToday ? 'is-today' : '',
-                    canCreateBooking ? 'is-interactive' : '',
+                    canInteractWithSlot ? 'is-interactive' : '',
                   ]
                     .filter(Boolean)
                     .join(' ')}
@@ -362,7 +372,7 @@ export function BookingsCalendar({
                     >
                       {day.getDate()}
                     </button>
-                    {canCreateBooking && (
+                    {canInteractWithSlot && (
                       <button
                         type="button"
                         className="bcal-cell-quick-add"
@@ -370,8 +380,8 @@ export function BookingsCalendar({
                           e.stopPropagation();
                           handleEmptySlotClick(day, 10);
                         }}
-                        aria-label={`Nueva reserva el ${key}`}
-                        title="Nueva reserva en este día"
+                        aria-label={`Nuevo registro el ${key}`}
+                        title="Nueva reserva o evento en este día"
                       >
                         <Plus size={12} />
                       </button>
@@ -506,7 +516,7 @@ export function BookingsCalendar({
                         isToday ? 'is-today' : '',
                         isCurrentSlot ? 'is-current-slot' : '',
                         isNonWorking ? 'is-non-working' : '',
-                        canCreateBooking ? 'is-interactive' : '',
+                        canInteractWithSlot ? 'is-interactive' : '',
                       ]
                         .filter(Boolean)
                         .join(' ')}
@@ -566,26 +576,32 @@ export function BookingsCalendar({
 
                       {freeSlots.length > 0 && (
                         <div className="bcal-slot-chips">
-                          {freeSlots.map((slot) => (
-                            <button
-                              key={slot.starts_at}
-                              type="button"
-                              className="bcal-avail-chip"
-                              disabled={!canCreateBooking}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleAvailableSlotClick(slot);
-                              }}
-                              title={
-                                canCreateBooking
-                                  ? `Agendar a las ${formatSlotTime(slot.starts_at)}`
-                                  : `Disponible ${formatSlotTime(slot.starts_at)}–${formatSlotTime(slot.ends_at)}`
-                              }
-                            >
-                              <Clock size={10} />
-                              <span>{formatSlotTime(slot.starts_at)}</span>
-                            </button>
-                          ))}
+                          {freeSlots.map((slot) => {
+                            const isPast = new Date(slot.starts_at).getTime() < nowMs;
+                            const isBlockedPast = !canBookPast && isPast;
+                            return (
+                              <button
+                                key={slot.starts_at}
+                                type="button"
+                                className="bcal-avail-chip"
+                                disabled={!canCreateBooking || isBlockedPast}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleAvailableSlotClick(slot);
+                                }}
+                                title={
+                                  isBlockedPast
+                                    ? 'Horario ya transcurrido'
+                                    : canCreateBooking
+                                      ? `Agendar a las ${formatSlotTime(slot.starts_at)}`
+                                      : `Disponible ${formatSlotTime(slot.starts_at)}–${formatSlotTime(slot.ends_at)}`
+                                }
+                              >
+                                <Clock size={10} />
+                                <span>{formatSlotTime(slot.starts_at)}</span>
+                              </button>
+                            );
+                          })}
                         </div>
                       )}
                     </div>
@@ -627,7 +643,7 @@ export function BookingsCalendar({
                   {formatHourLabel(hour)}
                 </div>
                 <div
-                  className={['bcal-day-slot', canCreateBooking ? 'is-interactive' : '']
+                  className={['bcal-day-slot', canInteractWithSlot ? 'is-interactive' : '']
                     .filter(Boolean)
                     .join(' ')}
                   onClick={() => handleEmptySlotClick(day, hour)}
@@ -701,33 +717,44 @@ export function BookingsCalendar({
                     <div className="bcal-day-avail-row">
                       <span className="bcal-day-avail-label">Disponibles:</span>
                       <div className="bcal-slot-chips">
-                        {freeSlots.map((slot) => (
-                          <button
-                            key={slot.starts_at}
-                            type="button"
-                            className="bcal-avail-chip bcal-avail-chip-lg"
-                            disabled={!canCreateBooking}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleAvailableSlotClick(slot);
-                            }}
-                          >
-                            <Clock size={11} />
-                            <span>
-                              {formatSlotTime(slot.starts_at)}–{formatSlotTime(slot.ends_at)}
-                            </span>
-                          </button>
-                        ))}
+                        {freeSlots.map((slot) => {
+                          const isPast = new Date(slot.starts_at).getTime() < nowMs;
+                          const isBlockedPast = !canBookPast && isPast;
+                          return (
+                            <button
+                              key={slot.starts_at}
+                              type="button"
+                              className="bcal-avail-chip bcal-avail-chip-lg"
+                              disabled={!canCreateBooking || isBlockedPast}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleAvailableSlotClick(slot);
+                              }}
+                              title={
+                                isBlockedPast
+                                  ? 'Horario ya transcurrido'
+                                  : canCreateBooking
+                                    ? `Agendar a las ${formatSlotTime(slot.starts_at)}`
+                                    : `Disponible ${formatSlotTime(slot.starts_at)}–${formatSlotTime(slot.ends_at)}`
+                              }
+                            >
+                              <Clock size={11} />
+                              <span>
+                                {formatSlotTime(slot.starts_at)}–{formatSlotTime(slot.ends_at)}
+                              </span>
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
                   ) : slotBookings.length === 0 && slotEvents.length === 0 ? (
                     isNonWorking ? (
                       <span className="bcal-day-nonworking-label">
-                        Fuera de horario de atención{canCreateBooking ? ' (clic para hora extra)' : ''}
+                        Fuera de horario de atención{canInteractWithSlot ? ' (clic para agendar o crear evento)' : ''}
                       </span>
-                    ) : canCreateBooking ? (
+                    ) : canInteractWithSlot ? (
                       <span className="bcal-day-empty-hint">
-                        <Plus size={13} /> Agendar a las {formatHourLabel(hour)}
+                        <Plus size={13} /> Agendar o crear evento a las {formatHourLabel(hour)}
                       </span>
                     ) : null
                   ) : null}
