@@ -35,6 +35,7 @@ import type {
 } from '../types/api';
 import {
   Button,
+  Checkbox,
   DataTable,
   EmptyState,
   Input,
@@ -371,14 +372,11 @@ function CustomFieldsTab({ initialFields, onUpdated }: CustomFieldsTabProps) {
           />
         </div>
 
-        <label className="checkbox-row">
-          <input
-            type="checkbox"
-            checked={isRequired}
-            onChange={(e) => setIsRequired(e.target.checked)}
-          />
-          <span className="text-sm">Campo obligatorio al crear o editar ficha</span>
-        </label>
+        <Checkbox
+          checked={isRequired}
+          onChange={(e) => setIsRequired(e.target.checked)}
+          label="Campo obligatorio al crear o editar ficha"
+        />
 
         <div className="row-end">
           <Button variant="primary" type="submit" isLoading={saving} icon={<Plus size={14} />}>
@@ -598,7 +596,7 @@ function ClientTagsTab({ initialTags, onUpdated }: ClientTagsTabProps) {
         </div>
 
         <div className="row-between row-wrap">
-          <div className="row-sm">
+          <div className="client-tag-preview">
             <span className="text-xs text-muted">Vista previa:</span>
             <StatusBadge label={name.trim() || 'Etiqueta'} tone={tone} />
           </div>
@@ -623,7 +621,7 @@ function ClientTagsTab({ initialTags, onUpdated }: ClientTagsTabProps) {
         ) : (
           <div className="client-cf-list">
             {tags.map((t) => (
-              <div key={t.id} className="client-cf-item">
+              <div key={t.id} className="client-tag-item">
                 <div className="row-sm min-w-0">
                   <StatusBadge label={t.name} tone={t.tone} />
                 </div>

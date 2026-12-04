@@ -36,6 +36,7 @@ import type {
 } from '../types/api';
 import {
   Button,
+  Checkbox,
   EmptyState,
   Input,
   SearchableSelect,
@@ -465,16 +466,15 @@ function BookingDrawerForm({
               filteredCatalogItems.map((item) => {
                 const checked = selectedItemIds.includes(item.id);
                 return (
-                  <label
+                  <div
                     key={item.id}
-                    className={`row-between checkbox-row booking-catalog-row ${checked ? 'is-checked' : ''}`}
+                    className={`row-between booking-catalog-row ${checked ? 'is-checked' : ''}`}
                   >
-                    <span className="row-sm min-w-0">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => toggleItem(item.id)}
-                      />
+                    <Checkbox
+                      wrapperClassName="min-w-0 flex-1"
+                      checked={checked}
+                      onChange={() => toggleItem(item.id)}
+                    >
                       <span className="booking-catalog-row-text">
                         <strong>{item.name}</strong>{' '}
                         <span className="text-xs text-muted">
@@ -483,11 +483,11 @@ function BookingDrawerForm({
                           {item.sku ? ` · ${item.sku}` : ''})
                         </span>
                       </span>
-                    </span>
+                    </Checkbox>
                     <span className="text-xs font-semibold booking-catalog-row-price">
                       {formatMoney(item.base_price, item.currency)}
                     </span>
-                  </label>
+                  </div>
                 );
               })
             )}
@@ -774,17 +774,14 @@ function CalendarDrawerForm({
         placeholder="America/Santiago"
       />
 
-      <label className="checkbox-row">
-        <input
-          type="checkbox"
-          checked={preventOverlaps}
-          onChange={(e) => {
-            setPreventOverlaps(e.target.checked);
-            onDirtyChange(true);
-          }}
-        />
-        <span>Evitar reservas simultáneas en el mismo horario</span>
-      </label>
+      <Checkbox
+        checked={preventOverlaps}
+        onChange={(e) => {
+          setPreventOverlaps(e.target.checked);
+          onDirtyChange(true);
+        }}
+        label="Evitar reservas simultáneas en el mismo horario"
+      />
 
       <div className="row-end">
         <Button variant="secondary" type="button" onClick={onCancel} disabled={saving}>

@@ -2,7 +2,7 @@ import { ChevronDown, ChevronRight, Eye, EyeOff, KeyRound, Sparkles, Wand2 } fro
 import { useEffect, useState, type FormEvent } from 'react';
 import { BffApiError, bffClient } from '../../api/bffClient';
 import type { ApiKeyScopeCatalog, OnboardTenantResult, TenantFeatures } from '../../types/api';
-import { Button, Input, Select, useToast } from '../../ui';
+import { Button, Checkbox, Input, Select, useToast } from '../../ui';
 import { ApiKeyScopeSelector } from '../identity/ApiKeyScopeSelector';
 import {
   CURRENCY_OPTIONS,
@@ -278,17 +278,17 @@ export function OnboardTenantDrawer({
         </div>
         <div className="platform-toggle-grid">
           {MODULE_OPTIONS.map((mod) => (
-            <label key={mod.key} className="platform-toggle-card">
-              <input
-                type="checkbox"
-                checked={features[mod.key]}
-                onChange={() => toggleFeature(mod.key)}
-              />
+            <Checkbox
+              key={mod.key}
+              wrapperClassName="platform-toggle-card"
+              checked={features[mod.key]}
+              onChange={() => toggleFeature(mod.key)}
+            >
               <span className="platform-toggle-meta">
                 <span className="platform-toggle-title">{mod.label}</span>
                 <span className="text-xs text-muted">{mod.description}</span>
               </span>
-            </label>
+            </Checkbox>
           ))}
         </div>
       </section>
@@ -353,17 +353,15 @@ export function OnboardTenantDrawer({
 
       {/* Block 4: Initial Admin */}
       <section className="platform-form-section">
-        <label className="platform-section-checkbox">
-          <input
-            type="checkbox"
-            checked={createAdmin}
-            onChange={(e) => {
-              setCreateAdmin(e.target.checked);
-              markDirty();
-            }}
-          />
-          <span className="platform-section-title">4. Crear primer administrador (recomendado)</span>
-        </label>
+        <Checkbox
+          wrapperClassName="platform-section-checkbox"
+          checked={createAdmin}
+          onChange={(e) => {
+            setCreateAdmin(e.target.checked);
+            markDirty();
+          }}
+          label={<span className="platform-section-title">4. Crear primer administrador (recomendado)</span>}
+        />
 
         {createAdmin && (
           <div className="stack-sm">
@@ -451,17 +449,15 @@ export function OnboardTenantDrawer({
 
         {apiKeyOpen && (
           <div className="stack-sm">
-            <label className="platform-section-checkbox">
-              <input
-                type="checkbox"
-                checked={createApiKey}
-                onChange={(e) => {
-                  setCreateApiKey(e.target.checked);
-                  markDirty();
-                }}
-              />
-              <span className="text-sm">Generar API Key M2M junto con el alta</span>
-            </label>
+            <Checkbox
+              wrapperClassName="platform-section-checkbox"
+              checked={createApiKey}
+              onChange={(e) => {
+                setCreateApiKey(e.target.checked);
+                markDirty();
+              }}
+              label={<span className="text-sm">Generar API Key M2M junto con el alta</span>}
+            />
 
             {createApiKey && (
               <>

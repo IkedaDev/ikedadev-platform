@@ -14,6 +14,7 @@ import type {
 } from '../types/api';
 import {
   Button,
+  Checkbox,
   DataTable,
   Input,
   Select,
@@ -316,14 +317,11 @@ function ItemDrawerForm({
             onChange={(e) => updateField('unit_of_measure', e.target.value)}
             placeholder="Unidad, ml, kg..."
           />
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              checked={form.track_inventory}
-              onChange={(e) => updateField('track_inventory', e.target.checked)}
-            />
-            <span>Controlar stock</span>
-          </label>
+          <Checkbox
+            checked={form.track_inventory}
+            onChange={(e) => updateField('track_inventory', e.target.checked)}
+            label="Controlar stock"
+          />
         </div>
       )}
 

@@ -12,7 +12,7 @@ import {
 import { useEffect, useState, type FormEvent } from 'react';
 import { bffClient } from '../../api/bffClient';
 import type { Article, ArticleRevision, ContentCategory, ContentTag } from '../../types/api';
-import { Button, Input, Select, StatusBadge, Textarea, formatDateTime, useToast } from '../../ui';
+import { Button, Checkbox, Input, Select, StatusBadge, Textarea, formatDateTime, useToast } from '../../ui';
 import { useMediaPicker } from '../shared/MediaPickerModal';
 import { RichTextEditor } from './RichTextEditor';
 
@@ -376,15 +376,12 @@ export function ArticleEditorDrawer({
               placeholder="https://..."
             />
 
-            <label className="checkbox-row">
-              <input
-                type="checkbox"
-                disabled={isLockedForStaff}
-                checked={noindex}
-                onChange={(e) => setNoindex(e.target.checked)}
-              />
-              <span>No indexar en buscadores (noindex)</span>
-            </label>
+            <Checkbox
+              disabled={isLockedForStaff}
+              checked={noindex}
+              onChange={(e) => setNoindex(e.target.checked)}
+              label="No indexar en buscadores (noindex)"
+            />
 
             {article && canPublish && (
               <div className="input-action-row">

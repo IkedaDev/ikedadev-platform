@@ -1,0 +1,390 @@
+# IkedaDev Platform — API Contract (AI Agent Reference)
+
+> Contrato verificado directamente desde el código Rust (`crates/ikeda-core`, `services/*-api`, `services/ikeda-monolith`). Sin llamadas entre microservicios Rust; toda orquestación vive en el BFF/consumidor externo. Convención DTO: `campo` = obligatorio, `campo?` = opcional, `campo??` = doble opción (omitir = sin cambio, `null` = limpiar). Fechas en ISO-8601 UTC; montos monetarios en enteros (`i64`, unidad mínima).
+
+---
+
+## 1. Routing y Entornos
+
+| Servicio | Puerto Local | Prefijo Monolito (`ikeda-monolith:8080`) | Feature Monolito | Límite Body |
+| :--- | :---: | :--- | :--- | :---: |
+| `events-api` | `8080` | `/events` | `lite` (`events`) | `256 KiB` |
+| `crm-api` | `8081` | `/crm` | `lite` (`crm`) | `256 KiB` |
+| `identity-api` | `8082` | `/identity` | `lite` (`identity`) | `256 KiB` |
+| `catalog-api` | `8083` | `/catalog` | `lite` (`catalog`) | `256 KiB` (`512 KiB` `/v1/items/batch`) |
+| `bookings-api` | `8084` | `/bookings` | `lite` (`bookings`) | `256 KiB` |
+| `telemetry-api` | `8085` | `/telemetry` | `full` (`telemetry`) | `256 KiB` (`512 KiB` `/v1/events/batch`) |
+| `content-api` | `8086` | `/content` | `lite` (`content`) | `1 MiB` |
+| `media-api` | `8087` | `/media` | `lite` (`media`) | `256 KiB` (PUT local: `max_file + 64 KiB`) |
+
+- **Monolito (`ikeda-monolith`):** `default = ["lite"]` (7 módulos sin `telemetry`); `full = ["lite", "telemetry"]`. Expone `GET /health` (`ApiResponse<{status,service,version,modules}>`) y `GET /ready` (`200|503`, `{success, data: {status:"ready"|"degraded", service, modules, databases}}`).
+- **Rutas públicas por servicio:** `GET /health` (`ApiResponse<{status,service,version}>`), `GET /openapi.json`, `GET /swagger-ui`. En monolito se prefijan (ej. `/crm/v1/clients`).
+
+---
+
+## 2. Autenticación, Headers y Scopes
+
+### 2.1 Headers HTTP
+- `Authorization: Bearer <jwt>` — JWT RS256 emitido por `identity-api` (validado vía JWKS). Extrae `sub` (`user_id`), `tenant_id`, `scope` (espacios) + `roles[]`.
+- `X-Api-Key: <raw_key>` — API Key M2M (SHA-256, caché 60s). `user_id = null`.
+- **Conflicto:** Enviar `Authorization` y `X-Api-Key` juntos responde `400 Bad Request`. Sin credenciales válidas -> `401 Unauthorized`. *(Headers `X-Tenant-Id`/`X-User-Id`/`X-Scopes` solo existen con feature `dev-auth`, apagada en producción).*
+- `Idempotency-Key: <string>` — Opcional en `POST /v1/bookings` (máx 255 chars, TTL 24h) y `POST /v1/events` (fallback para `external_resource_id`).
+- `X-Request-Id: <string>` — Propagado y devuelto en respuesta (o UUID v4 autogenerado). En `telemetry-api` actúa como fallback de `request_id`.
+
+### 2.2 Auth Nativo (`identity-api`)
+| Método y Ruta | Auth | Request Body | Response (`200`) |
+| :--- | :--- | :--- | :--- |
+| `POST /v1/auth/login` | Pública | `{ email, password, tenant_slug? }` | `ApiResponse<AuthTokenResponse>` |
+| `POST /v1/auth/refresh` | Pública | `{ refresh_token }` | `ApiResponse<AuthTokenResponse>` |
+| `POST /v1/auth/logout` | Pública | `{ refresh_token }` | `ApiResponse<()>` (idempotente) |
+| `GET /.well-known/jwks.json` | Pública | — (`Cache-Control: public, max-age=300`) | RFC 7517 `JwkSet` crudo (sin `ApiResponse`) |
+| `POST /v1/auth/change-password` | JWT (`user_id` req) | `{ current_password, new_password (8..128), current_refresh_token? }` | `ApiResponse<()>` |
+| `POST /v1/auth/switch-tenant` | JWT + `platform:admin` | `{ target_tenant_id: Uuid }` | `ApiResponse<SwitchTenantTokenResponse>` |
+
+- **`AuthTokenResponse`:** `{ access_token, refresh_token, token_type, expires_in, refresh_expires_in, user: { id, tenant_id, email, full_name, roles[], must_change_password } }`.
+- **`SwitchTenantTokenResponse`:** `{ access_token, token_type:"Bearer", expires_in, tenant_id, tenant_slug, tenant_name }`.
+- **Errores Auth especiales:**
+  - `401`: `{ success:false, message:"Invalid email or password"|"Invalid or expired refresh token", data:null }`.
+  - `409 TENANT_SELECTION_REQUIRED`: `{ success:false, message:"...", data:{ code:"TENANT_SELECTION_REQUIRED", tenants:[{ slug, name }] } }`.
+  - `429`: header `Retry-After: <secs>`, `data: { retry_after_secs }`.
+
+### 2.3 Catálogo Completo de Scopes (`GET /v1/api-keys/scopes`)
+El catálogo oficial en `services/identity-api/src/domain/scopes.rs` define **23 scopes granulares** (más 3 legacy de compatibilidad). Wildcard `*` y roles `platform:admin`/`tenant:admin` están **prohibidos** en API Keys (`403`).
+
+| API | Feature | Scope | Permiso Efectivo |
+| :--- | :--- | :--- | :--- |
+| `content` | `blog` | `content:blog:read` | Leer artículos, categorías, tags, revisiones y generar preview tokens. |
+| `content` | `blog` | `content:blog:write` | Crear/editar borradores (`DRAFT`) y gestionar categorías/tags. |
+| `content` | `blog` | `content:blog:publish` | Publicar/programar/archivar, editar publicados, restaurar revisiones, eliminar. |
+| `content` | `sections` | `content:sections:read` | Leer secciones (`DRAFT` y `PUBLISHED`) de Mi Sitio Web. |
+| `content` | `sections` | `content:sections:write` | Editar solo `content` de secciones en estado `DRAFT`. |
+| `content` | `sections` | `content:sections:publish` | Crear secciones, editar estructura no bloqueada, publicar/despublicar, eliminar. |
+| `content` | `webhooks` | `content:webhooks:read` | Listar deploy hooks SSG (`publish_webhooks`). |
+| `content` | `webhooks` | `content:webhooks:write` | Crear, editar, probar y eliminar deploy hooks SSG. |
+| `media` | `general` | `media:read` | Listar/buscar archivos multimedia y consultar cuota. |
+| `media` | `general` | `media:write` | Presign/confirm y editar metadatos fuera del contexto `branding`. |
+| `media` | `general` | `media:delete` | Soft delete, restore y purga permanente (fuera de `branding`). |
+| `crm` | `general` | `crm:read` | Consultar/buscar clientes, custom fields y tags CRM. |
+| `crm` | `general` | `crm:write` | Crear, editar y eliminar clientes. |
+| `catalog` | `general` | `catalog:read` | Leer categorías, ítems, variantes y batch. |
+| `catalog` | `general` | `catalog:write` | Crear, editar y eliminar categorías, ítems y variantes. |
+| `events` | `general` | `events:read` | Leer calendarios, eventos y disponibilidad. |
+| `events` | `general` | `events:write` | Crear, editar y eliminar calendarios, eventos y excepciones. |
+| `bookings` | `general` | `bookings:read` | Consultar y buscar reservas. |
+| `bookings` | `general` | `bookings:write` | Crear, actualizar, transicionar estado y eliminar reservas. |
+| `telemetry` | `general` | `telemetry:read` | Buscar eventos, consultar timeline de cliente y métricas. |
+| `telemetry` | `general` | `telemetry:write` | Ingestar eventos `TRACKING`/`AUDIT` (individual y batch). |
+| `identity` | `general` | `identity:read` | Leer usuarios, API Keys y catálogo de scopes del tenant. |
+| `identity` | `general` | `identity:write` | Crear/revocar API Keys y crear/eliminar usuarios del tenant (sin escalar admin). |
+
+- **Legacy compatibles** (aceptados al crear API Keys/roles, omitidos de `GET /v1/api-keys/scopes`): `content:read` (equivale a leer blog+sections+webhooks), `content:write` (blog+sections write; **NO** otorga `webhooks:write`), `content:publish` (publicar blog+sections y escribir webhooks).
+- **Roles de usuario base:** `platform:admin`, `tenant:admin` (acceso total tenant), `tenant:member`, `staff` (otorgan lectura base en `crm`, `catalog`, `events`, `bookings`; **NO** en `telemetry`, `content`, `media`, `identity`).
+
+---
+
+## 3. Convenciones Globales (`ikeda-core`)
+
+### 3.1 Envelopes JSON y Errores
+```json
+// ApiResponse<T> (message y data se omiten si son None)
+{ "success": true, "message": "opcional", "data": {}, "timestamp": "2026-12-04T12:00:00Z" }
+
+// PaginatedApiResponse<T>
+{
+  "success": true, "data": [],
+  "pagination": { "page": 1, "limit": 20, "total_items": 42, "total_pages": 3, "has_next_page": true, "has_prev_page": false },
+  "timestamp": "2026-12-04T12:00:00Z"
+}
+
+// AppError (400, 401, 403, 404, 409, 429, 500 -> data: null; sin campo top-level "code")
+{ "success": false, "message": "Detalle", "data": null, "timestamp": "2026-12-04T12:00:00Z" }
+
+// AppError 422 Unprocessable Entity (data = array de errores de validación)
+{ "success": false, "message": "Validation failed", "data": [{ "field": "email", "message": "invalid", "code": "invalid_format" }], "timestamp": "..." }
+```
+- **Códigos HTTP:** `400` BadRequest (campo Criteria inválido, conflicto de headers), `401` Unauthorized, `403` Forbidden, `404` NotFound, `409` Conflict (duplicado, transición de estado inválida, idempotency hash distinto), `413` Payload Too Large (enforced por `DefaultBodyLimit` de Axum, respuesta plain-text del framework), `422` UnprocessableEntity, `429` TooManyRequests, `500` Internal (mensaje sanitizado).
+
+### 3.2 Motor `Criteria` (Búsqueda Dinámica)
+Claves JSON en `camelCase` para `Criteria` (`filter`, `orderBy`, `pagination`):
+```json
+{
+  "filter": {
+    "and": [
+      { "field": "status", "operator": "eq", "value": "PUBLISHED" },
+      { "or": [
+        { "field": "metadata.channel", "operator": "in", "value": ["web", "app"] },
+        { "field": "title", "operator": "contains", "value": "guía" }
+      ]}
+    ]
+  },
+  "orderBy": [{ "field": "created_at", "direction": "desc" }],
+  "pagination": { "page": 1, "limit": 20 }
+}
+```
+- **Operadores (`FilterOperator`):** `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `contains`, `startsWith`, `endsWith`, `in`, `notIn`, `isNull`, `isNotNull` (`value` omisible en unarios). En columnas `TextArray` (ej. `clients.tags`): `contains`/`eq` usan `@>`, `in`/`notIn` usan `&&`.
+- **JSONB `metadata`:** Sintaxis `"metadata.<key>"` (1 nivel, `[a-zA-Z0-9_-]`, máx 64 chars -> `metadata->>'<key>'` texto). En `telemetry-api` también `properties.<k1>...` y `context.<k1>...` (máx 5 niveles).
+- **Límites:** profundidad máx `10`, condiciones máx `50`, valores en `in`/`notIn` máx `100`, `orderBy` máx `5`, `limit` `1..=100` (default `20`), `page >= 1` (default `1`), `offset <= 1_000_000`.
+
+### 3.3 Caché HTTP (`ETag` / `If-None-Match` / `Cache-Control`) en `content-api`
+Solo **3 endpoints** implementan `ETag` (SHA-256 truncado a 24 hex entre comillas) + `If-None-Match` (match exacto tras `.trim()` -> `304 Not Modified` con ambos headers):
+1. `GET /v1/articles/by-slug/{slug}`: `PUBLISHED` -> `Cache-Control: public, max-age=60, stale-while-revalidate=300`; otro estado -> `private, no-cache`.
+2. `GET /v1/sections?status=PUBLISHED`: **solo** cuando `status=PUBLISHED` -> `public, max-age=60, stale-while-revalidate=300` (sin headers de caché para `DRAFT` o sin filtro).
+3. `GET /v1/sections/by-key/{key}`: siempre `PUBLISHED` (`404` si `DRAFT`) -> `public, max-age=60, stale-while-revalidate=300`.
+
+---
+
+## 4. Referencia de Endpoints (Los 8 Servicios)
+
+### 4.1 `identity-api` (`:8082` | `/identity`)
+> **Nota:** No existen `/v1/tenants/me` ni `/v1/tenants/by-slug/{slug}/branding` en `identity-api`. El propio tenant se consulta con `GET /v1/tenants/{id}` (permitido si `ctx.tenant_id == id` o `platform:admin`).
+
+| Método y Ruta | Scope / Rol Requerido | Request / Query | Response (`2xx`) |
+| :--- | :--- | :--- | :--- |
+| `GET /v1/tenants` | `platform:admin` | Query: `search?, status?(ACTIVE\|SUSPENDED\|INACTIVE), created_after?, page?, limit?` | `200` `Paginated<Tenant>` |
+| `POST /v1/tenants` | `platform:admin` | `{ slug, name, config?: {} }` | `201` `Api<Tenant>` |
+| `GET /v1/tenants/{id}` | `platform:admin` \| propio `tenant_id` | — | `200` `Api<Tenant>` |
+| `PATCH /v1/tenants/{id}` | `platform:admin` \| `tenant:admin` propio* | `{ slug?, name?, status?, config? }` | `200` `Api<Tenant>` |
+| `DELETE /v1/tenants/{id}` | `platform:admin` (no propio) | — | `200` `Api<()>` |
+| `GET /v1/tenants/{id}/users` | `platform:admin` | — | `200` `Api<TenantUser[]>` |
+| `POST /v1/tenants/{id}/users` | `platform:admin` | `CreateTenantUserCommand` | `201` `Api<CreatedTenantUser>` |
+| `DELETE /v1/tenants/{id}/users/{uid}` | `platform:admin` (no self) | — | `200` `Api<()>` |
+| `GET /v1/tenants/{id}/api-keys` | `platform:admin` | — | `200` `Api<ApiKeySummary[]>` |
+| `POST /v1/tenants/{id}/api-keys` | `platform:admin` | `CreateApiKeyCommand` | `201` `Api<CreatedApiKey>` |
+| `DELETE /v1/tenants/{id}/api-keys/{kid}` | `platform:admin` | — | `200` `Api<()>` |
+| `GET /v1/api-keys/scopes` | `identity:read\|write` \| admin | — | `200` `Api<ApiKeyScopeCatalog>` |
+| `GET /v1/api-keys` | `identity:read\|write` \| admin | — | `200` `Api<ApiKeySummary[]>` |
+| `POST /v1/api-keys` | `identity:write` \| admin | `CreateApiKeyCommand` | `201` `Api<CreatedApiKey>` |
+| `DELETE /v1/api-keys/{id}` | `identity:write` \| admin | — | `200` `Api<()>` |
+| `GET /v1/users` | `identity:read\|write` \| admin | — | `200` `Api<TenantUser[]>` |
+| `POST /v1/users` | `identity:write` \| admin | `CreateTenantUserCommand` | `201` `Api<CreatedTenantUser>` |
+| `DELETE /v1/users/{id}` | `identity:write` \| admin (no self/plat) | — | `200` `Api<()>` |
+| `PATCH /v1/users/{id}/roles` | `tenant:admin` \| `platform:admin` | `{ roles: string[] }` (1..=64) | `200` `Api<TenantUser>` |
+
+- `*PATCH /v1/tenants/{id}` como `tenant:admin`: solo permite enviar `config` (objeto JSON sin clave `"features"`, hace merge preservando `features`; `slug/name/status` deben omitirse).
+- **DTOs:**
+  - `CreateTenantUserCommand`: `{ email, full_name, initial_password? (alias temporary_password), roles?: string[], must_change_password? }`.
+  - `CreateApiKeyCommand`: `{ name, scopes: string[] (1..=64), expires_at?: DateTime }`.
+  - `Tenant`: `{ id, slug, name, status, config, created_at, updated_at, deleted_at }`.
+  - `TenantUser`: `{ id, tenant_id, email, full_name, roles[], is_active, must_change_password, last_login_at?, created_at, updated_at, deleted_at }`. `CreatedTenantUser` añade `generated_password?` (aplanado).
+  - `ApiKeySummary`: `{ id, tenant_id, name, key_prefix, scopes[], is_active, expires_at, last_used_at, created_at, revoked_at }`. `CreatedApiKey`: `{ key: ApiKeySummary, raw_key }`.
+  - `ApiKeyScopeCatalog`: `{ groups: [{ api, label, feature_flag?, features: [{ id, label, scopes: ScopeDef[] }] }], scopes: ScopeDef[] }` donde `ScopeDef = { scope, api, feature, action, description }`.
+
+---
+
+### 4.2 `crm-api` (`:8081` | `/crm`)
+Scopes: `crm_read` = `crm:read|write|tenant:admin|platform:admin|tenant:member|staff`; `crm_write` = `crm:write|tenant:admin|platform:admin`; `admin` = `tenant:admin|platform:admin`.
+
+| Método y Ruta | Scope | Request | Response (`2xx`) |
+| :--- | :--- | :--- | :--- |
+| `POST /v1/clients` | `crm_write` | `CreateClientCommand` | `201` `Api<Client>` |
+| `POST /v1/clients/search` | `crm_read` | `Criteria` | `200` `Paginated<Client>` |
+| `GET /v1/clients/{id}` | `crm_read` | — | `200` `Api<Client>` |
+| `PATCH /v1/clients/{id}` | `crm_write` | `UpdateClientCommand` | `200` `Api<Client>` |
+| `DELETE /v1/clients/{id}` | `crm_write` | — | `200` `Api<()>` |
+| `GET /v1/custom-fields` | `crm_read` | — | `200` `Api<ClientCustomField[]>` |
+| `POST /v1/custom-fields` | `admin` | `{ label, key?, field_type, options?, placeholder?, is_required?, sort_order? }` | `201` `Api<ClientCustomField>` |
+| `PATCH /v1/custom-fields/{id}` | `admin` | `{ label?, field_type?, options?, placeholder?, is_required?, sort_order? }` | `200` `Api<ClientCustomField>` |
+| `DELETE /v1/custom-fields/{id}` | `admin` | — | `200` `Api<()>` |
+| `GET /v1/tags` | `crm_read` | — | `200` `Api<ClientTag[]>` |
+| `POST /v1/tags` | `admin` | `{ name (1..40), tone?: "blue"\|"green"\|"amber"\|"red"\|"gray" }` | `201` `Api<ClientTag>` |
+| `PATCH /v1/tags/{id}` | `admin` | `{ name?, tone? }` | `200` `Api<ClientTag>` |
+| `DELETE /v1/tags/{id}` | `admin` | — | `200` `Api<()>` |
+
+- **DTOs:**
+  - `CreateClientCommand`: `{ full_name, email?, phone?, tax_id?, address?, notes?, external_user_id?, is_active?: true, tags?: string[] (<=30), metadata?: {} }`. `UpdateClientCommand`: todos opcionales.
+  - `Client`: `{ id, tenant_id, full_name, email, phone, tax_id, address, notes, external_user_id, is_active, tags[], metadata, created_at, updated_at, deleted_at }`.
+  - `CustomFieldType`: `"text" | "number" | "date" | "boolean" | "select"`.
+- **Criteria (`clients`):** `id`, `full_name`, `email`, `phone`, `tax_id`, `address`, `notes`, `external_user_id`, `is_active`, `tags` (`TextArray`), `created_at`, `updated_at`, `metadata.<key>`. Orden default: `created_at DESC`.
+
+---
+
+### 4.3 `catalog-api` (`:8083` | `/catalog`)
+Scopes: `cat_read` = `catalog:read|write|tenant:admin|platform:admin|tenant:member|staff`; `cat_write` = `catalog:write|tenant:admin|platform:admin`.
+
+| Método y Ruta | Scope | Request | Response (`2xx`) |
+| :--- | :--- | :--- | :--- |
+| `POST /v1/categories` | `cat_write` | `{ name, slug, parent_id?, description?, display_order?: 0, is_active?: true }` | `201` `Api<Category>` |
+| `GET /v1/categories` | `cat_read` | — | `200` `Api<Category[]>` |
+| `PATCH /v1/categories/{id}` | `cat_write` | `{ parent_id?, name?, slug?, description?, display_order?, is_active? }` | `200` `Api<Category>` |
+| `DELETE /v1/categories/{id}` | `cat_write` | — | `200` `Api<Value>` |
+| `POST /v1/items` | `cat_write` | `CreateCatalogItemCommand` | `201` `Api<CatalogItem>` |
+| `POST /v1/items/search` | `cat_read` | `Criteria` | `200` `Paginated<CatalogItem>` |
+| `POST /v1/items/batch` | `cat_read` | `{ ids: Uuid[] }` (máx `100`) | `200` `Api<CatalogItem[]>` |
+| `GET /v1/items/{id}` | `cat_read` | — | `200` `Api<CatalogItem>` |
+| `PATCH /v1/items/{id}` | `cat_write` | `UpdateCatalogItemCommand` | `200` `Api<CatalogItem>` |
+| `DELETE /v1/items/{id}` | `cat_write` | — | `200` `Api<Value>` |
+| `POST /v1/items/{id}/variants` | `cat_write` | `{ name, sku?, price_override?, duration_override?, is_active?: true }` | `201` `Api<CatalogItemVariant>` |
+| `PATCH /v1/items/{id}/variants/{vid}` | `cat_write` | `{ name?, sku?, price_override?, duration_override?, is_active? }` | `200` `Api<CatalogItemVariant>` |
+| `DELETE /v1/items/{id}/variants/{vid}` | `cat_write` | — | `200` `Api<Value>` |
+
+- **`ItemDetails`** (etiquetado `item_type`):
+  - `"SERVICE"`: `{ item_type: "SERVICE", duration_minutes (>0), buffer_minutes?: 0 }`
+  - `"PRODUCT"`: `{ item_type: "PRODUCT", unit_of_measure?, track_inventory?: false }`
+  - `"BUNDLE"`: `{ item_type: "BUNDLE", items?: [{ item_id: Uuid, quantity (>0) }] }`
+- **DTOs:**
+  - `CreateCatalogItemCommand`: `{ name, base_price (>=0), ...ItemDetails (aplanado), category_id?, sku?, description?, image_url? (https, <=2048), gallery_urls?: string[] (<=8), currency?: "CLP", tax_rate_bps?: 0, tax_included?: true, is_active?: true, metadata?: {} }`.
+  - `UpdateCatalogItemCommand`: todos opcionales; `image_url??` (`null`/`""` limpia); **`details?: ItemDetails` va ANIDADO (no aplanado)** en `PATCH`.
+  - `CatalogItem`: `{ id, tenant_id, category_id, sku, name, description, image_url, gallery_urls[], base_price, currency, tax_rate_bps, tax_included, ...ItemDetails (aplanado), is_active, metadata, variants: CatalogItemVariant[], created_at, updated_at, deleted_at }`.
+- **Criteria (`items`):** `id`, `category_id`, `item_type`, `sku`, `name`, `description`, `base_price`, `currency`, `tax_rate_bps`, `tax_included`, `duration_minutes`, `is_active`, `created_at`, `updated_at`, `metadata.<key>`. Orden default: `created_at DESC`.
+
+---
+
+### 4.4 `events-api` (`:8080` | `/events`)
+Scopes: `ev_read` = `events:read|write|tenant:admin|platform:admin|tenant:member|staff`; `ev_write` = `events:write|tenant:admin|platform:admin`.
+
+| Método y Ruta | Scope | Request / Query / Headers | Response (`2xx`) |
+| :--- | :--- | :--- | :--- |
+| `POST /v1/calendars` | `ev_write` | `{ name, timezone?: "UTC", allow_overlaps?: true, working_hours?: Value }` | `201` `Api<Calendar>` |
+| `GET /v1/calendars` | `ev_read` | — | `200` `Api<Calendar[]>` |
+| `GET /v1/calendars/{id}` | `ev_read` | — | `200` `Api<Calendar>` |
+| `PATCH /v1/calendars/{id}` | `ev_write` | `{ name?, timezone?, allow_overlaps?, working_hours? (null limpia) }` | `200` `Api<Calendar>` |
+| `DELETE /v1/calendars/{id}` | `ev_write` | — | `200` `Api<Value>` |
+| `GET /v1/calendars/{id}/availability` | `ev_read` | Query: `starts_at, ends_at, slot_duration_minutes?: 30` | `200` `Api<AvailabilityResult>` |
+| `POST /v1/events` | `ev_write` | Body `CreateEventCommand`; Header `Idempotency-Key?` | `201` `Api<Event>` |
+| `GET /v1/events` | `ev_read` | Query: `calendar_id, starts_at, ends_at` | `200` `Api<EventInstance[]>` |
+| `POST /v1/events/search` | `ev_read` | `{ calendar_id, starts_at, ends_at, criteria?: Criteria }` | `200` `Api<EventInstance[]>` |
+| `GET /v1/events/{id}` | `ev_read` | — | `200` `Api<Event>` |
+| `PATCH /v1/events/{id}` | `ev_write` | `{ title?, description?, starts_at?, ends_at?, status?, metadata? }` | `200` `Api<Event>` |
+| `DELETE /v1/events/{id}` | `ev_write` | — | `200` `Api<Value>` |
+| `POST /v1/events/{id}/exceptions` | `ev_write` | `{ original_starts_at, is_cancelled, rescheduled_starts_at?, rescheduled_ends_at? }` | `201` `Api<EventException>` |
+
+- **DTOs y Reglas:**
+  - `EventStatus`: `"CONFIRMED" | "TENTATIVE" | "CANCELLED"`. `TimeRange`: `{ starts_at, ends_at }` (no aplanado en respuestas).
+  - `CreateEventCommand`: `{ calendar_id, title, starts_at, ends_at, description?, timezone?, rrule? (RFC 5545), status?: "CONFIRMED", external_resource_id?, metadata?: {} }`.
+  - `Event`: `{ id, tenant_id, calendar_id, title, description, time_range: TimeRange, timezone, rrule, status, external_resource_id, metadata, created_at, updated_at, deleted_at }`.
+  - `EventInstance`: `{ event_id, calendar_id, title, time_range: TimeRange, status, is_recurring, is_exception }`.
+  - `AvailabilityResult`: `{ calendar_id, query_range: TimeRange, available_slots: TimeRange[], busy_slots: TimeRange[] }`.
+  - `working_hours`: objeto por día (`mon..sun` o `monday..sunday`) con `{ start:"HH:MM", end:"HH:MM" }` o array de bloques.
+- **Criteria (`events`):** `id`, `calendar_id`, `title`, `description`, `starts_at`, `ends_at`, `timezone`, `status`, `external_resource_id`, `created_at`, `updated_at`, `metadata.<key>`. Orden default: `starts_at ASC`.
+
+---
+
+### 4.5 `bookings-api` (`:8084` | `/bookings`)
+Scopes: `bk_read` = `bookings:read|write|tenant:admin|platform:admin|tenant:member|staff`; `bk_write` = `bookings:write|tenant:admin|platform:admin`.
+
+| Método y Ruta | Scope | Request / Headers | Response (`2xx`) |
+| :--- | :--- | :--- | :--- |
+| `POST /v1/bookings` | `bk_write` | `CreateBookingCommand` + Header `Idempotency-Key?` | `201` `Api<Booking>` (o replay) |
+| `POST /v1/bookings/search` | `bk_read` | `Criteria` | `200` `Paginated<Booking>` |
+| `GET /v1/bookings/{id}` | `bk_read` | — | `200` `Api<Booking>` |
+| `PATCH /v1/bookings/{id}` | `bk_write` | `UpdateBookingCommand` (`409` si terminal) | `200` `Api<Booking>` |
+| `PATCH /v1/bookings/{id}/status` | `bk_write` | `{ status, cancellation_reason?, metadata? }` | `200` `Api<Booking>` |
+| `DELETE /v1/bookings/{id}` | `bk_write` | — (soft delete) | `204` vacío |
+
+- **Máquina de Estados (`BookingStatus`):** `PENDING`, `SCHEDULED`, `IN_PROGRESS`, `COMPLETED`, `CANCELLED`, `NO_SHOW`.
+  - Creación: default `SCHEDULED` (solo `PENDING` o `SCHEDULED` -> si no `422`).
+  - Transiciones válidas: `PENDING -> SCHEDULED|CANCELLED`; `SCHEDULED -> IN_PROGRESS|COMPLETED|CANCELLED|NO_SHOW`; `IN_PROGRESS -> COMPLETED|CANCELLED|NO_SHOW`. `COMPLETED`/`CANCELLED`/`NO_SHOW` son terminales (`409`).
+- **Idempotencia (`Idempotency-Key`):** Lock transaccional por `(tenant_id, key)`, TTL 24h, SHA-256 del body. Mismo hash -> replay `201` con mismo `Booking`; hash distinto -> `409 Conflict`.
+- **Metadata JSONB:** `PATCH /v1/bookings/{id}` **reemplaza** `metadata`; `PATCH /v1/bookings/{id}/status` hace **shallow-merge** de claves top-level si ambos son objetos.
+- **DTOs:**
+  - `CreateBookingCommand`: `{ client_id, starts_at, ends_at, items: BookingItemInput[] (non-empty), calendar_id?, event_id?, timezone?: "UTC", status?: "SCHEDULED", currency?: "CLP", notes?, metadata?: {} }`.
+  - `BookingItemInput`: `{ catalog_item_id, name_snapshot, unit_price_snapshot (>=0), variant_id?, sku_snapshot?, quantity?: 1, tax_rate_bps?: 0, tax_included?: true, duration_minutes_snapshot?: 0, buffer_minutes_snapshot?: 0, metadata?: {} }`.
+  - `UpdateBookingCommand`: `{ calendar_id?, event_id?, starts_at?, ends_at?, timezone?, notes?, metadata?, items? }` (si `items` presente, reemplaza líneas y recalcula totales).
+  - `Booking`: `{ id, tenant_id, booking_code ("BK-YYYYMMDD-xxxxxxxx"), client_id, calendar_id?, event_id?, starts_at, ends_at, timezone, status, subtotal, tax_total, total_price, total_duration_minutes, currency, notes?, cancellation_reason?, cancelled_at?, completed_at?, metadata, created_by?, updated_by?, items: BookingItem[], created_at, updated_at, deleted_at? }`.
+- **Criteria (`bookings`):** `id`, `booking_code`, `client_id`, `calendar_id`, `event_id`, `starts_at`, `ends_at`, `timezone`, `status`, `subtotal`, `tax_total`, `total_price`, `total_duration_minutes`, `currency`, `created_at`, `updated_at`, `metadata.<key>`. Orden default: `starts_at DESC`.
+
+---
+
+### 4.6 `content-api` (`:8086` | `/content`)
+Jerarquía RBAC: `admin` (`tenant:admin|platform:admin`) o `content:publish` habilitan todo. Blog: `blog:publish -> blog:write (+ content:write) -> blog:read (+ content:read)`. Sections: `sections:publish -> sections:write (+ content:write) -> sections:read (+ content:read)`. Webhooks: `webhooks:write (+ content:publish) -> webhooks:read (+ content:read)`.
+
+#### A. Blog (Artículos, Revisiones, Preview, Taxonomía)
+| Método y Ruta | Scope | Request / Query | Response (`2xx`) |
+| :--- | :--- | :--- | :--- |
+| `POST /v1/articles` | `blog:write` | `CreateArticleCommand` (crea en `DRAFT`, sanitiza HTML) | `201` `Api<Article>` |
+| `POST /v1/articles/search` | `blog:read` | `Criteria` | `200` `Paginated<Article>` |
+| `GET /v1/articles/preview?token=` | Pública (HS256) | Query: `token` (TTL 30m) | `200` `Api<Article>` |
+| `GET /v1/articles/by-slug/{slug}` | `blog:read` | Header `If-None-Match?` | `200` `Api<Article>` \| `304` (ETag) |
+| `GET /v1/articles/{id}` | `blog:read` | — | `200` `Api<Article>` |
+| `PATCH /v1/articles/{id}` | `blog:write` (`publish` si != `DRAFT`) | `UpdateArticleCommand` | `200` `Api<Article>` |
+| `DELETE /v1/articles/{id}` | `blog:publish` | — (soft delete; webhook si `PUBLISHED`) | `204` vacío |
+| `PATCH /v1/articles/{id}/status` | `blog:publish` | `{ status: ArticleStatus, scheduled_for? }` | `200` `Api<Article>` |
+| `GET /v1/articles/{id}/revisions` | `blog:read` | — (máx 20 retenidas) | `200` `Api<ArticleRevision[]>` |
+| `POST /v1/articles/{id}/revisions/{rid}/restore` | `blog:publish` | — | `200` `Api<Article>` |
+| `POST /v1/articles/{id}/preview-token` | `blog:read` | — | `200` `Api<{token,expires_at,preview_path}>` |
+| `POST /v1/internal/qstash/publish` | `Upstash-Signature` | `ScheduledPublishPayload` | `200` `Api<Article>` |
+| `GET /v1/categories` / `POST` / `PATCH /{id}` / `DELETE /{id}` | `blog:read` / `blog:write` | `Create`: `{ name, slug?, description?, display_order?: 0 }` | `200`/`201`/`204` `ContentCategory` |
+| `GET /v1/tags` / `POST` / `DELETE /{id}` | `blog:read` / `blog:write` | `Create`: `{ name, slug? }` | `200`/`201`/`204` `ContentTag` |
+
+- `ArticleStatus`: `"DRAFT" | "SCHEDULED" | "PUBLISHED" | "ARCHIVED"` (`PUBLISHED`/`ARCHIVED` no pasan a `SCHEDULED`).
+- `CreateArticleCommand`: `{ title, category_id?, slug?, excerpt?, content_json?, content_html?, cover_image_url?, author_name_snapshot?, seo?: ArticleSeo, metadata?: {}, tag_ids?: Uuid[] }`. `UpdateArticleCommand`: todos opcionales (`category_id??`, `excerpt??`, `cover_image_url??`). `ArticleSeo`: `{ meta_title?, meta_description?, canonical_url?, og_image_url?, noindex?: false }`.
+- `Article`: `{ id, tenant_id, category_id, category?, tags[], slug, title, excerpt, content_json, content_html, cover_image_url, status, published_at, scheduled_for, author_id, author_name_snapshot, word_count, reading_time_minutes, seo, metadata, created_at, updated_at, deleted_at }`.
+- **Criteria (`articles`):** `id`, `category_id`, `slug`, `title`, `status`, `published_at`, `scheduled_for`, `author_id`, `word_count`, `reading_time_minutes`, `created_at`, `updated_at`, `metadata.<key>`. Orden default: `updated_at DESC`.
+
+#### B. Mi Sitio Web (`site_sections`)
+| Método y Ruta | Scope / Reglas | Request / Query | Response (`2xx`) |
+| :--- | :--- | :--- | :--- |
+| `GET /v1/sections` | `sections:read` | Query `status?: DRAFT\|PUBLISHED`; `If-None-Match?` | `200` `Api<SiteSection[]>` \| `304` (solo `PUBLISHED`) |
+| `POST /v1/sections` | `sections:publish` (`platform:admin` si `is_structure_locked:true`) | `CreateSectionCommand` (crea en `DRAFT`) | `201` `Api<SiteSection>` |
+| `GET /v1/sections/by-key/{key}` | `sections:read` | Header `If-None-Match?` (solo `PUBLISHED`, `404` si `DRAFT`) | `200` `Api<SiteSection>` \| `304` (ETag) |
+| `GET /v1/sections/{id}` | `sections:read` | — | `200` `Api<SiteSection>` |
+| `PATCH /v1/sections/{id}` | `sections:write`* | `UpdateSectionCommand` | `200` `Api<SiteSection>` |
+| `PATCH /v1/sections/{id}/status` | `sections:publish`* | `{ status: "DRAFT" \| "PUBLISHED" }` | `200` `Api<SiteSection>` |
+| `DELETE /v1/sections/{id}` | `sections:publish` (`403` si locked sin `platform:admin`) | — (soft delete) | `204` vacío |
+
+- `*Reglas estrictas de lock y borrador:`
+  - Sin `sections:publish`, `PATCH` solo puede modificar `content` de una sección en `DRAFT` (`403` en otro caso).
+  - Si `is_structure_locked == true` y no eres `platform:admin`: `403` al cambiar `fields_schema`, `section_key`, despublicar (`-> DRAFT`) o eliminar; solo `platform:admin` puede alternar `is_structure_locked`.
+  - Publicar (`PUBLISHED`) o editar una sección `PUBLISHED` valida campos `required: true` de `fields_schema` (`400` si faltan) y dispara webhook `section.published`/`section.updated`.
+- **`SectionFieldDefinition`:** `{ key, label, type: "text"|"textarea"|"richtext"|"image"|"url"|"email"|"phone"|"boolean"|"number"|"repeater", required?: false, placeholder?, help_text?, fields?: SectionFieldDefinition[] (solo repeater, prof. 1) }`.
+- **`CreateSectionCommand`:** `{ section_key, title, description?, display_order?: 0, fields_schema?: SectionFieldDefinition[], content?: {}, is_structure_locked?: false }`. `UpdateSectionCommand`: todos opcionales (`description??`).
+- **`SiteSection`:** `{ id, tenant_id, section_key, title, description, display_order, fields_schema[], content, status, is_structure_locked, published_at, updated_by, created_at, updated_at, deleted_at }`.
+
+#### C. Deploy Hooks (`publish_webhooks`)
+| Método y Ruta | Scope | Request | Response (`2xx`) |
+| :--- | :--- | :--- | :--- |
+| `GET /v1/webhooks` | `webhooks:read` | — | `200` `Api<PublishWebhook[]>` |
+| `POST /v1/webhooks` | `webhooks:write` | `{ name, target_url (anti-SSRF), events?: string[], is_active?: true }` | `201` `Api<PublishWebhook>` |
+| `PATCH /v1/webhooks/{id}` | `webhooks:write` | `{ name?, target_url?, events?, is_active? }` | `200` `Api<PublishWebhook>` |
+| `DELETE /v1/webhooks/{id}` | `webhooks:write` | — (soft delete) | `204` vacío |
+| `POST /v1/webhooks/{id}/test` | `webhooks:write` | — (dispara `event: "webhook.test"`) | `200` `Api<{webhook_id,status_code,ok}>` |
+
+- **Eventos válidos:** `article.published`, `article.updated`, `article.unpublished` (default), `section.published`, `section.updated`, `section.unpublished`.
+
+---
+
+### 4.7 `media-api` (`:8087` | `/media`)
+Jerarquía RBAC: `admin` (`tenant:admin|platform:admin`) -> `media:delete` -> `media:write` -> `media:read`.
+- **Regla de contexto `branding`:** Lectura requiere solo `media:read`. **Presign, Confirm, Update (contexto actual o destino), Delete y Restore sobre `context == "branding"` exigen `tenant:admin` o `platform:admin`** (`403` incluso con `media:write` o `media:delete`).
+- **MIME Whitelist (SIN SVG):** `image/webp`, `image/jpeg`, `image/png`, `image/avif` (`400` si no coincide MIME/extensión).
+- **Cuotas y Errores:** Default `500 MiB` por tenant y `5 MiB` por archivo. Exceder cuota o tamaño máximo en `presign` retorna **`422`** (`size_bytes <= 0` -> `400`); exceder `DefaultBodyLimit` en HTTP retorna **`413`**.
+
+| Método y Ruta | Scope / Regla | Request / Query | Response (`2xx`) |
+| :--- | :--- | :--- | :--- |
+| `POST /v1/media/presign` | `media:write` (+ admin si `branding`) | `{ file_name, mime_type, size_bytes, context?: "general" }` | `200` `Api<PresignedUpload>` |
+| `POST /v1/media/confirm` | `media:write` (+ admin si `branding`) | `{ asset_id, alt_text? (<=255), width?, height?, metadata? (<=16KiB) }` | `200` `Api<MediaAsset>` |
+| `GET /v1/media` | `media:read` | Query: `context?, page?: 1, page_size?: 24 (1..=100)` | `200` `Paginated<MediaAsset>` |
+| `POST /v1/media/search` | `media:read` | `Criteria` | `200` `Paginated<MediaAsset>` |
+| `GET /v1/media/quota` | `media:read` | — | `200` `Api<TenantQuotaUsage>` |
+| `GET /v1/media/{id}` | `media:read` | — | `200` `Api<MediaAsset>` |
+| `PATCH /v1/media/{id}` | `media:write` (+ admin si `branding`) | `{ alt_text??, context?, metadata? }` | `200` `Api<MediaAsset>` |
+| `DELETE /v1/media/{id}` | `media:delete` (+ admin si `branding`) | Query: `permanent?: false` (`true` borra objeto + DB) | `204` vacío |
+| `POST /v1/media/{id}/restore` | `media:delete` (+ admin si `branding`) | — | `200` `Api<MediaAsset>` |
+| `PUT /v1/media/local/{tid}/{ctx}/{file}` | Dev local (`ALLOW_LOCAL_MEDIA_STORAGE=true`, firma HMAC `?exp=&sig=`) | Bytes crudos | `200` vacío |
+| `GET /v1/media/local/{tid}/{ctx}/{file}` | Dev local (pública) | — (`Cache-Control: public, max-age=3600`) | `200` bytes imagen |
+
+- **Enums y DTOs:** `MediaContext`: `"general"|"branding"|"catalog"|"content"|"avatars"`. `MediaStatus`: `"PENDING"|"READY"`.
+  - `PresignedUpload`: `{ asset_id, storage_provider, context, storage_key, upload_url, public_url, expires_in_secs }`.
+  - `MediaAsset`: `{ id, tenant_id, storage_provider, context, status, file_name, storage_key, public_url, mime_type, size_bytes, width, height, alt_text, metadata, uploaded_by, created_at, updated_at, deleted_at }`.
+  - `TenantQuotaUsage`: `{ used_bytes, max_bytes, available_bytes, max_file_size_bytes, asset_count, usage_percent }`.
+- **Criteria (`media_assets`):** `id`, `context`, `status`, `storage_provider`, `file_name`, `mime_type`, `size_bytes`, `alt_text`, `uploaded_by`, `created_at`, `updated_at`, `metadata.<key>`. Orden default: `created_at DESC`.
+
+---
+
+### 4.8 `telemetry-api` (`:8085` | `/telemetry`)
+Append-only (sin `PATCH`/`DELETE`). Scopes estrictos: `tel_write` = `telemetry:write|tenant:admin|platform:admin`; `tel_read` = `telemetry:read|tenant:admin|platform:admin` (`telemetry:write` y `tenant:member` **NO** otorgan lectura).
+
+| Método y Ruta | Scope | Request / Query | Response (`2xx`) |
+| :--- | :--- | :--- | :--- |
+| `POST /v1/events` | `tel_write` | `IngestEventCommand` (Header `X-Request-Id?` fallback) | `201` `Api<TelemetryEvent>` |
+| `POST /v1/events/batch` | `tel_write` | `{ events: IngestEventCommand[] }` (1..=100, transacción única) | `201` `Api<{ accepted: number }>` |
+| `POST /v1/events/search` | `tel_read` | `Criteria` | `200` `Paginated<TelemetryEvent>` |
+| `GET /v1/clients/{client_id}/timeline` | `tel_read` | Query: `page?: 1, limit?: 20 (1..=100), kind?: TRACKING\|AUDIT` | `200` `Paginated<TelemetryEvent>` |
+| `POST /v1/metrics/summary` | `tel_read` | `{ from: DateTime, to: DateTime, kind?, source?, top_limit?: 20 (1..=100) }` | `200` `Api<EventMetrics>` |
+
+- **DTOs:**
+  - `EventKind`: `"TRACKING" | "AUDIT"`.
+  - `IngestEventCommand`: `{ kind, event_name (<=120, lowercase "ns.action"), source?: "web" (<=50), client_id?, actor_id? (fallback JWT user_id), anonymous_id? (<=128), session_id? (<=128), resource_type? (<=64), resource_id?, request_id? (<=128, fallback X-Request-Id), properties?: {}, context?: {}, occurred_at?: now }`.
+  - `TelemetryEvent`: `{ id, tenant_id, kind, event_name, source, client_id, actor_id, anonymous_id, session_id, resource_type, resource_id, request_id, properties, context, occurred_at, received_at }`.
+  - `EventMetrics`: `{ from, to, total_events, unique_clients, unique_sessions, by_event_name: [{ event_name, count }] }`.
+- **Criteria (`telemetry_events`):** `id`, `kind`, `event_name`, `source`, `client_id`, `actor_id`, `anonymous_id`, `session_id`, `resource_type`, `resource_id`, `request_id`, `occurred_at`, `received_at`, `properties.<k1>...` y `context.<k1>...` (máx 5 niveles). Orden default: `occurred_at DESC, received_at DESC`.

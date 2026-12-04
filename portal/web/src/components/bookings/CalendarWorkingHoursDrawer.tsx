@@ -2,7 +2,7 @@ import { Copy, Plus, Trash2 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { BffApiError, bffClient } from '../../api/bffClient';
 import type { Calendar, WorkingDayKey, WorkingHoursInterval, WorkingHoursMap } from '../../types/api';
-import { Button, Input, useToast } from '../../ui';
+import { Button, Checkbox, Input, useToast } from '../../ui';
 
 const DAY_ROWS: Array<{ key: WorkingDayKey; label: string }> = [
   { key: 'mon', label: 'Lunes' },
@@ -233,17 +233,14 @@ export function CalendarWorkingHoursDrawer({
         />
       </div>
 
-      <label className="checkbox-row">
-        <input
-          type="checkbox"
-          checked={preventOverlaps}
-          onChange={(e) => {
-            setPreventOverlaps(e.target.checked);
-            onDirtyChange(true);
-          }}
-        />
-        <span>Evitar reservas simultáneas en el mismo horario</span>
-      </label>
+      <Checkbox
+        checked={preventOverlaps}
+        onChange={(e) => {
+          setPreventOverlaps(e.target.checked);
+          onDirtyChange(true);
+        }}
+        label="Evitar reservas simultáneas en el mismo horario"
+      />
 
       <div className="stack-sm">
         <div className="row-between row-wrap">
@@ -271,14 +268,13 @@ export function CalendarWorkingHoursDrawer({
             return (
               <div key={key} className={`wh-day-row ${isOpen ? '' : 'is-closed'}`}>
                 <div className="wh-day-header">
-                  <label className="checkbox-row wh-day-toggle">
-                    <input
-                      type="checkbox"
-                      checked={isOpen}
-                      onChange={(e) => toggleDayOpen(key, e.target.checked)}
-                    />
+                  <Checkbox
+                    wrapperClassName="wh-day-toggle"
+                    checked={isOpen}
+                    onChange={(e) => toggleDayOpen(key, e.target.checked)}
+                  >
                     <strong>{label}</strong>
-                  </label>
+                  </Checkbox>
                   {isOpen ? (
                     <Button
                       variant="ghost"

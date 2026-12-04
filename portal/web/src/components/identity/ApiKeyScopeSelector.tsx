@@ -5,7 +5,7 @@ import type {
   ScopeApiGroup,
   TenantFeatures,
 } from '../../types/api';
-import { Button, StatusBadge } from '../../ui';
+import { Button, Checkbox, StatusBadge } from '../../ui';
 
 export interface ScopePreset {
   id: string;
@@ -516,16 +516,13 @@ export function ApiKeyScopeSelector({
                           {feature.scopes.map((item) => {
                             const checked = selectedSet.has(item.scope);
                             return (
-                              <label
+                              <Checkbox
                                 key={item.scope}
-                                className={`scope-checkbox-item ${checked ? 'is-checked' : ''}`}
+                                wrapperClassName={`scope-checkbox-item ${checked ? 'is-checked' : ''}`}
+                                checked={checked}
+                                onChange={() => toggleScope(item.scope)}
+                                disabled={disabled}
                               >
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={() => toggleScope(item.scope)}
-                                  disabled={disabled}
-                                />
                                 <div className="stack-xs min-w-0">
                                   <div className="row-xs row-wrap">
                                     <span className="text-sm font-semibold">
@@ -535,7 +532,7 @@ export function ApiKeyScopeSelector({
                                   </div>
                                   <span className="text-xs text-muted">{item.description}</span>
                                 </div>
-                              </label>
+                              </Checkbox>
                             );
                           })}
                         </div>

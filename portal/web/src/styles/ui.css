@@ -956,12 +956,13 @@ textarea {
 .badge {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
-  padding: 3px 10px;
+  padding: 5px 10px;
   border-radius: var(--radius-pill);
   font-size: 11.5px;
   font-weight: 600;
-  line-height: 1.4;
+  line-height: 1;
   white-space: nowrap;
 }
 
@@ -4859,4 +4860,321 @@ textarea {
 
 .tag-tone-dot-gray {
   background-color: var(--color-text-muted);
+}
+
+/* ==========================================================================
+   Telegram-Style Circular Theme View Transition
+   ========================================================================== */
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 9999;
+}
+
+/* ==========================================================================
+   Custom Kropy Form Controls (Checkbox, Radio, Select) & Tag Row Alignment
+   ========================================================================== */
+
+.client-tag-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background-color: var(--color-surface);
+}
+
+.client-tag-preview {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+}
+
+.kropy-checkbox,
+.kropy-radio {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--color-text);
+  cursor: pointer;
+  user-select: none;
+  position: relative;
+}
+
+.kropy-checkbox.is-disabled,
+.kropy-radio.is-disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.kropy-check-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.kropy-checkbox-box {
+  width: 18px;
+  height: 18px;
+  border-radius: 6px;
+  border: 1.5px solid var(--color-border-strong, var(--color-border));
+  background-color: var(--color-bg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.kropy-checkbox-icon {
+  color: #ffffff;
+  opacity: 0;
+  transform: scale(0.7);
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+
+.kropy-checkbox:not(.is-disabled):hover .kropy-checkbox-box {
+  border-color: var(--color-primary);
+}
+
+.kropy-check-input:checked + .kropy-checkbox-box {
+  background-color: var(--color-primary);
+  border-color: var(--color-primary);
+}
+
+.kropy-check-input:checked + .kropy-checkbox-box .kropy-checkbox-icon {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.kropy-check-input:focus-visible + .kropy-checkbox-box,
+.kropy-check-input:focus-visible + .kropy-radio-circle {
+  outline: none;
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-primary) 22%, transparent);
+}
+
+.kropy-radio-circle {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 1.5px solid var(--color-border-strong, var(--color-border));
+  background-color: var(--color-bg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.kropy-radio-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background-color: var(--color-primary);
+  opacity: 0;
+  transform: scale(0.5);
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+
+.kropy-radio:not(.is-disabled):hover .kropy-radio-circle {
+  border-color: var(--color-primary);
+}
+
+.kropy-check-input:checked + .kropy-radio-circle {
+  border-color: var(--color-primary);
+}
+
+.kropy-check-input:checked + .kropy-radio-circle .kropy-radio-dot {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.kropy-check-content {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.kropy-check-label {
+  line-height: 1.35;
+}
+
+.kropy-check-description {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--color-text-muted);
+  line-height: 1.35;
+}
+
+/* Custom Kropy Select */
+.kropy-select-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.kropy-select-trigger {
+  width: 100%;
+  height: 42px;
+  padding: 0 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background-color: var(--color-bg);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-input);
+  font-size: 14px;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
+
+.kropy-select-trigger.has-icon {
+  padding-left: 38px;
+}
+
+.kropy-select-trigger:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--color-primary) 50%, var(--color-border));
+}
+
+.kropy-select-trigger:focus-visible,
+.kropy-select-trigger.is-open {
+  outline: none;
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-primary) 18%, transparent);
+}
+
+.kropy-select-trigger.is-error {
+  border-color: var(--color-danger);
+}
+
+.kropy-select-trigger:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+  background-color: var(--color-bg-subtle);
+}
+
+.kropy-select-value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kropy-select-value.is-placeholder {
+  color: var(--color-text-muted);
+}
+
+.kropy-select-chevron {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+  transition: transform 160ms ease;
+}
+
+.kropy-select-chevron.is-open {
+  transform: rotate(180deg);
+  color: var(--color-primary);
+}
+
+.kropy-select-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 60;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 5px;
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  box-shadow: var(--shadow-overlay);
+}
+
+.kropy-select-group-label {
+  padding: 6px 10px 4px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-muted);
+}
+
+.kropy-select-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-text);
+  font-size: 13.5px;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.kropy-select-option:hover:not(:disabled),
+.kropy-select-option.is-active:not(:disabled) {
+  background-color: var(--color-bg-subtle);
+}
+
+.kropy-select-option.is-selected {
+  background-color: color-mix(in srgb, var(--color-primary) 12%, transparent);
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+.kropy-select-option:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.kropy-select-option-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kropy-select-option-check {
+  flex-shrink: 0;
+  color: var(--color-primary);
+}
+
+.kropy-select-empty {
+  padding: 10px 12px;
+  font-size: 13px;
+  color: var(--color-text-muted);
+  text-align: center;
 }

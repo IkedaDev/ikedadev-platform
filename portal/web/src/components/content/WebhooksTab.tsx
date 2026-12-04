@@ -4,6 +4,7 @@ import { bffClient } from '../../api/bffClient';
 import type { PublishWebhook } from '../../types/api';
 import {
   Button,
+  Checkbox,
   EmptyState,
   Input,
   StatusBadge,
@@ -86,14 +87,13 @@ function WebhookForm({
         <span className="field-label">Eventos que disparan el rebuild</span>
         <div className="stack-xs">
           {ALL_EVENTS.map((ev) => (
-            <label key={ev} className="checkbox-row">
-              <input
-                type="checkbox"
-                checked={events.includes(ev)}
-                onChange={() => toggleEvent(ev)}
-              />
+            <Checkbox
+              key={ev}
+              checked={events.includes(ev)}
+              onChange={() => toggleEvent(ev)}
+            >
               <code>{ev}</code>
-            </label>
+            </Checkbox>
           ))}
         </div>
       </div>

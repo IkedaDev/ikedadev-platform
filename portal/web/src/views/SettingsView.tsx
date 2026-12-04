@@ -21,7 +21,7 @@ import type {
   TenantLocale,
   ThemeMode,
 } from '../types/api';
-import { BrandLogo, Button, Input, Select, StatusBadge, formatMoney, useToast } from '../ui';
+import { BrandLogo, Button, Checkbox, Input, Select, StatusBadge, formatMoney, useToast } from '../ui';
 import { usePermissions } from '../auth/permissions';
 import { useMediaPicker } from '../components/shared/MediaPickerModal';
 import { sanitizeLogoUrl } from '../utils/url';
@@ -557,7 +557,7 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
               {FEATURE_MODULES.map((mod) => {
                 const enabled = features[mod.key] !== false;
                 return (
-                  <label
+                  <div
                     key={mod.key}
                     className={`module-toggle-card ${enabled ? 'is-enabled' : ''} ${!canEditModules ? 'is-disabled' : ''}`}
                   >
@@ -565,15 +565,13 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
                       <span className="font-semibold text-sm">{mod.label}</span>
                       <span className="text-xs text-muted">{mod.description}</span>
                     </div>
-                    <input
-                      type="checkbox"
-                      className="module-toggle-checkbox"
+                    <Checkbox
                       checked={enabled}
                       onChange={() => handleToggleFeature(mod.key)}
                       disabled={!canEditModules}
                       aria-label={`Activar módulo ${mod.label}`}
                     />
-                  </label>
+                  </div>
                 );
               })}
             </div>

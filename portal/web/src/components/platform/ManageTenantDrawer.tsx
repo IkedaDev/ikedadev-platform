@@ -24,6 +24,7 @@ import type {
 } from '../../types/api';
 import {
   Button,
+  Checkbox,
   Input,
   Select,
   Skeleton,
@@ -627,17 +628,17 @@ export function ManageTenantDrawer({
             <h4 className="platform-section-title">Módulos habilitados</h4>
             <div className="platform-toggle-grid">
               {MODULE_OPTIONS.map((mod) => (
-                <label key={mod.key} className="platform-toggle-card">
-                  <input
-                    type="checkbox"
-                    checked={features[mod.key]}
-                    onChange={() => toggleFeature(mod.key)}
-                  />
+                <Checkbox
+                  key={mod.key}
+                  wrapperClassName="platform-toggle-card"
+                  checked={features[mod.key]}
+                  onChange={() => toggleFeature(mod.key)}
+                >
                   <span className="platform-toggle-meta">
                     <span className="platform-toggle-title">{mod.label}</span>
                     <span className="text-xs text-muted">{mod.description}</span>
                   </span>
-                </label>
+                </Checkbox>
               ))}
             </div>
           </div>
@@ -878,14 +879,13 @@ export function ManageTenantDrawer({
                 <span className="field-label">Permisos (scopes)</span>
                 <div className="platform-toggle-grid">
                   {API_KEY_SCOPE_OPTIONS.map((scope) => (
-                    <label key={scope.id} className="platform-toggle-card">
-                      <input
-                        type="checkbox"
-                        checked={newKeyScopes.includes(scope.id)}
-                        onChange={() => toggleKeyScope(scope.id)}
-                      />
-                      <span className="text-sm">{scope.label}</span>
-                    </label>
+                    <Checkbox
+                      key={scope.id}
+                      wrapperClassName="platform-toggle-card"
+                      checked={newKeyScopes.includes(scope.id)}
+                      onChange={() => toggleKeyScope(scope.id)}
+                      label={<span className="text-sm">{scope.label}</span>}
+                    />
                   ))}
                 </div>
               </div>

@@ -2,7 +2,7 @@ import { ArrowDown, ArrowUp, Image as ImageIcon, Plus, Send, Save, Trash2 } from
 import { useEffect, useState } from 'react';
 import { bffClient } from '../../api/bffClient';
 import type { SectionFieldDefinition, SiteSection } from '../../types/api';
-import { Button, Input, StatusBadge, Textarea, useToast } from '../../ui';
+import { Button, Checkbox, Input, StatusBadge, Textarea, useToast } from '../../ui';
 import { sanitizeImageUrl } from '../../utils/url';
 import { RichTextEditor } from '../content/RichTextEditor';
 import { useMediaPicker } from '../shared/MediaPickerModal';
@@ -284,15 +284,12 @@ export function SectionContentDrawer({
         );
       case 'boolean':
         return (
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              disabled={readOnly}
-              checked={Boolean(currentVal)}
-              onChange={(e) => onChange(e.target.checked)}
-            />
-            <span>{labelText}</span>
-          </label>
+          <Checkbox
+            disabled={readOnly}
+            checked={Boolean(currentVal)}
+            onChange={(e) => onChange(e.target.checked)}
+            label={labelText}
+          />
         );
       case 'image': {
         const strVal = typeof currentVal === 'string' ? currentVal : '';

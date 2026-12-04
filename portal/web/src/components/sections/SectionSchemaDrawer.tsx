@@ -2,7 +2,7 @@ import { ArrowDown, ArrowUp, Lock, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { bffClient } from '../../api/bffClient';
 import type { SectionFieldDefinition, SectionFieldType, SiteSection } from '../../types/api';
-import { Button, Input, Select, Textarea, useToast } from '../../ui';
+import { Button, Checkbox, Input, Select, Textarea, useToast } from '../../ui';
 import {
   FIELD_TYPE_OPTIONS,
   SECTION_TEMPLATES,
@@ -420,20 +420,17 @@ export function SectionSchemaDrawer({
       </div>
 
       {isPlatformAdmin && (
-        <label className="checkbox-row section-lock-toggle">
-          <input
-            type="checkbox"
-            checked={isStructureLocked}
-            onChange={(e) => {
-              setIsStructureLocked(e.target.checked);
-              markDirty();
-            }}
-          />
-          <span>
-            <strong>Bloquear estructura para el cliente</strong> (impide que el administrador del
-            negocio altere campos, cambie la clave o elimine esta sección)
-          </span>
-        </label>
+        <Checkbox
+          wrapperClassName="section-lock-toggle"
+          checked={isStructureLocked}
+          onChange={(e) => {
+            setIsStructureLocked(e.target.checked);
+            markDirty();
+          }}
+        >
+          <strong>Bloquear estructura para el cliente</strong> (impide que el administrador del
+          negocio altere campos, cambie la clave o elimine esta sección)
+        </Checkbox>
       )}
 
       <div className="stack-md">
@@ -556,15 +553,12 @@ export function SectionSchemaDrawer({
                   />
                 </div>
 
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    disabled={structureLockedForUser}
-                    checked={Boolean(field.required)}
-                    onChange={(e) => updateField(field._uid, { required: e.target.checked })}
-                  />
-                  <span>Campo obligatorio al publicar</span>
-                </label>
+                <Checkbox
+                  disabled={structureLockedForUser}
+                  checked={Boolean(field.required)}
+                  onChange={(e) => updateField(field._uid, { required: e.target.checked })}
+                  label="Campo obligatorio al publicar"
+                />
 
                 {field.type === 'repeater' && (
                   <div className="schema-subfields-box">
@@ -638,19 +632,16 @@ export function SectionSchemaDrawer({
                                 ))}
                               </Select>
                             </div>
-                            <label className="checkbox-row">
-                              <input
-                                type="checkbox"
-                                disabled={structureLockedForUser}
-                                checked={Boolean(sf.required)}
-                                onChange={(e) =>
-                                  updateSubfield(field._uid, sf._uid, {
-                                    required: e.target.checked,
-                                  })
-                                }
-                              />
-                              <span>Obligatorio</span>
-                            </label>
+                            <Checkbox
+                              disabled={structureLockedForUser}
+                              checked={Boolean(sf.required)}
+                              onChange={(e) =>
+                                updateSubfield(field._uid, sf._uid, {
+                                  required: e.target.checked,
+                                })
+                              }
+                              label="Obligatorio"
+                            />
                             {!structureLockedForUser && (
                               <Button
                                 type="button"

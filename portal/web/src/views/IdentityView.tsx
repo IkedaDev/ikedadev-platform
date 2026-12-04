@@ -26,6 +26,7 @@ import type {
 } from '../types/api';
 import {
   Button,
+  Checkbox,
   DataTable,
   Input,
   Select,
@@ -343,21 +344,18 @@ function UserPermissionsSelector({
                   {group.options.map((opt) => {
                     const checked = selectedSet.has(opt.scope);
                     return (
-                      <label
+                      <Checkbox
                         key={opt.scope}
-                        className={`scope-checkbox-item ${checked ? 'is-checked' : ''}`}
+                        wrapperClassName={`scope-checkbox-item ${checked ? 'is-checked' : ''}`}
+                        checked={checked}
+                        disabled={disabled}
+                        onChange={() => onChange(toggleUserScope(selectedScopes, opt.scope))}
                       >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          disabled={disabled}
-                          onChange={() => onChange(toggleUserScope(selectedScopes, opt.scope))}
-                        />
                         <div className="stack-xs min-w-0">
                           <span className="text-sm font-medium">{opt.label}</span>
                           <span className="text-xs text-muted">{opt.description}</span>
                         </div>
-                      </label>
+                      </Checkbox>
                     );
                   })}
                 </div>
