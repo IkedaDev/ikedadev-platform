@@ -1,4 +1,4 @@
-use crate::domain::repositories::ClientRepository;
+use crate::domain::repositories::{ClientRepository, ClientTagRepository, CustomFieldRepository};
 use axum::extract::FromRef;
 use ikeda_core::tenant::{ApiKeyValidator, JwtValidator};
 use std::sync::Arc;
@@ -8,6 +8,10 @@ use std::sync::Arc;
 pub struct AppState {
     /// Injected client repository port.
     pub client_repo: Arc<dyn ClientRepository>,
+    /// Injected custom field definition repository port.
+    pub custom_field_repo: Arc<dyn CustomFieldRepository>,
+    /// Injected tag catalog repository port.
+    pub tag_repo: Arc<dyn ClientTagRepository>,
     /// Injected API key validator port for M2M authentication.
     pub api_key_validator: Arc<dyn ApiKeyValidator>,
     /// Optional JWT/JWKS validator port for RS256 Bearer authentication.
@@ -18,10 +22,14 @@ impl AppState {
     /// Creates a new `AppState` instance.
     pub fn new(
         client_repo: Arc<dyn ClientRepository>,
+        custom_field_repo: Arc<dyn CustomFieldRepository>,
+        tag_repo: Arc<dyn ClientTagRepository>,
         api_key_validator: Arc<dyn ApiKeyValidator>,
     ) -> Self {
         Self {
             client_repo,
+            custom_field_repo,
+            tag_repo,
             api_key_validator,
             jwt_validator: None,
         }

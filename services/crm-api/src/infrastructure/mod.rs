@@ -3,4 +3,4 @@ pub mod repositories;
 
 pub use database::{begin_tenant_tx, create_pool, DatabaseConfig};
 pub use ikeda_core::tenant::SqlxApiKeyValidator;
-pub use repositories::SqlxClientRepository;
+pub use repositories::{SqlxClientRepository, SqlxClientTagRepository, SqlxCustomFieldRepository};

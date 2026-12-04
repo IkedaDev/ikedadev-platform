@@ -136,6 +136,7 @@ interface BookingDrawerFormProps {
   defaultCalendarId: string;
   defaultStartsAtLocal: string;
   defaultCurrency: string;
+  defaultClient?: Client | null;
   canBookPast: boolean;
   onDirtyChange: (dirty: boolean) => void;
   onSaved: () => void;
@@ -158,6 +159,7 @@ function BookingDrawerForm({
   defaultCalendarId,
   defaultStartsAtLocal,
   defaultCurrency,
+  defaultClient,
   canBookPast,
   onDirtyChange,
   onSaved,
@@ -165,8 +167,10 @@ function BookingDrawerForm({
 }: BookingDrawerFormProps) {
   const { toast } = useToast();
   const [calendarId, setCalendarId] = useState(defaultCalendarId || calendars[0]?.id || '');
-  const [clientId, setClientId] = useState('');
-  const [selectedClientOption, setSelectedClientOption] = useState<SearchableOption | null>(null);
+  const [clientId, setClientId] = useState(defaultClient?.id ?? '');
+  const [selectedClientOption, setSelectedClientOption] = useState<SearchableOption | null>(
+    defaultClient ? clientToOption(defaultClient) : null,
+  );
   const [clientQuery, setClientQuery] = useState('');
   const [remoteClients, setRemoteClients] = useState<Client[] | null>(null);
   const [searchingClients, setSearchingClients] = useState(false);
@@ -889,9 +893,15 @@ function CalendarSlotDrawer({
 
 export interface BookingsViewProps {
   user: AuthUser;
+  initialBookingClient?: Client | null;
+  onConsumeInitialBookingClient?: () => void;
 }
 
-export function BookingsView({ user }: BookingsViewProps) {
+export function BookingsView({
+  user,
+  initialBookingClient,
+  onConsumeInitialBookingClient,
+}: BookingsViewProps) {
   const { settings } = useTheme();
   const { can, isAdmin } = usePermissions(user);
   const canWriteBookings = can('bookings:write');
@@ -1055,7 +1065,7 @@ export function BookingsView({ user }: BookingsViewProps) {
   }, [loadBaseData, loadBookings, loadAvailability]);
 
   const openBookingDrawer = useCallback(
-    (prefillStartsAt?: string) => {
+    (prefillStartsAt?: string, prefillClient?: Client | null) => {
       const defaultStart =
         prefillStartsAt ??
         (() => {
@@ -1068,7 +1078,9 @@ export function BookingsView({ user }: BookingsViewProps) {
       dirtyRef.current = false;
       openDrawer({
         title: 'Nueva reserva',
-        subtitle: 'Selecciona cliente, servicios y horario disponible.',
+        subtitle: prefillClient
+          ? `Agendar reserva para ${prefillClient.full_name}.`
+          : 'Selecciona cliente, servicios y horario disponible.',
         size: 'md',
         hasUnsavedChanges: () => dirtyRef.current,
         content: (
@@ -1079,6 +1091,7 @@ export function BookingsView({ user }: BookingsViewProps) {
             defaultCalendarId={selectedCalendarId}
             defaultStartsAtLocal={defaultStart}
             defaultCurrency={settings.locale.currency}
+            defaultClient={prefillClient ?? null}
             canBookPast={isAdmin}
             onDirtyChange={(dirty) => {
               dirtyRef.current = dirty;
@@ -1105,6 +1118,24 @@ export function BookingsView({ user }: BookingsViewProps) {
       loadAvailability,
     ],
   );
+
+  // Auto-open the new booking drawer when navigated from Client360Drawer ("Agendar reserva")
+  useEffect(() => {
+    if (!initialBookingClient || loading) return;
+    if (!canCreateBooking || calendars.length === 0) {
+      onConsumeInitialBookingClient?.();
+      return;
+    }
+    openBookingDrawer(undefined, initialBookingClient);
+    onConsumeInitialBookingClient?.();
+  }, [
+    initialBookingClient,
+    loading,
+    canCreateBooking,
+    calendars.length,
+    openBookingDrawer,
+    onConsumeInitialBookingClient,
+  ]);
 
   const openCalendarDrawer = useCallback(() => {
     dirtyRef.current = false;

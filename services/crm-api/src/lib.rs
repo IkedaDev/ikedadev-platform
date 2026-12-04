@@ -48,7 +48,14 @@ pub struct Module {
 #[must_use]
 pub fn build_with_pool(pool: PgPool, auth: SharedAuth, opts: RouterOptions) -> Module {
     let client_repo = Arc::new(infrastructure::SqlxClientRepository::new(pool.clone()));
-    let mut state = presentation::AppState::new(client_repo, auth.api_key_validator);
+    let custom_field_repo = Arc::new(infrastructure::SqlxCustomFieldRepository::new(pool.clone()));
+    let tag_repo = Arc::new(infrastructure::SqlxClientTagRepository::new(pool.clone()));
+    let mut state = presentation::AppState::new(
+        client_repo,
+        custom_field_repo,
+        tag_repo,
+        auth.api_key_validator,
+    );
     if let Some(jwt) = auth.jwt_validator {
         state = state.with_jwt_validator(jwt);
     }

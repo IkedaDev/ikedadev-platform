@@ -15,11 +15,16 @@ import type {
   CatalogItemMutationPayload,
   Category,
   Client,
+  ClientBookingsHistory,
+  ClientCustomField,
+  ClientTag,
   ContentCategory,
   ContentTag,
   CreatedApiKey,
   CreatedTenantUserResult,
   Criteria,
+  CustomFieldType,
+  TagTone,
   DashboardSummary,
   EnrichedBooking,
   MediaAsset,
@@ -304,6 +309,7 @@ export const bffClient = {
     tax_id?: string | null;
     address?: string | null;
     notes?: string | null;
+    tags?: string[];
     metadata?: Record<string, unknown>;
   }) => {
     const res = await request<{ success: boolean; data: Client }>('POST', '/api/clients', {
@@ -322,6 +328,7 @@ export const bffClient = {
       address: string | null;
       notes: string | null;
       is_active: boolean;
+      tags: string[];
       metadata: Record<string, unknown>;
     }>,
   ) => {
@@ -332,6 +339,98 @@ export const bffClient = {
   },
 
   deleteClient: (id: string) => request<{ success: boolean }>('DELETE', `/api/clients/${id}`),
+
+  listClientCustomFields: async (options?: { silent?: boolean }): Promise<ClientCustomField[]> => {
+    const res = await request<{ success: boolean; data: ClientCustomField[] }>(
+      'GET',
+      '/api/clients/custom-fields',
+      { silent: options?.silent },
+    );
+    return res.data;
+  },
+
+  createClientCustomField: async (payload: {
+    label: string;
+    key?: string;
+    field_type: CustomFieldType;
+    options?: string[];
+    placeholder?: string | null;
+    is_required?: boolean;
+    sort_order?: number;
+  }): Promise<ClientCustomField> => {
+    const res = await request<{ success: boolean; data: ClientCustomField }>(
+      'POST',
+      '/api/clients/custom-fields',
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  updateClientCustomField: async (
+    id: string,
+    payload: Partial<{
+      label: string;
+      field_type: CustomFieldType;
+      options: string[];
+      placeholder: string | null;
+      is_required: boolean;
+      sort_order: number;
+    }>,
+  ): Promise<ClientCustomField> => {
+    const res = await request<{ success: boolean; data: ClientCustomField }>(
+      'PATCH',
+      `/api/clients/custom-fields/${encodeURIComponent(id)}`,
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  deleteClientCustomField: (id: string) =>
+    request<{ success: boolean }>(
+      'DELETE',
+      `/api/clients/custom-fields/${encodeURIComponent(id)}`,
+    ),
+
+  listClientTags: async (options?: { silent?: boolean }): Promise<ClientTag[]> => {
+    const res = await request<{ success: boolean; data: ClientTag[] }>('GET', '/api/clients/tags', {
+      silent: options?.silent,
+    });
+    return res.data;
+  },
+
+  createClientTag: async (payload: { name: string; tone?: TagTone }): Promise<ClientTag> => {
+    const res = await request<{ success: boolean; data: ClientTag }>('POST', '/api/clients/tags', {
+      body: payload,
+    });
+    return res.data;
+  },
+
+  updateClientTag: async (
+    id: string,
+    payload: Partial<{ name: string; tone: TagTone }>,
+  ): Promise<ClientTag> => {
+    const res = await request<{ success: boolean; data: ClientTag }>(
+      'PATCH',
+      `/api/clients/tags/${encodeURIComponent(id)}`,
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  deleteClientTag: (id: string) =>
+    request<{ success: boolean }>('DELETE', `/api/clients/tags/${encodeURIComponent(id)}`),
+
+  getClientBookings: async (
+    clientId: string,
+    options?: { silent?: boolean },
+  ): Promise<ClientBookingsHistory> => {
+    const res = await request<{ success: boolean; data: ClientBookingsHistory }>(
+      'GET',
+      `/api/clients/${encodeURIComponent(clientId)}/bookings`,
+      { silent: options?.silent },
+    );
+    return res.data;
+  },
 
   // Catalog Categories & Items
   listCategories: async () => {

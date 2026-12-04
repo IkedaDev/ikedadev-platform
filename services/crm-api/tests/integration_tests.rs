@@ -3,7 +3,9 @@ use axum::{
     http::{header, Request, StatusCode},
 };
 use crm_api::application::use_cases::{CreateClientCommand, UpdateClientCommand};
-use crm_api::infrastructure::{SqlxApiKeyValidator, SqlxClientRepository};
+use crm_api::infrastructure::{
+    SqlxApiKeyValidator, SqlxClientRepository, SqlxClientTagRepository, SqlxCustomFieldRepository,
+};
 use crm_api::presentation::{create_router, ApiDoc, AppState};
 use ikeda_core::criteria::{
     Criteria, FilterCondition, FilterGroup, FilterOperator, FilterRule, OrderBy, Pagination,
@@ -72,6 +74,8 @@ async fn test_crm_rls_isolation_tax_id_uniqueness_and_criteria_search() {
 
     let state = AppState::new(
         Arc::new(SqlxClientRepository::new(pool.clone())),
+        Arc::new(SqlxCustomFieldRepository::new(pool.clone())),
+        Arc::new(SqlxClientTagRepository::new(pool.clone())),
         Arc::new(SqlxApiKeyValidator::new(pool)),
     );
     let app = create_router(state);
@@ -87,6 +91,7 @@ async fn test_crm_rls_isolation_tax_id_uniqueness_and_criteria_search() {
         notes: Some("Cliente frecuente".to_string()),
         external_user_id: None,
         is_active: Some(true),
+        tags: None,
         metadata: Some(serde_json::json!({ "tier": "vip", "city": "Santiago" })),
     };
 
@@ -120,6 +125,7 @@ async fn test_crm_rls_isolation_tax_id_uniqueness_and_criteria_search() {
         notes: None,
         external_user_id: None,
         is_active: None,
+        tags: None,
         metadata: None,
     };
     let res_dup = app
@@ -147,6 +153,7 @@ async fn test_crm_rls_isolation_tax_id_uniqueness_and_criteria_search() {
         notes: None,
         external_user_id: None,
         is_active: Some(true),
+        tags: None,
         metadata: Some(serde_json::json!({ "tier": "standard", "city": "Valparaiso" })),
     };
     let res_c2 = app
@@ -174,6 +181,7 @@ async fn test_crm_rls_isolation_tax_id_uniqueness_and_criteria_search() {
         notes: None,
         external_user_id: None,
         is_active: Some(true),
+        tags: None,
         metadata: Some(serde_json::json!({ "tier": "vip", "city": "Santiago" })),
     };
     let res_b = app

@@ -1,10 +1,15 @@
 use super::client_handlers::{self, *};
+use super::custom_field_handlers::{self, *};
 use super::state::AppState;
-use crate::application::use_cases::{CreateClientCommand, UpdateClientCommand};
-use crate::domain::models::Client;
+use super::tag_handlers::{self, *};
+use crate::application::use_cases::{
+    CreateClientCommand, CreateClientTagCommand, CreateCustomFieldCommand, UpdateClientCommand,
+    UpdateClientTagCommand, UpdateCustomFieldCommand,
+};
+use crate::domain::models::{Client, ClientCustomField, ClientTag, CustomFieldType, TagTone};
 use axum::{
     extract::DefaultBodyLimit,
-    routing::{get, post},
+    routing::{get, patch, post},
     Json, Router,
 };
 use ikeda_core::prelude::*;
@@ -33,17 +38,37 @@ pub struct HealthStatus {
         client_handlers::get_client,
         client_handlers::patch_client,
         client_handlers::delete_client,
-        client_handlers::search_clients
+        client_handlers::search_clients,
+        custom_field_handlers::list_custom_fields,
+        custom_field_handlers::create_custom_field,
+        custom_field_handlers::patch_custom_field,
+        custom_field_handlers::delete_custom_field,
+        tag_handlers::list_tags,
+        tag_handlers::create_tag,
+        tag_handlers::patch_tag,
+        tag_handlers::delete_tag
     ),
     components(
         schemas(
             HealthStatus,
             ApiResponse<HealthStatus>,
             ApiResponse<Client>,
+            ApiResponse<ClientCustomField>,
+            ApiResponse<Vec<ClientCustomField>>,
+            ApiResponse<ClientTag>,
+            ApiResponse<Vec<ClientTag>>,
             PaginatedApiResponse<Client>,
             Client,
+            ClientCustomField,
+            CustomFieldType,
+            ClientTag,
+            TagTone,
             CreateClientCommand,
             UpdateClientCommand,
+            CreateCustomFieldCommand,
+            UpdateCustomFieldCommand,
+            CreateClientTagCommand,
+            UpdateClientTagCommand,
             Criteria,
             FilterCondition,
             FilterGroup,
@@ -57,12 +82,14 @@ pub struct HealthStatus {
     ),
     tags(
         (name = "Health", description = "Service lifecycle and readiness endpoints"),
-        (name = "Clients", description = "Multi-tenant CRM end-customer management and dynamic criteria search")
+        (name = "Clients", description = "Multi-tenant CRM end-customer management and dynamic criteria search"),
+        (name = "CustomFields", description = "Tenant-level typed custom field definitions shared across all clients"),
+        (name = "Tags", description = "Tenant-level client tag catalog managed by tenant/platform admins")
     ),
     info(
         title = "IkedaDev CRM API",
         version = "0.1.0",
-        description = "Multi-tenant CRM service managing end-customers with PostgreSQL RLS, partial unique constraints, JSONB metadata, and recursive Criteria search."
+        description = "Multi-tenant CRM service managing end-customers with PostgreSQL RLS, partial unique constraints, managed tag catalog, tenant-scoped custom fields, JSONB metadata, and recursive Criteria search."
     )
 )]
 pub struct ApiDoc;
@@ -108,6 +135,16 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
             "/v1/clients/{id}",
             get(get_client).patch(patch_client).delete(delete_client),
         )
+        .route(
+            "/v1/custom-fields",
+            get(list_custom_fields).post(create_custom_field),
+        )
+        .route(
+            "/v1/custom-fields/{id}",
+            patch(patch_custom_field).delete(delete_custom_field),
+        )
+        .route("/v1/tags", get(list_tags).post(create_tag))
+        .route("/v1/tags/{id}", patch(patch_tag).delete(delete_tag))
         .route("/openapi.json", get(move || async move { Json(openapi) }))
         .route(
             "/swagger-ui",

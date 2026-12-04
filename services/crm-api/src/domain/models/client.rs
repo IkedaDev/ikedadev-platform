@@ -26,6 +26,9 @@ pub struct Client {
     pub external_user_id: Option<Uuid>,
     /// Whether the client record is currently active.
     pub is_active: bool,
+    /// Quick free-form tags for segmentation and filtering (e.g. `["VIP", "Convenio"]`).
+    #[serde(default)]
+    pub tags: Vec<String>,
     /// Flexible tenant-specific JSONB metadata.
     pub metadata: serde_json::Value,
     /// Creation timestamp in UTC.
@@ -48,6 +51,7 @@ pub struct NewClientParams {
     pub notes: Option<String>,
     pub external_user_id: Option<Uuid>,
     pub is_active: bool,
+    pub tags: Vec<String>,
     pub metadata: serde_json::Value,
 }
 
@@ -67,6 +71,7 @@ impl Client {
             notes: params.notes,
             external_user_id: params.external_user_id,
             is_active: params.is_active,
+            tags: params.tags,
             metadata: params.metadata,
             created_at: now,
             updated_at: now,

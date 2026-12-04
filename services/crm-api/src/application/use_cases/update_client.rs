@@ -1,6 +1,8 @@
-use super::create_client::normalize_optional_str;
+use super::client_tags::canonicalize_client_tags;
+use super::create_client::{normalize_optional_str, normalize_tags};
+use super::custom_fields::validate_required_custom_fields;
 use crate::domain::models::Client;
-use crate::domain::repositories::ClientRepository;
+use crate::domain::repositories::{ClientRepository, ClientTagRepository, CustomFieldRepository};
 use ikeda_core::error::AppError;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -26,6 +28,8 @@ pub struct UpdateClientCommand {
     pub external_user_id: Option<Uuid>,
     /// Optional updated active flag.
     pub is_active: Option<bool>,
+    /// Optional updated quick tags array.
+    pub tags: Option<Vec<String>>,
     /// Optional updated JSONB metadata object.
     pub metadata: Option<serde_json::Value>,
 }
@@ -33,12 +37,32 @@ pub struct UpdateClientCommand {
 /// Application use case: partially updates a client while preserving per-tenant uniqueness.
 pub struct UpdateClientUseCase {
     client_repo: Arc<dyn ClientRepository>,
+    custom_field_repo: Option<Arc<dyn CustomFieldRepository>>,
+    tag_repo: Option<Arc<dyn ClientTagRepository>>,
 }
 
 impl UpdateClientUseCase {
     /// Constructs a new `UpdateClientUseCase`.
     pub fn new(client_repo: Arc<dyn ClientRepository>) -> Self {
-        Self { client_repo }
+        Self {
+            client_repo,
+            custom_field_repo: None,
+            tag_repo: None,
+        }
+    }
+
+    /// Attaches a custom field repository to validate `is_required` definitions when `metadata` is sent.
+    #[must_use]
+    pub fn with_custom_field_repo(mut self, repo: Arc<dyn CustomFieldRepository>) -> Self {
+        self.custom_field_repo = Some(repo);
+        self
+    }
+
+    /// Attaches a tag catalog repository to validate and canonicalize client tags.
+    #[must_use]
+    pub fn with_tag_repo(mut self, repo: Arc<dyn ClientTagRepository>) -> Self {
+        self.tag_repo = Some(repo);
+        self
     }
 
     /// Executes partial client update.
@@ -112,11 +136,28 @@ impl UpdateClientUseCase {
             client.is_active = is_active;
         }
 
+        if let Some(raw_tags) = cmd.tags {
+            client.tags = if let Some(ref tag_repo) = self.tag_repo {
+                if raw_tags.is_empty() {
+                    Vec::new()
+                } else {
+                    let catalog = tag_repo.list(tenant_id).await?;
+                    canonicalize_client_tags(raw_tags, &catalog, &client.tags)?
+                }
+            } else {
+                normalize_tags(raw_tags)?
+            };
+        }
+
         if let Some(metadata) = cmd.metadata {
             if !metadata.is_object() {
                 return Err(AppError::BadRequest(
                     "Client 'metadata' must be a JSON object".to_string(),
                 ));
+            }
+            if let Some(ref cf_repo) = self.custom_field_repo {
+                let defs = cf_repo.list(tenant_id).await?;
+                validate_required_custom_fields(&defs, &metadata)?;
             }
             client.metadata = metadata;
         }

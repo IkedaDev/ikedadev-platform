@@ -29,7 +29,7 @@ fn require_crm_write(ctx: &TenantContext) -> Result<(), AppError> {
     }
 }
 
-fn require_crm_read(ctx: &TenantContext) -> Result<(), AppError> {
+pub(crate) fn require_crm_read(ctx: &TenantContext) -> Result<(), AppError> {
     if ctx.has_scope("crm:read")
         || ctx.has_scope("crm:write")
         || ctx.has_scope("tenant:admin")
@@ -65,7 +65,9 @@ pub async fn create_client(
     Json(cmd): Json<CreateClientCommand>,
 ) -> Result<impl IntoResponse, AppError> {
     require_crm_write(&tenant)?;
-    let use_case = CreateClientUseCase::new(state.client_repo.clone());
+    let use_case = CreateClientUseCase::new(state.client_repo.clone())
+        .with_custom_field_repo(state.custom_field_repo.clone())
+        .with_tag_repo(state.tag_repo.clone());
     let client = use_case.execute(tenant.tenant_id, cmd).await?;
     let response = ApiResponse::created(client, "Client created successfully");
     Ok((StatusCode::CREATED, Json(response)))
@@ -120,7 +122,9 @@ pub async fn patch_client(
     Json(cmd): Json<UpdateClientCommand>,
 ) -> Result<impl IntoResponse, AppError> {
     require_crm_write(&tenant)?;
-    let use_case = UpdateClientUseCase::new(state.client_repo.clone());
+    let use_case = UpdateClientUseCase::new(state.client_repo.clone())
+        .with_custom_field_repo(state.custom_field_repo.clone())
+        .with_tag_repo(state.tag_repo.clone());
     let updated = use_case.execute(tenant.tenant_id, id, cmd).await?;
     Ok(Json(ApiResponse::ok(updated)))
 }

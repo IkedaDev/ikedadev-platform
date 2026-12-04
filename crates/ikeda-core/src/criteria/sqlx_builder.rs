@@ -25,6 +25,7 @@ pub const MAX_ORDER_BY_FIELDS: usize = 5;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColumnKind {
     Text,
+    TextArray,
     Int64,
     Int32,
     Bool,
@@ -174,6 +175,14 @@ where
             return Ok(());
         }
         FilterOperator::Contains | FilterOperator::StartsWith | FilterOperator::EndsWith => {
+            if resolved.kind == ColumnKind::TextArray && cond.operator == FilterOperator::Contains {
+                let raw = value_as_string(&cond.value, &cond.field)?;
+                qb.push(resolved.sql_expr);
+                qb.push(" @> ARRAY[");
+                qb.push_bind(raw);
+                qb.push("]::text[]");
+                return Ok(());
+            }
             if resolved.kind != ColumnKind::Text {
                 return Err(AppError::BadRequest(format!(
                     "Operator {:?} is only supported on text/metadata fields (field '{}')",
@@ -215,6 +224,22 @@ where
                 });
                 return Ok(());
             }
+            if resolved.kind == ColumnKind::TextArray {
+                let mut values = Vec::with_capacity(arr.len());
+                for item in arr {
+                    values.push(value_as_string(item, &cond.field)?);
+                }
+                if cond.operator == FilterOperator::NotIn {
+                    qb.push("NOT (");
+                }
+                qb.push(resolved.sql_expr);
+                qb.push(" && ");
+                qb.push_bind(values);
+                if cond.operator == FilterOperator::NotIn {
+                    qb.push(")");
+                }
+                return Ok(());
+            }
             qb.push(resolved.sql_expr);
             qb.push(if cond.operator == FilterOperator::In {
                 " IN ("
@@ -236,6 +261,32 @@ where
         | FilterOperator::Gte
         | FilterOperator::Lt
         | FilterOperator::Lte => {
+            if resolved.kind == ColumnKind::TextArray {
+                let raw = value_as_string(&cond.value, &cond.field)?;
+                match cond.operator {
+                    FilterOperator::Eq => {
+                        qb.push(resolved.sql_expr);
+                        qb.push(" @> ARRAY[");
+                        qb.push_bind(raw);
+                        qb.push("]::text[]");
+                        return Ok(());
+                    }
+                    FilterOperator::Neq => {
+                        qb.push("NOT (");
+                        qb.push(resolved.sql_expr);
+                        qb.push(" @> ARRAY[");
+                        qb.push_bind(raw);
+                        qb.push("]::text[])");
+                        return Ok(());
+                    }
+                    _ => {
+                        return Err(AppError::BadRequest(format!(
+                            "Operator {:?} is not supported on array field '{}'",
+                            cond.operator, cond.field
+                        )));
+                    }
+                }
+            }
             let op_sql = match cond.operator {
                 FilterOperator::Eq => " = ",
                 FilterOperator::Neq => " != ",
@@ -264,6 +315,11 @@ fn bind_typed_value<'a>(
         ColumnKind::Text => {
             let s = value_as_string(val, field)?;
             qb.push_bind(s);
+        }
+        ColumnKind::TextArray => {
+            return Err(AppError::BadRequest(format!(
+                "Direct scalar binding is not supported for array field '{field}'"
+            )));
         }
         ColumnKind::Int64 => {
             let n = val.as_i64().ok_or_else(|| {
@@ -354,6 +410,12 @@ where
             qb.push(", ");
         }
         let resolved = resolver(&ord.field)?;
+        if resolved.kind == ColumnKind::TextArray {
+            return Err(AppError::BadRequest(format!(
+                "ORDER BY is not supported on array field '{}'",
+                ord.field
+            )));
+        }
         let dir = match ord.direction {
             OrderDirection::Asc => "ASC",
             OrderDirection::Desc => "DESC",

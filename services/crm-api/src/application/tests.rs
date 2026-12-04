@@ -117,6 +117,7 @@ async fn test_create_client_and_per_tenant_uniqueness() {
         notes: None,
         external_user_id: None,
         is_active: None,
+        tags: None,
         metadata: Some(serde_json::json!({ "tier": "vip" })),
     };
 
@@ -174,6 +175,7 @@ async fn test_update_and_soft_delete_client() {
                 notes: None,
                 external_user_id: None,
                 is_active: None,
+                tags: None,
                 metadata: None,
             },
         )
@@ -192,6 +194,7 @@ async fn test_update_and_soft_delete_client() {
                 notes: None,
                 external_user_id: None,
                 is_active: None,
+                tags: None,
                 metadata: None,
             },
         )
@@ -251,6 +254,7 @@ async fn test_update_and_soft_delete_client() {
                 notes: None,
                 external_user_id: None,
                 is_active: None,
+                tags: None,
                 metadata: None,
             },
         )
@@ -278,6 +282,7 @@ async fn test_search_clients_pagination() {
                     notes: None,
                     external_user_id: None,
                     is_active: None,
+                    tags: None,
                     metadata: None,
                 },
             )
@@ -293,4 +298,658 @@ async fn test_search_clients_pagination() {
     assert_eq!(res.pagination.total_pages, 3);
     assert!(res.pagination.has_next_page);
     assert!(res.pagination.has_prev_page);
+}
+
+#[derive(Default)]
+pub struct MockCustomFieldRepository {
+    pub fields: Mutex<Vec<crate::domain::models::ClientCustomField>>,
+}
+
+#[async_trait]
+impl crate::domain::repositories::CustomFieldRepository for MockCustomFieldRepository {
+    async fn list(
+        &self,
+        tenant_id: Uuid,
+    ) -> Result<Vec<crate::domain::models::ClientCustomField>, AppError> {
+        let mut items: Vec<_> = self
+            .fields
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|f| f.tenant_id == tenant_id)
+            .cloned()
+            .collect();
+        items.sort_by(|a, b| {
+            a.sort_order
+                .cmp(&b.sort_order)
+                .then(a.created_at.cmp(&b.created_at))
+        });
+        Ok(items)
+    }
+
+    async fn count(&self, tenant_id: Uuid) -> Result<usize, AppError> {
+        Ok(self
+            .fields
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|f| f.tenant_id == tenant_id)
+            .count())
+    }
+
+    async fn find_by_id(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+    ) -> Result<Option<crate::domain::models::ClientCustomField>, AppError> {
+        Ok(self
+            .fields
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|f| f.tenant_id == tenant_id && f.id == id)
+            .cloned())
+    }
+
+    async fn find_by_key(
+        &self,
+        tenant_id: Uuid,
+        key: &str,
+    ) -> Result<Option<crate::domain::models::ClientCustomField>, AppError> {
+        Ok(self
+            .fields
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|f| f.tenant_id == tenant_id && f.key == key)
+            .cloned())
+    }
+
+    async fn create(
+        &self,
+        _tenant_id: Uuid,
+        field: &crate::domain::models::ClientCustomField,
+    ) -> Result<crate::domain::models::ClientCustomField, AppError> {
+        self.fields.lock().unwrap().push(field.clone());
+        Ok(field.clone())
+    }
+
+    async fn update(
+        &self,
+        tenant_id: Uuid,
+        field: &crate::domain::models::ClientCustomField,
+    ) -> Result<crate::domain::models::ClientCustomField, AppError> {
+        let mut lock = self.fields.lock().unwrap();
+        if let Some(pos) = lock
+            .iter()
+            .position(|f| f.tenant_id == tenant_id && f.id == field.id)
+        {
+            lock[pos] = field.clone();
+            Ok(field.clone())
+        } else {
+            Err(AppError::NotFound("Custom field not found".into()))
+        }
+    }
+
+    async fn delete(&self, tenant_id: Uuid, id: Uuid) -> Result<bool, AppError> {
+        let mut lock = self.fields.lock().unwrap();
+        let before = lock.len();
+        lock.retain(|f| !(f.tenant_id == tenant_id && f.id == id));
+        Ok(lock.len() < before)
+    }
+}
+
+#[test]
+fn test_slugify_and_validate_custom_field_key() {
+    use crate::domain::models::{is_valid_custom_field_key, slugify_custom_field_key};
+
+    assert_eq!(slugify_custom_field_key("Peso (kg)"), "peso_kg");
+    assert_eq!(
+        slugify_custom_field_key("¿Alergia crónica?"),
+        "alergia_cronica"
+    );
+    assert_eq!(
+        slugify_custom_field_key("1ra Evaluación"),
+        "f_1ra_evaluacion"
+    );
+    assert!(is_valid_custom_field_key("peso_kg"));
+    assert!(is_valid_custom_field_key("a"));
+    assert!(!is_valid_custom_field_key("1invalid"));
+    assert!(!is_valid_custom_field_key("Peso"));
+    assert!(!is_valid_custom_field_key("peso-kg"));
+    assert!(!is_valid_custom_field_key(""));
+}
+
+#[tokio::test]
+async fn test_custom_fields_lifecycle_validation_and_limit() {
+    use crate::domain::models::{CustomFieldType, MAX_CUSTOM_FIELDS_PER_TENANT};
+
+    let repo = Arc::new(MockCustomFieldRepository::default());
+    let create_uc = CreateCustomFieldUseCase::new(repo.clone());
+    let update_uc = UpdateCustomFieldUseCase::new(repo.clone());
+    let list_uc = ListCustomFieldsUseCase::new(repo.clone());
+    let delete_uc = DeleteCustomFieldUseCase::new(repo.clone());
+    let tenant = Uuid::new_v4();
+
+    // Select without options -> 400 BadRequest
+    let bad_select = create_uc
+        .execute(
+            tenant,
+            CreateCustomFieldCommand {
+                label: "Plan Nutricional".to_string(),
+                key: None,
+                field_type: CustomFieldType::Select,
+                options: vec!["  ".to_string()],
+                placeholder: None,
+                is_required: false,
+                sort_order: 2,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(bad_select, AppError::BadRequest(_)));
+
+    // Create number field with auto-generated snake_case key
+    let peso = create_uc
+        .execute(
+            tenant,
+            CreateCustomFieldCommand {
+                label: "Peso (kg)".to_string(),
+                key: None,
+                field_type: CustomFieldType::Number,
+                options: vec![],
+                placeholder: Some("Ej: 68.5".to_string()),
+                is_required: true,
+                sort_order: 1,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(peso.key, "peso_kg");
+
+    // Duplicate key -> 409 Conflict
+    let dup = create_uc
+        .execute(
+            tenant,
+            CreateCustomFieldCommand {
+                label: "Peso (kg)".to_string(),
+                key: None,
+                field_type: CustomFieldType::Text,
+                options: vec![],
+                placeholder: None,
+                is_required: false,
+                sort_order: 2,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(dup, AppError::Conflict(_)));
+
+    // Rename label keeps key immutable
+    let renamed = update_uc
+        .execute(
+            tenant,
+            peso.id,
+            UpdateCustomFieldCommand {
+                label: Some("Peso actual (kg)".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(renamed.label, "Peso actual (kg)");
+    assert_eq!(renamed.key, "peso_kg");
+
+    // Delete works
+    delete_uc.execute(tenant, peso.id).await.unwrap();
+    assert!(list_uc.execute(tenant).await.unwrap().is_empty());
+
+    // Enforce max limit per tenant (50)
+    for i in 0..MAX_CUSTOM_FIELDS_PER_TENANT {
+        create_uc
+            .execute(
+                tenant,
+                CreateCustomFieldCommand {
+                    label: format!("Campo {i}"),
+                    key: None,
+                    field_type: CustomFieldType::Text,
+                    options: vec![],
+                    placeholder: None,
+                    is_required: false,
+                    sort_order: i32::try_from(i).unwrap_or(0),
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let over_limit = create_uc
+        .execute(
+            tenant,
+            CreateCustomFieldCommand {
+                label: "Campo Extra".to_string(),
+                key: None,
+                field_type: CustomFieldType::Text,
+                options: vec![],
+                placeholder: None,
+                is_required: false,
+                sort_order: 99,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(over_limit, AppError::BadRequest(_)));
+}
+
+#[tokio::test]
+async fn test_client_tags_and_required_custom_fields_partial_patch_safety() {
+    use crate::domain::models::CustomFieldType;
+
+    let client_repo = Arc::new(MockClientRepository::default());
+    let cf_repo = Arc::new(MockCustomFieldRepository::default());
+    let create_cf = CreateCustomFieldUseCase::new(cf_repo.clone());
+    let create_client =
+        CreateClientUseCase::new(client_repo.clone()).with_custom_field_repo(cf_repo.clone());
+    let update_client =
+        UpdateClientUseCase::new(client_repo.clone()).with_custom_field_repo(cf_repo.clone());
+    let tenant = Uuid::new_v4();
+
+    // Create a required custom field
+    create_cf
+        .execute(
+            tenant,
+            CreateCustomFieldCommand {
+                label: "Peso".to_string(),
+                key: None,
+                field_type: CustomFieldType::Number,
+                options: vec![],
+                placeholder: None,
+                is_required: true,
+                sort_order: 0,
+            },
+        )
+        .await
+        .unwrap();
+
+    // Missing required custom field on create -> 400 BadRequest
+    let missing = create_client
+        .execute(
+            tenant,
+            CreateClientCommand {
+                full_name: "Camila Rojas".to_string(),
+                email: None,
+                phone: None,
+                tax_id: None,
+                address: None,
+                notes: None,
+                external_user_id: None,
+                is_active: None,
+                tags: Some(vec![
+                    " VIP ".to_string(),
+                    "vip".to_string(),
+                    "Convenio".to_string(),
+                ]),
+                metadata: Some(serde_json::json!({})),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(missing, AppError::BadRequest(_)));
+
+    // Providing required field succeeds and normalizes tags
+    let created = create_client
+        .execute(
+            tenant,
+            CreateClientCommand {
+                full_name: "Camila Rojas".to_string(),
+                email: None,
+                phone: None,
+                tax_id: None,
+                address: None,
+                notes: None,
+                external_user_id: None,
+                is_active: None,
+                tags: Some(vec![
+                    " VIP ".to_string(),
+                    "vip".to_string(),
+                    "Convenio".to_string(),
+                ]),
+                metadata: Some(serde_json::json!({ "peso": "64" })),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        created.tags,
+        vec!["VIP".to_string(), "Convenio".to_string()]
+    );
+
+    // Add a second required field later
+    create_cf
+        .execute(
+            tenant,
+            CreateCustomFieldCommand {
+                label: "Estatura".to_string(),
+                key: None,
+                field_type: CustomFieldType::Number,
+                options: vec![],
+                placeholder: None,
+                is_required: true,
+                sort_order: 1,
+            },
+        )
+        .await
+        .unwrap();
+
+    // Partial PATCH without `metadata` must NOT fail even though `estatura` is now required
+    let patched = update_client
+        .execute(
+            tenant,
+            created.id,
+            UpdateClientCommand {
+                phone: Some("+56911112222".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(patched.phone.as_deref(), Some("+56911112222"));
+
+    // PATCH with `metadata` missing `estatura` -> 400 BadRequest
+    let bad_patch = update_client
+        .execute(
+            tenant,
+            created.id,
+            UpdateClientCommand {
+                metadata: Some(serde_json::json!({ "peso": "65" })),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(bad_patch, AppError::BadRequest(_)));
+}
+
+#[test]
+fn test_custom_fields_rbac_admin_only() {
+    use crate::presentation::custom_field_handlers::require_custom_fields_admin;
+    use ikeda_core::tenant::TenantContext;
+
+    let tenant_id = Uuid::new_v4();
+    let staff = TenantContext::new(tenant_id)
+        .with_scopes(vec!["crm:write".to_string(), "tenant:member".to_string()]);
+    assert!(matches!(
+        require_custom_fields_admin(&staff),
+        Err(AppError::Forbidden(_))
+    ));
+
+    let tenant_admin = TenantContext::new(tenant_id).with_scopes(vec!["tenant:admin".to_string()]);
+    assert!(require_custom_fields_admin(&tenant_admin).is_ok());
+
+    let platform_admin =
+        TenantContext::new(tenant_id).with_scopes(vec!["platform:admin".to_string()]);
+    assert!(require_custom_fields_admin(&platform_admin).is_ok());
+}
+
+#[derive(Default)]
+pub struct MockClientTagRepository {
+    pub tags: Mutex<Vec<crate::domain::models::ClientTag>>,
+    pub propagated_renames: Mutex<Vec<(Uuid, String, String)>>,
+}
+
+#[async_trait]
+impl crate::domain::repositories::ClientTagRepository for MockClientTagRepository {
+    async fn list(
+        &self,
+        tenant_id: Uuid,
+    ) -> Result<Vec<crate::domain::models::ClientTag>, AppError> {
+        let mut items: Vec<_> = self
+            .tags
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|t| t.tenant_id == tenant_id)
+            .cloned()
+            .collect();
+        items.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then(a.created_at.cmp(&b.created_at))
+        });
+        Ok(items)
+    }
+
+    async fn count(&self, tenant_id: Uuid) -> Result<usize, AppError> {
+        Ok(self
+            .tags
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|t| t.tenant_id == tenant_id)
+            .count())
+    }
+
+    async fn find_by_id(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+    ) -> Result<Option<crate::domain::models::ClientTag>, AppError> {
+        Ok(self
+            .tags
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|t| t.tenant_id == tenant_id && t.id == id)
+            .cloned())
+    }
+
+    async fn find_by_name_ci(
+        &self,
+        tenant_id: Uuid,
+        name: &str,
+    ) -> Result<Option<crate::domain::models::ClientTag>, AppError> {
+        let lower = name.to_lowercase();
+        Ok(self
+            .tags
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|t| t.tenant_id == tenant_id && t.name.to_lowercase() == lower)
+            .cloned())
+    }
+
+    async fn create(
+        &self,
+        _tenant_id: Uuid,
+        tag: &crate::domain::models::ClientTag,
+    ) -> Result<crate::domain::models::ClientTag, AppError> {
+        self.tags.lock().unwrap().push(tag.clone());
+        Ok(tag.clone())
+    }
+
+    async fn update_with_propagation(
+        &self,
+        tenant_id: Uuid,
+        tag: &crate::domain::models::ClientTag,
+        old_name: Option<&str>,
+    ) -> Result<crate::domain::models::ClientTag, AppError> {
+        let mut lock = self.tags.lock().unwrap();
+        if let Some(pos) = lock
+            .iter()
+            .position(|t| t.tenant_id == tenant_id && t.id == tag.id)
+        {
+            lock[pos] = tag.clone();
+            if let Some(prev) = old_name {
+                if prev != tag.name {
+                    self.propagated_renames.lock().unwrap().push((
+                        tenant_id,
+                        prev.to_string(),
+                        tag.name.clone(),
+                    ));
+                }
+            }
+            Ok(tag.clone())
+        } else {
+            Err(AppError::NotFound("Client tag not found".into()))
+        }
+    }
+
+    async fn delete(&self, tenant_id: Uuid, id: Uuid) -> Result<bool, AppError> {
+        let mut lock = self.tags.lock().unwrap();
+        let before = lock.len();
+        lock.retain(|t| !(t.tenant_id == tenant_id && t.id == id));
+        Ok(lock.len() < before)
+    }
+}
+
+#[tokio::test]
+async fn test_client_tags_catalog_rename_propagation_and_canonicalization() {
+    use crate::domain::models::TagTone;
+
+    let client_repo = Arc::new(MockClientRepository::default());
+    let tag_repo = Arc::new(MockClientTagRepository::default());
+    let create_tag = CreateClientTagUseCase::new(tag_repo.clone());
+    let update_tag = UpdateClientTagUseCase::new(tag_repo.clone());
+    let delete_tag = DeleteClientTagUseCase::new(tag_repo.clone());
+    let create_client =
+        CreateClientUseCase::new(client_repo.clone()).with_tag_repo(tag_repo.clone());
+    let update_client =
+        UpdateClientUseCase::new(client_repo.clone()).with_tag_repo(tag_repo.clone());
+    let tenant = Uuid::new_v4();
+
+    // Create tags with default tone (gray) and explicit tone (blue)
+    let vip = create_tag
+        .execute(
+            tenant,
+            CreateClientTagCommand {
+                name: "  VIP  ".to_string(),
+                tone: TagTone::Amber,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(vip.name, "VIP");
+    assert_eq!(vip.tone, TagTone::Amber);
+
+    let convenio = create_tag
+        .execute(
+            tenant,
+            CreateClientTagCommand {
+                name: "Convenio".to_string(),
+                tone: TagTone::default(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(convenio.tone, TagTone::Gray);
+
+    // Case-insensitive duplicate -> 409 Conflict
+    let dup = create_tag
+        .execute(
+            tenant,
+            CreateClientTagCommand {
+                name: "vip".to_string(),
+                tone: TagTone::Blue,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(dup, AppError::Conflict(_)));
+
+    // Name > 40 chars -> 400 BadRequest
+    let too_long = create_tag
+        .execute(
+            tenant,
+            CreateClientTagCommand {
+                name: "a".repeat(41),
+                tone: TagTone::Gray,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(too_long, AppError::BadRequest(_)));
+
+    // Unknown tag on client creation -> 400 BadRequest
+    let unknown_err = create_client
+        .execute(
+            tenant,
+            CreateClientCommand {
+                full_name: "Cliente Uno".to_string(),
+                email: None,
+                phone: None,
+                tax_id: None,
+                address: None,
+                notes: None,
+                external_user_id: None,
+                is_active: None,
+                tags: Some(vec!["NoExiste".to_string()]),
+                metadata: None,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(unknown_err, AppError::BadRequest(_)));
+
+    // Case-insensitive match canonicalizes to catalog name and deduplicates
+    let c1 = create_client
+        .execute(
+            tenant,
+            CreateClientCommand {
+                full_name: "Cliente Uno".to_string(),
+                email: None,
+                phone: None,
+                tax_id: None,
+                address: None,
+                notes: None,
+                external_user_id: None,
+                is_active: None,
+                tags: Some(vec![
+                    "vip".to_string(),
+                    "VIP".to_string(),
+                    "convenio".to_string(),
+                ]),
+                metadata: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(c1.tags, vec!["VIP".to_string(), "Convenio".to_string()]);
+
+    // Rename propagates atomically
+    let renamed = update_tag
+        .execute(
+            tenant,
+            vip.id,
+            UpdateClientTagCommand {
+                name: Some("Cliente VIP".to_string()),
+                tone: Some(TagTone::Green),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(renamed.name, "Cliente VIP");
+    assert_eq!(renamed.tone, TagTone::Green);
+    let renames = tag_repo.propagated_renames.lock().unwrap().clone();
+    assert_eq!(
+        renames,
+        vec![(tenant, "VIP".to_string(), "Cliente VIP".to_string())]
+    );
+
+    // Deleting "Convenio" from catalog still allows editing c1 while preserving its historical "Convenio" tag
+    delete_tag.execute(tenant, convenio.id).await.unwrap();
+    let updated_c1 = update_client
+        .execute(
+            tenant,
+            c1.id,
+            UpdateClientCommand {
+                tags: Some(vec!["cliente vip".to_string(), "Convenio".to_string()]),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        updated_c1.tags,
+        vec!["Cliente VIP".to_string(), "Convenio".to_string()]
+    );
 }

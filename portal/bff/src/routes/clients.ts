@@ -1,10 +1,12 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { canWriteCrm, forbiddenResponse } from '../auth/permissions.js';
+import { canWriteCrm, forbiddenResponse, isTenantAdmin } from '../auth/permissions.js';
+import { bookingsClient } from '../clients/bookingsClient.js';
 import { crmClient } from '../clients/crmClient.js';
+import { eventsClient } from '../clients/eventsClient.js';
 import { telemetryClient } from '../clients/telemetryClient.js';
 import { getAuthRequestContext as getCtx } from '../middleware/auth.js';
-import type { Criteria } from '../types/platform.js';
+import type { Calendar, Criteria } from '../types/platform.js';
 
 const createClientSchema = z.object({
   full_name: z.string().trim().min(1, 'El nombre completo es obligatorio'),
@@ -14,14 +16,271 @@ const createClientSchema = z.object({
   address: z.string().optional().nullable(),
   notes: z.string().optional().nullable(),
   is_active: z.boolean().optional(),
+  tags: z.array(z.string().trim().min(1).max(50)).max(30).optional(),
   metadata: z.record(z.unknown()).optional(),
 });
 
 const updateClientSchema = createClientSchema.partial();
 
+const customFieldTypeSchema = z.enum(['text', 'number', 'date', 'boolean', 'select']);
+
+const createCustomFieldSchema = z
+  .object({
+    label: z.string().trim().min(1, 'La etiqueta es obligatoria').max(120),
+    key: z
+      .string()
+      .trim()
+      .regex(/^[a-z][a-z0-9_]{0,63}$/, 'La clave debe estar en snake_case minúsculas')
+      .optional(),
+    field_type: customFieldTypeSchema,
+    options: z.array(z.string().trim().min(1).max(100)).max(50).optional(),
+    placeholder: z.string().trim().max(200).optional().nullable(),
+    is_required: z.boolean().optional(),
+    sort_order: z.number().int().optional(),
+  })
+  .refine(
+    (data) => data.field_type !== 'select' || (Array.isArray(data.options) && data.options.length > 0),
+    {
+      message: 'Un campo de tipo lista desplegable requiere al menos una opción.',
+      path: ['options'],
+    },
+  );
+
+const updateCustomFieldSchema = z
+  .object({
+    label: z.string().trim().min(1, 'La etiqueta es obligatoria').max(120).optional(),
+    field_type: customFieldTypeSchema.optional(),
+    options: z.array(z.string().trim().min(1).max(100)).max(50).optional(),
+    placeholder: z.string().trim().max(200).optional().nullable(),
+    is_required: z.boolean().optional(),
+    sort_order: z.number().int().optional(),
+  })
+  .refine(
+    (data) =>
+      data.field_type !== 'select' ||
+      data.options === undefined ||
+      data.options.length > 0,
+    {
+      message: 'Un campo de tipo lista desplegable requiere al menos una opción.',
+      path: ['options'],
+    },
+  );
+
+const tagToneSchema = z.enum(['blue', 'green', 'amber', 'red', 'gray']);
+
+const createClientTagSchema = z.object({
+  name: z.string().trim().min(1, 'El nombre de la etiqueta es obligatorio').max(40, 'Máximo 40 caracteres'),
+  tone: tagToneSchema.default('gray'),
+});
+
+const updateClientTagSchema = z.object({
+  name: z.string().trim().min(1, 'El nombre de la etiqueta es obligatorio').max(40, 'Máximo 40 caracteres').optional(),
+  tone: tagToneSchema.optional(),
+});
+
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const clientsRoutes = new Hono();
+
+// ============================================================================
+// Tenant Custom Field Definitions (registered before `/:id`)
+// ============================================================================
+
+// GET /api/clients/custom-fields
+clientsRoutes.get('/custom-fields', async (c) => {
+  const ctx = getCtx(c);
+  const items = await crmClient.listCustomFields(ctx);
+  return c.json({ success: true, data: items });
+});
+
+// POST /api/clients/custom-fields (tenant:admin or platform:admin only)
+clientsRoutes.post('/custom-fields', async (c) => {
+  const ctx = getCtx(c);
+  if (!isTenantAdmin(ctx.roles)) {
+    return forbiddenResponse(
+      c,
+      'Solo un administrador del negocio o de plataforma puede crear campos personalizados.',
+    );
+  }
+  const raw = await c.req.json().catch(() => null);
+  const parsed = createCustomFieldSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Datos del campo personalizado inválidos',
+        errors: parsed.error.flatten().fieldErrors,
+      },
+      400,
+    );
+  }
+  const created = await crmClient.createCustomField(parsed.data, ctx);
+  return c.json({ success: true, data: created }, 201);
+});
+
+// PATCH /api/clients/custom-fields/:id (tenant:admin or platform:admin only; key is immutable)
+clientsRoutes.patch('/custom-fields/:id', async (c) => {
+  const ctx = getCtx(c);
+  if (!isTenantAdmin(ctx.roles)) {
+    return forbiddenResponse(
+      c,
+      'Solo un administrador del negocio o de plataforma puede editar campos personalizados.',
+    );
+  }
+  const id = c.req.param('id');
+  if (!UUID_REGEX.test(id)) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'id debe ser un UUID válido',
+      },
+      422,
+    );
+  }
+  const raw = await c.req.json().catch(() => null);
+  const parsed = updateCustomFieldSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Datos de actualización inválidos',
+        errors: parsed.error.flatten().fieldErrors,
+      },
+      400,
+    );
+  }
+  const updated = await crmClient.updateCustomField(id, parsed.data, ctx);
+  return c.json({ success: true, data: updated });
+});
+
+// DELETE /api/clients/custom-fields/:id (tenant:admin or platform:admin only)
+clientsRoutes.delete('/custom-fields/:id', async (c) => {
+  const ctx = getCtx(c);
+  if (!isTenantAdmin(ctx.roles)) {
+    return forbiddenResponse(
+      c,
+      'Solo un administrador del negocio o de plataforma puede eliminar campos personalizados.',
+    );
+  }
+  const id = c.req.param('id');
+  if (!UUID_REGEX.test(id)) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'id debe ser un UUID válido',
+      },
+      422,
+    );
+  }
+  await crmClient.deleteCustomField(id, ctx);
+  return c.json({ success: true, message: 'Campo personalizado eliminado' });
+});
+
+// ============================================================================
+// Tenant Client Tag Catalog (registered before `/:id`)
+// ============================================================================
+
+// GET /api/clients/tags
+clientsRoutes.get('/tags', async (c) => {
+  const ctx = getCtx(c);
+  const items = await crmClient.listTags(ctx);
+  return c.json({ success: true, data: items });
+});
+
+// POST /api/clients/tags (tenant:admin or platform:admin only)
+clientsRoutes.post('/tags', async (c) => {
+  const ctx = getCtx(c);
+  if (!isTenantAdmin(ctx.roles)) {
+    return forbiddenResponse(
+      c,
+      'Solo un administrador del negocio o de plataforma puede crear etiquetas.',
+    );
+  }
+  const raw = await c.req.json().catch(() => null);
+  const parsed = createClientTagSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Datos de etiqueta inválidos',
+        errors: parsed.error.flatten().fieldErrors,
+      },
+      400,
+    );
+  }
+  const created = await crmClient.createTag(parsed.data, ctx);
+  return c.json({ success: true, data: created }, 201);
+});
+
+// PATCH /api/clients/tags/:id (tenant:admin or platform:admin only)
+clientsRoutes.patch('/tags/:id', async (c) => {
+  const ctx = getCtx(c);
+  if (!isTenantAdmin(ctx.roles)) {
+    return forbiddenResponse(
+      c,
+      'Solo un administrador del negocio o de plataforma puede editar etiquetas.',
+    );
+  }
+  const id = c.req.param('id');
+  if (!UUID_REGEX.test(id)) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'id debe ser un UUID válido',
+      },
+      422,
+    );
+  }
+  const raw = await c.req.json().catch(() => null);
+  const parsed = updateClientTagSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Datos de actualización inválidos',
+        errors: parsed.error.flatten().fieldErrors,
+      },
+      400,
+    );
+  }
+  const updated = await crmClient.updateTag(id, parsed.data, ctx);
+  return c.json({ success: true, data: updated });
+});
+
+// DELETE /api/clients/tags/:id (tenant:admin or platform:admin only)
+clientsRoutes.delete('/tags/:id', async (c) => {
+  const ctx = getCtx(c);
+  if (!isTenantAdmin(ctx.roles)) {
+    return forbiddenResponse(
+      c,
+      'Solo un administrador del negocio o de plataforma puede eliminar etiquetas.',
+    );
+  }
+  const id = c.req.param('id');
+  if (!UUID_REGEX.test(id)) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'id debe ser un UUID válido',
+      },
+      422,
+    );
+  }
+  await crmClient.deleteTag(id, ctx);
+  return c.json({ success: true, message: 'Etiqueta eliminada' });
+});
+
+// ============================================================================
+// Clients CRUD & Search
+// ============================================================================
 
 // POST /api/clients/search
 clientsRoutes.post('/search', async (c) => {
@@ -29,6 +288,94 @@ clientsRoutes.post('/search', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as Criteria;
   const result = await crmClient.searchClients(body, ctx);
   return c.json(result);
+});
+
+// GET /api/clients/:id/bookings — Compact booking summary & upcoming/recent list for Client360Drawer
+clientsRoutes.get('/:id/bookings', async (c) => {
+  const ctx = getCtx(c);
+  const id = c.req.param('id');
+  if (!UUID_REGEX.test(id)) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'id debe ser un UUID válido',
+      },
+      422,
+    );
+  }
+
+  const [page, calendars] = await Promise.all([
+    bookingsClient.searchBookings(
+      {
+        filter: {
+          and: [{ field: 'client_id', operator: 'eq', value: id }],
+        },
+        orderBy: [{ field: 'starts_at', direction: 'desc' }],
+        pagination: { page: 1, limit: 50 },
+      },
+      ctx,
+    ),
+    eventsClient.listCalendars(ctx).catch((): Calendar[] => []),
+  ]);
+
+  const calendarMap = new Map(calendars.map((cal) => [cal.id, cal.name]));
+  const nowMs = Date.now();
+
+  let completed = 0;
+  let noShow = 0;
+  let cancelled = 0;
+
+  const mapped = page.data.map((b) => {
+    if (b.status === 'COMPLETED') completed += 1;
+    else if (b.status === 'NO_SHOW') noShow += 1;
+    else if (b.status === 'CANCELLED') cancelled += 1;
+
+    return {
+      id: b.id,
+      booking_code: b.booking_code,
+      calendar_id: b.calendar_id ?? null,
+      calendar_name: b.calendar_id ? (calendarMap.get(b.calendar_id) ?? null) : null,
+      starts_at: b.starts_at,
+      ends_at: b.ends_at,
+      status: b.status,
+      total_price: b.total_price,
+      currency: b.currency,
+      items: b.items.map((item) => ({
+        name_snapshot: item.name_snapshot,
+        quantity: item.quantity,
+      })),
+    };
+  });
+
+  const upcoming = mapped
+    .filter(
+      (b) =>
+        new Date(b.starts_at).getTime() >= nowMs &&
+        b.status !== 'CANCELLED' &&
+        b.status !== 'COMPLETED' &&
+        b.status !== 'NO_SHOW',
+    )
+    .sort((a, b) => new Date(a.starts_at).getTime() - new Date(b.starts_at).getTime())
+    .slice(0, 5);
+
+  const upcomingIds = new Set(upcoming.map((b) => b.id));
+  const recent = mapped.filter((b) => !upcomingIds.has(b.id)).slice(0, 8);
+
+  return c.json({
+    success: true,
+    data: {
+      summary: {
+        total: page.pagination.total_items,
+        completed,
+        no_show: noShow,
+        cancelled,
+        upcoming: upcoming.length,
+      },
+      upcoming,
+      recent,
+    },
+  });
 });
 
 // POST /api/clients

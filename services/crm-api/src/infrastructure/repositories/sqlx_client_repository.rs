@@ -21,6 +21,7 @@ struct ClientRow {
     notes: Option<String>,
     external_user_id: Option<Uuid>,
     is_active: bool,
+    tags: Vec<String>,
     metadata: serde_json::Value,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -40,6 +41,7 @@ impl From<ClientRow> for Client {
             notes: r.notes,
             external_user_id: r.external_user_id,
             is_active: r.is_active,
+            tags: r.tags,
             metadata: r.metadata,
             created_at: r.created_at,
             updated_at: r.updated_at,
@@ -80,11 +82,11 @@ impl ClientRepository for SqlxClientRepository {
             r#"
             INSERT INTO clients (
                 id, tenant_id, full_name, email, phone, tax_id, address, notes,
-                external_user_id, is_active, metadata, created_at, updated_at, deleted_at
+                external_user_id, is_active, tags, metadata, created_at, updated_at, deleted_at
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
             RETURNING id, tenant_id, full_name, email, phone, tax_id, address, notes,
-                      external_user_id, is_active, metadata, created_at, updated_at, deleted_at
+                      external_user_id, is_active, tags, metadata, created_at, updated_at, deleted_at
             "#,
         )
         .bind(client.id)
@@ -97,6 +99,7 @@ impl ClientRepository for SqlxClientRepository {
         .bind(&client.notes)
         .bind(client.external_user_id)
         .bind(client.is_active)
+        .bind(&client.tags)
         .bind(&client.metadata)
         .bind(client.created_at)
         .bind(client.updated_at)
@@ -118,7 +121,7 @@ impl ClientRepository for SqlxClientRepository {
         let row = sqlx::query_as::<_, ClientRow>(
             r#"
             SELECT id, tenant_id, full_name, email, phone, tax_id, address, notes,
-                   external_user_id, is_active, metadata, created_at, updated_at, deleted_at
+                   external_user_id, is_active, tags, metadata, created_at, updated_at, deleted_at
             FROM clients
             WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL
             "#,
@@ -146,7 +149,7 @@ impl ClientRepository for SqlxClientRepository {
         let row = sqlx::query_as::<_, ClientRow>(
             r#"
             SELECT id, tenant_id, full_name, email, phone, tax_id, address, notes,
-                   external_user_id, is_active, metadata, created_at, updated_at, deleted_at
+                   external_user_id, is_active, tags, metadata, created_at, updated_at, deleted_at
             FROM clients
             WHERE email = $1 AND tenant_id = $2 AND deleted_at IS NULL
             "#,
@@ -174,7 +177,7 @@ impl ClientRepository for SqlxClientRepository {
         let row = sqlx::query_as::<_, ClientRow>(
             r#"
             SELECT id, tenant_id, full_name, email, phone, tax_id, address, notes,
-                   external_user_id, is_active, metadata, created_at, updated_at, deleted_at
+                   external_user_id, is_active, tags, metadata, created_at, updated_at, deleted_at
             FROM clients
             WHERE tax_id = $1 AND tenant_id = $2 AND deleted_at IS NULL
             "#,
@@ -199,11 +202,11 @@ impl ClientRepository for SqlxClientRepository {
             r#"
             UPDATE clients
             SET full_name = $1, email = $2, phone = $3, tax_id = $4, address = $5,
-                notes = $6, external_user_id = $7, is_active = $8, metadata = $9,
+                notes = $6, external_user_id = $7, is_active = $8, tags = $9, metadata = $10,
                 updated_at = NOW()
-            WHERE id = $10 AND tenant_id = $11 AND deleted_at IS NULL
+            WHERE id = $11 AND tenant_id = $12 AND deleted_at IS NULL
             RETURNING id, tenant_id, full_name, email, phone, tax_id, address, notes,
-                      external_user_id, is_active, metadata, created_at, updated_at, deleted_at
+                      external_user_id, is_active, tags, metadata, created_at, updated_at, deleted_at
             "#,
         )
         .bind(&client.full_name)
@@ -214,6 +217,7 @@ impl ClientRepository for SqlxClientRepository {
         .bind(&client.notes)
         .bind(client.external_user_id)
         .bind(client.is_active)
+        .bind(&client.tags)
         .bind(&client.metadata)
         .bind(client.id)
         .bind(tenant_id)
@@ -278,7 +282,7 @@ impl ClientRepository for SqlxClientRepository {
         // 2. Paginated data query (defense-in-depth: explicit tenant_id alongside RLS)
         let mut data_qb: QueryBuilder<'_, Postgres> = QueryBuilder::new(
             "SELECT id, tenant_id, full_name, email, phone, tax_id, address, notes, \
-             external_user_id, is_active, metadata, created_at, updated_at, deleted_at \
+             external_user_id, is_active, tags, metadata, created_at, updated_at, deleted_at \
              FROM clients WHERE tenant_id = ",
         );
         data_qb.push_bind(tenant_id);

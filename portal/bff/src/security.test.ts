@@ -1797,3 +1797,430 @@ describe('authRoutes — Platform Admin Tenant Switching (/auth/switch-tenant)',
     }
   });
 });
+
+
+describe('CRM Custom Fields RBAC & Client Bookings Summary', () => {
+  it('blocks staff from mutating custom fields (403) while allowing GET and tenant/platform admins', async () => {
+    const originalList = crmClient.listCustomFields;
+    const originalCreate = crmClient.createCustomField;
+    const originalUpdate = crmClient.updateCustomField;
+    const originalDelete = crmClient.deleteCustomField;
+
+    const sampleField = {
+      id: '33333333-3333-4333-8333-333333333333',
+      tenant_id: TENANT_A_ID,
+      key: 'peso_kg',
+      label: 'Peso (kg)',
+      field_type: 'number' as const,
+      options: [],
+      placeholder: 'Ej: 65',
+      is_required: false,
+      sort_order: 0,
+      created_at: '2026-12-03T00:00:00Z',
+      updated_at: '2026-12-03T00:00:00Z',
+    };
+
+    crmClient.listCustomFields = async () => [sampleField];
+    crmClient.createCustomField = async () => sampleField;
+    crmClient.updateCustomField = async () => sampleField;
+    crmClient.deleteCustomField = async () => undefined;
+
+    try {
+      const app = new Hono();
+      app.use('/api/clients/*', requireAuth);
+      app.route('/api/clients', clientsRoutes);
+
+      const staffSession = await createSession({
+        access_token: 'jwt-staff',
+        refresh_token: 'rt-staff',
+        token_type: 'Bearer',
+        expires_in: 3600,
+        refresh_expires_in: 86_400,
+        user: {
+          id: 'u-staff',
+          email: 'staff@nutri.cl',
+          full_name: 'Staff Nutri',
+          tenant_id: TENANT_A_ID,
+          roles: ['tenant:member', 'crm:write'],
+        },
+      });
+      const adminSession = await createSession({
+        access_token: 'jwt-admin',
+        refresh_token: 'rt-admin',
+        token_type: 'Bearer',
+        expires_in: 3600,
+        refresh_expires_in: 86_400,
+        user: {
+          id: 'u-admin',
+          email: 'admin@nutri.cl',
+          full_name: 'Admin Nutri',
+          tenant_id: TENANT_A_ID,
+          roles: ['tenant:admin'],
+        },
+      });
+
+      const staffCookie = `${config.SESSION_COOKIE_NAME}=${staffSession.id}`;
+      const adminCookie = `${config.SESSION_COOKIE_NAME}=${adminSession.id}`;
+
+      // Staff CAN read custom field definitions
+      const getStaff = await app.request('/api/clients/custom-fields', {
+        headers: { Cookie: staffCookie },
+      });
+      assert.equal(getStaff.status, 200);
+
+      // Staff CANNOT create, edit or delete custom field definitions
+      const postStaff = await app.request('/api/clients/custom-fields', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: staffCookie },
+        body: JSON.stringify({ label: 'Peso', field_type: 'number' }),
+      });
+      assert.equal(postStaff.status, 403);
+
+      const patchStaff = await app.request(`/api/clients/custom-fields/${sampleField.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: staffCookie },
+        body: JSON.stringify({ label: 'Peso actual' }),
+      });
+      assert.equal(patchStaff.status, 403);
+
+      const deleteStaff = await app.request(`/api/clients/custom-fields/${sampleField.id}`, {
+        method: 'DELETE',
+        headers: { Cookie: staffCookie },
+      });
+      assert.equal(deleteStaff.status, 403);
+
+      // Admin CAN create, edit, delete; select without options returns 400
+      const badSelect = await app.request('/api/clients/custom-fields', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+        body: JSON.stringify({ label: 'Plan', field_type: 'select', options: [] }),
+      });
+      assert.equal(badSelect.status, 400);
+
+      const postAdmin = await app.request('/api/clients/custom-fields', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+        body: JSON.stringify({ label: 'Peso (kg)', field_type: 'number' }),
+      });
+      assert.equal(postAdmin.status, 201);
+
+      const patchAdmin = await app.request(`/api/clients/custom-fields/${sampleField.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+        body: JSON.stringify({ label: 'Peso actual (kg)' }),
+      });
+      assert.equal(patchAdmin.status, 200);
+
+      const deleteAdmin = await app.request(`/api/clients/custom-fields/${sampleField.id}`, {
+        method: 'DELETE',
+        headers: { Cookie: adminCookie },
+      });
+      assert.equal(deleteAdmin.status, 200);
+    } finally {
+      crmClient.listCustomFields = originalList;
+      crmClient.createCustomField = originalCreate;
+      crmClient.updateCustomField = originalUpdate;
+      crmClient.deleteCustomField = originalDelete;
+      clearAllSessionsForTest();
+    }
+  });
+
+  it('computes compact client booking summary (completed / no_show / upcoming) via BFF', async () => {
+    const originalSearch = bookingsClient.searchBookings;
+    const originalCalendars = eventsClient.listCalendars;
+
+    const futureIso = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
+    const pastIso = new Date(Date.now() - 5 * 24 * 60 * 60 * 1000).toISOString();
+    const clientId = '44444444-4444-4444-8444-444444444444';
+    const calId = '55555555-5555-4555-8555-555555555555';
+
+    bookingsClient.searchBookings = async () => ({
+      success: true,
+      data: [
+        {
+          id: 'b-1',
+          tenant_id: TENANT_A_ID,
+          booking_code: 'BK-1',
+          client_id: clientId,
+          calendar_id: calId,
+          event_id: null,
+          starts_at: futureIso,
+          ends_at: futureIso,
+          timezone: 'America/Santiago',
+          status: 'SCHEDULED',
+          items: [
+            {
+              id: 'i-1',
+              tenant_id: TENANT_A_ID,
+              booking_id: 'b-1',
+              catalog_item_id: 'c-1',
+              variant_id: null,
+              name_snapshot: 'Masaje',
+              sku_snapshot: null,
+              quantity: 1,
+              unit_price_snapshot: 30000,
+              tax_rate_bps: 1900,
+              tax_included: true,
+              duration_minutes_snapshot: 60,
+              buffer_minutes_snapshot: 0,
+              line_subtotal: 25210,
+              line_tax: 4790,
+              line_total: 30000,
+              metadata: {},
+              created_at: pastIso,
+            },
+          ],
+          subtotal: 30000,
+          tax_total: 0,
+          total_price: 30000,
+          total_duration_minutes: 60,
+          currency: 'CLP',
+          notes: null,
+          cancellation_reason: null,
+          cancelled_at: null,
+          completed_at: null,
+          metadata: {},
+          created_at: pastIso,
+          updated_at: pastIso,
+        },
+        {
+          id: 'b-2',
+          tenant_id: TENANT_A_ID,
+          booking_code: 'BK-2',
+          client_id: clientId,
+          calendar_id: calId,
+          event_id: null,
+          starts_at: pastIso,
+          ends_at: pastIso,
+          timezone: 'America/Santiago',
+          status: 'COMPLETED',
+          items: [],
+          subtotal: 25000,
+          tax_total: 0,
+          total_price: 25000,
+          total_duration_minutes: 45,
+          currency: 'CLP',
+          notes: null,
+          cancellation_reason: null,
+          cancelled_at: null,
+          completed_at: pastIso,
+          metadata: {},
+          created_at: pastIso,
+          updated_at: pastIso,
+        },
+        {
+          id: 'b-3',
+          tenant_id: TENANT_A_ID,
+          booking_code: 'BK-3',
+          client_id: clientId,
+          calendar_id: calId,
+          event_id: null,
+          starts_at: pastIso,
+          ends_at: pastIso,
+          timezone: 'America/Santiago',
+          status: 'NO_SHOW',
+          items: [],
+          subtotal: 25000,
+          tax_total: 0,
+          total_price: 25000,
+          total_duration_minutes: 45,
+          currency: 'CLP',
+          notes: null,
+          cancellation_reason: null,
+          cancelled_at: null,
+          completed_at: null,
+          metadata: {},
+          created_at: pastIso,
+          updated_at: pastIso,
+        },
+      ],
+      pagination: {
+        page: 1,
+        limit: 50,
+        total_items: 3,
+        total_pages: 1,
+        has_next_page: false,
+        has_prev_page: false,
+      },
+      timestamp: pastIso,
+    });
+    eventsClient.listCalendars = async () => [
+      {
+        id: calId,
+        tenant_id: TENANT_A_ID,
+        name: 'Box 1',
+        timezone: 'America/Santiago',
+        allow_overlaps: false,
+        working_hours: {},
+        is_active: true,
+        created_at: pastIso,
+        updated_at: pastIso,
+        deleted_at: null,
+      },
+    ];
+
+    try {
+      const app = new Hono();
+      app.use('/api/clients/*', requireAuth);
+      app.route('/api/clients', clientsRoutes);
+
+      const session = await createSession({
+        access_token: 'jwt-staff',
+        refresh_token: 'rt-staff',
+        token_type: 'Bearer',
+        expires_in: 3600,
+        refresh_expires_in: 86_400,
+        user: {
+          id: 'u-staff',
+          email: 'staff@nutri.cl',
+          full_name: 'Staff',
+          tenant_id: TENANT_A_ID,
+          roles: ['tenant:member'],
+        },
+      });
+
+      const res = await app.request(`/api/clients/${clientId}/bookings`, {
+        headers: { Cookie: `${config.SESSION_COOKIE_NAME}=${session.id}` },
+      });
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as {
+        data: {
+          summary: { total: number; completed: number; no_show: number; upcoming: number };
+          upcoming: Array<{ id: string; calendar_name: string | null }>;
+          recent: Array<{ id: string }>;
+        };
+      };
+      assert.equal(body.data.summary.total, 3);
+      assert.equal(body.data.summary.completed, 1);
+      assert.equal(body.data.summary.no_show, 1);
+      assert.equal(body.data.summary.upcoming, 1);
+      assert.equal(body.data.upcoming[0]?.calendar_name, 'Box 1');
+      assert.equal(body.data.recent.length, 2);
+    } finally {
+      bookingsClient.searchBookings = originalSearch;
+      eventsClient.listCalendars = originalCalendars;
+      clearAllSessionsForTest();
+    }
+  });
+});
+
+
+describe('CRM Client Tags Catalog RBAC', () => {
+  it('blocks staff from mutating tags (403) while allowing GET and tenant/platform admins', async () => {
+    const originalList = crmClient.listTags;
+    const originalCreate = crmClient.createTag;
+    const originalUpdate = crmClient.updateTag;
+    const originalDelete = crmClient.deleteTag;
+
+    const sampleTag = {
+      id: '66666666-6666-4666-8666-666666666666',
+      tenant_id: TENANT_A_ID,
+      name: 'VIP',
+      tone: 'amber' as const,
+      created_at: '2026-12-03T00:00:00Z',
+      updated_at: '2026-12-03T00:00:00Z',
+    };
+
+    crmClient.listTags = async () => [sampleTag];
+    crmClient.createTag = async () => sampleTag;
+    crmClient.updateTag = async () => sampleTag;
+    crmClient.deleteTag = async () => undefined;
+
+    try {
+      const app = new Hono();
+      app.use('/api/clients/*', requireAuth);
+      app.route('/api/clients', clientsRoutes);
+
+      const staffSession = await createSession({
+        access_token: 'jwt-staff',
+        refresh_token: 'rt-staff',
+        token_type: 'Bearer',
+        expires_in: 3600,
+        refresh_expires_in: 86_400,
+        user: {
+          id: 'u-staff',
+          email: 'staff@nutri.cl',
+          full_name: 'Staff Nutri',
+          tenant_id: TENANT_A_ID,
+          roles: ['tenant:member', 'crm:write'],
+        },
+      });
+      const adminSession = await createSession({
+        access_token: 'jwt-admin',
+        refresh_token: 'rt-admin',
+        token_type: 'Bearer',
+        expires_in: 3600,
+        refresh_expires_in: 86_400,
+        user: {
+          id: 'u-admin',
+          email: 'admin@nutri.cl',
+          full_name: 'Admin Nutri',
+          tenant_id: TENANT_A_ID,
+          roles: ['tenant:admin'],
+        },
+      });
+
+      const staffCookie = `${config.SESSION_COOKIE_NAME}=${staffSession.id}`;
+      const adminCookie = `${config.SESSION_COOKIE_NAME}=${adminSession.id}`;
+
+      const getStaff = await app.request('/api/clients/tags', {
+        headers: { Cookie: staffCookie },
+      });
+      assert.equal(getStaff.status, 200);
+
+      const postStaff = await app.request('/api/clients/tags', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: staffCookie },
+        body: JSON.stringify({ name: 'VIP', tone: 'amber' }),
+      });
+      assert.equal(postStaff.status, 403);
+
+      const patchStaff = await app.request(`/api/clients/tags/${sampleTag.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: staffCookie },
+        body: JSON.stringify({ name: 'Cliente VIP' }),
+      });
+      assert.equal(patchStaff.status, 403);
+
+      const deleteStaff = await app.request(`/api/clients/tags/${sampleTag.id}`, {
+        method: 'DELETE',
+        headers: { Cookie: staffCookie },
+      });
+      assert.equal(deleteStaff.status, 403);
+
+      // Admin succeeds; name > 40 chars rejected with 400
+      const tooLong = await app.request('/api/clients/tags', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+        body: JSON.stringify({ name: 'a'.repeat(41) }),
+      });
+      assert.equal(tooLong.status, 400);
+
+      const postAdmin = await app.request('/api/clients/tags', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+        body: JSON.stringify({ name: 'VIP', tone: 'amber' }),
+      });
+      assert.equal(postAdmin.status, 201);
+
+      const patchAdmin = await app.request(`/api/clients/tags/${sampleTag.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+        body: JSON.stringify({ name: 'Cliente VIP', tone: 'green' }),
+      });
+      assert.equal(patchAdmin.status, 200);
+
+      const deleteAdmin = await app.request(`/api/clients/tags/${sampleTag.id}`, {
+        method: 'DELETE',
+        headers: { Cookie: adminCookie },
+      });
+      assert.equal(deleteAdmin.status, 200);
+    } finally {
+      crmClient.listTags = originalList;
+      crmClient.createTag = originalCreate;
+      crmClient.updateTag = originalUpdate;
+      crmClient.deleteTag = originalDelete;
+      clearAllSessionsForTest();
+    }
+  });
+});

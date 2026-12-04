@@ -18,6 +18,7 @@ fn resolve_client_field(field: &str) -> Result<ResolvedField, AppError> {
         "notes" => Ok(ResolvedField::new("notes", ColumnKind::Text)),
         "external_user_id" => Ok(ResolvedField::new("external_user_id", ColumnKind::Uuid)),
         "is_active" => Ok(ResolvedField::new("is_active", ColumnKind::Bool)),
+        "tags" => Ok(ResolvedField::new("tags", ColumnKind::TextArray)),
         "created_at" => Ok(ResolvedField::new("created_at", ColumnKind::Timestamp)),
         "updated_at" => Ok(ResolvedField::new("updated_at", ColumnKind::Timestamp)),
         other => {

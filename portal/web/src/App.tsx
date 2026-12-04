@@ -6,7 +6,7 @@ import { AppLayout } from './components/AppLayout';
 import { ChangePasswordForm } from './components/auth/ChangePasswordModal';
 import type { NavSection } from './components/Sidebar';
 import { useTheme } from './context/ThemeProvider';
-import type { AuthUser, BffHealth } from './types/api';
+import type { AuthUser, BffHealth, Client } from './types/api';
 import { Skeleton, useDrawer, useModal, useToast } from './ui';
 import { BookingsView } from './views/BookingsView';
 import { CatalogView } from './views/CatalogView';
@@ -32,6 +32,7 @@ export function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [health, setHealth] = useState<BffHealth | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
+  const [pendingBookingClient, setPendingBookingClient] = useState<Client | null>(null);
 
   const settingsDirtyRef = useRef(false);
   const loggingOutRef = useRef(false);
@@ -42,6 +43,7 @@ export function App() {
    */
   const clearClientSessionState = useCallback(() => {
     settingsDirtyRef.current = false;
+    setPendingBookingClient(null);
     closeDrawer(true);
     clearModals();
     clearToasts();
@@ -313,13 +315,25 @@ export function App() {
         />
       )}
       {section === 'clients' && canAccessSection(user, 'clients', settings.features, health) && (
-        <ClientsView user={user} health={health} />
+        <ClientsView
+          user={user}
+          health={health}
+          onScheduleBooking={(client) => {
+            closeDrawer(true);
+            setPendingBookingClient(client);
+            setSection('bookings');
+          }}
+        />
       )}
       {section === 'catalog' && canAccessSection(user, 'catalog', settings.features, health) && (
         <CatalogView user={user} />
       )}
       {section === 'bookings' && canAccessSection(user, 'bookings', settings.features, health) && (
-        <BookingsView user={user} />
+        <BookingsView
+          user={user}
+          initialBookingClient={pendingBookingClient}
+          onConsumeInitialBookingClient={() => setPendingBookingClient(null)}
+        />
       )}
       {section === 'content' && canAccessSection(user, 'content', settings.features, health) && (
         <ContentView user={user} />

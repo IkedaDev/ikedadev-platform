@@ -86,6 +86,7 @@ export interface Client {
   notes: string | null;
   external_user_id: string | null;
   is_active: boolean;
+  tags?: string[];
   metadata: Record<string, unknown>;
   created_at: string;
   updated_at: string;
@@ -101,6 +102,7 @@ export interface CreateClientCommand {
   notes?: string | null;
   external_user_id?: string | null;
   is_active?: boolean;
+  tags?: string[];
   metadata?: Record<string, unknown>;
 }
 
@@ -113,7 +115,64 @@ export interface UpdateClientCommand {
   notes?: string | null;
   external_user_id?: string | null;
   is_active?: boolean;
+  tags?: string[];
   metadata?: Record<string, unknown>;
+}
+
+export type CustomFieldType = 'text' | 'number' | 'date' | 'boolean' | 'select';
+
+export interface ClientCustomField {
+  id: string;
+  tenant_id: string;
+  key: string;
+  label: string;
+  field_type: CustomFieldType;
+  options: string[];
+  placeholder: string | null;
+  is_required: boolean;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateCustomFieldCommand {
+  label: string;
+  key?: string;
+  field_type: CustomFieldType;
+  options?: string[];
+  placeholder?: string | null;
+  is_required?: boolean;
+  sort_order?: number;
+}
+
+export interface UpdateCustomFieldCommand {
+  label?: string;
+  field_type?: CustomFieldType;
+  options?: string[];
+  placeholder?: string | null;
+  is_required?: boolean;
+  sort_order?: number;
+}
+
+export type TagTone = 'blue' | 'green' | 'amber' | 'red' | 'gray';
+
+export interface ClientTag {
+  id: string;
+  tenant_id: string;
+  name: string;
+  tone: TagTone;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateClientTagCommand {
+  name: string;
+  tone?: TagTone;
+}
+
+export interface UpdateClientTagCommand {
+  name?: string;
+  tone?: TagTone;
 }
 
 // ============================================================================
