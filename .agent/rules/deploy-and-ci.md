@@ -33,3 +33,7 @@
 ## 4. Portabilidad a K3s
 - Prohibido acoplar los microservicios Rust, `ikeda-monolith` o `ikeda-core` a SDKs propietarios de GCP.
 - Manifiestos base listos en `deploy/k8s/base/` (UID `10001`, `readOnlyRootFilesystem: true`, probes `/health`, límite `256Mi`) y stack opcional de observabilidad Loki/Promtail/Grafana en `deploy/observability/`.
+
+## 5. SDK TypeScript Oficial (`packages/sdk/`)
+- `packages/sdk/` aloja el paquete `@ikedadev/sdk` (cero dependencias de runtime, aislado del Cargo Workspace) con su propio pipeline `.github/workflows/sdk-ts.yml` (GitHub Packages) y excluido de `ci.yml` vía `paths-ignore`.
+- **Sincronización de contratos:** Cada vez que cambie un DTO público o ruta en `content-api`, `catalog-api`, `identity-api` o `ikeda-core` (`ApiResponse`, `Criteria`, `AppError`), debe revisarse y actualizarse `packages/sdk/` en el mismo PR para evitar deriva de contratos.

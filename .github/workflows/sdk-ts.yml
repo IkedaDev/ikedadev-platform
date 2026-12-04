@@ -1,0 +1,104 @@
+name: TypeScript SDK (@ikedadev/sdk)
+
+on:
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - "packages/sdk/**"
+      - ".github/workflows/sdk-ts.yml"
+  push:
+    branches: [main, develop]
+    paths:
+      - "packages/sdk/**"
+      - ".github/workflows/sdk-ts.yml"
+    tags:
+      - "sdk-v*"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish @ikedadev/sdk to GitHub Packages"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Typecheck, Test & Build (@ikedadev/sdk)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/sdk
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: packages/sdk/pnpm-lock.yaml
+
+      - name: Install Dependencies (Frozen Lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: TypeScript Type Check
+        run: pnpm typecheck
+
+      - name: Unit & Security Tests
+        run: pnpm test
+
+      - name: Build ESM + CJS + d.ts
+        run: pnpm build
+
+  publish:
+    name: Publish @ikedadev/sdk to GitHub Packages
+    needs: validate
+    if: >-
+      startsWith(github.ref, 'refs/tags/sdk-v') ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish == true)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    defaults:
+      run:
+        working-directory: packages/sdk
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - name: Setup Node.js 22 (GitHub Packages Registry)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://npm.pkg.github.com"
+          scope: "@ikedadev"
+          cache: pnpm
+          cache-dependency-path: packages/sdk/pnpm-lock.yaml
+
+      - name: Install Dependencies (Frozen Lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck, Test & Build
+        run: |
+          pnpm typecheck
+          pnpm test
+          pnpm build
+
+      - name: Publish Package to GitHub Packages
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: pnpm publish --no-git-checks

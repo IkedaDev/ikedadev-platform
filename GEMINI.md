@@ -22,6 +22,7 @@ Plataforma SaaS multi-tenant white-label con **8 microservicios Rust 100% agnós
 | **Core Crate** | `crates/ikeda-core` | — | — | — | `ApiResponse`, `AppError`, `Criteria`, `observability`, `TenantContext`, `SqlxApiKeyValidator`, `CachedApiKeyValidator`, `JwksJwtValidator`, `SharedAuth`, `RouterOptions`, `shutdown_signal`. |
 | **Portal BFF** | `portal/bff` | `4000` | — | — (`SessionStore`) | Hono BFF: Auth Nativo (`/auth/*`), cookie `ikeda_bff_session`, orquestación, proxy autenticado. |
 | **Portal Web** | `portal/web` | `5173` | — | — | SPA React 19 + Vite + TipTap + Design System Kropy (`src/styles/tokens.css`, `ui.css`, `src/ui/`). |
+| **TypeScript SDK** | `packages/sdk` | — | — | — | SDK oficial `@ikedadev/sdk` (0 deps de runtime, Node 20+ / Astro SSR-SSG / Workers / Hono), aislado del Cargo Workspace. |
 
 ---
 
@@ -51,6 +52,7 @@ Plataforma SaaS multi-tenant white-label con **8 microservicios Rust 100% agnós
 - **PROHIBIDO hardcodear rutas raíz** que rompan `Router::nest("/<modulo>", ...)` en el monolito.
 - **PROHIBIDO `.unwrap()`, `.expect()`, `todo!()` o `panic!()`** en Rust fuera de `#[cfg(test)]`. Mantener `dev-auth` desactivado por defecto en producción y Dockerfiles.
 - **PROHIBIDO crear tablas tenant-scoped sin RLS** (`tenant_id UUID NOT NULL` + `ENABLE` + `FORCE ROW LEVEL SECURITY` + política `USING`/`WITH CHECK` con `ikeda_app` `NOBYPASSRLS`).
+- **SINCRONIZACIÓN OBLIGATORIA DEL SDK (`packages/sdk/`):** `packages/sdk/` es el SDK oficial TypeScript (`@ikedadev/sdk`), aislado del Cargo Workspace. Cada vez que cambie un DTO público o ruta de `content-api`, `catalog-api`, `identity-api` o `ikeda-core` (`ApiResponse`, `Criteria`, `AppError`), debe revisarse y actualizarse `packages/sdk/` en el mismo PR para evitar deriva de contratos.
 
 ---
 

@@ -1,0 +1,130 @@
+# `@ikedadev/sdk`
+
+Official zero-dependency TypeScript SDK for **IkedaDev Platform** (`ikeda-monolith` and standalone microservices).
+Built strictly on Web Standards (`fetch`, `Headers`, `URL`, `URLSearchParams`, `AbortSignal.timeout`, `crypto.subtle`) for **Node 20+**, **Astro (SSR/SSG)**, **Cloudflare Workers/Pages**, and **Hono BFFs**.
+
+---
+
+## Installation (GitHub Packages)
+
+Add a `.npmrc` to your project pointing `@ikedadev` to GitHub Packages:
+
+```ini
+@ikedadev:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
+```
+
+Then install:
+
+```bash
+pnpm add @ikedadev/sdk
+```
+
+---
+
+## Quickstart (`ikeda-monolith` — Default Mode)
+
+```ts
+import { createIkedaClient, criteria } from '@ikedadev/sdk';
+
+// Server-side only when using `apiKey` (throws IkedaSecurityError in browser bundles)
+export const ikeda = createIkedaClient({
+  routing: {
+    mode: 'monolith',
+    baseUrl: process.env.IKEDA_API_URL!, // e.g. https://api.example.com
+  },
+  auth: {
+    type: 'apiKey',
+    apiKey: process.env.IKEDA_API_KEY!,
+  },
+  timeoutMs: 10_000,
+});
+
+// Content (Site Sections + Blog)
+const sections = await ikeda.content.listSections({ status: 'PUBLISHED' });
+const articles = await ikeda.content.listArticles({ page: 1, limit: 10 });
+
+// Catalog (Services, Products, Bundles)
+const services = await ikeda.catalog.searchItems(
+  criteria()
+    .eq('is_active', true)
+    .eq('item_type', 'SERVICE')
+    .orderBy('created_at', 'desc')
+    .paginate(1, 20),
+);
+
+// Identity (Tenant Branding)
+const branding = await ikeda.identity.getTenantBranding(process.env.IKEDA_TENANT_ID!);
+```
+
+### Microservices Mode & Cloud Run IAM
+
+```ts
+const ikeda = createIkedaClient({
+  routing: {
+    mode: 'microservices',
+    urls: {
+      content: 'https://content-api-prod.run.app',
+      catalog: 'https://catalog-api-prod.run.app',
+      identity: 'https://identity-api-prod.run.app',
+    },
+  },
+  auth: {
+    type: 'bearer',
+    token: async () => getSessionJwt(),
+  },
+  // Attaches X-Serverless-Authorization without overwriting Authorization
+  getServerlessAuthToken: async (audienceUrl) => fetchGcpIdToken(audienceUrl),
+});
+```
+
+---
+
+## Astro SSR/SSG Integration (`@ikedadev/sdk/astro`)
+
+### Multi-Tenant LRU `ETag` / `304` Cache
+
+`LruEtagCache` bounds memory (`maxEntries`, default `200`), isolates every entry by a non-reversible **SHA-256 `tenantScope`** derived from the resolved credential on each request, respects `Cache-Control: no-store`, and caches `private` server-side entries safely per tenant.
+
+```ts
+import { LruEtagCache, resolvePreview } from '@ikedadev/sdk/astro';
+
+const cache = new LruEtagCache({ maxEntries: 200, defaultTtlMs: 30_000 });
+
+// In an Astro SSR page:
+const { data: hero } = await cache.getSectionByKey(ikeda, 'hero-home');
+const { data: article } = await cache.getArticleBySlug(ikeda, Astro.params.slug!);
+
+// Draft preview route (/preview?token=...): always bypasses cache + sets Cache-Control: no-store
+const { article: draft, headers } = await resolvePreview(ikeda, Astro.request);
+for (const [k, v] of Object.entries(headers)) {
+  Astro.response.headers.set(k, v);
+}
+```
+
+### Astro Content Loaders (Optional)
+
+```ts
+import { defineCollection } from 'astro:content';
+import { sectionsLoader, articlesLoader, catalogLoader } from '@ikedadev/sdk/astro';
+
+export const collections = {
+  sections: defineCollection({ loader: sectionsLoader({ client: ikeda }) }),
+  articles: defineCollection({ loader: articlesLoader({ client: ikeda }) }),
+  catalog: defineCollection({ loader: catalogLoader({ client: ikeda }) }),
+};
+```
+
+---
+
+## Error Taxonomy
+
+All SDK errors extend `IkedaError` and **never** serialize `X-Api-Key`, `Authorization`, `Cookie`, or `X-Serverless-Authorization`.
+
+| Error Class | When It Is Thrown | Key Properties |
+| :--- | :--- | :--- |
+| `IkedaSecurityError` | Using `apiKey` in a browser (`window`/`document`), mixing `apiKey` + `bearer`, or injecting auth headers in `defaultHeaders`. | `code` (`API_KEY_IN_BROWSER`, `CONFLICTING_AUTH`, `FORBIDDEN_HEADER`) |
+| `IkedaValidationError` | Invalid UUID, empty slug/key, Criteria limits exceeded, batch > 100 IDs, or missing `tenantScope` in cache. | `code`, `field?` |
+| `IkedaApiError` | Non-2xx HTTP response from an IkedaDev API (`400`, `401`, `403`, `404`, `409`, `422`, `429`, `5xx`). | `status`, `code`, `message`, `requestId?`, `details?`, `retryAfterSecs?` |
+| `IkedaTimeoutError` | Request exceeded `timeoutMs` (default `10_000`). | `timeoutMs`, `requestId?` |
+| `IkedaNetworkError` | Transport failure or caller `AbortSignal` abort. | `requestId?`, `cause?` |
