@@ -234,12 +234,13 @@ Scopes: `ev_read` = `events:read|write|tenant:admin|platform:admin|tenant:member
 
 | Método y Ruta | Scope | Request / Query / Headers | Response (`2xx`) |
 | :--- | :--- | :--- | :--- |
-| `POST /v1/calendars` | `ev_write` | `{ name, timezone?: "UTC", allow_overlaps?: true, working_hours?: Value }` | `201` `Api<Calendar>` |
+| `POST /v1/calendars` | `ev_write` | `{ name, timezone?: "UTC", allow_overlaps?: true, is_public?: false, working_hours?: Value }` | `201` `Api<Calendar>` |
 | `GET /v1/calendars` | `ev_read` | — | `200` `Api<Calendar[]>` |
 | `GET /v1/calendars/{id}` | `ev_read` | — | `200` `Api<Calendar>` |
-| `PATCH /v1/calendars/{id}` | `ev_write` | `{ name?, timezone?, allow_overlaps?, working_hours? (null limpia) }` | `200` `Api<Calendar>` |
+| `PATCH /v1/calendars/{id}` | `ev_write` | `{ name?, timezone?, allow_overlaps?, is_public?, working_hours? (null limpia) }` | `200` `Api<Calendar>` |
 | `DELETE /v1/calendars/{id}` | `ev_write` | — | `200` `Api<Value>` |
 | `GET /v1/calendars/{id}/availability` | `ev_read` | Query: `starts_at, ends_at, slot_duration_minutes?: 30` | `200` `Api<AvailabilityResult>` |
+| `GET /v1/public/calendars/{id}/schedule` | Pública (opt-in `is_public=true`) | Query: `from (YYYY-MM-DD), to (YYYY-MM-DD, máx 31 días), slot_duration_minutes?: 30 (5..=480)` | `200` `Api<PublicCalendarSchedule>` (`404` si privado/inexistente, `422` rango inválido) |
 | `POST /v1/events` | `ev_write` | Body `CreateEventCommand`; Header `Idempotency-Key?` | `201` `Api<Event>` |
 | `GET /v1/events` | `ev_read` | Query: `calendar_id, starts_at, ends_at` | `200` `Api<EventInstance[]>` |
 | `POST /v1/events/search` | `ev_read` | `{ calendar_id, starts_at, ends_at, criteria?: Criteria }` | `200` `Api<EventInstance[]>` |
@@ -254,6 +255,7 @@ Scopes: `ev_read` = `events:read|write|tenant:admin|platform:admin|tenant:member
   - `Event`: `{ id, tenant_id, calendar_id, title, description, time_range: TimeRange, timezone, rrule, status, external_resource_id, metadata, created_at, updated_at, deleted_at }`.
   - `EventInstance`: `{ event_id, calendar_id, title, time_range: TimeRange, status, is_recurring, is_exception }`.
   - `AvailabilityResult`: `{ calendar_id, query_range: TimeRange, available_slots: TimeRange[], busy_slots: TimeRange[] }`.
+  - `PublicCalendarSchedule` (cero PII, `Cache-Control: public, max-age=30, stale-while-revalidate=60`): `{ timezone, working_hours, busy_blocks: TimeRange[], available_slots: TimeRange[] }`. Jamás expone `tenant_id`, `name`, `title`, `description`, `attendees`, `metadata` ni `external_resource_id`.
   - `working_hours`: objeto por día (`mon..sun` o `monday..sunday`) con `{ start:"HH:MM", end:"HH:MM" }` o array de bloques.
 - **Criteria (`events`):** `id`, `calendar_id`, `title`, `description`, `starts_at`, `ends_at`, `timezone`, `status`, `external_resource_id`, `created_at`, `updated_at`, `metadata.<key>`. Orden default: `starts_at ASC`.
 
@@ -303,7 +305,7 @@ Jerarquía RBAC: `admin` (`tenant:admin|platform:admin`) o `content:publish` hab
 | `POST /v1/articles/{id}/revisions/{rid}/restore` | `blog:publish` | — | `200` `Api<Article>` |
 | `POST /v1/articles/{id}/preview-token` | `blog:read` | — | `200` `Api<{token,expires_at,preview_path}>` |
 | `POST /v1/internal/qstash/publish` | `Upstash-Signature` | `ScheduledPublishPayload` | `200` `Api<Article>` |
-| `GET /v1/categories` / `POST` / `PATCH /{id}` / `DELETE /{id}` | `blog:read` / `blog:write` | `Create`: `{ name, slug?, description?, display_order?: 0 }` | `200`/`201`/`204` `ContentCategory` |
+| `GET /v1/categories` / `POST` / `PATCH /{id}` / `DELETE /{id}` | `blog:read` / `blog:write` | `Create`: `{ name, slug?, description?, display_order?: 0 }`; `PATCH`: `{ name?, slug?, description??, display_order? }` | `200`/`201`/`204` `ContentCategory` |
 | `GET /v1/tags` / `POST` / `DELETE /{id}` | `blog:read` / `blog:write` | `Create`: `{ name, slug? }` | `200`/`201`/`204` `ContentTag` |
 
 - `ArticleStatus`: `"DRAFT" | "SCHEDULED" | "PUBLISHED" | "ARCHIVED"` (`PUBLISHED`/`ARCHIVED` no pasan a `SCHEDULED`).

@@ -10,7 +10,7 @@ import {
   Plus,
   Repeat,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type CSSProperties } from 'react';
 import type {
   BookingStatus,
   Calendar,
@@ -20,6 +20,7 @@ import type {
 } from '../../types/api';
 import { Button, Skeleton, StatusBadge, formatMoney, type StatusTone } from '../../ui';
 import {
+  HOUR_HEIGHT_PX,
   WEEKDAY_SHORT_LABELS,
   bookingStatusCssClass,
   buildLocalDateTimeInput,
@@ -31,15 +32,15 @@ import {
   formatSlotTime,
   getCalendarVisibleRange,
   groupAvailableSlotsByDateAndHour,
-  groupBookingsByDateAndHour,
   groupBookingsByDateKey,
-  groupCalendarEventsByDateAndHour,
   groupCalendarEventsByDateKey,
   isHourOutsideWorkingHours,
+  layoutDayTimelineItems,
   navigateAnchorDate,
   toLocalDateKey,
   toLocalDateTimeInput,
   type CalendarPeriodMode,
+  type PositionedTimelineItem,
 } from './bookingCalendarUtils';
 
 export interface BookingsCalendarProps {
@@ -114,12 +115,7 @@ export function BookingsCalendar({
   const canInteractWithSlot = canCreateBooking || canCreateEvent;
 
   const bookingsByDay = useMemo(() => groupBookingsByDateKey(bookings), [bookings]);
-  const bookingsByDayHour = useMemo(() => groupBookingsByDateAndHour(bookings), [bookings]);
   const eventsByDay = useMemo(() => groupCalendarEventsByDateKey(calendarEvents), [calendarEvents]);
-  const eventsByDayHour = useMemo(
-    () => groupCalendarEventsByDateAndHour(calendarEvents),
-    [calendarEvents],
-  );
   const visibleHours = useMemo(
     () => computeVisibleHours(bookings, calendarEvents, workingHours),
     [bookings, calendarEvents, workingHours],
@@ -127,11 +123,188 @@ export function BookingsCalendar({
 
   const minVisibleHour = visibleHours[0] ?? 8;
   const maxVisibleHour = visibleHours[visibleHours.length - 1] ?? 21;
+  const timelineTotalHeightPx = visibleHours.length * HOUR_HEIGHT_PX;
 
   const availableByDayHour = useMemo(
     () => groupAvailableSlotsByDateAndHour(availableSlots, minVisibleHour, maxVisibleHour),
     [availableSlots, minVisibleHour, maxVisibleHour],
   );
+
+  const positionedItemsByDay = useMemo(() => {
+    const map = new Map<string, PositionedTimelineItem[]>();
+    if (periodMode === 'month') return map;
+    for (const day of visibleRange.days) {
+      const key = toLocalDateKey(day);
+      map.set(
+        key,
+        layoutDayTimelineItems({
+          day,
+          bookings,
+          calendarEvents,
+          minHour: minVisibleHour,
+          maxHour: maxVisibleHour,
+          hourHeightPx: HOUR_HEIGHT_PX,
+        }),
+      );
+    }
+    return map;
+  }, [periodMode, visibleRange.days, bookings, calendarEvents, minVisibleHour, maxVisibleHour]);
+
+  const timelineTrackStyle = useMemo(
+    () => ({ '--bcal-track-height': `${timelineTotalHeightPx}px` }) as CSSProperties,
+    [timelineTotalHeightPx],
+  );
+
+  const renderPositionedItem = (
+    positioned: PositionedTimelineItem,
+    variant: 'week' | 'day',
+  ) => {
+    const { item, topPx, heightPx, colIndex, colCount, durationMinutes, density } = positioned;
+    const posStyle = {
+      '--ev-top': `${topPx}px`,
+      '--ev-height': `${heightPx}px`,
+      '--ev-left': `calc(${(colIndex / colCount) * 100}% + 2px)`,
+      '--ev-width': `calc(${(1 / colCount) * 100}% - 4px)`,
+    } as CSSProperties;
+
+    if (item.kind === 'booking') {
+      const { booking } = item;
+      const timeRange = formatBookingTimeRange(booking.starts_at, booking.ends_at);
+      const startLabel = formatSlotTime(booking.starts_at);
+      const clientName = booking.client?.full_name ?? 'Sin cliente';
+      const itemsSummary = booking.items.map((i) => i.name_snapshot).join(', ');
+      const tooltip = [
+        `${timeRange} (${durationMinutes} min)`,
+        clientName,
+        itemsSummary || booking.booking_code,
+        formatMoney(booking.total_price, booking.currency),
+      ]
+        .filter(Boolean)
+        .join(' · ');
+
+      return (
+        <button
+          key={item.key}
+          type="button"
+          style={posStyle}
+          title={tooltip}
+          className={[
+            'bcal-event-card',
+            'bcal-event-positioned',
+            `is-density-${density}`,
+            bookingStatusCssClass(booking.status),
+            variant === 'day' ? 'is-day-variant' : '',
+          ]
+            .filter(Boolean)
+            .join(' ')}
+          onClick={(e) => {
+            e.stopPropagation();
+            onSelectBooking(booking);
+          }}
+        >
+          {density === 'micro' ? (
+            <div className="bcal-event-micro-row">
+              <span className="bcal-event-card-time">
+                {variant === 'day' ? timeRange : startLabel}
+              </span>
+              <span className="bcal-event-card-client">{clientName}</span>
+              {variant === 'day' && (
+                <span className="bcal-event-card-dur">{durationMinutes}m</span>
+              )}
+            </div>
+          ) : (
+            <>
+              <div className="bcal-event-card-top">
+                <span className="bcal-event-card-time">
+                  {variant === 'day' ? `${timeRange} (${durationMinutes} min)` : timeRange}
+                </span>
+                {variant === 'day' ? (
+                  <StatusBadge
+                    label={statusLabels[booking.status] ?? booking.status}
+                    tone={statusTone(booking.status)}
+                  />
+                ) : (
+                  <span className="bcal-event-card-dur">{durationMinutes}m</span>
+                )}
+              </div>
+              <div className="bcal-event-card-client">{clientName}</div>
+              {density === 'full' &&
+                (variant === 'day' ? (
+                  <div className="bcal-event-card-footer">
+                    <span className="bcal-event-card-meta">
+                      {booking.calendar_name ? `${booking.calendar_name} · ` : ''}
+                      {itemsSummary || booking.booking_code}
+                    </span>
+                    <span className="bcal-event-card-price">
+                      {formatMoney(booking.total_price, booking.currency)}
+                    </span>
+                  </div>
+                ) : (
+                  itemsSummary && <div className="bcal-event-card-meta">{itemsSummary}</div>
+                ))}
+            </>
+          )}
+        </button>
+      );
+    }
+
+    const { event: ev } = item;
+    const timeRange = formatBookingTimeRange(ev.time_range.starts_at, ev.time_range.ends_at);
+    const startLabel = formatSlotTime(ev.time_range.starts_at);
+    const tooltip = `${timeRange} (${durationMinutes} min) · ${ev.title}`;
+
+    return (
+      <button
+        key={item.key}
+        type="button"
+        style={posStyle}
+        title={tooltip}
+        className={[
+          'bcal-event-card',
+          'bcal-event-positioned',
+          `is-density-${density}`,
+          'is-calendar-event',
+          variant === 'day' ? 'is-day-variant' : '',
+        ]
+          .filter(Boolean)
+          .join(' ')}
+        onClick={(e) => {
+          e.stopPropagation();
+          onSelectCalendarEvent(ev);
+        }}
+      >
+        {density === 'micro' ? (
+          <div className="bcal-event-micro-row">
+            <CalendarOff size={10} className="bcal-event-pill-icon" />
+            <span className="bcal-event-card-time">
+              {variant === 'day' ? timeRange : startLabel}
+            </span>
+            <span className="bcal-event-card-client">{ev.title}</span>
+          </div>
+        ) : (
+          <>
+            <div className="bcal-event-card-top">
+              <span className="bcal-event-card-time row-xs">
+                <CalendarOff size={variant === 'day' ? 12 : 10} />
+                {timeRange}
+              </span>
+              {variant === 'day' ? (
+                <StatusBadge
+                  label={ev.is_recurring ? 'Bloqueo recurrente' : 'Bloqueo / Evento'}
+                  tone="gray"
+                />
+              ) : ev.is_recurring ? (
+                <Repeat size={10} className="text-muted" aria-label="Recurrente" />
+              ) : (
+                <span className="bcal-event-card-dur">{durationMinutes}m</span>
+              )}
+            </div>
+            <div className="bcal-event-card-client">{ev.title}</div>
+          </>
+        )}
+      </button>
+    );
+  };
 
   const hasSingleCalendar = Boolean(selectedCalendarName);
   const canShowAvailability = hasSingleCalendar && periodMode !== 'month';
@@ -487,21 +660,118 @@ export function BookingsCalendar({
               );
             })}
 
-            {/* Hourly rows */}
-            {visibleHours.map((hour) => (
-              <div key={hour} className="bcal-week-row-contents">
+            {/* Timeline body: gutter column + 7 proportional day columns */}
+            <div className="bcal-gutter-col">
+              {visibleHours.map((hour) => (
                 <div
+                  key={hour}
                   className={`bcal-time-gutter ${hour === nowHour ? 'is-current-hour' : ''}`}
                 >
                   {formatHourLabel(hour)}
                 </div>
-                {visibleRange.days.map((day) => {
-                  const dayKey = toLocalDateKey(day);
-                  const isToday = dayKey === todayKey;
+              ))}
+            </div>
+
+            {visibleRange.days.map((day) => {
+              const dayKey = toLocalDateKey(day);
+              const isToday = dayKey === todayKey;
+              const dayItems = positionedItemsByDay.get(dayKey) ?? [];
+
+              return (
+                <div key={dayKey} className="bcal-day-column" style={timelineTrackStyle}>
+                  {visibleHours.map((hour) => {
+                    const isCurrentSlot = isToday && hour === nowHour;
+                    const slotKey = `${dayKey}_${hour}`;
+                    const isNonWorking = isHourOutsideWorkingHours(day, hour, workingHours);
+                    const freeSlots =
+                      showAvailableSlots && hasSingleCalendar
+                        ? (availableByDayHour.get(slotKey) ?? [])
+                        : [];
+
+                    return (
+                      <div
+                        key={slotKey}
+                        className={[
+                          'bcal-time-cell',
+                          isToday ? 'is-today' : '',
+                          isCurrentSlot ? 'is-current-slot' : '',
+                          isNonWorking ? 'is-non-working' : '',
+                          canInteractWithSlot ? 'is-interactive' : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' ')}
+                        onClick={() => handleEmptySlotClick(day, hour)}
+                      >
+                        {freeSlots.length > 0 && (
+                          <div className="bcal-slot-chips">
+                            {freeSlots.map((slot) => {
+                              const isPast = new Date(slot.starts_at).getTime() < nowMs;
+                              const isBlockedPast = !canBookPast && isPast;
+                              return (
+                                <button
+                                  key={slot.starts_at}
+                                  type="button"
+                                  className="bcal-avail-chip"
+                                  disabled={!canCreateBooking || isBlockedPast}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleAvailableSlotClick(slot);
+                                  }}
+                                  title={
+                                    isBlockedPast
+                                      ? 'Horario ya transcurrido'
+                                      : canCreateBooking
+                                        ? `Agendar a las ${formatSlotTime(slot.starts_at)}`
+                                        : `Disponible ${formatSlotTime(slot.starts_at)}–${formatSlotTime(slot.ends_at)}`
+                                  }
+                                >
+                                  <Clock size={10} />
+                                  <span>{formatSlotTime(slot.starts_at)}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  <div className="bcal-events-layer">
+                    {dayItems.map((positioned) => renderPositionedItem(positioned, 'week'))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
+        /* Day View (proportional timeline) */
+        (() => {
+          const day = visibleRange.days[0];
+          const dayKey = toLocalDateKey(day);
+          const isToday = dayKey === todayKey;
+          const dayItems = positionedItemsByDay.get(dayKey) ?? [];
+
+          return (
+            <div className="bcal-day-timeline">
+              <div className="bcal-gutter-col">
+                {visibleHours.map((hour) => {
+                  const isCurrentSlot = isToday && hour === nowHour;
+                  return (
+                    <div
+                      key={hour}
+                      className={`bcal-day-hour ${isCurrentSlot ? 'is-current-hour' : ''}`}
+                    >
+                      {formatHourLabel(hour)}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="bcal-day-column bcal-day-column-single" style={timelineTrackStyle}>
+                {visibleHours.map((hour) => {
                   const isCurrentSlot = isToday && hour === nowHour;
                   const slotKey = `${dayKey}_${hour}`;
-                  const slotBookings = bookingsByDayHour.get(slotKey) ?? [];
-                  const slotEvents = eventsByDayHour.get(slotKey) ?? [];
                   const isNonWorking = isHourOutsideWorkingHours(day, hour, workingHours);
                   const freeSlots =
                     showAvailableSlots && hasSingleCalendar
@@ -510,10 +780,9 @@ export function BookingsCalendar({
 
                   return (
                     <div
-                      key={slotKey}
+                      key={hour}
                       className={[
-                        'bcal-time-cell',
-                        isToday ? 'is-today' : '',
+                        'bcal-day-slot',
                         isCurrentSlot ? 'is-current-slot' : '',
                         isNonWorking ? 'is-non-working' : '',
                         canInteractWithSlot ? 'is-interactive' : '',
@@ -522,247 +791,61 @@ export function BookingsCalendar({
                         .join(' ')}
                       onClick={() => handleEmptySlotClick(day, hour)}
                     >
-                      {slotBookings.map((booking) => (
-                        <button
-                          key={booking.id}
-                          type="button"
-                          className={`bcal-event-card ${bookingStatusCssClass(booking.status)}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSelectBooking(booking);
-                          }}
-                        >
-                          <div className="bcal-event-card-top">
-                            <span className="bcal-event-card-time">
-                              {formatBookingTimeRange(booking.starts_at, booking.ends_at)}
-                            </span>
-                            <span className="bcal-event-card-dur">
-                              {booking.total_duration_minutes}m
-                            </span>
+                      {freeSlots.length > 0 ? (
+                        <div className="bcal-day-avail-row">
+                          <span className="bcal-day-avail-label">Disponibles:</span>
+                          <div className="bcal-slot-chips">
+                            {freeSlots.map((slot) => {
+                              const isPast = new Date(slot.starts_at).getTime() < nowMs;
+                              const isBlockedPast = !canBookPast && isPast;
+                              return (
+                                <button
+                                  key={slot.starts_at}
+                                  type="button"
+                                  className="bcal-avail-chip bcal-avail-chip-lg"
+                                  disabled={!canCreateBooking || isBlockedPast}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleAvailableSlotClick(slot);
+                                  }}
+                                  title={
+                                    isBlockedPast
+                                      ? 'Horario ya transcurrido'
+                                      : canCreateBooking
+                                        ? `Agendar a las ${formatSlotTime(slot.starts_at)}`
+                                        : `Disponible ${formatSlotTime(slot.starts_at)}–${formatSlotTime(slot.ends_at)}`
+                                  }
+                                >
+                                  <Clock size={11} />
+                                  <span>
+                                    {formatSlotTime(slot.starts_at)}–{formatSlotTime(slot.ends_at)}
+                                  </span>
+                                </button>
+                              );
+                            })}
                           </div>
-                          <div className="bcal-event-card-client">
-                            {booking.client?.full_name ?? 'Sin cliente'}
-                          </div>
-                          {booking.items.length > 0 && (
-                            <div className="bcal-event-card-meta">
-                              {booking.items.map((i) => i.name_snapshot).join(', ')}
-                            </div>
-                          )}
-                        </button>
-                      ))}
-
-                      {slotEvents.map((ev) => (
-                        <button
-                          key={`${ev.event_id}_${ev.time_range.starts_at}`}
-                          type="button"
-                          className="bcal-event-card is-calendar-event"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSelectCalendarEvent(ev);
-                          }}
-                        >
-                          <div className="bcal-event-card-top">
-                            <span className="bcal-event-card-time row-xs">
-                              <CalendarOff size={10} />
-                              {formatBookingTimeRange(ev.time_range.starts_at, ev.time_range.ends_at)}
-                            </span>
-                            {ev.is_recurring && (
-                              <Repeat size={10} className="text-muted" aria-label="Recurrente" />
-                            )}
-                          </div>
-                          <div className="bcal-event-card-client">{ev.title}</div>
-                        </button>
-                      ))}
-
-                      {freeSlots.length > 0 && (
-                        <div className="bcal-slot-chips">
-                          {freeSlots.map((slot) => {
-                            const isPast = new Date(slot.starts_at).getTime() < nowMs;
-                            const isBlockedPast = !canBookPast && isPast;
-                            return (
-                              <button
-                                key={slot.starts_at}
-                                type="button"
-                                className="bcal-avail-chip"
-                                disabled={!canCreateBooking || isBlockedPast}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleAvailableSlotClick(slot);
-                                }}
-                                title={
-                                  isBlockedPast
-                                    ? 'Horario ya transcurrido'
-                                    : canCreateBooking
-                                      ? `Agendar a las ${formatSlotTime(slot.starts_at)}`
-                                      : `Disponible ${formatSlotTime(slot.starts_at)}–${formatSlotTime(slot.ends_at)}`
-                                }
-                              >
-                                <Clock size={10} />
-                                <span>{formatSlotTime(slot.starts_at)}</span>
-                              </button>
-                            );
-                          })}
                         </div>
-                      )}
+                      ) : isNonWorking ? (
+                        <span className="bcal-day-nonworking-label">
+                          Fuera de horario de atención
+                          {canInteractWithSlot ? ' (clic para agendar o crear evento)' : ''}
+                        </span>
+                      ) : canInteractWithSlot ? (
+                        <span className="bcal-day-empty-hint">
+                          <Plus size={13} /> Agendar o crear evento a las {formatHourLabel(hour)}
+                        </span>
+                      ) : null}
                     </div>
                   );
                 })}
-              </div>
-            ))}
-          </div>
-        </div>
-      ) : (
-        /* Day View */
-        <div className="bcal-day-view">
-          {visibleHours.map((hour) => {
-            const day = visibleRange.days[0];
-            const dayKey = toLocalDateKey(day);
-            const isToday = dayKey === todayKey;
-            const isCurrentSlot = isToday && hour === nowHour;
-            const slotKey = `${dayKey}_${hour}`;
-            const slotBookings = bookingsByDayHour.get(slotKey) ?? [];
-            const slotEvents = eventsByDayHour.get(slotKey) ?? [];
-            const isNonWorking = isHourOutsideWorkingHours(day, hour, workingHours);
-            const freeSlots =
-              showAvailableSlots && hasSingleCalendar
-                ? (availableByDayHour.get(slotKey) ?? [])
-                : [];
 
-            return (
-              <div
-                key={hour}
-                className={[
-                  'bcal-day-row',
-                  isCurrentSlot ? 'is-current-slot' : '',
-                  isNonWorking ? 'is-non-working' : '',
-                ]
-                  .filter(Boolean)
-                  .join(' ')}
-              >
-                <div className={`bcal-day-hour ${isCurrentSlot ? 'is-current-hour' : ''}`}>
-                  {formatHourLabel(hour)}
-                </div>
-                <div
-                  className={['bcal-day-slot', canInteractWithSlot ? 'is-interactive' : '']
-                    .filter(Boolean)
-                    .join(' ')}
-                  onClick={() => handleEmptySlotClick(day, hour)}
-                >
-                  {(slotBookings.length > 0 || slotEvents.length > 0) && (
-                    <div className="bcal-day-events-grid">
-                      {slotBookings.map((booking) => (
-                        <button
-                          key={booking.id}
-                          type="button"
-                          className={`bcal-event-card bcal-event-card-detailed ${bookingStatusCssClass(booking.status)}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSelectBooking(booking);
-                          }}
-                        >
-                          <div className="row-between row-wrap">
-                            <span className="bcal-event-card-time row-xs">
-                              <Clock size={12} />
-                              {formatBookingTimeRange(booking.starts_at, booking.ends_at)} (
-                              {booking.total_duration_minutes} min)
-                            </span>
-                            <StatusBadge
-                              label={statusLabels[booking.status] ?? booking.status}
-                              tone={statusTone(booking.status)}
-                            />
-                          </div>
-                          <div className="bcal-event-card-client">
-                            {booking.client?.full_name ?? 'Sin cliente'}
-                          </div>
-                          <div className="bcal-event-card-footer">
-                            <span className="bcal-event-card-meta">
-                              {booking.calendar_name ? `${booking.calendar_name} · ` : ''}
-                              {booking.items.map((i) => i.name_snapshot).join(', ') ||
-                                booking.booking_code}
-                            </span>
-                            <span className="bcal-event-card-price">
-                              {formatMoney(booking.total_price, booking.currency)}
-                            </span>
-                          </div>
-                        </button>
-                      ))}
-
-                      {slotEvents.map((ev) => (
-                        <button
-                          key={`${ev.event_id}_${ev.time_range.starts_at}`}
-                          type="button"
-                          className="bcal-event-card bcal-event-card-detailed is-calendar-event"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSelectCalendarEvent(ev);
-                          }}
-                        >
-                          <div className="row-between row-wrap">
-                            <span className="bcal-event-card-time row-xs">
-                              <CalendarOff size={12} />
-                              {formatBookingTimeRange(ev.time_range.starts_at, ev.time_range.ends_at)}
-                            </span>
-                            <StatusBadge
-                              label={ev.is_recurring ? 'Bloqueo recurrente' : 'Bloqueo / Evento'}
-                              tone="gray"
-                            />
-                          </div>
-                          <div className="bcal-event-card-client">{ev.title}</div>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  {freeSlots.length > 0 ? (
-                    <div className="bcal-day-avail-row">
-                      <span className="bcal-day-avail-label">Disponibles:</span>
-                      <div className="bcal-slot-chips">
-                        {freeSlots.map((slot) => {
-                          const isPast = new Date(slot.starts_at).getTime() < nowMs;
-                          const isBlockedPast = !canBookPast && isPast;
-                          return (
-                            <button
-                              key={slot.starts_at}
-                              type="button"
-                              className="bcal-avail-chip bcal-avail-chip-lg"
-                              disabled={!canCreateBooking || isBlockedPast}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleAvailableSlotClick(slot);
-                              }}
-                              title={
-                                isBlockedPast
-                                  ? 'Horario ya transcurrido'
-                                  : canCreateBooking
-                                    ? `Agendar a las ${formatSlotTime(slot.starts_at)}`
-                                    : `Disponible ${formatSlotTime(slot.starts_at)}–${formatSlotTime(slot.ends_at)}`
-                              }
-                            >
-                              <Clock size={11} />
-                              <span>
-                                {formatSlotTime(slot.starts_at)}–{formatSlotTime(slot.ends_at)}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ) : slotBookings.length === 0 && slotEvents.length === 0 ? (
-                    isNonWorking ? (
-                      <span className="bcal-day-nonworking-label">
-                        Fuera de horario de atención{canInteractWithSlot ? ' (clic para agendar o crear evento)' : ''}
-                      </span>
-                    ) : canInteractWithSlot ? (
-                      <span className="bcal-day-empty-hint">
-                        <Plus size={13} /> Agendar o crear evento a las {formatHourLabel(hour)}
-                      </span>
-                    ) : null
-                  ) : null}
+                <div className="bcal-events-layer bcal-events-layer-day">
+                  {dayItems.map((positioned) => renderPositionedItem(positioned, 'day'))}
                 </div>
               </div>
-            );
-          })}
-        </div>
+            </div>
+          );
+        })()
       )}
     </div>
   );

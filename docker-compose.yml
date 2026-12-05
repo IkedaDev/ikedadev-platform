@@ -25,6 +25,7 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./scripts/init-databases.sh:/docker-entrypoint-initdb.d/00_init_databases.sh:ro
+      - ./scripts/seed-anami-masoterapia.sh:/docker-entrypoint-initdb.d/01_seed_anami_masoterapia.sh:ro
       - ./services/events-api/migrations:/migrations/events:ro
       - ./services/crm-api/migrations:/migrations/crm:ro
       - ./services/identity-api/migrations:/migrations/identity:ro

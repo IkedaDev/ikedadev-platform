@@ -30,6 +30,7 @@ const createCalendarSchema = z.object({
   name: z.string().trim().min(1, 'El nombre del calendario es obligatorio'),
   timezone: z.string().min(1).optional().default('America/Santiago'),
   allow_overlaps: z.boolean().optional().default(false),
+  is_public: z.boolean().optional().default(false),
   working_hours: workingHoursSchema.optional().nullable(),
 });
 
@@ -37,6 +38,7 @@ const updateCalendarSchema = z.object({
   name: z.string().trim().min(1, 'El nombre del calendario es obligatorio').optional(),
   timezone: z.string().trim().min(1).optional(),
   allow_overlaps: z.boolean().optional(),
+  is_public: z.boolean().optional(),
   working_hours: workingHoursSchema.optional().nullable(),
 });
 

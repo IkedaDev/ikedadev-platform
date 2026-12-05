@@ -49,12 +49,24 @@ pub struct CreateArticleCommand {
 /// Payload to update an existing article.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 pub struct UpdateArticleCommand {
+    #[serde(
+        default,
+        deserialize_with = "crate::application::deserialize_double_option"
+    )]
     pub category_id: Option<Option<Uuid>>,
     pub slug: Option<String>,
     pub title: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::application::deserialize_double_option"
+    )]
     pub excerpt: Option<Option<String>>,
     pub content_json: Option<serde_json::Value>,
     pub content_html: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::application::deserialize_double_option"
+    )]
     pub cover_image_url: Option<Option<String>>,
     pub seo: Option<ArticleSeo>,
     pub metadata: Option<serde_json::Value>,

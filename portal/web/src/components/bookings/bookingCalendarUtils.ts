@@ -12,6 +12,24 @@ export type CalendarPeriodMode = 'month' | 'week' | 'day';
 
 export const DEFAULT_START_HOUR = 8;
 export const DEFAULT_END_HOUR = 21;
+export const HOUR_HEIGHT_PX = 64;
+export const MIN_EVENT_HEIGHT_PX = 22;
+
+export type EventDensityTier = 'micro' | 'compact' | 'full';
+
+export type CalendarTimelineItem =
+  | { kind: 'booking'; key: string; startsAt: string; endsAt: string; booking: EnrichedBooking }
+  | { kind: 'event'; key: string; startsAt: string; endsAt: string; event: CalendarEventInstance };
+
+export interface PositionedTimelineItem {
+  item: CalendarTimelineItem;
+  topPx: number;
+  heightPx: number;
+  colIndex: number;
+  colCount: number;
+  durationMinutes: number;
+  density: EventDensityTier;
+}
 
 export const WEEKDAY_SHORT_LABELS = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'] as const;
 
@@ -510,4 +528,156 @@ export function groupCalendarEventsByDateAndHour(
     else map.set(key, [ev]);
   }
   return map;
+}
+
+/**
+ * Computes proportional vertical coordinates (`topPx`, `heightPx`), adaptive density tier,
+ * and side-by-side overlap columns (`colIndex`, `colCount`) for all bookings and calendar
+ * events occurring on `day` within `[minHour:00, (maxHour + 1):00]`.
+ */
+export function layoutDayTimelineItems(params: {
+  day: Date;
+  bookings: EnrichedBooking[];
+  calendarEvents: CalendarEventInstance[];
+  minHour: number;
+  maxHour: number;
+  hourHeightPx?: number;
+}): PositionedTimelineItem[] {
+  const { day, bookings, calendarEvents, minHour, maxHour, hourHeightPx = HOUR_HEIGHT_PX } = params;
+  const gridStartMs = new Date(
+    day.getFullYear(),
+    day.getMonth(),
+    day.getDate(),
+    minHour,
+    0,
+    0,
+    0,
+  ).getTime();
+  const gridEndMs = new Date(
+    day.getFullYear(),
+    day.getMonth(),
+    day.getDate(),
+    maxHour + 1,
+    0,
+    0,
+    0,
+  ).getTime();
+  const totalMinutes = Math.max(60, (maxHour - minHour + 1) * 60);
+  const totalHeightPx = (totalMinutes / 60) * hourHeightPx;
+
+  interface RawEntry {
+    item: CalendarTimelineItem;
+    startMin: number;
+    endMin: number;
+    actualDurationMin: number;
+  }
+
+  const entries: RawEntry[] = [];
+
+  const pushIfVisible = (item: CalendarTimelineItem) => {
+    const startMs = new Date(item.startsAt).getTime();
+    const rawEndMs = new Date(item.endsAt).getTime();
+    if (Number.isNaN(startMs)) return;
+    const endMs = Number.isNaN(rawEndMs) || rawEndMs <= startMs ? startMs + 15 * 60_000 : rawEndMs;
+
+    if (endMs <= gridStartMs || startMs >= gridEndMs) return;
+
+    const clampedStartMs = Math.max(gridStartMs, startMs);
+    const clampedEndMs = Math.min(gridEndMs, endMs);
+    const startMin = (clampedStartMs - gridStartMs) / 60_000;
+    const endMin = Math.max(startMin + 1, (clampedEndMs - gridStartMs) / 60_000);
+    const actualDurationMin = Math.max(1, Math.round((endMs - startMs) / 60_000));
+
+    entries.push({ item, startMin, endMin, actualDurationMin });
+  };
+
+  for (const booking of bookings) {
+    pushIfVisible({
+      kind: 'booking',
+      key: `booking:${booking.id}`,
+      startsAt: booking.starts_at,
+      endsAt: booking.ends_at,
+      booking,
+    });
+  }
+
+  for (const ev of calendarEvents) {
+    if (ev.status === 'CANCELLED') continue;
+    pushIfVisible({
+      kind: 'event',
+      key: `event:${ev.event_id}:${ev.time_range.starts_at}`,
+      startsAt: ev.time_range.starts_at,
+      endsAt: ev.time_range.ends_at,
+      event: ev,
+    });
+  }
+
+  if (entries.length === 0) return [];
+
+  // Sort by start time ASC, then longer events first for stable column packing
+  entries.sort((a, b) => a.startMin - b.startMin || b.endMin - a.endMin);
+
+  // Use visual end (accounting for MIN_EVENT_HEIGHT_PX) for overlap detection so short
+  // adjacent events (e.g. 10:00-10:10 and 10:10-10:20) do not visually collide.
+  const minVisualSpanMin = (MIN_EVENT_HEIGHT_PX / hourHeightPx) * 60;
+  const visualEnd = (e: RawEntry) => Math.max(e.endMin, e.startMin + minVisualSpanMin);
+
+  const result: PositionedTimelineItem[] = [];
+  let cluster: RawEntry[] = [];
+  let clusterMaxEnd = -1;
+
+  const flushCluster = () => {
+    if (cluster.length === 0) return;
+    const colEnds: number[] = [];
+    const assigned: Array<{ entry: RawEntry; colIndex: number }> = [];
+
+    for (const entry of cluster) {
+      let colIndex = colEnds.findIndex((end) => end <= entry.startMin + 0.01);
+      if (colIndex === -1) {
+        colIndex = colEnds.length;
+        colEnds.push(visualEnd(entry));
+      } else {
+        colEnds[colIndex] = visualEnd(entry);
+      }
+      assigned.push({ entry, colIndex });
+    }
+
+    const colCount = Math.max(1, colEnds.length);
+    for (const { entry, colIndex } of assigned) {
+      const topPx = (entry.startMin / 60) * hourHeightPx;
+      const rawHeightPx = ((entry.endMin - entry.startMin) / 60) * hourHeightPx;
+      const availableBottom = Math.max(MIN_EVENT_HEIGHT_PX, totalHeightPx - topPx);
+      const heightPx = Math.min(availableBottom, Math.max(MIN_EVENT_HEIGHT_PX, rawHeightPx - 2));
+
+      const density: EventDensityTier =
+        heightPx < 38 ? 'micro' : heightPx < 62 ? 'compact' : 'full';
+
+      result.push({
+        item: entry.item,
+        topPx,
+        heightPx,
+        colIndex,
+        colCount,
+        durationMinutes: entry.actualDurationMin,
+        density,
+      });
+    }
+
+    cluster = [];
+    clusterMaxEnd = -1;
+  };
+
+  for (const entry of entries) {
+    if (cluster.length === 0 || entry.startMin < clusterMaxEnd - 0.01) {
+      cluster.push(entry);
+      clusterMaxEnd = Math.max(clusterMaxEnd, visualEnd(entry));
+    } else {
+      flushCluster();
+      cluster.push(entry);
+      clusterMaxEnd = visualEnd(entry);
+    }
+  }
+  flushCluster();
+
+  return result;
 }

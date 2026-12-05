@@ -1,0 +1,76 @@
+import { IkedaValidationError } from '../errors.js';
+import { assertUuid, encodePathSegment, type HttpClient } from '../http.js';
+import type { RequestOptions } from '../types/core.js';
+import type {
+  GetPublicCalendarScheduleParams,
+  PublicCalendarSchedule,
+} from '../types/events.js';
+
+const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+function assertIsoDate(value: string, fieldName: string): string {
+  const trimmed = value.trim();
+  if (!ISO_DATE_REGEX.test(trimmed)) {
+    throw new IkedaValidationError(
+      `Invalid date format for '${fieldName}'; expected YYYY-MM-DD`,
+      { field: fieldName, code: 'INVALID_DATE' },
+    );
+  }
+  return trimmed;
+}
+
+export class EventsModule {
+  constructor(private readonly http: HttpClient) {}
+
+  /**
+   * Fetches the zero-PII public schedule for an opt-in public calendar
+   * (`GET /v1/public/calendars/{id}/schedule`).
+   *
+   * Never transmits private credentials (`skipAuth: true`) and works with
+   * `auth: { type: 'none' }` as well as authenticated server clients.
+   */
+  public async getPublicCalendarSchedule(
+    calendarId: string,
+    params: GetPublicCalendarScheduleParams,
+    options?: RequestOptions,
+  ): Promise<PublicCalendarSchedule> {
+    const validId = assertUuid(calendarId, 'calendarId');
+    const from = assertIsoDate(params.from, 'from');
+    const to = assertIsoDate(params.to, 'to');
+
+    if (from > to) {
+      throw new IkedaValidationError("'from' must be on or before 'to'", {
+        field: 'from',
+        code: 'INVALID_RANGE',
+      });
+    }
+
+    if (params.slotDurationMinutes !== undefined) {
+      if (
+        !Number.isInteger(params.slotDurationMinutes) ||
+        params.slotDurationMinutes < 5 ||
+        params.slotDurationMinutes > 480
+      ) {
+        throw new IkedaValidationError(
+          'slotDurationMinutes must be an integer between 5 and 480',
+          { field: 'slotDurationMinutes', code: 'OUT_OF_RANGE' },
+        );
+      }
+    }
+
+    const result = await this.http.requestData<PublicCalendarSchedule>({
+      service: 'events',
+      method: 'GET',
+      path: `/v1/public/calendars/${encodePathSegment(validId, 'calendarId')}/schedule`,
+      query: {
+        from,
+        to,
+        slot_duration_minutes: params.slotDurationMinutes,
+      },
+      options,
+      skipAuth: true,
+    });
+
+    return result.data;
+  }
+}

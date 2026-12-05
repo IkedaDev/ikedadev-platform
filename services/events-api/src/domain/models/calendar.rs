@@ -16,6 +16,9 @@ pub struct Calendar {
     pub timezone: String,
     /// Whether concurrent events are allowed on this calendar.
     pub allow_overlaps: bool,
+    /// Whether this calendar exposes opt-in public availability without authentication (default false).
+    #[serde(default)]
+    pub is_public: bool,
     /// Optional structured working hours specification (JSONB).
     pub working_hours: Option<serde_json::Value>,
     /// Creation timestamp in UTC.
@@ -26,8 +29,22 @@ pub struct Calendar {
     pub deleted_at: Option<DateTime<Utc>>,
 }
 
+/// Minimal internal projection resolved for an opt-in public calendar.
+/// Never serialized directly to HTTP responses (`tenant_id` is strictly internal for RLS queries).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PublicCalendarInfo {
+    /// Calendar ID.
+    pub id: Uuid,
+    /// Internal tenant ID used only to scope subsequent RLS transactions.
+    pub tenant_id: Uuid,
+    /// Primary IANA timezone.
+    pub timezone: String,
+    /// Optional working hours configuration.
+    pub working_hours: Option<serde_json::Value>,
+}
+
 impl Calendar {
-    /// Creates a new calendar instance.
+    /// Creates a new calendar instance (private by default: `is_public = false`).
     pub fn new(
         tenant_id: Uuid,
         name: impl Into<String>,
@@ -42,6 +59,7 @@ impl Calendar {
             name: name.into(),
             timezone: timezone.into(),
             allow_overlaps,
+            is_public: false,
             working_hours,
             created_at: now,
             updated_at: now,

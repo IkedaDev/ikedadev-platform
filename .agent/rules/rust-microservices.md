@@ -34,3 +34,5 @@ Todo servicio nuevo en `services/<nombre>-api` y toda modificación a un servici
   - `cargo clippy -p ikeda-monolith --no-default-features --features lite --all-targets -- -D warnings`
   - `cargo clippy -p ikeda-monolith --no-default-features --features full --all-targets -- -D warnings`
   - `cargo test --workspace`
+
+- **Sincronización obligatoria de contrato y SDK:** Cada vez que agregues, modifiques o elimines un endpoint, query param, scope RBAC, payload, DTO de respuesta o código de error en cualquier servicio Rust o en `crates/ikeda-core`, **DEBE quedar actualizado en el mismo cambio** el schema OpenAPI (`utoipa`), **`docs/ikeda-api-contract.md`** (fuente de verdad para BFFs externos) y **`packages/sdk/`** (`@ikedadev/sdk`) cuando afecte a módulos expuestos por el SDK.

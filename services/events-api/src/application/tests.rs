@@ -28,6 +28,19 @@ impl CalendarRepository for MockCalendarRepository {
             .cloned())
     }
 
+    async fn find_public_by_id(&self, id: Uuid) -> Result<Option<PublicCalendarInfo>, AppError> {
+        let lock = self.calendars.lock().unwrap();
+        Ok(lock
+            .iter()
+            .find(|c| c.id == id && c.is_public && !c.is_deleted())
+            .map(|c| PublicCalendarInfo {
+                id: c.id,
+                tenant_id: c.tenant_id,
+                timezone: c.timezone.clone(),
+                working_hours: c.working_hours.clone(),
+            }))
+    }
+
     async fn find_by_tenant(&self, tenant_id: Uuid) -> Result<Vec<Calendar>, AppError> {
         let lock = self.calendars.lock().unwrap();
         Ok(lock
@@ -172,18 +185,21 @@ async fn test_create_calendar_success_and_validation() {
         name: "Doctor Consultation Room".to_string(),
         timezone: Some("America/Santiago".to_string()),
         allow_overlaps: Some(false),
+        is_public: None,
         working_hours: None,
     };
     let created = use_case.execute(tenant_id, cmd).await.unwrap();
     assert_eq!(created.name, "Doctor Consultation Room");
     assert_eq!(created.timezone, "America/Santiago");
     assert!(!created.allow_overlaps);
+    assert!(!created.is_public);
 
     // Empty name error
     let bad_cmd = CreateCalendarCommand {
         name: "   ".to_string(),
         timezone: None,
         allow_overlaps: None,
+        is_public: None,
         working_hours: None,
     };
     let err = use_case.execute(tenant_id, bad_cmd).await;
@@ -194,6 +210,7 @@ async fn test_create_calendar_success_and_validation() {
         name: "Test Room".to_string(),
         timezone: Some("Invalid/Timezone_XYZ".to_string()),
         allow_overlaps: None,
+        is_public: None,
         working_hours: None,
     };
     let tz_err = use_case.execute(tenant_id, bad_tz_cmd).await;
@@ -326,6 +343,7 @@ async fn test_update_calendar_use_case() {
         name: Some("New Name".to_string()),
         timezone: Some("America/Santiago".to_string()),
         allow_overlaps: Some(false),
+        is_public: Some(true),
         working_hours: Some(serde_json::json!({"monday": {"start": "09:00", "end": "17:00"}})),
     };
 
@@ -333,12 +351,14 @@ async fn test_update_calendar_use_case() {
     assert_eq!(updated.name, "New Name");
     assert_eq!(updated.timezone, "America/Santiago");
     assert!(!updated.allow_overlaps);
+    assert!(updated.is_public);
 
     // Invalid timezone returns BadRequest
     let bad_cmd = UpdateCalendarCommand {
         name: None,
         timezone: Some("Invalid/Timezone".to_string()),
         allow_overlaps: None,
+        is_public: None,
         working_hours: None,
     };
     let bad_res = use_case.execute(tenant_id, cal.id, bad_cmd).await;
@@ -678,4 +698,152 @@ async fn test_reschedule_exception_rejects_overlap_on_strict_calendar() {
         .await
         .unwrap_err();
     assert!(matches!(err, AppError::Conflict(_)));
+}
+
+#[tokio::test]
+async fn test_public_calendar_schedule_security_and_anti_dos() {
+    use chrono::TimeZone;
+
+    let cal_repo = Arc::new(MockCalendarRepository::default());
+    let event_repo = Arc::new(MockEventRepository::default());
+    let tenant_id = Uuid::new_v4();
+
+    // 1. Private calendar (default is_public = false) MUST return 404 NotFound (never 403)
+    let private_cal = Calendar::new(tenant_id, "Private Box", "UTC", false, None);
+    cal_repo.create(tenant_id, &private_cal).await.unwrap();
+
+    let uc = GetPublicCalendarScheduleUseCase::new(cal_repo.clone(), event_repo.clone());
+    let err_private = uc
+        .execute(PublicCalendarScheduleQuery {
+            calendar_id: private_cal.id,
+            from: "2026-12-07".to_string(),
+            to: "2026-12-07".to_string(),
+            slot_duration_minutes: Some(30),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err_private, AppError::NotFound(_)));
+
+    // 2. Non-existent UUID -> 404
+    let err_missing = uc
+        .execute(PublicCalendarScheduleQuery {
+            calendar_id: Uuid::new_v4(),
+            from: "2026-12-07".to_string(),
+            to: "2026-12-07".to_string(),
+            slot_duration_minutes: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err_missing, AppError::NotFound(_)));
+
+    // 3. Anti-DoS validation -> 422 UnprocessableEntity
+    let mut public_cal = Calendar::new(
+        tenant_id,
+        "Public Anami Room",
+        "UTC",
+        false,
+        Some(serde_json::json!({ "mon": [{ "start": "09:00", "end": "12:00" }] })),
+    );
+    public_cal.is_public = true;
+    cal_repo.create(tenant_id, &public_cal).await.unwrap();
+
+    // Range > 31 days (32 inclusive days)
+    let err_range = uc
+        .execute(PublicCalendarScheduleQuery {
+            calendar_id: public_cal.id,
+            from: "2026-12-01".to_string(),
+            to: "2027-01-01".to_string(),
+            slot_duration_minutes: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err_range, AppError::UnprocessableEntity { .. }));
+
+    // from > to
+    let err_inverted = uc
+        .execute(PublicCalendarScheduleQuery {
+            calendar_id: public_cal.id,
+            from: "2026-12-10".to_string(),
+            to: "2026-12-07".to_string(),
+            slot_duration_minutes: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err_inverted, AppError::UnprocessableEntity { .. }));
+
+    // Invalid date format
+    let err_fmt = uc
+        .execute(PublicCalendarScheduleQuery {
+            calendar_id: public_cal.id,
+            from: "07-12-2026".to_string(),
+            to: "2026-12-07".to_string(),
+            slot_duration_minutes: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err_fmt, AppError::UnprocessableEntity { .. }));
+
+    // 4. Public calendar with confirmed & cancelled events returns zero-PII busy_blocks + available_slots
+    let busy_start = Utc.with_ymd_and_hms(2026, 12, 7, 10, 0, 0).unwrap();
+    let busy_end = Utc.with_ymd_and_hms(2026, 12, 7, 11, 0, 0).unwrap();
+    let secret_event = Event::new(
+        tenant_id,
+        public_cal.id,
+        "CONFIDENTIAL CLIENT NAME",
+        Some("Secret medical notes".to_string()),
+        TimeRange::new(busy_start, busy_end).unwrap(),
+        "UTC",
+        None,
+        EventStatus::Confirmed,
+        Some("ext-secret-123".to_string()),
+        serde_json::json!({ "client_email": "secret@example.com" }),
+    );
+    event_repo.create(tenant_id, &secret_event).await.unwrap();
+
+    let cancelled_event = Event::new(
+        tenant_id,
+        public_cal.id,
+        "Cancelled Slot",
+        None,
+        TimeRange::new(
+            Utc.with_ymd_and_hms(2026, 12, 7, 9, 0, 0).unwrap(),
+            Utc.with_ymd_and_hms(2026, 12, 7, 9, 30, 0).unwrap(),
+        )
+        .unwrap(),
+        "UTC",
+        None,
+        EventStatus::Cancelled,
+        None,
+        serde_json::json!({}),
+    );
+    event_repo
+        .create(tenant_id, &cancelled_event)
+        .await
+        .unwrap();
+
+    let schedule = uc
+        .execute(PublicCalendarScheduleQuery {
+            calendar_id: public_cal.id,
+            from: "2026-12-07".to_string(), // Monday
+            to: "2026-12-07".to_string(),
+            slot_duration_minutes: Some(60),
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(schedule.timezone, "UTC");
+    assert_eq!(schedule.busy_blocks.len(), 1);
+    assert_eq!(schedule.busy_blocks[0].starts_at, busy_start);
+    assert_eq!(schedule.busy_blocks[0].ends_at, busy_end);
+    // 09:00-10:00 and 11:00-12:00 should be available (2 slots of 60 min)
+    assert_eq!(schedule.available_slots.len(), 2);
+
+    // Zero-PII check on serialized JSON
+    let json = serde_json::to_string(&schedule).unwrap();
+    assert!(!json.contains("CONFIDENTIAL"));
+    assert!(!json.contains("Secret medical"));
+    assert!(!json.contains("secret@example.com"));
+    assert!(!json.contains("ext-secret-123"));
+    assert!(!json.contains(&tenant_id.to_string()));
+    assert!(!json.contains("Public Anami Room"));
 }

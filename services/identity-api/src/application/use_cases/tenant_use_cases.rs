@@ -268,18 +268,17 @@ impl UpdateTenantUseCase {
             .await?
             .ok_or_else(|| AppError::NotFound(format!("Tenant '{tenant_id}' not found")))?;
 
-        let mut merged = tenant
-            .config
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
+        let mut merged = tenant.config.as_object().cloned().unwrap_or_default();
 
         for (key, value) in patch_obj {
             if key == "features" {
                 continue;
             }
             match (merged.get_mut(key), value) {
-                (Some(serde_json::Value::Object(existing_sub)), serde_json::Value::Object(patch_sub)) => {
+                (
+                    Some(serde_json::Value::Object(existing_sub)),
+                    serde_json::Value::Object(patch_sub),
+                ) => {
                     for (sub_k, sub_v) in patch_sub {
                         existing_sub.insert(sub_k.clone(), sub_v.clone());
                     }

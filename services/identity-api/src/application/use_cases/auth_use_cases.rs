@@ -164,10 +164,7 @@ pub struct SwitchTenantUseCase {
 
 impl SwitchTenantUseCase {
     #[must_use]
-    pub fn new(
-        idp: Arc<dyn IdentityProviderPort>,
-        tenant_repo: Arc<dyn TenantRepository>,
-    ) -> Self {
+    pub fn new(idp: Arc<dyn IdentityProviderPort>, tenant_repo: Arc<dyn TenantRepository>) -> Self {
         Self { idp, tenant_repo }
     }
 

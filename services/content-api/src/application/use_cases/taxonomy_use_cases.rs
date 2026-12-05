@@ -23,6 +23,10 @@ pub struct CreateCategoryCommand {
 pub struct UpdateCategoryCommand {
     pub name: Option<String>,
     pub slug: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::application::deserialize_double_option"
+    )]
     pub description: Option<Option<String>>,
     pub display_order: Option<i32>,
 }

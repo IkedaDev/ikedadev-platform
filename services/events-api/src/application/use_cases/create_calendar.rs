@@ -16,6 +16,8 @@ pub struct CreateCalendarCommand {
     pub timezone: Option<String>,
     /// Whether concurrent events are allowed (defaults to true).
     pub allow_overlaps: Option<bool>,
+    /// Whether this calendar exposes opt-in public availability (defaults to false).
+    pub is_public: Option<bool>,
     /// Optional working hours configuration (JSON).
     pub working_hours: Option<serde_json::Value>,
 }
@@ -58,7 +60,9 @@ impl CreateCalendarUseCase {
             validate_working_hours(wh)?;
         }
 
-        let calendar = Calendar::new(tenant_id, name, timezone, allow_overlaps, cmd.working_hours);
+        let mut calendar =
+            Calendar::new(tenant_id, name, timezone, allow_overlaps, cmd.working_hours);
+        calendar.is_public = cmd.is_public.unwrap_or(false);
 
         self.calendar_repo.create(tenant_id, &calendar).await
     }

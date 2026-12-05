@@ -224,6 +224,7 @@ async fn test_create_and_get_and_patch_calendar_via_http() {
         name: "Meeting Room A".to_string(),
         timezone: Some("UTC".to_string()),
         allow_overlaps: Some(true),
+        is_public: None,
         working_hours: None,
     };
     let payload = serde_json::to_string(&cmd).unwrap();
@@ -356,6 +357,7 @@ async fn test_events_write_requires_events_write_scope_and_enforces_body_limit()
         name: "Blocked".to_string(),
         timezone: Some("UTC".to_string()),
         allow_overlaps: Some(false),
+        is_public: None,
         working_hours: None,
     };
     let resp = app

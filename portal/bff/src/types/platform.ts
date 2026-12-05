@@ -313,6 +313,7 @@ export interface Calendar {
   name: string;
   timezone: string;
   allow_overlaps: boolean;
+  is_public: boolean;
   working_hours: Record<string, unknown> | null;
   created_at: string;
   updated_at: string;
@@ -323,6 +324,7 @@ export interface CreateCalendarCommand {
   name: string;
   timezone?: string;
   allow_overlaps?: boolean;
+  is_public?: boolean;
   working_hours?: Record<string, unknown> | null;
 }
 
@@ -330,6 +332,7 @@ export interface UpdateCalendarCommand {
   name?: string;
   timezone?: string;
   allow_overlaps?: boolean;
+  is_public?: boolean;
   working_hours?: Record<string, unknown> | null;
 }
 

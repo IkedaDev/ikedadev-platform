@@ -256,6 +256,7 @@ export interface Calendar {
   name: string;
   timezone: string;
   allow_overlaps: boolean;
+  is_public: boolean;
   working_hours: WorkingHoursMap | Record<string, unknown> | null;
   created_at: string;
 }

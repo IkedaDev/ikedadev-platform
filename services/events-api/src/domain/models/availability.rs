@@ -32,3 +32,17 @@ impl AvailabilityResult {
         }
     }
 }
+
+/// Zero-PII public schedule payload for opt-in public calendars (`is_public = true`).
+/// Exposes strictly timezone, working hours, busy blocks, and available slots.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct PublicCalendarSchedule {
+    /// Primary IANA timezone of the calendar (e.g. "America/Santiago").
+    pub timezone: String,
+    /// Configured weekly working hours (if any).
+    pub working_hours: Option<serde_json::Value>,
+    /// Merged busy intervals in UTC (no titles, descriptions, attendees, or metadata).
+    pub busy_blocks: Vec<TimeRange>,
+    /// Free bookable slots in UTC computed for the requested `slot_duration_minutes` (default 30).
+    pub available_slots: Vec<TimeRange>,
+}

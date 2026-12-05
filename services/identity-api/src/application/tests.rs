@@ -605,7 +605,10 @@ async fn self_config_patch_merges_branding_and_preserves_features() {
         .await
         .unwrap();
 
-    assert_eq!(updated.config["branding"]["displayName"], "Anami Masoterapia");
+    assert_eq!(
+        updated.config["branding"]["displayName"],
+        "Anami Masoterapia"
+    );
     assert_eq!(updated.config["branding"]["primaryColor"], "#2563eb");
     assert_eq!(updated.config["branding"]["accentColor"], "#0f172a");
     assert_eq!(updated.config["locale"]["currency"], "ARS");
@@ -664,7 +667,11 @@ async fn test_update_user_roles_rbac_and_anti_escalation() {
             member_id,
             Some(caller_admin_id),
             false,
-            vec!["crm:write".to_string(), "bookings:write".to_string(), "events:write".to_string()],
+            vec![
+                "crm:write".to_string(),
+                "bookings:write".to_string(),
+                "events:write".to_string(),
+            ],
         )
         .await
         .unwrap();

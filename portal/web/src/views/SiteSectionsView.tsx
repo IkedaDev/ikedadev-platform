@@ -359,6 +359,13 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
                   <p className="section-card-desc">{section.description}</p>
                 )}
 
+                {canPublish && section.is_structure_locked && !isPlatformAdmin && (
+                  <p className="text-xs text-muted">
+                    Sección protegida para el sitio público: puedes editar y publicar contenido,
+                    pero solo plataforma puede despublicarla o eliminarla.
+                  </p>
+                )}
+
                 <div className="section-card-footer">
                   <span className="text-muted text-xs">
                     Actualizada {formatDateTime(section.updated_at)}

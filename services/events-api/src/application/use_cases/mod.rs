@@ -5,6 +5,7 @@ pub mod create_event_exception;
 pub mod delete_calendar;
 pub mod delete_event;
 pub mod find_events_by_range;
+pub mod get_public_calendar_schedule;
 pub mod update_calendar;
 pub mod update_event;
 
@@ -15,5 +16,8 @@ pub use create_event_exception::{CreateEventExceptionCommand, CreateEventExcepti
 pub use delete_calendar::DeleteCalendarUseCase;
 pub use delete_event::DeleteEventUseCase;
 pub use find_events_by_range::{FindEventsByRangeQuery, FindEventsByRangeUseCase};
+pub use get_public_calendar_schedule::{
+    GetPublicCalendarScheduleUseCase, PublicCalendarScheduleQuery,
+};
 pub use update_calendar::{UpdateCalendarCommand, UpdateCalendarUseCase};
 pub use update_event::{UpdateEventCommand, UpdateEventUseCase};

@@ -16,6 +16,8 @@ pub struct UpdateCalendarCommand {
     pub timezone: Option<String>,
     /// Optional updated flag indicating whether concurrent overlapping bookings are permitted.
     pub allow_overlaps: Option<bool>,
+    /// Optional updated flag indicating whether opt-in public availability is enabled.
+    pub is_public: Option<bool>,
     /// Optional updated weekly operating hours specification.
     pub working_hours: Option<serde_json::Value>,
 }
@@ -64,6 +66,10 @@ impl UpdateCalendarUseCase {
 
         if let Some(allow_overlaps) = cmd.allow_overlaps {
             calendar.allow_overlaps = allow_overlaps;
+        }
+
+        if let Some(is_public) = cmd.is_public {
+            calendar.is_public = is_public;
         }
 
         if let Some(working_hours) = cmd.working_hours {

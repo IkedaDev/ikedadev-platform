@@ -1,5 +1,7 @@
 use crate::domain::models::TimeRange;
-use chrono::{DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveTime, TimeZone, Utc, Weekday};
+use chrono::{
+    DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveTime, TimeZone, Utc, Weekday,
+};
 use chrono_tz::Tz;
 use ikeda_core::error::AppError;
 use serde_json::Value;
@@ -110,14 +112,11 @@ fn parse_working_hours(value: &Value) -> Result<Option<ParsedWorkingHours>, AppE
                     ))
                 })?;
 
-            let end_raw = item_obj
-                .get("end")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    AppError::BadRequest(format!(
-                        "working_hours.{key}[{idx}].end must be a string in HH:MM format"
-                    ))
-                })?;
+            let end_raw = item_obj.get("end").and_then(Value::as_str).ok_or_else(|| {
+                AppError::BadRequest(format!(
+                    "working_hours.{key}[{idx}].end must be a string in HH:MM format"
+                ))
+            })?;
 
             let start_min = parse_hhmm(start_raw, false)?;
             let end_min = parse_hhmm(end_raw, true)?;
@@ -196,12 +195,8 @@ pub fn non_working_intervals_for_range(
     let local_start_date = query_range.starts_at.with_timezone(&tz).date_naive();
     let local_end_date = query_range.ends_at.with_timezone(&tz).date_naive();
 
-    let scan_start = local_start_date
-        .pred_opt()
-        .unwrap_or(local_start_date);
-    let scan_end = local_end_date
-        .succ_opt()
-        .unwrap_or(local_end_date);
+    let scan_start = local_start_date.pred_opt().unwrap_or(local_start_date);
+    let scan_end = local_end_date.succ_opt().unwrap_or(local_end_date);
 
     let mut working_windows: Vec<TimeRange> = Vec::new();
     let mut cursor = scan_start;
@@ -333,8 +328,10 @@ mod tests {
         assert!(non_working_intervals_for_range(None, "UTC", &range)
             .unwrap()
             .is_empty());
-        assert!(non_working_intervals_for_range(Some(&json!({})), "UTC", &range)
-            .unwrap()
-            .is_empty());
+        assert!(
+            non_working_intervals_for_range(Some(&json!({})), "UTC", &range)
+                .unwrap()
+                .is_empty()
+        );
     }
 }

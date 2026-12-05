@@ -1,20 +1,34 @@
 use super::event_handlers::{require_events_read, require_events_write};
 use super::state::AppState;
 use crate::application::use_cases::{
-    CreateCalendarCommand, CreateCalendarUseCase, DeleteCalendarUseCase, UpdateCalendarCommand,
+    CreateCalendarCommand, CreateCalendarUseCase, DeleteCalendarUseCase,
+    GetPublicCalendarScheduleUseCase, PublicCalendarScheduleQuery, UpdateCalendarCommand,
     UpdateCalendarUseCase,
 };
-use crate::domain::models::Calendar;
+use crate::domain::models::{Calendar, PublicCalendarSchedule};
 use axum::{
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{Path, Query, State},
+    http::{header, HeaderValue, StatusCode},
     response::IntoResponse,
     Json,
 };
 use ikeda_core::error::AppError;
 use ikeda_core::response::ApiResponse;
 use ikeda_core::tenant::TenantContext;
+use serde::Deserialize;
+use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
+
+/// Query parameters for the unauthenticated opt-in public calendar schedule endpoint.
+#[derive(Debug, Clone, Deserialize, IntoParams, ToSchema)]
+pub struct PublicScheduleQueryParams {
+    /// Inclusive start date (`YYYY-MM-DD`, evaluated in the calendar's timezone).
+    pub from: String,
+    /// Inclusive end date (`YYYY-MM-DD`, evaluated in the calendar's timezone; max 31 days span).
+    pub to: String,
+    /// Optional slot duration in minutes (`5..=480`, defaults to `30`).
+    pub slot_duration_minutes: Option<i64>,
+}
 
 /// Creates a new calendar for the authenticated tenant.
 #[utoipa::path(
@@ -143,4 +157,46 @@ pub async fn delete_calendar(
     use_case.execute(tenant.tenant_id, id).await?;
 
     Ok(Json(ApiResponse::message("Calendar deleted successfully")))
+}
+
+/// Unauthenticated opt-in public schedule endpoint (zero PII).
+/// Returns `404 Not Found` if the calendar does not exist, is soft-deleted, or has `is_public = false`.
+#[utoipa::path(
+    get,
+    path = "/v1/public/calendars/{id}/schedule",
+    tag = "Public",
+    params(
+        ("id" = Uuid, Path, description = "Public calendar unique identifier"),
+        PublicScheduleQueryParams
+    ),
+    responses(
+        (status = 200, description = "Zero-PII public calendar schedule", body = ApiResponse<PublicCalendarSchedule>),
+        (status = 404, description = "Calendar not found or not public", body = ApiResponse<serde_json::Value>),
+        (status = 422, description = "Invalid date format, from > to, range > 31 days, or invalid slot duration", body = ApiResponse<serde_json::Value>)
+    )
+)]
+pub async fn get_public_calendar_schedule(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Query(params): Query<PublicScheduleQueryParams>,
+) -> Result<impl IntoResponse, AppError> {
+    let use_case = GetPublicCalendarScheduleUseCase::new(
+        state.calendar_repo.clone(),
+        state.event_repo.clone(),
+    );
+    let schedule = use_case
+        .execute(PublicCalendarScheduleQuery {
+            calendar_id: id,
+            from: params.from,
+            to: params.to,
+            slot_duration_minutes: params.slot_duration_minutes,
+        })
+        .await?;
+
+    let mut resp = Json(ApiResponse::ok(schedule)).into_response();
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=30, stale-while-revalidate=60"),
+    );
+    Ok(resp)
 }

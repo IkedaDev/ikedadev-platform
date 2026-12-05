@@ -38,6 +38,10 @@ pub struct CreateSectionCommand {
 pub struct UpdateSectionCommand {
     pub section_key: Option<String>,
     pub title: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::application::deserialize_double_option"
+    )]
     pub description: Option<Option<String>>,
     pub display_order: Option<i32>,
     pub fields_schema: Option<Vec<SectionFieldDefinition>>,
@@ -313,9 +317,7 @@ pub async fn update_section_status(
         .await?
         .ok_or_else(|| AppError::NotFound(format!("Section {id} not found")))?;
 
-    if existing.is_structure_locked
-        && cmd.status == SectionStatus::Draft
-        && !is_platform_admin(ctx)
+    if existing.is_structure_locked && cmd.status == SectionStatus::Draft && !is_platform_admin(ctx)
     {
         return Err(AppError::Forbidden(
             "Section structure is locked; only platform:admin can unpublish this section"

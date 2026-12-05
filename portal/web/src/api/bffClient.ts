@@ -501,6 +501,7 @@ export const bffClient = {
     name: string;
     timezone: string;
     allow_overlaps: boolean;
+    is_public?: boolean;
     working_hours?: WorkingHoursMap | null;
   }) => {
     const res = await request<{ success: boolean; data: Calendar }>('POST', '/api/calendars', {
@@ -515,6 +516,7 @@ export const bffClient = {
       name?: string;
       timezone?: string;
       allow_overlaps?: boolean;
+      is_public?: boolean;
       working_hours?: WorkingHoursMap | null;
     },
   ) => {

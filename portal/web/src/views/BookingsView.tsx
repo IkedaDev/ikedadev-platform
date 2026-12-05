@@ -921,7 +921,7 @@ export function BookingsView({
   const [availableSlots, setAvailableSlots] = useState<TimeRange[]>([]);
 
   const [slotDuration, setSlotDuration] = useState<number>(30);
-  const [showAvailableSlots, setShowAvailableSlots] = useState<boolean>(true);
+  const [showAvailableSlots, setShowAvailableSlots] = useState<boolean>(false);
   const [calendarPeriod, setCalendarPeriod] = useState<CalendarPeriodMode>('week');
   const [calendarAnchor, setCalendarAnchor] = useState<Date>(() => new Date());
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');

@@ -97,6 +97,7 @@ export function CalendarWorkingHoursDrawer({
   const [name, setName] = useState(calendar.name);
   const [timezone, setTimezone] = useState(calendar.timezone || 'America/Santiago');
   const [preventOverlaps, setPreventOverlaps] = useState(!calendar.allow_overlaps);
+  const [isPublic, setIsPublic] = useState(Boolean(calendar.is_public));
   const [schedule, setSchedule] = useState<Record<WorkingDayKey, WorkingHoursInterval[]>>(() =>
     normalizeWorkingHours(calendar.working_hours),
   );
@@ -188,6 +189,7 @@ export function CalendarWorkingHoursDrawer({
         name: name.trim(),
         timezone: timezone.trim() || 'America/Santiago',
         allow_overlaps: !preventOverlaps,
+        is_public: isPublic,
         working_hours: workingHoursPayload,
       });
       toast.success(`Horario de "${updated.name}" actualizado.`);
@@ -241,6 +243,21 @@ export function CalendarWorkingHoursDrawer({
         }}
         label="Evitar reservas simultáneas en el mismo horario"
       />
+
+      <div className="stack-xs">
+        <Checkbox
+          checked={isPublic}
+          onChange={(e) => {
+            setIsPublic(e.target.checked);
+            onDirtyChange(true);
+          }}
+          label="Calendario público (solo disponibilidad)"
+        />
+        <span className="text-xs text-muted">
+          Permite consultar bloques ocupados y horarios libres desde tu sitio web sin exponer
+          nombres, datos de clientes ni títulos de eventos.
+        </span>
+      </div>
 
       <div className="stack-sm">
         <div className="row-between row-wrap">

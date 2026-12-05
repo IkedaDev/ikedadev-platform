@@ -68,3 +68,6 @@ Plataforma SaaS multi-tenant white-label con **8 microservicios Rust 100% agnós
 
 - Reglas modulares en `.agent/rules/`: `rust-microservices.md`, `security-rls-rbac.md`, `portal-design-system.md`, `deploy-and-ci.md`.
 - Validación completa obligatoria: ejecuta `/validate` (`.agent/workflows/validate.md`).
+
+
+- **Sincronización obligatoria de contrato y SDK:** Cada vez que agregues, modifiques o elimines un endpoint, query param, scope RBAC, payload, DTO de respuesta o código de error en cualquier servicio Rust o en `crates/ikeda-core`, **DEBE quedar actualizado en el mismo cambio** el schema OpenAPI (`utoipa`), **`docs/ikeda-api-contract.md`** (fuente de verdad para BFFs externos) y **`packages/sdk/`** (`@ikedadev/sdk`) cuando afecte a módulos expuestos por el SDK.

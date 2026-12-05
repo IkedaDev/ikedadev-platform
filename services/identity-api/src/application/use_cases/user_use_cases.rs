@@ -202,9 +202,9 @@ impl UpdateTenantUserRolesUseCase {
             }
         }
 
-        let has_admin_role = roles
-            .iter()
-            .any(|r| r.eq_ignore_ascii_case("tenant:admin") || r.eq_ignore_ascii_case("platform:admin"));
+        let has_admin_role = roles.iter().any(|r| {
+            r.eq_ignore_ascii_case("tenant:admin") || r.eq_ignore_ascii_case("platform:admin")
+        });
         if !has_admin_role && !roles.iter().any(|r| r == "tenant:member") {
             roles.insert(0, "tenant:member".to_string());
         }

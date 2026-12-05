@@ -487,9 +487,7 @@ mod tests {
             ..Default::default()
         };
 
-        assert!(
-            !authorize_patch_tenant(&tenant_admin_ctx, own_id, &valid_self_cmd).unwrap()
-        );
+        assert!(!authorize_patch_tenant(&tenant_admin_ctx, own_id, &valid_self_cmd).unwrap());
 
         // Cross-tenant blocked for tenant:admin
         assert!(matches!(
@@ -538,8 +536,6 @@ mod tests {
         }
 
         // platform:admin allowed on any tenant including features
-        assert!(
-            authorize_patch_tenant(&platform_admin_ctx, other_id, &features_cmd).unwrap()
-        );
+        assert!(authorize_patch_tenant(&platform_admin_ctx, other_id, &features_cmd).unwrap());
     }
 }

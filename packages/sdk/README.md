@@ -55,6 +55,16 @@ const services = await ikeda.catalog.searchItems(
 
 // Identity (Tenant Branding)
 const branding = await ikeda.identity.getTenantBranding(process.env.IKEDA_TENANT_ID!);
+
+// Events (Opt-in Public Calendar Availability — zero PII, no auth required)
+const publicClient = createIkedaClient({
+  routing: { mode: 'monolith', baseUrl: 'https://api.example.com' },
+  auth: { type: 'none' },
+});
+const schedule = await publicClient.events.getPublicCalendarSchedule(
+  'e980cd04-26d5-4e45-9ded-711eb7e5e7fe',
+  { from: '2026-12-07', to: '2026-12-13', slotDurationMinutes: 30 },
+);
 ```
 
 ### Microservices Mode & Cloud Run IAM

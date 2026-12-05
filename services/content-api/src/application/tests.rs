@@ -1216,3 +1216,145 @@ async fn test_granular_content_scopes_isolation_and_backwards_compatibility() {
     assert!(list_categories(&taxonomy_repo, &legacy_read).await.is_ok());
     assert!(list_webhooks(&webhook_repo, &legacy_read).await.is_ok());
 }
+
+#[test]
+fn test_double_option_deserialization_distinguishes_absent_null_and_value() {
+    use crate::application::use_cases::article_use_cases::UpdateArticleCommand;
+    use crate::application::use_cases::section_use_cases::UpdateSectionCommand;
+    use crate::application::use_cases::taxonomy_use_cases::UpdateCategoryCommand;
+
+    // Category: absent -> None, null -> Some(None), string -> Some(Some(s))
+    let cat_absent: UpdateCategoryCommand = serde_json::from_str(r#"{"name":"Blog"}"#).unwrap();
+    assert_eq!(cat_absent.description, None);
+
+    let cat_null: UpdateCategoryCommand =
+        serde_json::from_str(r#"{"name":"Blog","description":null}"#).unwrap();
+    assert_eq!(cat_null.description, Some(None));
+
+    let cat_val: UpdateCategoryCommand =
+        serde_json::from_str(r#"{"description":"Notas"}"#).unwrap();
+    assert_eq!(cat_val.description, Some(Some("Notas".to_string())));
+
+    // Section: absent -> None, null -> Some(None)
+    let sec_absent: UpdateSectionCommand = serde_json::from_str(r#"{"title":"Hero"}"#).unwrap();
+    assert_eq!(sec_absent.description, None);
+
+    let sec_null: UpdateSectionCommand = serde_json::from_str(r#"{"description":null}"#).unwrap();
+    assert_eq!(sec_null.description, Some(None));
+
+    // Article: absent -> None, null -> Some(None)
+    let art_absent: UpdateArticleCommand = serde_json::from_str(r#"{"title":"Post"}"#).unwrap();
+    assert_eq!(art_absent.category_id, None);
+    assert_eq!(art_absent.excerpt, None);
+    assert_eq!(art_absent.cover_image_url, None);
+
+    let art_null: UpdateArticleCommand =
+        serde_json::from_str(r#"{"category_id":null,"excerpt":null,"cover_image_url":null}"#)
+            .unwrap();
+    assert_eq!(art_null.category_id, Some(None));
+    assert_eq!(art_null.excerpt, Some(None));
+    assert_eq!(art_null.cover_image_url, Some(None));
+}
+
+#[tokio::test]
+async fn test_update_category_clears_description_on_null_or_blank() {
+    use crate::application::use_cases::taxonomy_use_cases::{
+        update_category, UpdateCategoryCommand,
+    };
+    use crate::domain::models::{ContentCategory, ContentTag};
+    use crate::domain::ports::{
+        CreateCategoryData, CreateTagData, TaxonomyRepository, UpdateCategoryData,
+    };
+
+    struct StatefulTaxonomyRepo {
+        category: Mutex<ContentCategory>,
+    }
+
+    #[async_trait]
+    impl TaxonomyRepository for StatefulTaxonomyRepo {
+        async fn create_category(
+            &self,
+            _data: CreateCategoryData,
+        ) -> Result<ContentCategory, AppError> {
+            unimplemented!()
+        }
+        async fn list_categories(
+            &self,
+            _tenant_id: Uuid,
+        ) -> Result<Vec<ContentCategory>, AppError> {
+            Ok(vec![self.category.lock().unwrap().clone()])
+        }
+        async fn update_category(
+            &self,
+            _tenant_id: Uuid,
+            _id: Uuid,
+            data: UpdateCategoryData,
+        ) -> Result<ContentCategory, AppError> {
+            let mut cat = self.category.lock().unwrap();
+            if let Some(name) = data.name {
+                cat.name = name;
+            }
+            if let Some(slug) = data.slug {
+                cat.slug = slug;
+            }
+            if let Some(desc) = data.description {
+                cat.description = desc;
+            }
+            if let Some(order) = data.display_order {
+                cat.display_order = order;
+            }
+            Ok(cat.clone())
+        }
+        async fn soft_delete_category(&self, _tenant_id: Uuid, _id: Uuid) -> Result<(), AppError> {
+            unimplemented!()
+        }
+        async fn create_tag(&self, _data: CreateTagData) -> Result<ContentTag, AppError> {
+            unimplemented!()
+        }
+        async fn list_tags(&self, _tenant_id: Uuid) -> Result<Vec<ContentTag>, AppError> {
+            Ok(vec![])
+        }
+        async fn soft_delete_tag(&self, _tenant_id: Uuid, _id: Uuid) -> Result<(), AppError> {
+            unimplemented!()
+        }
+    }
+
+    let tid = Uuid::new_v4();
+    let cat_id = Uuid::new_v4();
+    let now = Utc::now();
+    let repo = StatefulTaxonomyRepo {
+        category: Mutex::new(ContentCategory {
+            id: cat_id,
+            tenant_id: tid,
+            name: "Terapias".to_string(),
+            slug: "terapias".to_string(),
+            description: Some("Descripción inicial".to_string()),
+            display_order: 0,
+            created_at: now,
+            updated_at: now,
+            deleted_at: None,
+        }),
+    };
+    let ctx = TenantContext::new(tid).with_scopes(vec!["content:blog:write".to_string()]);
+
+    // 1. Explicit null clears description
+    let cmd_null: UpdateCategoryCommand =
+        serde_json::from_str(r#"{"name":"Terapias","description":null}"#).unwrap();
+    let updated = update_category(&repo, &ctx, cat_id, cmd_null)
+        .await
+        .unwrap();
+    assert_eq!(updated.description, None);
+
+    // 2. Set description again, then clear with whitespace-only string
+    let cmd_set: UpdateCategoryCommand =
+        serde_json::from_str(r#"{"description":"Temporal"}"#).unwrap();
+    let updated = update_category(&repo, &ctx, cat_id, cmd_set).await.unwrap();
+    assert_eq!(updated.description.as_deref(), Some("Temporal"));
+
+    let cmd_blank: UpdateCategoryCommand =
+        serde_json::from_str(r#"{"description":"   "}"#).unwrap();
+    let updated = update_category(&repo, &ctx, cat_id, cmd_blank)
+        .await
+        .unwrap();
+    assert_eq!(updated.description, None);
+}

@@ -34,6 +34,8 @@ const DrawerContext = createContext<DrawerContextValue | null>(null);
 
 export function DrawerProvider({ children }: { children: ReactNode }) {
   const [drawer, setDrawer] = useState<OpenDrawerOptions | null>(null);
+  const drawerRef = useRef<OpenDrawerOptions | null>(null);
+  drawerRef.current = drawer;
   const { confirm, hasOpenModal } = useModal();
   const backdropMouseDownRef = useRef(false);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -55,8 +57,9 @@ export function DrawerProvider({ children }: { children: ReactNode }) {
 
   const requestClose = useCallback(
     async (force = false) => {
-      if (!drawer) return;
-      if (!force && drawer.hasUnsavedChanges?.()) {
+      const currentDrawer = drawerRef.current;
+      if (!currentDrawer) return;
+      if (!force && currentDrawer.hasUnsavedChanges?.()) {
         const confirmed = await confirm({
           title: 'Cambios sin guardar',
           message: 'Tienes cambios sin guardar en este formulario. ¿Deseas descartarlos y cerrar?',
@@ -66,12 +69,14 @@ export function DrawerProvider({ children }: { children: ReactNode }) {
         });
         if (!confirmed) return;
       }
+      drawerRef.current = null;
       setDrawer(null);
     },
-    [drawer, confirm],
+    [confirm],
   );
 
   const openDrawer = useCallback((options: OpenDrawerOptions) => {
+    drawerRef.current = options;
     setDrawer(options);
   }, []);
 

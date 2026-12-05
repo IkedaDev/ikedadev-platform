@@ -34,6 +34,7 @@ export {
 export { ContentModule, type ListArticlesParams, type ListSectionsParams } from './modules/content.js';
 export { CatalogModule } from './modules/catalog.js';
 export { IdentityModule } from './modules/identity.js';
+export { EventsModule } from './modules/events.js';
 
 export {
   MONOLITH_SERVICE_PREFIXES,
@@ -96,3 +97,11 @@ export type {
   TenantStatus,
   ThemeMode,
 } from './types/identity.js';
+
+export type {
+  GetPublicCalendarScheduleParams,
+  PublicCalendarSchedule,
+  PublicTimeBlock,
+  WorkingHoursInterval,
+  WorkingHoursMap,
+} from './types/events.js';

@@ -40,6 +40,19 @@ impl CalendarRepository for SharedMockCalendarRepo {
             .cloned())
     }
 
+    async fn find_public_by_id(&self, id: Uuid) -> Result<Option<PublicCalendarInfo>, AppError> {
+        let lock = self.calendars.lock().unwrap();
+        Ok(lock
+            .iter()
+            .find(|c| c.id == id && c.is_public && !c.is_deleted())
+            .map(|c| PublicCalendarInfo {
+                id: c.id,
+                tenant_id: c.tenant_id,
+                timezone: c.timezone.clone(),
+                working_hours: c.working_hours.clone(),
+            }))
+    }
+
     async fn find_by_tenant(&self, tenant_id: Uuid) -> Result<Vec<Calendar>, AppError> {
         let lock = self.calendars.lock().unwrap();
         Ok(lock
@@ -277,6 +290,7 @@ async fn test_tenant_isolation_with_real_sqlx_api_keys_table() {
         name: "Tenant A Sensitive Calendar".to_string(),
         timezone: Some("UTC".to_string()),
         allow_overlaps: Some(false),
+        is_public: None,
         working_hours: None,
     };
 
@@ -430,6 +444,7 @@ async fn test_overlapping_events_on_strict_calendar_returns_409_conflict() {
         name: "Doctor Examination Room".to_string(),
         timezone: Some("UTC".to_string()),
         allow_overlaps: Some(false),
+        is_public: None,
         working_hours: None,
     };
 
@@ -600,6 +615,7 @@ async fn test_calendar_and_event_crud_via_http() {
         name: "Conference Hall".to_string(),
         timezone: Some("UTC".to_string()),
         allow_overlaps: Some(true),
+        is_public: None,
         working_hours: None,
     };
     let res = app
@@ -627,6 +643,7 @@ async fn test_calendar_and_event_crud_via_http() {
         name: Some("Grand Hall".to_string()),
         timezone: None,
         allow_overlaps: None,
+        is_public: None,
         working_hours: None,
     };
     let res = app

@@ -6,7 +6,8 @@ use crate::application::use_cases::{
     UpdateEventCommand,
 };
 use crate::domain::models::{
-    AvailabilityResult, Calendar, Event, EventException, EventInstance, EventStatus, TimeRange,
+    AvailabilityResult, Calendar, Event, EventException, EventInstance, EventStatus,
+    PublicCalendarSchedule, TimeRange,
 };
 use axum::{
     extract::DefaultBodyLimit,
@@ -40,6 +41,7 @@ pub struct HealthStatus {
         calendar_handlers::get_calendar,
         calendar_handlers::patch_calendar,
         calendar_handlers::delete_calendar,
+        calendar_handlers::get_public_calendar_schedule,
         event_handlers::create_event,
         event_handlers::list_events_by_range,
         event_handlers::search_events,
@@ -59,6 +61,7 @@ pub struct HealthStatus {
             ApiResponse<Vec<EventInstance>>,
             ApiResponse<EventException>,
             ApiResponse<AvailabilityResult>,
+            ApiResponse<PublicCalendarSchedule>,
             Calendar,
             CreateCalendarCommand,
             UpdateCalendarCommand,
@@ -71,6 +74,8 @@ pub struct HealthStatus {
             EventStatus,
             TimeRange,
             AvailabilityResult,
+            PublicCalendarSchedule,
+            PublicScheduleQueryParams,
             EventQueryParams,
             EventSearchRequest,
             AvailabilityQueryParams,
@@ -88,6 +93,7 @@ pub struct HealthStatus {
     tags(
         (name = "Health", description = "Service lifecycle and readiness endpoints"),
         (name = "Calendars", description = "Tenant calendar management and availability calculation"),
+        (name = "Public", description = "Unauthenticated opt-in public calendar availability (zero PII)"),
         (name = "Events", description = "Multi-tenant event scheduling, recurrence expansion and criteria search")
     ),
     info(
@@ -145,6 +151,11 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
         .route(
             "/v1/calendars/{id}/availability",
             get(get_calendar_availability),
+        )
+        // Public opt-in schedule (no auth, zero PII)
+        .route(
+            "/v1/public/calendars/{id}/schedule",
+            get(get_public_calendar_schedule),
         )
         // Events
         .route("/v1/events", post(create_event).get(list_events_by_range))
