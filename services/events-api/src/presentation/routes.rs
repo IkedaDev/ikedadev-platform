@@ -137,9 +137,7 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
     let openapi_url = opts.openapi_url();
     let swagger_redirect = opts.swagger_ui_redirect_url();
 
-    Router::new()
-        // Health
-        .route("/health", get(health_check))
+    let protected = Router::new()
         // Calendars
         .route("/v1/calendars", post(create_calendar).get(list_calendars))
         .route(
@@ -152,11 +150,6 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
             "/v1/calendars/{id}/availability",
             get(get_calendar_availability),
         )
-        // Public opt-in schedule (no auth, zero PII)
-        .route(
-            "/v1/public/calendars/{id}/schedule",
-            get(get_public_calendar_schedule),
-        )
         // Events
         .route("/v1/events", post(create_event).get(list_events_by_range))
         .route("/v1/events/search", post(search_events))
@@ -165,6 +158,17 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
             get(get_event).patch(patch_event).delete(delete_event),
         )
         .route("/v1/events/{id}/exceptions", post(create_event_exception))
+        .layer(require_feature_layer(&state, "events"));
+
+    Router::new()
+        // Health
+        .route("/health", get(health_check))
+        .merge(protected)
+        // Public opt-in schedule (no auth, zero PII — outside feature layer)
+        .route(
+            "/v1/public/calendars/{id}/schedule",
+            get(get_public_calendar_schedule),
+        )
         // OpenAPI JSON + Swagger UI
         .route("/openapi.json", get(move || async move { Json(openapi) }))
         .route(

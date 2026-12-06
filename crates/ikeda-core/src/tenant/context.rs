@@ -19,7 +19,8 @@ pub enum AuthSource {
 /// Execution context for multi-tenant requests.
 ///
 /// Holds the resolved `tenant_id` (mandatory for Row-Level Security in PostgreSQL),
-/// optional authenticated `user_id`, granted permissions/scopes, and authentication provenance.
+/// optional authenticated `user_id`, granted permissions/scopes, enabled commercial
+/// feature entitlements, and authentication provenance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct TenantContext {
     /// Unique tenant identifier (used directly in `SET LOCAL app.current_tenant = $1`).
@@ -30,6 +31,77 @@ pub struct TenantContext {
     pub scopes: Vec<String>,
     /// Source mechanism used to authenticate this request.
     pub auth_source: AuthSource,
+    /// Commercial modules/features enabled for this tenant (populated from JWT `features` claim
+    /// or `authenticate_api_key` tenant config). `None` only in isolated unit tests or legacy dev headers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled_features: Option<HashSet<String>>,
+}
+
+/// Canonical default feature keys aligned with `DEFAULT_TENANT_SETTINGS`.
+const DEFAULT_BASE_FEATURES: &[&str] =
+    &["crm", "catalog", "events", "bookings", "telemetry", "media"];
+
+/// Resolves the set of enabled commercial feature keys from a tenant `config.features` JSON object.
+///
+/// Guarantees backwards compatibility with legacy `content` flag:
+/// - `blog = raw.blog ?? raw.content ?? true`
+/// - `site_sections = raw.site_sections ?? raw.content ?? true`
+/// - Base modules (`crm`, `catalog`, `events`, `bookings`, `telemetry`, `media`) default to `true`
+///   when omitted, respecting any explicit `false`.
+/// - Any additional extensible boolean feature key (e.g. `gallery: true`) is included when `true`.
+#[must_use]
+pub fn resolve_enabled_features_from_json(raw_features: &serde_json::Value) -> HashSet<String> {
+    let obj = raw_features.as_object();
+    let mut enabled = HashSet::new();
+
+    for &key in DEFAULT_BASE_FEATURES {
+        let is_enabled = obj
+            .and_then(|m| m.get(key))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true);
+        if is_enabled {
+            enabled.insert(key.to_string());
+        }
+    }
+
+    let legacy_content = obj
+        .and_then(|m| m.get("content"))
+        .and_then(serde_json::Value::as_bool);
+
+    let blog_enabled = obj
+        .and_then(|m| m.get("blog"))
+        .and_then(serde_json::Value::as_bool)
+        .or(legacy_content)
+        .unwrap_or(true);
+    if blog_enabled {
+        enabled.insert("blog".to_string());
+    }
+
+    let site_sections_enabled = obj
+        .and_then(|m| m.get("site_sections"))
+        .and_then(serde_json::Value::as_bool)
+        .or(legacy_content)
+        .unwrap_or(true);
+    if site_sections_enabled {
+        enabled.insert("site_sections".to_string());
+    }
+
+    if let Some(map) = obj {
+        for (k, v) in map {
+            if k == "content"
+                || k == "blog"
+                || k == "site_sections"
+                || DEFAULT_BASE_FEATURES.contains(&k.as_str())
+            {
+                continue;
+            }
+            if v.as_bool() == Some(true) {
+                enabled.insert(k.clone());
+            }
+        }
+    }
+
+    enabled
 }
 
 impl TenantContext {
@@ -41,6 +113,7 @@ impl TenantContext {
             user_id: None,
             scopes: Vec::new(),
             auth_source: AuthSource::DevHeaders,
+            enabled_features: None,
         }
     }
 
@@ -65,6 +138,17 @@ impl TenantContext {
         self
     }
 
+    /// Builder method to attach enabled commercial features for this tenant.
+    #[must_use]
+    pub fn with_enabled_features<I, S>(mut self, features: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.enabled_features = Some(features.into_iter().map(Into::into).collect());
+        self
+    }
+
     /// Checks if a given scope is present in the context.
     #[must_use]
     pub fn has_scope(&self, required_scope: &str) -> bool {
@@ -78,6 +162,44 @@ impl TenantContext {
         } else {
             Err(AppError::Forbidden(format!(
                 "Missing required scope: '{required_scope}'"
+            )))
+        }
+    }
+
+    /// Checks whether a commercial feature/module is enabled for the current tenant.
+    ///
+    /// When `enabled_features` is `None` (isolated unit tests / legacy dev headers without
+    /// feature claims), returns `true` to avoid breaking isolated tests. When populated (`Some`),
+    /// strictly checks membership in the resolved tenant feature set.
+    #[must_use]
+    pub fn has_feature(&self, feature: &str) -> bool {
+        match &self.enabled_features {
+            Some(features) => features.contains(feature),
+            None => true,
+        }
+    }
+
+    /// Enforces that a commercial feature/module is active for the current tenant,
+    /// returning `403 Forbidden` with error code `MODULE_DISABLED` if inactive.
+    pub fn require_feature(&self, feature: &str) -> Result<(), AppError> {
+        if self.has_feature(feature) {
+            Ok(())
+        } else {
+            Err(AppError::ModuleDisabled(format!(
+                "Module '{feature}' is disabled for this tenant"
+            )))
+        }
+    }
+
+    /// Enforces that at least one of the specified commercial features is active for the tenant,
+    /// returning `403 Forbidden` with error code `MODULE_DISABLED` if none are active.
+    pub fn require_any_feature(&self, features: &[&str]) -> Result<(), AppError> {
+        if features.iter().any(|f| self.has_feature(f)) {
+            Ok(())
+        } else {
+            Err(AppError::ModuleDisabled(format!(
+                "None of the required modules ({}) are enabled for this tenant",
+                features.join(", ")
             )))
         }
     }

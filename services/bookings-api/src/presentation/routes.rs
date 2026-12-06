@@ -105,8 +105,7 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
     let openapi_url = opts.openapi_url();
     let swagger_redirect = opts.swagger_ui_redirect_url();
 
-    Router::new()
-        .route("/health", get(health_check))
+    let protected = Router::new()
         .route("/v1/bookings", post(create_booking))
         .route("/v1/bookings/search", post(search_bookings))
         .route(
@@ -114,6 +113,11 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
             get(get_booking).patch(patch_booking).delete(delete_booking),
         )
         .route("/v1/bookings/{id}/status", patch(transition_booking_status))
+        .layer(require_feature_layer(&state, "bookings"));
+
+    Router::new()
+        .route("/health", get(health_check))
+        .merge(protected)
         .route("/openapi.json", get(move || async move { Json(openapi) }))
         .route(
             "/swagger-ui",

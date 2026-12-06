@@ -7,6 +7,10 @@ use application::preview_token::PreviewTokenService;
 use axum::Router;
 use domain::ports::SchedulerPort;
 use ikeda_core::error::AppError;
+use ikeda_core::webhooks::{
+    build_webhook_callback_url, InMemoryWebhookScheduler, QStashWebhookScheduler,
+    QStashWebhookSchedulerConfig, WebhookDelayScheduler,
+};
 use ikeda_core::{RouterOptions, SharedAuth};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -140,6 +144,51 @@ pub fn build_with_pool(
         }
     };
 
+    let webhook_scheduler: Arc<dyn WebhookDelayScheduler> = match (
+        cfg.qstash_token.clone(),
+        cfg.qstash_current_signing_key.clone(),
+        cfg.public_base_url.clone(),
+    ) {
+        (Some(token), Some(current_signing_key), Some(public_base_url)) => {
+            let callback_url = build_webhook_callback_url(
+                &public_base_url,
+                &opts.mount_prefix,
+                "/v1/internal/qstash/flush-webhooks",
+            );
+            tracing::info!(%callback_url, "Upstash QStash WebhookDelayScheduler enabled for content-api.");
+            Arc::new(QStashWebhookScheduler::new(
+                reqwest::Client::new(),
+                QStashWebhookSchedulerConfig {
+                    base_url: cfg.qstash_base_url.clone(),
+                    token,
+                    current_signing_key,
+                    next_signing_key: cfg.qstash_next_signing_key.clone(),
+                    callback_url,
+                },
+            ))
+        }
+        _ => {
+            let repo_for_timer: Arc<dyn domain::ports::WebhookRepository> = webhook_repo.clone();
+            Arc::new(InMemoryWebhookScheduler::new(
+                Arc::new(move |payload| {
+                    let repo = repo_for_timer.clone();
+                    Box::pin(async move {
+                        if let Err(err) =
+                            application::use_cases::webhook_use_cases::execute_scheduled_flush(
+                                repo.as_ref(),
+                                payload,
+                            )
+                            .await
+                        {
+                            tracing::warn!(error = %err, "Local debounced content webhook flush failed");
+                        }
+                    })
+                }),
+                cfg.qstash_current_signing_key.clone(),
+            ))
+        }
+    };
+
     let mut state = presentation::AppState::new(
         article_repo,
         section_repo,
@@ -149,6 +198,7 @@ pub fn build_with_pool(
         PreviewTokenService::new(preview_secret),
         auth.api_key_validator,
     )
+    .with_webhook_scheduler(webhook_scheduler)
     .with_allow_http_urls(cfg.allow_http_urls);
 
     if let Some(jwt) = auth.jwt_validator {

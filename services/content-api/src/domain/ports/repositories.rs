@@ -84,6 +84,8 @@ pub struct CreateWebhookData {
     pub target_url: String,
     pub events: Vec<String>,
     pub is_active: bool,
+    pub trigger_mode: ikeda_core::webhooks::WebhookTriggerMode,
+    pub cooldown_seconds: i32,
 }
 
 #[derive(Debug, Clone)]
@@ -92,6 +94,8 @@ pub struct UpdateWebhookData {
     pub target_url: Option<String>,
     pub events: Option<Vec<String>>,
     pub is_active: Option<bool>,
+    pub trigger_mode: Option<ikeda_core::webhooks::WebhookTriggerMode>,
+    pub cooldown_seconds: Option<i32>,
 }
 
 #[async_trait]
@@ -182,6 +186,25 @@ pub trait WebhookRepository: Send + Sync {
         id: Uuid,
         status_code: i16,
     ) -> Result<(), AppError>;
+    /// Atomically marks a webhook as having pending changes.
+    /// Returns `Some((is_first_in_batch, cooldown_seconds))` if updated.
+    async fn mark_pending(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+    ) -> Result<Option<(bool, i32)>, AppError>;
+    /// Atomically claims and resets pending state for a single webhook.
+    /// Returns `Some((webhook, flushed_changes))` if it had pending changes.
+    async fn claim_pending_by_id(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+    ) -> Result<Option<(PublishWebhook, i32)>, AppError>;
+    /// Atomically claims and resets pending state for all pending active webhooks of a tenant.
+    async fn claim_all_pending(
+        &self,
+        tenant_id: Uuid,
+    ) -> Result<Vec<(PublishWebhook, i32)>, AppError>;
     async fn soft_delete(&self, tenant_id: Uuid, id: Uuid) -> Result<(), AppError>;
 }
 

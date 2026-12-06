@@ -11,6 +11,7 @@ pub mod prelude;
 pub mod response;
 pub mod runtime;
 pub mod tenant;
+pub mod webhooks;
 
 pub use criteria::{
     Criteria, FilterCondition, FilterGroup, FilterOperator, FilterRule, OrderBy, OrderDirection,

@@ -55,14 +55,14 @@ export const NAV_ITEMS: NavItemConfig[] = [
     id: 'content',
     label: 'Blog',
     icon: FileText,
-    featureKey: 'content',
+    featureKey: 'blog',
     section: 'main',
   },
   {
     id: 'site-sections',
     label: 'Mi Sitio Web',
     icon: Globe,
-    featureKey: 'content',
+    featureKey: 'site_sections',
     section: 'main',
   },
   {

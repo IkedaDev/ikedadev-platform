@@ -200,10 +200,14 @@ struct TestInMemoryApiKeyValidator {
 impl TestInMemoryApiKeyValidator {
     fn register_key(&self, raw_key: &str, tenant_id: Uuid, scopes: Vec<String>) {
         let hash = hash_api_key(raw_key);
-        self.keys
-            .lock()
-            .unwrap()
-            .insert(hash, AuthenticatedKey { tenant_id, scopes });
+        self.keys.lock().unwrap().insert(
+            hash,
+            AuthenticatedKey {
+                tenant_id,
+                scopes,
+                enabled_features: None,
+            },
+        );
     }
 }
 

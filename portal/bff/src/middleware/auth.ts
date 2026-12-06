@@ -2,6 +2,7 @@ import type { Context, Next } from 'hono';
 import { getCookie } from 'hono/cookie';
 import {
   decodeJwtPayload,
+  extractFeaturesFromClaims,
   extractRolesFromClaims,
   getValidSession,
 } from '../auth/sessionStore.js';
@@ -13,6 +14,7 @@ export interface AuthVariables {
   actorId?: string;
   tenantId?: string;
   roles?: string[];
+  features?: string[];
   requestId?: string;
   authMethod?: 'session' | 'bearer';
 }
@@ -37,6 +39,10 @@ export async function requireAuth(c: Context, next: Next) {
       c.set('tenantId', claims.tenant_id);
     }
     c.set('roles', extractRolesFromClaims(claims));
+    const features = extractFeaturesFromClaims(claims);
+    if (features !== undefined) {
+      c.set('features', features);
+    }
     return next();
   }
 
@@ -63,6 +69,11 @@ export async function requireAuth(c: Context, next: Next) {
     c.set('tenantId', session.user.tenant_id);
   }
   c.set('roles', session.user.roles);
+  const sessionFeatures =
+    session.user.features ?? extractFeaturesFromClaims(decodeJwtPayload(session.accessToken));
+  if (sessionFeatures !== undefined) {
+    c.set('features', sessionFeatures);
+  }
   return next();
 }
 
@@ -73,6 +84,7 @@ export function getAuthRequestContext(c: Context): RequestContext {
   const actorId = c.get('actorId') as string | undefined;
   const tenantId = c.get('tenantId') as string | undefined;
   const roles = c.get('roles') as string[] | undefined;
+  const features = c.get('features') as string[] | undefined;
   const authMethod = c.get('authMethod') as 'session' | 'bearer' | undefined;
 
   const ctx: RequestContext = {};
@@ -81,6 +93,7 @@ export function getAuthRequestContext(c: Context): RequestContext {
   if (actorId) ctx.actorId = actorId;
   if (tenantId) ctx.tenantId = tenantId;
   if (roles) ctx.roles = roles;
+  if (features !== undefined) ctx.features = features;
   if (authMethod) ctx.authMethod = authMethod;
   return ctx;
 }

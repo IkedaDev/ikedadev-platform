@@ -29,6 +29,8 @@ pub struct AuthenticatedUser {
     pub user_id: Uuid,
     /// Unified list of OIDC scopes and identity provider roles.
     pub scopes: Vec<String>,
+    /// Commercial modules/features enabled for this tenant (extracted from JWT `features` claim).
+    pub enabled_features: Option<HashSet<String>>,
 }
 
 /// Asynchronous port for validating Bearer JWT tokens.
@@ -109,6 +111,7 @@ struct JwtClaims {
     sub: Option<String>,
     scope: Option<String>,
     roles: Option<Vec<String>>,
+    features: Option<Vec<String>>,
     #[serde(flatten)]
     extra: HashMap<String, serde_json::Value>,
 }
@@ -387,10 +390,18 @@ impl JwtValidator for JwksJwtValidator {
             }
         }
 
+        let enabled_features = claims.features.map(|list| {
+            list.into_iter()
+                .map(|f| f.trim().to_string())
+                .filter(|f| !f.is_empty())
+                .collect::<HashSet<String>>()
+        });
+
         Ok(AuthenticatedUser {
             tenant_id,
             user_id,
             scopes,
+            enabled_features,
         })
     }
 }

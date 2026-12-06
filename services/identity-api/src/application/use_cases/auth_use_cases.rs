@@ -188,12 +188,15 @@ impl SwitchTenantUseCase {
             )));
         }
 
+        let features = tenant.enabled_feature_keys();
+
         let user_info = AuthUserInfo {
             id: actor_user_id,
             tenant_id: tenant.id,
             email: String::new(),
             full_name: String::new(),
             roles: vec!["platform:admin".to_string()],
+            features,
             must_change_password: false,
         };
 

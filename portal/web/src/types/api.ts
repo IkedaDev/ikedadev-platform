@@ -88,8 +88,11 @@ export interface TenantFeatures {
   events: boolean;
   bookings: boolean;
   telemetry: boolean;
-  content: boolean;
+  blog: boolean;
+  site_sections: boolean;
   media?: boolean;
+  /** @deprecated Legacy unified flag kept optional for backwards-compatible reads only. */
+  content?: boolean;
 }
 
 export interface TenantSettings {
@@ -414,6 +417,7 @@ export interface ScopeDefinition {
 export interface ScopeFeatureGroup {
   id: string;
   label: string;
+  feature_flag?: string | null;
   scopes: ScopeDefinition[];
 }
 
@@ -589,6 +593,8 @@ export interface MediaQuotaUsage {
   usage_percent: number;
 }
 
+export type WebhookTriggerMode = 'IMMEDIATE' | 'DEBOUNCED' | 'MANUAL';
+
 export interface PublishWebhook {
   id: string;
   tenant_id: string;
@@ -596,6 +602,10 @@ export interface PublishWebhook {
   target_url: string;
   events: string[];
   is_active: boolean;
+  trigger_mode: WebhookTriggerMode;
+  cooldown_seconds: number;
+  pending_since: string | null;
+  pending_changes_count: number;
   last_triggered_at: string | null;
   last_status_code: number | null;
   created_at: string;
@@ -606,6 +616,18 @@ export interface WebhookTestResult {
   webhook_id: string;
   status_code: number;
   ok: boolean;
+}
+
+export interface WebhookFlushItemResult {
+  webhook_id: string;
+  status_code: number;
+  ok: boolean;
+  flushed_changes: number;
+}
+
+export interface WebhookFlushSummary {
+  flushed_count: number;
+  results: WebhookFlushItemResult[];
 }
 
 export type PlatformTenantStatus = 'ACTIVE' | 'SUSPENDED' | 'INACTIVE' | string;

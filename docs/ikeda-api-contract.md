@@ -19,14 +19,16 @@
 
 - **Monolito (`ikeda-monolith`):** `default = ["lite"]` (7 módulos sin `telemetry`); `full = ["lite", "telemetry"]`. Expone `GET /health` (`ApiResponse<{status,service,version,modules}>`) y `GET /ready` (`200|503`, `{success, data: {status:"ready"|"degraded", service, modules, databases}}`).
 - **Rutas públicas por servicio:** `GET /health` (`ApiResponse<{status,service,version}>`), `GET /openapi.json`, `GET /swagger-ui`. En monolito se prefijan (ej. `/crm/v1/clients`).
+- **Enforcement global de módulos comerciales (`403 MODULE_DISABLED`):** Todos los endpoints protegidos `/v1/*` de los 7 servicios de dominio (`crm`, `catalog`, `events`, `bookings`, `media`, `telemetry`, y `content` dividido en `blog` / `site_sections`) verifican mediante `ikeda-core` (`require_feature_layer`) que el módulo comercial esté activo en `tenants.config.features` (tanto para JWT como para `X-Api-Key`). Si el módulo está desactivado, devuelven `403 Forbidden` con `{ "success": false, "code": "MODULE_DISABLED", "message": "..." }`.
+  - **Guía para consumidores SSG/SSR (Astro, Next.js, BFFs externos):** Ante `403` con `code: "MODULE_DISABLED"`, el consumidor **debe omitir silenciosamente la sección/módulo del sitio** (en lugar de abortar el build), de modo que el Deploy Hook disparado al desactivar un módulo reconstruya el sitio limpiamente sin esa funcionalidad.
 
 ---
 
 ## 2. Autenticación, Headers y Scopes
 
 ### 2.1 Headers HTTP
-- `Authorization: Bearer <jwt>` — JWT RS256 emitido por `identity-api` (validado vía JWKS). Extrae `sub` (`user_id`), `tenant_id`, `scope` (espacios) + `roles[]`.
-- `X-Api-Key: <raw_key>` — API Key M2M (SHA-256, caché 60s). `user_id = null`.
+- `Authorization: Bearer <jwt>` — JWT RS256 emitido por `identity-api` (validado vía JWKS). Extrae `sub` (`user_id`), `tenant_id`, `scope` (espacios) + `roles[]` y `features[]` (claves de módulos comerciales activos del tenant, ej. `["blog", "site_sections", "crm", ...]`).
+- `X-Api-Key: <raw_key>` — API Key M2M (SHA-256, caché 60s). `user_id = null`. `authenticate_api_key($1)` retorna `(tenant_id, scopes, tenant_features)` para poblar `enabled_features` de forma stateless.
 - **Conflicto:** Enviar `Authorization` y `X-Api-Key` juntos responde `400 Bad Request`. Sin credenciales válidas -> `401 Unauthorized`. *(Headers `X-Tenant-Id`/`X-User-Id`/`X-Scopes` solo existen con feature `dev-auth`, apagada en producción).*
 - `Idempotency-Key: <string>` — Opcional en `POST /v1/bookings` (máx 255 chars, TTL 24h) y `POST /v1/events` (fallback para `external_resource_id`).
 - `X-Request-Id: <string>` — Propagado y devuelto en respuesta (o UUID v4 autogenerado). En `telemetry-api` actúa como fallback de `request_id`.
@@ -41,7 +43,7 @@
 | `POST /v1/auth/change-password` | JWT (`user_id` req) | `{ current_password, new_password (8..128), current_refresh_token? }` | `ApiResponse<()>` |
 | `POST /v1/auth/switch-tenant` | JWT + `platform:admin` | `{ target_tenant_id: Uuid }` | `ApiResponse<SwitchTenantTokenResponse>` |
 
-- **`AuthTokenResponse`:** `{ access_token, refresh_token, token_type, expires_in, refresh_expires_in, user: { id, tenant_id, email, full_name, roles[], must_change_password } }`.
+- **`AuthTokenResponse`:** `{ access_token, refresh_token, token_type, expires_in, refresh_expires_in, user: { id, tenant_id, email, full_name, roles[], features[], must_change_password } }`.
 - **`SwitchTenantTokenResponse`:** `{ access_token, token_type:"Bearer", expires_in, tenant_id, tenant_slug, tenant_name }`.
 - **Errores Auth especiales:**
   - `401`: `{ success:false, message:"Invalid email or password"|"Invalid or expired refresh token", data:null }`.
@@ -68,6 +70,8 @@ El catálogo oficial en `services/identity-api/src/domain/scopes.rs` define **23
 | `crm` | `general` | `crm:write` | Crear, editar y eliminar clientes. |
 | `catalog` | `general` | `catalog:read` | Leer categorías, ítems, variantes y batch. |
 | `catalog` | `general` | `catalog:write` | Crear, editar y eliminar categorías, ítems y variantes. |
+| `catalog` | `webhooks` | `catalog:webhooks:read` | Listar deploy hooks SSG del catálogo (`catalog_webhooks`). |
+| `catalog` | `webhooks` | `catalog:webhooks:write` | Crear, editar, probar, publicar cambios pendientes y eliminar deploy hooks del catálogo. |
 | `events` | `general` | `events:read` | Leer calendarios, eventos y disponibilidad. |
 | `events` | `general` | `events:write` | Crear, editar y eliminar calendarios, eventos y excepciones. |
 | `bookings` | `general` | `bookings:read` | Consultar y buscar reservas. |
@@ -96,13 +100,16 @@ El catálogo oficial en `services/identity-api/src/domain/scopes.rs` define **23
   "timestamp": "2026-12-04T12:00:00Z"
 }
 
-// AppError (400, 401, 403, 404, 409, 429, 500 -> data: null; sin campo top-level "code")
+// AppError (400, 401, 403, 404, 409, 429, 500 -> data: null; code opcional, ej. "MODULE_DISABLED")
 { "success": false, "message": "Detalle", "data": null, "timestamp": "2026-12-04T12:00:00Z" }
+
+// AppError::ModuleDisabled (403 Forbidden cuando el módulo comercial está desactivado en el tenant)
+{ "success": false, "code": "MODULE_DISABLED", "message": "Module 'blog' is disabled for this tenant", "data": null, "timestamp": "2026-12-04T12:00:00Z" }
 
 // AppError 422 Unprocessable Entity (data = array de errores de validación)
 { "success": false, "message": "Validation failed", "data": [{ "field": "email", "message": "invalid", "code": "invalid_format" }], "timestamp": "..." }
 ```
-- **Códigos HTTP:** `400` BadRequest (campo Criteria inválido, conflicto de headers), `401` Unauthorized, `403` Forbidden, `404` NotFound, `409` Conflict (duplicado, transición de estado inválida, idempotency hash distinto), `413` Payload Too Large (enforced por `DefaultBodyLimit` de Axum, respuesta plain-text del framework), `422` UnprocessableEntity, `429` TooManyRequests, `500` Internal (mensaje sanitizado).
+- **Códigos HTTP:** `400` BadRequest (campo Criteria inválido, conflicto de headers), `401` Unauthorized, `403` Forbidden (permiso insuficiente o `code: "MODULE_DISABLED"` cuando un módulo comercial está inactivo en `tenants.config.features`), `404` NotFound, `409` Conflict (duplicado, transición de estado inválida, idempotency hash distinto), `413` Payload Too Large (enforced por `DefaultBodyLimit` de Axum, respuesta plain-text del framework), `422` UnprocessableEntity, `429` TooManyRequests, `500` Internal (mensaje sanitizado).
 
 ### 3.2 Motor `Criteria` (Búsqueda Dinámica)
 Claves JSON en `camelCase` para `Criteria` (`filter`, `orderBy`, `pagination`):
@@ -151,6 +158,14 @@ Solo **3 endpoints** implementan `ETag` (SHA-256 truncado a 24 hex entre comilla
 | `GET /v1/tenants/{id}/api-keys` | `platform:admin` | — | `200` `Api<ApiKeySummary[]>` |
 | `POST /v1/tenants/{id}/api-keys` | `platform:admin` | `CreateApiKeyCommand` | `201` `Api<CreatedApiKey>` |
 | `DELETE /v1/tenants/{id}/api-keys/{kid}` | `platform:admin` | — | `200` `Api<()>` |
+| `GET /v1/tenants/{id}/webhooks` | `platform:admin` | — | `200` `Api<TenantWebhook[]>` |
+| `POST /v1/tenants/{id}/webhooks` | `platform:admin` | `{ name, target_url (anti-SSRF), events?: ["tenant.features.updated"], is_active?: true, trigger_mode?: "DEBOUNCED", cooldown_seconds?: 90 }` | `201` `Api<TenantWebhook>` |
+| `PATCH /v1/tenants/{id}/webhooks/{wid}` | `platform:admin` | `{ name?, target_url?, events?, is_active?, trigger_mode?, cooldown_seconds? }` | `200` `Api<TenantWebhook>` |
+| `DELETE /v1/tenants/{id}/webhooks/{wid}` | `platform:admin` | — (soft delete) | `204` vacío |
+| `POST /v1/tenants/{id}/webhooks/{wid}/test` | `platform:admin` | — (dispara `event: "webhook.test"`) | `200` `Api<WebhookTestResult>` |
+| `POST /v1/tenants/{id}/webhooks/flush` | `platform:admin` | — (claim atómico y disparo de pendientes del tenant) | `200` `Api<WebhookFlushSummary>` |
+| `POST /v1/tenants/{id}/webhooks/{wid}/flush` | `platform:admin` | — (claim atómico de un webhook del tenant) | `200` `Api<WebhookFlushSummary>` |
+| `POST /v1/internal/qstash/flush-webhooks` | Firma `Upstash-Signature` | `{ tenant_id, webhook_id }` | `200` `Api<WebhookFlushSummary>` |
 | `GET /v1/api-keys/scopes` | `identity:read\|write` \| admin | — | `200` `Api<ApiKeyScopeCatalog>` |
 | `GET /v1/api-keys` | `identity:read\|write` \| admin | — | `200` `Api<ApiKeySummary[]>` |
 | `POST /v1/api-keys` | `identity:write` \| admin | `CreateApiKeyCommand` | `201` `Api<CreatedApiKey>` |
@@ -160,7 +175,8 @@ Solo **3 endpoints** implementan `ETag` (SHA-256 truncado a 24 hex entre comilla
 | `DELETE /v1/users/{id}` | `identity:write` \| admin (no self/plat) | — | `200` `Api<()>` |
 | `PATCH /v1/users/{id}/roles` | `tenant:admin` \| `platform:admin` | `{ roles: string[] }` (1..=64) | `200` `Api<TenantUser>` |
 
-- `*PATCH /v1/tenants/{id}` como `tenant:admin`: solo permite enviar `config` (objeto JSON sin clave `"features"`, hace merge preservando `features`; `slug/name/status` deben omitirse).
+- `*PATCH /v1/tenants/{id}` como `tenant:admin`: solo permite enviar `config` (objeto JSON sin clave `"features"`, hace merge preservando `features`; `slug/name/status` deben omitirse). Cuando `platform:admin` cambia realmente `config.features` o `status`, `identity-api` invalida la caché de API Keys del tenant objetivo y dispara de forma no bloqueante los `tenant_webhooks` suscritos a `tenant.features.updated` / `tenant.status.updated`.
+- **Eventos y reglas de `tenant_webhooks`:** Eventos válidos: `tenant.features.updated` (default), `tenant.status.updated`. Solo admite `trigger_mode`: `"DEBOUNCED"` (`cooldown_seconds` `70..=3600`, default `90` para superar el TTL de 60s de `CachedApiKeyValidator`) o `"MANUAL"` (`IMMEDIATE` rechazado con `400`).
 - **DTOs:**
   - `CreateTenantUserCommand`: `{ email, full_name, initial_password? (alias temporary_password), roles?: string[], must_change_password? }`.
   - `CreateApiKeyCommand`: `{ name, scopes: string[] (1..=64), expires_at?: DateTime }`.
@@ -199,7 +215,7 @@ Scopes: `crm_read` = `crm:read|write|tenant:admin|platform:admin|tenant:member|s
 ---
 
 ### 4.3 `catalog-api` (`:8083` | `/catalog`)
-Scopes: `cat_read` = `catalog:read|write|tenant:admin|platform:admin|tenant:member|staff`; `cat_write` = `catalog:write|tenant:admin|platform:admin`.
+Scopes: `cat_read` = `catalog:read|write|tenant:admin|platform:admin|tenant:member|staff`; `cat_write` = `catalog:write|tenant:admin|platform:admin`; `cat_wh_read` = `catalog:webhooks:read|write|tenant:admin|platform:admin`; `cat_wh_write` = `catalog:webhooks:write|tenant:admin|platform:admin`.
 
 | Método y Ruta | Scope | Request | Response (`2xx`) |
 | :--- | :--- | :--- | :--- |
@@ -216,6 +232,16 @@ Scopes: `cat_read` = `catalog:read|write|tenant:admin|platform:admin|tenant:memb
 | `POST /v1/items/{id}/variants` | `cat_write` | `{ name, sku?, price_override?, duration_override?, is_active?: true }` | `201` `Api<CatalogItemVariant>` |
 | `PATCH /v1/items/{id}/variants/{vid}` | `cat_write` | `{ name?, sku?, price_override?, duration_override?, is_active? }` | `200` `Api<CatalogItemVariant>` |
 | `DELETE /v1/items/{id}/variants/{vid}` | `cat_write` | — | `200` `Api<Value>` |
+| `GET /v1/webhooks` | `cat_wh_read` | — | `200` `Api<CatalogWebhook[]>` |
+| `POST /v1/webhooks` | `cat_wh_write` | `{ name, target_url (anti-SSRF), events?: string[], is_active?: true, trigger_mode?: "DEBOUNCED", cooldown_seconds?: 300 }` | `201` `Api<CatalogWebhook>` |
+| `PATCH /v1/webhooks/{id}` | `cat_wh_write` | `{ name?, target_url?, events?, is_active?, trigger_mode?, cooldown_seconds? }` | `200` `Api<CatalogWebhook>` |
+| `DELETE /v1/webhooks/{id}` | `cat_wh_write` | — (soft delete) | `204` vacío |
+| `POST /v1/webhooks/{id}/test` | `cat_wh_write` | — (dispara `event: "webhook.test"`) | `200` `Api<WebhookTestResult>` |
+| `POST /v1/webhooks/flush` | `cat_wh_write` | — (claim atómico y disparo de todos los pendientes) | `200` `Api<WebhookFlushSummary>` |
+| `POST /v1/webhooks/{id}/flush` | `cat_wh_write` | — (claim atómico de un webhook; no-op si ya limpio) | `200` `Api<WebhookFlushSummary>` |
+| `POST /v1/internal/qstash/flush-webhooks` | Firma `Upstash-Signature` | `{ tenant_id, webhook_id }` | `200` `Api<WebhookFlushSummary>` |
+
+- **Eventos válidos de Deploy Hooks (`catalog_webhooks`):** `catalog.item.changed`, `catalog.category.changed`, `catalog.variant.changed` (todos por defecto). Modos: `DEBOUNCED` (default, `cooldown_seconds` `30..=3600`, default `300`), `MANUAL`, `IMMEDIATE`. Campos de estado en respuesta: `trigger_mode`, `cooldown_seconds`, `pending_since`, `pending_changes_count`, `last_triggered_at`, `last_status_code`.
 
 - **`ItemDetails`** (etiquetado `item_type`):
   - `"SERVICE"`: `{ item_type: "SERVICE", duration_minutes (>0), buffer_minutes?: 0 }`
@@ -288,7 +314,12 @@ Scopes: `bk_read` = `bookings:read|write|tenant:admin|platform:admin|tenant:memb
 ---
 
 ### 4.6 `content-api` (`:8086` | `/content`)
-Jerarquía RBAC: `admin` (`tenant:admin|platform:admin`) o `content:publish` habilitan todo. Blog: `blog:publish -> blog:write (+ content:write) -> blog:read (+ content:read)`. Sections: `sections:publish -> sections:write (+ content:write) -> sections:read (+ content:read)`. Webhooks: `webhooks:write (+ content:publish) -> webhooks:read (+ content:read)`.
+**Patrón 1 API : N Módulos Comerciales:** Antes de validar scopes RBAC, todos los endpoints (excepto `/v1/articles/preview` y callbacks QStash) verifican `TenantContext::require_feature(...)` devolviendo `403 Forbidden` con `code: "MODULE_DISABLED"` si el módulo está apagado (incluso para `tenant:admin` o `X-Api-Key`):
+- **Blog** (`/v1/articles/*`, `/v1/categories/*`, `/v1/tags/*`) exige `features.blog`.
+- **Mi Sitio Web** (`/v1/sections/*`) exige `features.site_sections`.
+- **Deploy Hooks** (`/v1/webhooks/*`) exige `blog` o `site_sections`, y valida en `POST`/`PATCH` que no se suscriban eventos `article.*` sin `blog` ni `section.*` sin `site_sections`.
+
+Jerarquía RBAC: `admin` (`tenant:admin|platform:admin`) o `content:publish` habilitan todo dentro de módulos activos. Blog: `blog:publish -> blog:write (+ content:write) -> blog:read (+ content:read)`. Sections: `sections:publish -> sections:write (+ content:write) -> sections:read (+ content:read)`. Webhooks: `webhooks:write (+ content:publish) -> webhooks:read (+ content:read)`.
 
 #### A. Blog (Artículos, Revisiones, Preview, Taxonomía)
 | Método y Ruta | Scope | Request / Query | Response (`2xx`) |
@@ -336,12 +367,16 @@ Jerarquía RBAC: `admin` (`tenant:admin|platform:admin`) o `content:publish` hab
 | Método y Ruta | Scope | Request | Response (`2xx`) |
 | :--- | :--- | :--- | :--- |
 | `GET /v1/webhooks` | `webhooks:read` | — | `200` `Api<PublishWebhook[]>` |
-| `POST /v1/webhooks` | `webhooks:write` | `{ name, target_url (anti-SSRF), events?: string[], is_active?: true }` | `201` `Api<PublishWebhook>` |
-| `PATCH /v1/webhooks/{id}` | `webhooks:write` | `{ name?, target_url?, events?, is_active? }` | `200` `Api<PublishWebhook>` |
+| `POST /v1/webhooks` | `webhooks:write` | `{ name, target_url (anti-SSRF), events?: string[], is_active?: true, trigger_mode?: "DEBOUNCED", cooldown_seconds?: 300 }` | `201` `Api<PublishWebhook>` |
+| `PATCH /v1/webhooks/{id}` | `webhooks:write` | `{ name?, target_url?, events?, is_active?, trigger_mode?, cooldown_seconds? }` | `200` `Api<PublishWebhook>` |
 | `DELETE /v1/webhooks/{id}` | `webhooks:write` | — (soft delete) | `204` vacío |
-| `POST /v1/webhooks/{id}/test` | `webhooks:write` | — (dispara `event: "webhook.test"`) | `200` `Api<{webhook_id,status_code,ok}>` |
+| `POST /v1/webhooks/{id}/test` | `webhooks:write` | — (dispara `event: "webhook.test"`) | `200` `Api<WebhookTestResult>` |
+| `POST /v1/webhooks/flush` | `webhooks:write` | — (claim atómico y disparo de todos los pendientes) | `200` `Api<WebhookFlushSummary>` |
+| `POST /v1/webhooks/{id}/flush` | `webhooks:write` | — (claim atómico de un webhook; no-op si ya limpio) | `200` `Api<WebhookFlushSummary>` |
+| `POST /v1/internal/qstash/flush-webhooks` | Firma `Upstash-Signature` | `{ tenant_id, webhook_id }` | `200` `Api<WebhookFlushSummary>` |
 
 - **Eventos válidos:** `article.published`, `article.updated`, `article.unpublished` (default), `section.published`, `section.updated`, `section.unpublished`.
+- **Modos híbridos (`WebhookTriggerMode`):** `DEBOUNCED` (default para nuevos registros; `cooldown_seconds` `30..=3600`, default `300`; registros previos preservan `IMMEDIATE`), `MANUAL`, `IMMEDIATE`. Respuesta incluye `trigger_mode`, `cooldown_seconds`, `pending_since`, `pending_changes_count`, `last_triggered_at`, `last_status_code`. `WebhookFlushSummary = { flushed_count, results: [{ webhook_id, status_code, ok, flushed_changes }] }`.
 
 ---
 

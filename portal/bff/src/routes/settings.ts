@@ -1,8 +1,11 @@
 import { Hono } from 'hono';
+import { getCookie } from 'hono/cookie';
 import { z } from 'zod';
 import { isPlatformAdmin, isTenantAdmin } from '../auth/permissions.js';
+import { forceRefreshSessionById } from '../auth/sessionStore.js';
 import { identityClient } from '../clients/identityClient.js';
 import { telemetryClient } from '../clients/telemetryClient.js';
+import { config } from '../config.js';
 import { getAuthRequestContext as getCtx } from '../middleware/auth.js';
 import type {
   PublicBrandingPayload,
@@ -51,7 +54,8 @@ export const DEFAULT_TENANT_SETTINGS: TenantSettings = {
     events: true,
     bookings: true,
     telemetry: true,
-    content: true,
+    blog: true,
+    site_sections: true,
     media: true,
   },
 };
@@ -101,7 +105,8 @@ const featuresPatchSchema = z.object({
   events: z.boolean().optional(),
   bookings: z.boolean().optional(),
   telemetry: z.boolean().optional(),
-  content: z.boolean().optional(),
+  blog: z.boolean().optional(),
+  site_sections: z.boolean().optional(),
   media: z.boolean().optional(),
 });
 
@@ -191,6 +196,8 @@ export function mergeTenantConfigWithDefaults(rawConfig: unknown): TenantSetting
         : DEFAULT_TENANT_SETTINGS.locale.language,
   };
 
+  const legacyContent = typeof rawFeatures.content === 'boolean' ? rawFeatures.content : undefined;
+
   const features: TenantFeatureFlags = {
     crm:
       typeof rawFeatures.crm === 'boolean'
@@ -212,10 +219,14 @@ export function mergeTenantConfigWithDefaults(rawConfig: unknown): TenantSetting
       typeof rawFeatures.telemetry === 'boolean'
         ? rawFeatures.telemetry
         : DEFAULT_TENANT_SETTINGS.features.telemetry,
-    content:
-      typeof rawFeatures.content === 'boolean'
-        ? rawFeatures.content
-        : DEFAULT_TENANT_SETTINGS.features.content,
+    blog:
+      typeof rawFeatures.blog === 'boolean'
+        ? rawFeatures.blog
+        : (legacyContent ?? DEFAULT_TENANT_SETTINGS.features.blog),
+    site_sections:
+      typeof rawFeatures.site_sections === 'boolean'
+        ? rawFeatures.site_sections
+        : (legacyContent ?? DEFAULT_TENANT_SETTINGS.features.site_sections),
     media:
       typeof rawFeatures.media === 'boolean'
         ? rawFeatures.media
@@ -368,6 +379,11 @@ settingsRoutes.patch('/', async (c) => {
 
   let configToSend: Record<string, unknown>;
   if (canEditFeatures) {
+    const existingFeatures = isPlainObject(existingConfig.features)
+      ? { ...existingConfig.features }
+      : {};
+    delete existingFeatures.content;
+
     const mergedFeatures: TenantFeatureFlags = {
       ...currentSettings.features,
       ...(patch.features ?? {}),
@@ -383,7 +399,7 @@ settingsRoutes.patch('/', async (c) => {
         ...mergedLocale,
       },
       features: {
-        ...(isPlainObject(existingConfig.features) ? existingConfig.features : {}),
+        ...existingFeatures,
         ...mergedFeatures,
       },
     };
@@ -410,6 +426,13 @@ settingsRoutes.patch('/', async (c) => {
 
   const finalSettings = mergeTenantConfigWithDefaults(updatedTenant.config);
   cacheTenantBranding(updatedTenant.slug, finalSettings.branding);
+
+  // Immediately refresh the active BFF session JWT when platform:admin updates features
+  // on the tenant currently in session so the `features` claim is up to date right away.
+  if (canEditFeatures && patch.features !== undefined && ctx.authMethod === 'session') {
+    const sessionId = getCookie(c, config.SESSION_COOKIE_NAME);
+    await forceRefreshSessionById(sessionId);
+  }
 
   telemetryClient.emitAuditEventAsync(
     {

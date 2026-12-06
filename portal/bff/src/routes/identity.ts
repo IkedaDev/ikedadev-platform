@@ -54,6 +54,8 @@ const ALLOWED_API_KEY_SCOPES = new Set<string>([
   // Catalog
   'catalog:read',
   'catalog:write',
+  'catalog:webhooks:read',
+  'catalog:webhooks:write',
   // Events
   'events:read',
   'events:write',

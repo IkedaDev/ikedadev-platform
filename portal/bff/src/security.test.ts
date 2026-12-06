@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
+import { requireFeature } from './auth/permissions.js';
 import {
   clearAllSessionsForTest,
   createSession,
@@ -13,6 +14,7 @@ import {
 import { authClient } from './clients/authClient.js';
 import { bookingsClient } from './clients/bookingsClient.js';
 import { catalogClient } from './clients/catalogClient.js';
+import { contentClient } from './clients/contentClient.js';
 import { crmClient } from './clients/crmClient.js';
 import { eventsClient } from './clients/eventsClient.js';
 import { ServiceHttpClient, UpstreamApiError } from './clients/http.js';
@@ -38,6 +40,7 @@ import {
   clearSlugBrandingCacheForTest,
   getSlugBrandingCacheSize,
   isSafeLogoUrl,
+  mergeTenantConfigWithDefaults,
   publicBrandingRoutes,
   settingsRoutes,
 } from './routes/settings.js';
@@ -2223,5 +2226,275 @@ describe('CRM Client Tags Catalog RBAC', () => {
       crmClient.deleteTag = originalDelete;
       clearAllSessionsForTest();
     }
+  });
+});
+
+describe('[BFF-MOD] 1 API : N Commercial Modules (blog vs site_sections), Granular Scopes & Legacy Fallback', () => {
+  it('applies legacy features.content fallback and respects explicit blog / site_sections overrides', () => {
+    const legacyOff = mergeTenantConfigWithDefaults({ features: { content: false } });
+    assert.equal(legacyOff.features.blog, false);
+    assert.equal(legacyOff.features.site_sections, false);
+    assert.equal(legacyOff.features.crm, true);
+
+    const legacyOn = mergeTenantConfigWithDefaults({ features: { content: true } });
+    assert.equal(legacyOn.features.blog, true);
+    assert.equal(legacyOn.features.site_sections, true);
+
+    const split = mergeTenantConfigWithDefaults({
+      features: { content: false, blog: false, site_sections: true },
+    });
+    assert.equal(split.features.blog, false);
+    assert.equal(split.features.site_sections, true);
+
+    const empty = mergeTenantConfigWithDefaults({});
+    assert.equal(empty.features.blog, true);
+    assert.equal(empty.features.site_sections, true);
+  });
+
+  it('enforces requireFeature (403 MODULE_DISABLED) and granular blog vs sections scopes', async () => {
+    const originalSearchArticles = contentClient.searchArticles;
+    const originalListSections = contentClient.listSections;
+    const originalCreateWebhook = contentClient.createWebhook;
+
+    contentClient.searchArticles = async () => ({
+      success: true,
+      data: [],
+      pagination: {
+        page: 1,
+        limit: 20,
+        total_items: 0,
+        total_pages: 0,
+        has_next_page: false,
+        has_prev_page: false,
+      },
+      timestamp: new Date().toISOString(),
+    });
+    contentClient.listSections = async () => [];
+    contentClient.createWebhook = async () => ({
+      id: TENANT_A_ID,
+      tenant_id: TENANT_A_ID,
+      name: 'Hook',
+      target_url: 'https://api.cloudflare.com/deploy',
+      events: ['section.published'],
+      is_active: true,
+      trigger_mode: 'DEBOUNCED',
+      cooldown_seconds: 300,
+      has_pending_changes: false,
+      pending_changes_count: 0,
+      pending_since: null,
+      last_triggered_at: null,
+      last_status_code: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      deleted_at: null,
+    });
+
+    function mountContentWithContext(roles: string[], features: string[]) {
+      const app = new Hono();
+      app.use('/api/content/*', async (c, next) => {
+        c.set('tenantId' as never, TENANT_A_ID as never);
+        c.set('actorId' as never, TENANT_A_ID as never);
+        c.set('roles' as never, roles as never);
+        c.set('features' as never, features as never);
+        c.set('authorization' as never, 'Bearer jwt' as never);
+        await next();
+      });
+      app.route('/api/content', contentRoutes);
+      return app;
+    }
+
+    try {
+      // 1. tenant:admin with blog=false, site_sections=true -> 403 MODULE_DISABLED on /articles, 200 on /sections
+      const sectionsOnlyApp = mountContentWithContext(['tenant:admin'], ['site_sections', 'crm']);
+      const articlesRes = await sectionsOnlyApp.request('/api/content/articles');
+      assert.equal(articlesRes.status, 403);
+      const articlesBody = (await articlesRes.json()) as { code?: string };
+      assert.equal(articlesBody.code, 'MODULE_DISABLED');
+
+      const sectionsRes = await sectionsOnlyApp.request('/api/content/sections');
+      assert.equal(sectionsRes.status, 200);
+
+      // Webhooks reject article.* when blog is disabled, allow section.*
+      const badHookRes = await sectionsOnlyApp.request('/api/content/webhooks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'CF',
+          target_url: 'https://api.cloudflare.com/deploy',
+          events: ['article.published'],
+        }),
+      });
+      assert.equal(badHookRes.status, 403);
+      const badHookBody = (await badHookRes.json()) as { code?: string };
+      assert.equal(badHookBody.code, 'MODULE_DISABLED');
+
+      const okHookRes = await sectionsOnlyApp.request('/api/content/webhooks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'CF',
+          target_url: 'https://api.cloudflare.com/deploy',
+          events: ['section.published'],
+        }),
+      });
+      assert.equal(okHookRes.status, 201);
+
+      // 2. Collaborator with only content:blog:read -> 200 on /articles, 403 FORBIDDEN on /sections
+      const blogOnlyMemberApp = mountContentWithContext(
+        ['tenant:member', 'content:blog:read'],
+        ['blog', 'site_sections'],
+      );
+      const memberArticles = await blogOnlyMemberApp.request('/api/content/articles');
+      assert.equal(memberArticles.status, 200);
+      const memberSections = await blogOnlyMemberApp.request('/api/content/sections');
+      assert.equal(memberSections.status, 403);
+      const memberSectionsBody = (await memberSections.json()) as { code?: string };
+      assert.equal(memberSectionsBody.code, 'FORBIDDEN');
+
+      // 3. tenant:admin blocked from modifying features.blog / features.site_sections in PATCH /api/settings
+      const settingsApp = new Hono();
+      settingsApp.use('/api/settings*', async (c, next) => {
+        c.set('tenantId' as never, TENANT_A_ID as never);
+        c.set('roles' as never, ['tenant:admin'] as never);
+        c.set('authorization' as never, 'Bearer jwt' as never);
+        c.set('authMethod' as never, 'bearer' as never);
+        await next();
+      });
+      settingsApp.route('/api/settings', settingsRoutes);
+      const patchFeatRes = await settingsApp.request('/api/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ features: { blog: false, site_sections: true } }),
+      });
+      assert.equal(patchFeatRes.status, 403);
+    } finally {
+      contentClient.searchArticles = originalSearchArticles;
+      contentClient.listSections = originalListSections;
+      contentClient.createWebhook = originalCreateWebhook;
+    }
+  });
+});
+
+describe('Global Commercial Feature Guards & Tenant Lifecycle Webhooks (BFF)', () => {
+  it('blocks /api/clients, /api/items, /api/bookings, /api/media, /api/telemetry with 403 MODULE_DISABLED when feature is disabled', async () => {
+    const app = new Hono();
+    app.use('/api/*', async (c, next) => {
+      c.set('tenantId' as never, TENANT_A_ID as never);
+      c.set('roles' as never, ['tenant:admin'] as never);
+      c.set('features' as never, ['blog'] as never);
+      c.set('authorization' as never, 'Bearer jwt' as never);
+      c.set('authMethod' as never, 'bearer' as never);
+      await next();
+    });
+    app.use('/api/clients', requireFeature('crm'));
+    app.use('/api/clients/*', requireFeature('crm'));
+    app.use('/api/items', requireFeature('catalog'));
+    app.use('/api/items/*', requireFeature('catalog'));
+    app.use('/api/bookings', requireFeature('bookings'));
+    app.use('/api/bookings/*', requireFeature('bookings'));
+    app.use('/api/media', requireFeature('media'));
+    app.use('/api/media/*', requireFeature('media'));
+    app.use('/api/telemetry', requireFeature('telemetry'));
+    app.use('/api/telemetry/*', requireFeature('telemetry'));
+    app.route('/api/clients', clientsRoutes);
+    app.route('/api/items', itemsRoutes);
+    app.route('/api/bookings', bookingsRoutes);
+    app.route('/api/media', mediaRoutes);
+    app.route('/api/telemetry', telemetryRoutes);
+
+    for (const path of ['/api/clients', '/api/items', '/api/bookings', '/api/media', '/api/telemetry']) {
+      const res = await app.request(path);
+      assert.equal(res.status, 403, `Expected 403 on ${path}`);
+      const body = (await res.json()) as { code?: string };
+      assert.equal(body.code, 'MODULE_DISABLED', `Expected MODULE_DISABLED on ${path}`);
+    }
+  });
+
+  it('preserves upstreamCode MODULE_DISABLED in UpstreamApiError from ServiceHttpClient', async () => {
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          success: false,
+          code: 'MODULE_DISABLED',
+          message: 'El módulo "catalog" no está activo para este negocio.',
+        }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } },
+      )) as typeof fetch;
+
+    const client = new ServiceHttpClient({
+      serviceName: 'catalog-api',
+      baseUrl: 'http://localhost:8083',
+    });
+
+    await assert.rejects(
+      () => client.requestData('GET', '/v1/items'),
+      (err: unknown) => {
+        assert.ok(err instanceof UpstreamApiError);
+        assert.equal(err.status, 403);
+        assert.equal(err.upstreamCode, 'MODULE_DISABLED');
+        return true;
+      },
+    );
+  });
+
+  it('enforces platform:admin RBAC, UUID and DEBOUNCED/MANUAL (>=70s) validation on /api/platform/tenants/:id/webhooks', async () => {
+    const mountPlatform = (roles: string[]) => {
+      const app = new Hono();
+      app.use('/api/platform/tenants/*', async (c, next) => {
+        c.set('tenantId' as never, TENANT_A_ID as never);
+        c.set('roles' as never, roles as never);
+        c.set('authorization' as never, 'Bearer jwt' as never);
+        c.set('authMethod' as never, 'bearer' as never);
+        await next();
+      });
+      app.route('/api/platform/tenants', platformTenantsRoutes);
+      return app;
+    };
+
+    // 1. tenant:admin gets 403 FORBIDDEN
+    const tenantAdminApp = mountPlatform(['tenant:admin']);
+    const forbiddenRes = await tenantAdminApp.request(
+      `/api/platform/tenants/${TENANT_B_ID}/webhooks`,
+    );
+    assert.equal(forbiddenRes.status, 403);
+
+    // 2. platform:admin with invalid UUID gets 422
+    const platformApp = mountPlatform(['platform:admin']);
+    const badUuidRes = await platformApp.request('/api/platform/tenants/not-a-uuid/webhooks');
+    assert.equal(badUuidRes.status, 422);
+
+    // 3. platform:admin rejects IMMEDIATE trigger_mode with 422
+    const badModeRes = await platformApp.request(
+      `/api/platform/tenants/${TENANT_B_ID}/webhooks`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Immediate Hook',
+          target_url: 'https://api.cloudflare.com/deploy',
+          events: ['tenant.features.updated'],
+          trigger_mode: 'IMMEDIATE',
+          cooldown_seconds: 90,
+        }),
+      },
+    );
+    assert.equal(badModeRes.status, 422);
+
+    // 4. platform:admin rejects cooldown_seconds < 70 with 422
+    const badCooldownRes = await platformApp.request(
+      `/api/platform/tenants/${TENANT_B_ID}/webhooks`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Too Fast Hook',
+          target_url: 'https://api.cloudflare.com/deploy',
+          events: ['tenant.features.updated'],
+          trigger_mode: 'DEBOUNCED',
+          cooldown_seconds: 60,
+        }),
+      },
+    );
+    assert.equal(badCooldownRes.status, 422);
   });
 });

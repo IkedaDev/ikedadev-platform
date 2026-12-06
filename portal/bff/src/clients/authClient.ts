@@ -7,6 +7,7 @@ export interface NativeAuthUserInfo {
   email: string;
   full_name: string;
   roles: string[];
+  features?: string[];
   must_change_password?: boolean;
 }
 

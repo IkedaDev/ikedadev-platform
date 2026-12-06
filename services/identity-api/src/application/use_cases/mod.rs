@@ -1,6 +1,7 @@
 pub mod api_key_use_cases;
 pub mod auth_use_cases;
 pub mod tenant_use_cases;
+pub mod tenant_webhook_use_cases;
 pub mod user_use_cases;
 
 pub use api_key_use_cases::{
@@ -15,6 +16,7 @@ pub use tenant_use_cases::{
     CreateTenantCommand, CreateTenantUseCase, DeleteTenantUseCase, GetTenantUseCase,
     ListTenantsQuery, ListTenantsUseCase, UpdateTenantCommand, UpdateTenantUseCase,
 };
+pub use tenant_webhook_use_cases::{CreateTenantWebhookCommand, UpdateTenantWebhookCommand};
 pub use user_use_cases::{
     CreateTenantUserCommand, CreateTenantUserUseCase, DeleteTenantUserUseCase,
     ListTenantUsersUseCase, UpdateTenantUserRolesCommand, UpdateTenantUserRolesUseCase,

@@ -1,6 +1,11 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { canWriteCatalog, forbiddenResponse } from '../auth/permissions.js';
+import {
+  canManageCatalogWebhooks,
+  canReadCatalogWebhooks,
+  canWriteCatalog,
+  forbiddenResponse,
+} from '../auth/permissions.js';
 import { catalogClient } from '../clients/catalogClient.js';
 import { telemetryClient } from '../clients/telemetryClient.js';
 import { config } from '../config.js';
@@ -420,4 +425,153 @@ itemsRoutes.delete('/:id', async (c) => {
     ctx,
   );
   return c.json({ success: true, message: 'Ítem eliminado' });
+});
+
+// ============================================================================
+// Catalog Deploy Hooks (SSG) — mounted at /api/catalog/webhooks
+// ============================================================================
+
+const CATALOG_WEBHOOK_EVENTS = [
+  'catalog.item.changed',
+  'catalog.category.changed',
+  'catalog.variant.changed',
+] as const;
+
+const WEBHOOK_TRIGGER_MODES = ['IMMEDIATE', 'DEBOUNCED', 'MANUAL'] as const;
+
+const createCatalogWebhookSchema = z.object({
+  name: z.string().trim().min(1, 'El nombre es obligatorio').max(150),
+  target_url: z.string().url('URL inválida'),
+  events: z.array(z.enum(CATALOG_WEBHOOK_EVENTS)).min(1).optional(),
+  is_active: z.boolean().optional(),
+  trigger_mode: z.enum(WEBHOOK_TRIGGER_MODES).optional(),
+  cooldown_seconds: z.coerce.number().int().min(30).max(3600).optional(),
+});
+
+const updateCatalogWebhookSchema = z.object({
+  name: z.string().trim().min(1).max(150).optional(),
+  target_url: z.string().url('URL inválida').optional(),
+  events: z.array(z.enum(CATALOG_WEBHOOK_EVENTS)).min(1).optional(),
+  is_active: z.boolean().optional(),
+  trigger_mode: z.enum(WEBHOOK_TRIGGER_MODES).optional(),
+  cooldown_seconds: z.coerce.number().int().min(30).max(3600).optional(),
+});
+
+export const catalogWebhooksRoutes = new Hono();
+
+catalogWebhooksRoutes.get('/', async (c) => {
+  const ctx = getCtx(c);
+  if (!canReadCatalogWebhooks(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para ver los Deploy Hooks del catálogo.');
+  }
+  const data = await catalogClient.listWebhooks(ctx);
+  return c.json({ success: true, data });
+});
+
+catalogWebhooksRoutes.post('/', async (c) => {
+  const ctx = getCtx(c);
+  if (!canManageCatalogWebhooks(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para crear Deploy Hooks del catálogo.');
+  }
+  const raw = await c.req.json().catch(() => null);
+  const parsed = createCatalogWebhookSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Deploy Hook inválido',
+        details: parsed.error.flatten().fieldErrors,
+      },
+      422,
+    );
+  }
+  const data = await catalogClient.createWebhook(parsed.data, ctx);
+  return c.json({ success: true, data }, 201);
+});
+
+catalogWebhooksRoutes.post('/flush', async (c) => {
+  const ctx = getCtx(c);
+  if (!canManageCatalogWebhooks(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para publicar cambios pendientes del catálogo.');
+  }
+  const data = await catalogClient.flushAllWebhooks(ctx);
+  return c.json({ success: true, data });
+});
+
+catalogWebhooksRoutes.patch('/:id', async (c) => {
+  const ctx = getCtx(c);
+  if (!canManageCatalogWebhooks(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para editar Deploy Hooks del catálogo.');
+  }
+  const id = c.req.param('id');
+  if (!UUID_REGEX.test(id)) {
+    return c.json(
+      { success: false, code: 'VALIDATION_ERROR', message: 'ID de webhook inválido' },
+      422,
+    );
+  }
+  const raw = await c.req.json().catch(() => null);
+  const parsed = updateCatalogWebhookSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Datos de Deploy Hook inválidos',
+        details: parsed.error.flatten().fieldErrors,
+      },
+      422,
+    );
+  }
+  const data = await catalogClient.updateWebhook(id, parsed.data, ctx);
+  return c.json({ success: true, data });
+});
+
+catalogWebhooksRoutes.delete('/:id', async (c) => {
+  const ctx = getCtx(c);
+  if (!canManageCatalogWebhooks(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para eliminar Deploy Hooks del catálogo.');
+  }
+  const id = c.req.param('id');
+  if (!UUID_REGEX.test(id)) {
+    return c.json(
+      { success: false, code: 'VALIDATION_ERROR', message: 'ID de webhook inválido' },
+      422,
+    );
+  }
+  await catalogClient.deleteWebhook(id, ctx);
+  return c.json({ success: true });
+});
+
+catalogWebhooksRoutes.post('/:id/test', async (c) => {
+  const ctx = getCtx(c);
+  if (!canManageCatalogWebhooks(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para probar Deploy Hooks del catálogo.');
+  }
+  const id = c.req.param('id');
+  if (!UUID_REGEX.test(id)) {
+    return c.json(
+      { success: false, code: 'VALIDATION_ERROR', message: 'ID de webhook inválido' },
+      422,
+    );
+  }
+  const data = await catalogClient.testWebhook(id, ctx);
+  return c.json({ success: true, data });
+});
+
+catalogWebhooksRoutes.post('/:id/flush', async (c) => {
+  const ctx = getCtx(c);
+  if (!canManageCatalogWebhooks(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para publicar cambios pendientes del catálogo.');
+  }
+  const id = c.req.param('id');
+  if (!UUID_REGEX.test(id)) {
+    return c.json(
+      { success: false, code: 'VALIDATION_ERROR', message: 'ID de webhook inválido' },
+      422,
+    );
+  }
+  const data = await catalogClient.flushWebhook(id, ctx);
+  return c.json({ success: true, data });
 });

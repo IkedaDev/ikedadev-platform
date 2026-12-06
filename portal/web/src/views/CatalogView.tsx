@@ -1,8 +1,10 @@
-import { Folder, FolderPlus, Image as ImageIcon, Package, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { Folder, FolderPlus, Image as ImageIcon, Package, Pencil, Plus, Trash2, Webhook, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { BffApiError, bffClient } from '../api/bffClient';
 import { usePermissions } from '../auth/permissions';
+import { DeployHooksPanel } from '../components/shared/DeployHooksPanel';
 import { useMediaPicker } from '../components/shared/MediaPickerModal';
+import { PendingPublishBanner } from '../components/shared/PendingPublishBanner';
 import { useTheme } from '../context/ThemeProvider';
 import type {
   AuthUser,
@@ -11,6 +13,7 @@ import type {
   CatalogItemType,
   Category,
   Criteria,
+  PublishWebhook,
 } from '../types/api';
 import {
   Button,
@@ -578,20 +581,38 @@ export function CatalogView({ user }: CatalogViewProps) {
   const { settings } = useTheme();
   const { can, canWriteMediaContext } = usePermissions(user);
   const canWrite = can('catalog:write');
+  const canReadWebhooks = can('catalog:webhooks:read');
+  const canWriteWebhooks = can('catalog:webhooks:write');
   const canUploadCatalogMedia = canWriteMediaContext('catalog');
   const { openDrawer, closeDrawer } = useDrawer();
   const { confirm } = useModal();
   const { toast } = useToast();
 
+  const [activeTab, setActiveTab] = useState<'catalog' | 'webhooks'>('catalog');
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('ALL');
   const [searchItem, setSearchItem] = useState('');
   const [categories, setCategories] = useState<Category[]>([]);
   const [items, setItems] = useState<CatalogItem[]>([]);
+  const [webhooks, setWebhooks] = useState<PublishWebhook[]>([]);
+  const [webhooksLoading, setWebhooksLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const dirtyRef = useRef(false);
+
+  const loadWebhooks = useCallback(async () => {
+    if (!canReadWebhooks) return;
+    setWebhooksLoading(true);
+    try {
+      const data = await bffClient.listCatalogWebhooks();
+      setWebhooks(data);
+    } catch {
+      // handled globally
+    } finally {
+      setWebhooksLoading(false);
+    }
+  }, [canReadWebhooks]);
 
   const loadData = useCallback(async (filter: TypeFilter) => {
     setLoading(true);
@@ -613,12 +634,15 @@ export function CatalogView({ user }: CatalogViewProps) {
       ]);
       setCategories(cats);
       setItems(itemsPage.data);
+      if (canReadWebhooks) {
+        void loadWebhooks();
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No pudimos cargar el catálogo.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [canReadWebhooks, loadWebhooks]);
 
   useEffect(() => {
     void loadData(typeFilter);
@@ -938,7 +962,7 @@ export function CatalogView({ user }: CatalogViewProps) {
             Organiza tus categorías, servicios agendables, productos y paquetes.
           </p>
         </div>
-        {canWrite && (
+        {canWrite && activeTab === 'catalog' && (
           <div className="page-actions">
             <Button
               variant="secondary"
@@ -958,11 +982,70 @@ export function CatalogView({ user }: CatalogViewProps) {
         )}
       </div>
 
+      {activeTab === 'catalog' && canWriteWebhooks && (
+        <PendingPublishBanner
+          webhooks={webhooks}
+          canPublish={canWriteWebhooks}
+          onFlushAll={() => bffClient.flushCatalogWebhooks()}
+          onFlushed={() => void loadWebhooks()}
+          scopeLabel="del catálogo"
+        />
+      )}
+
+      {canReadWebhooks && (
+        <div className="content-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'catalog'}
+            className={`content-tab ${activeTab === 'catalog' ? 'is-active' : ''}`}
+            onClick={() => setActiveTab('catalog')}
+          >
+            <Package size={15} />
+            <span>Categorías e Ítems</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'webhooks'}
+            className={`content-tab ${activeTab === 'webhooks' ? 'is-active' : ''}`}
+            onClick={() => setActiveTab('webhooks')}
+          >
+            <Webhook size={15} />
+            <span>Deploy Hooks (SSG)</span>
+          </button>
+        </div>
+      )}
+
       {error && (
         <div className="alert-banner alert-banner-danger" role="alert">
           <div className="alert-banner-body">{error}</div>
         </div>
       )}
+
+      {activeTab === 'webhooks' && canReadWebhooks ? (
+        <DeployHooksPanel
+          title="Deploy Hooks del Catálogo (SSG)"
+          subtitle="Reconstruye tu sitio web cuando cambian precios, servicios, categorías o variantes."
+          scopeLabel="del catálogo"
+          availableEvents={[
+            'catalog.item.changed',
+            'catalog.category.changed',
+            'catalog.variant.changed',
+          ]}
+          webhooks={webhooks}
+          loading={webhooksLoading}
+          canWrite={canWriteWebhooks}
+          onRefresh={() => void loadWebhooks()}
+          onCreate={(payload) => bffClient.createCatalogWebhook(payload)}
+          onUpdate={(id, payload) => bffClient.updateCatalogWebhook(id, payload)}
+          onDelete={(id) => bffClient.deleteCatalogWebhook(id)}
+          onTest={(id) => bffClient.testCatalogWebhook(id)}
+          onFlushAll={() => bffClient.flushCatalogWebhooks()}
+          onFlushOne={(id) => bffClient.flushCatalogWebhook(id)}
+        />
+      ) : (
+        <>
 
       <div className="stack-sm">
         <div className="row-between">
@@ -1039,6 +1122,8 @@ export function CatalogView({ user }: CatalogViewProps) {
           }
         />
       </div>
+        </>
+      )}
     </div>
   );
 }

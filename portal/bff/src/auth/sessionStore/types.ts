@@ -12,6 +12,7 @@ export interface SessionUser {
   home_tenant_id?: string | null;
   impersonating_tenant?: ImpersonatedTenant | null;
   roles: string[];
+  features?: string[];
   must_change_password?: boolean;
 }
 

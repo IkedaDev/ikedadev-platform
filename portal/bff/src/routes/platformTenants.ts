@@ -70,7 +70,8 @@ const featuresSchema = z.object({
   events: z.boolean().optional(),
   bookings: z.boolean().optional(),
   telemetry: z.boolean().optional(),
-  content: z.boolean().optional(),
+  blog: z.boolean().optional(),
+  site_sections: z.boolean().optional(),
   media: z.boolean().optional(),
 });
 
@@ -156,6 +157,41 @@ const createTenantApiKeySchema = z.object({
   name: z.string().trim().min(1, 'El nombre de la API Key es obligatorio').max(100),
   scopes: z.array(z.string().trim().min(1)).optional().default([]),
   expires_at: z.string().datetime().optional().nullable(),
+});
+
+const TENANT_WEBHOOK_EVENTS = ['tenant.features.updated', 'tenant.status.updated'] as const;
+const TENANT_WEBHOOK_TRIGGER_MODES = ['DEBOUNCED', 'MANUAL'] as const;
+
+const createTenantWebhookSchema = z.object({
+  name: z.string().trim().min(1, 'El nombre es obligatorio').max(150),
+  target_url: z.string().url('URL de destino inválida'),
+  events: z
+    .array(z.enum(TENANT_WEBHOOK_EVENTS))
+    .min(1, 'Selecciona al menos un evento')
+    .default(['tenant.features.updated']),
+  is_active: z.boolean().optional(),
+  trigger_mode: z.enum(TENANT_WEBHOOK_TRIGGER_MODES).optional().default('DEBOUNCED'),
+  cooldown_seconds: z.coerce
+    .number()
+    .int()
+    .min(70, 'El cooldown mínimo es de 70 segundos para superar la caché de API Keys')
+    .max(3600)
+    .optional()
+    .default(90),
+});
+
+const updateTenantWebhookSchema = z.object({
+  name: z.string().trim().min(1).max(150).optional(),
+  target_url: z.string().url('URL de destino inválida').optional(),
+  events: z.array(z.enum(TENANT_WEBHOOK_EVENTS)).min(1).optional(),
+  is_active: z.boolean().optional(),
+  trigger_mode: z.enum(TENANT_WEBHOOK_TRIGGER_MODES).optional(),
+  cooldown_seconds: z.coerce
+    .number()
+    .int()
+    .min(70, 'El cooldown mínimo es de 70 segundos para superar la caché de API Keys')
+    .max(3600)
+    .optional(),
 });
 
 function buildInitialTenantConfig(input: {
@@ -495,6 +531,10 @@ platformTenantsRoutes.patch('/:id', async (c) => {
   if (needsConfigMerge && currentTenant) {
     const existingConfig = isPlainObject(currentTenant.config) ? currentTenant.config : {};
     const currentSettings = mergeTenantConfigWithDefaults(existingConfig);
+    const existingFeatures = isPlainObject(existingConfig.features)
+      ? { ...existingConfig.features }
+      : {};
+    delete existingFeatures.content;
     cmd.config = {
       ...existingConfig,
       branding: {
@@ -508,7 +548,7 @@ platformTenantsRoutes.patch('/:id', async (c) => {
         ...(patch.locale ?? {}),
       },
       features: {
-        ...(isPlainObject(existingConfig.features) ? existingConfig.features : {}),
+        ...existingFeatures,
         ...currentSettings.features,
         ...(patch.features ?? {}),
       },
@@ -736,4 +776,164 @@ platformTenantsRoutes.delete('/:id/api-keys/:keyId', async (c) => {
 
   await identityClient.revokeTenantApiKey(id, keyId, ctx);
   return c.json({ success: true, message: 'API Key revocada' });
+});
+
+// =============================================================================
+// Tenant Lifecycle Deploy Hooks (Site Rebuild on features/status changes)
+// =============================================================================
+
+// GET /api/platform/tenants/:id/webhooks
+platformTenantsRoutes.get('/:id/webhooks', async (c) => {
+  const ctx = getCtx(c);
+  const id = c.req.param('id');
+  if (!isValidUuid(id)) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'id debe ser un UUID válido',
+      },
+      422,
+    );
+  }
+  const data = await identityClient.listTenantWebhooks(id, ctx);
+  return c.json({ success: true, data });
+});
+
+// POST /api/platform/tenants/:id/webhooks
+platformTenantsRoutes.post('/:id/webhooks', async (c) => {
+  const ctx = getCtx(c);
+  const id = c.req.param('id');
+  if (!isValidUuid(id)) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'id debe ser un UUID válido',
+      },
+      422,
+    );
+  }
+  const raw = await c.req.json().catch(() => null);
+  const parsed = createTenantWebhookSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Datos de Deploy Hook inválidos',
+        details: parsed.error.flatten().fieldErrors,
+      },
+      422,
+    );
+  }
+  const data = await identityClient.createTenantWebhook(id, parsed.data, ctx);
+  return c.json({ success: true, data }, 201);
+});
+
+// POST /api/platform/tenants/:id/webhooks/flush
+platformTenantsRoutes.post('/:id/webhooks/flush', async (c) => {
+  const ctx = getCtx(c);
+  const id = c.req.param('id');
+  if (!isValidUuid(id)) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'id debe ser un UUID válido',
+      },
+      422,
+    );
+  }
+  const data = await identityClient.flushAllTenantWebhooks(id, ctx);
+  return c.json({ success: true, data });
+});
+
+// PATCH /api/platform/tenants/:id/webhooks/:webhookId
+platformTenantsRoutes.patch('/:id/webhooks/:webhookId', async (c) => {
+  const ctx = getCtx(c);
+  const id = c.req.param('id');
+  const webhookId = c.req.param('webhookId');
+  if (!isValidUuid(id) || !isValidUuid(webhookId)) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'id y webhookId deben ser UUIDs válidos',
+      },
+      422,
+    );
+  }
+  const raw = await c.req.json().catch(() => null);
+  const parsed = updateTenantWebhookSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Datos de Deploy Hook inválidos',
+        details: parsed.error.flatten().fieldErrors,
+      },
+      422,
+    );
+  }
+  const data = await identityClient.updateTenantWebhook(id, webhookId, parsed.data, ctx);
+  return c.json({ success: true, data });
+});
+
+// DELETE /api/platform/tenants/:id/webhooks/:webhookId
+platformTenantsRoutes.delete('/:id/webhooks/:webhookId', async (c) => {
+  const ctx = getCtx(c);
+  const id = c.req.param('id');
+  const webhookId = c.req.param('webhookId');
+  if (!isValidUuid(id) || !isValidUuid(webhookId)) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'id y webhookId deben ser UUIDs válidos',
+      },
+      422,
+    );
+  }
+  await identityClient.deleteTenantWebhook(id, webhookId, ctx);
+  return c.json({ success: true, message: 'Deploy Hook eliminado' });
+});
+
+// POST /api/platform/tenants/:id/webhooks/:webhookId/test
+platformTenantsRoutes.post('/:id/webhooks/:webhookId/test', async (c) => {
+  const ctx = getCtx(c);
+  const id = c.req.param('id');
+  const webhookId = c.req.param('webhookId');
+  if (!isValidUuid(id) || !isValidUuid(webhookId)) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'id y webhookId deben ser UUIDs válidos',
+      },
+      422,
+    );
+  }
+  const data = await identityClient.testTenantWebhook(id, webhookId, ctx);
+  return c.json({ success: true, data });
+});
+
+// POST /api/platform/tenants/:id/webhooks/:webhookId/flush
+platformTenantsRoutes.post('/:id/webhooks/:webhookId/flush', async (c) => {
+  const ctx = getCtx(c);
+  const id = c.req.param('id');
+  const webhookId = c.req.param('webhookId');
+  if (!isValidUuid(id) || !isValidUuid(webhookId)) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'id y webhookId deben ser UUIDs válidos',
+      },
+      422,
+    );
+  }
+  const data = await identityClient.flushTenantWebhook(id, webhookId, ctx);
+  return c.json({ success: true, data });
 });

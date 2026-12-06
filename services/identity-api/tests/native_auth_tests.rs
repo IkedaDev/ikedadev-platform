@@ -64,6 +64,10 @@ impl TenantRepository for InMemTenantRepo {
         Ok((items, len))
     }
     async fn update(&self, tenant: &Tenant) -> Result<Tenant, AppError> {
+        let mut guard = self.0.lock().unwrap();
+        if let Some(existing) = guard.iter_mut().find(|t| t.id == tenant.id) {
+            *existing = tenant.clone();
+        }
         Ok(tenant.clone())
     }
     async fn soft_delete(&self, _id: Uuid) -> Result<bool, AppError> {
@@ -377,10 +381,12 @@ fn build_test_app(
     let hasher = Arc::new(Argon2PasswordHasher::with_params(8 * 1024, 1, 1).unwrap());
     let jwk_set = key_ring.jwk_set();
     let issuer = Arc::new(Rs256TokenIssuer::new(key_ring, JwtIssuerConfig::default()));
+    let tenant_repo = Arc::new(InMemTenantRepo::default());
     let idp = Arc::new(NativeIdentityProvider::new(
         store.clone(),
         store.clone(),
         store.clone(),
+        tenant_repo.clone(),
         hasher.clone(),
         issuer,
         Arc::new(InMemoryAuthRateLimiter::new(rate_cfg)),
@@ -390,7 +396,7 @@ fn build_test_app(
             .unwrap(),
     );
     let state = AppState::new(
-        Arc::new(InMemTenantRepo::default()),
+        tenant_repo,
         store,
         Arc::new(InMemApiKeyRepo),
         idp,
@@ -773,6 +779,7 @@ async fn test_rsa_key_rotation_validates_both_current_and_previous_kid() {
         email: "rotate@ikeda.dev".to_string(),
         full_name: "Rotate".to_string(),
         roles: vec!["tenant:admin".to_string()],
+        features: vec!["crm".to_string(), "blog".to_string()],
         must_change_password: false,
     };
 
@@ -923,6 +930,7 @@ async fn test_refresh_tokens_and_tenant_users_rls_isolation_on_postgres() {
             .expect("insert tenant");
     }
 
+    let tenant_repo = Arc::new(SqlxTenantRepository::new(pool.clone()));
     let user_repo = Arc::new(SqlxTenantUserRepository::new(pool.clone()));
     let cred_repo = Arc::new(SqlxCredentialRepository::new(pool.clone()));
     let refresh_repo = Arc::new(SqlxRefreshTokenRepository::new(pool.clone()));
@@ -932,6 +940,7 @@ async fn test_refresh_tokens_and_tenant_users_rls_isolation_on_postgres() {
         cred_repo,
         refresh_repo,
         user_repo.clone(),
+        tenant_repo,
         hasher.clone(),
         Arc::new(Rs256TokenIssuer::new(key_ring, JwtIssuerConfig::default())),
         Arc::new(InMemoryAuthRateLimiter::default()),
@@ -1042,4 +1051,108 @@ async fn test_verify_dummy_handles_multibyte_utf8_over_128_bytes_without_panic()
         .verify_dummy("")
         .await
         .expect("verify_dummy must handle empty password");
+}
+
+#[tokio::test]
+async fn test_login_and_refresh_embed_live_tenant_features_claim_in_jwt() {
+    use identity_api::domain::models::LoginOutcome;
+    use identity_api::domain::services::IdentityProviderPort;
+
+    let store = Arc::new(InMemAuthStore::default());
+    let tenant_repo = Arc::new(InMemTenantRepo::default());
+    let hasher = Arc::new(Argon2PasswordHasher::with_params(8 * 1024, 1, 1).unwrap());
+    let key_ring = RsaKeyRing::generate_ephemeral("feat-kid").unwrap();
+    let jwk_set = key_ring.jwk_set();
+    let issuer = Arc::new(Rs256TokenIssuer::new(key_ring, JwtIssuerConfig::default()));
+
+    let mut tenant = Tenant::new(
+        "only-sections".to_string(),
+        "Only Sections Studio".to_string(),
+        json!({
+            "features": {
+                "crm": true,
+                "blog": false,
+                "site_sections": true,
+                "telemetry": false
+            }
+        }),
+    );
+    let tenant_id = tenant.id;
+    tenant_repo.create(&tenant).await.unwrap();
+    store.add_tenant(tenant_id, "only-sections", "Only Sections Studio");
+
+    let pwd_hash = hasher.hash_password("SuperPass123!").await.unwrap();
+    let user = TenantUser::new(
+        tenant_id,
+        Uuid::new_v4(),
+        "owner@onlysections.cl".to_string(),
+        "Owner".to_string(),
+        vec!["tenant:admin".to_string()],
+        false,
+    );
+    store.add_user(user.clone(), pwd_hash);
+
+    let idp = Arc::new(NativeIdentityProvider::new(
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        tenant_repo.clone(),
+        hasher,
+        issuer,
+        Arc::new(InMemoryAuthRateLimiter::default()),
+    ));
+
+    let validator =
+        JwksJwtValidator::with_static_jwks(JwksConfig::new("", DEFAULT_JWT_ISSUER), jwk_set)
+            .unwrap();
+
+    // 1. Login issues JWT with site_sections=true, blog=false, telemetry=false
+    let outcome = idp
+        .authenticate(
+            "owner@onlysections.cl",
+            "SuperPass123!",
+            Some("only-sections"),
+            &ClientMeta::default(),
+        )
+        .await
+        .unwrap();
+
+    let LoginOutcome::Authenticated(tokens) = outcome else {
+        panic!("expected authenticated outcome");
+    };
+    let validated = validator
+        .validate_token(&tokens.access_token)
+        .await
+        .unwrap();
+    let feats = validated
+        .enabled_features
+        .expect("JWT must contain features claim");
+    assert!(feats.contains("site_sections"));
+    assert!(feats.contains("crm"));
+    assert!(!feats.contains("blog"));
+    assert!(!feats.contains("telemetry"));
+
+    // 2. Super admin enables `blog: true` and disables `site_sections: false` -> refresh reflects live DB state
+    tenant.config = json!({
+        "features": {
+            "crm": true,
+            "blog": true,
+            "site_sections": false
+        }
+    });
+    tenant_repo.update(&tenant).await.unwrap();
+
+    let refreshed = idp
+        .refresh(&tokens.refresh_token, &ClientMeta::default())
+        .await
+        .unwrap();
+    let validated_refreshed = validator
+        .validate_token(&refreshed.access_token)
+        .await
+        .unwrap();
+    let refreshed_feats = validated_refreshed
+        .enabled_features
+        .expect("refreshed JWT must contain features claim");
+    assert!(refreshed_feats.contains("blog"));
+    assert!(!refreshed_feats.contains("site_sections"));
 }

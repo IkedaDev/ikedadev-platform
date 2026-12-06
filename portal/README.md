@@ -44,7 +44,7 @@ Cada tenant almacena su configuración en la columna JSONB `tenants.config` de `
 
 - **Branding:** `displayName`, `logoUrl`, `primaryColor` (`#RRGGBB`), `accentColor`, `themeMode` (`light` | `dark` | `system`).
 - **Regionalización:** `currency` (`CLP`, `USD`, `EUR`, `MXN`, `ARS`, `COP`, `PEN`), `timezone` y `language` (`es`, `en`).
-- **Feature Toggles de Módulos (`features`):** `crm`, `catalog`, `events`, `bookings`, `telemetry`, `content`. Desactivar un módulo oculta su entrada en el `Sidebar` y protege la ruta automáticamente. Cuando `content` está activo, el portal habilita dos vistas independientes: **Blog** (artículos editoriales, taxonomías y Deploy Hooks) y **Mi Sitio Web** (`site-sections`, constructor visual de campos y editor dinámico de contenido para sitios Astro SSR/SSG).
+- **Feature Toggles de Módulos Comerciales (`features`):** `crm`, `catalog`, `events`, `bookings`, `telemetry`, `blog`, `site_sections`, `media` (editables únicamente por `platform:admin`, con fallback retrocompatible desde el flag legacy `content`). Bajo el patrón **1 API técnica : N módulos comerciales**, **Blog** (`features.blog`) y **Mi Sitio Web** (`features.site_sections`) operan como módulos independientes sobre `content-api` (ambos con acceso a su propio panel de **Deploy Hooks** filtrado por eventos activos). Desactivar un módulo oculta su navegación en `portal/web`, bloquea el acceso en el BFF (`requireFeature` → `403 MODULE_DISABLED`) y en Rust (`ctx.require_feature` → `403 MODULE_DISABLED`) sin borrar datos en DB. Al guardar cambios de `features` desde `PATCH /api/settings`, el BFF refresca inmediatamente el JWT de la sesión activa.
 
 ### Endpoints de Configuración y Branding en `portal/bff`
 
@@ -61,7 +61,7 @@ Cada tenant almacena su configuración en la columna JSONB `tenants.config` de `
 La autenticación es 100% nativa en `services/identity-api` (sin Keycloak):
 
 - **Emisor lógico:** `JWT_ISSUER=ikeda-identity` (`GET /.well-known/jwks.json`).
-- **Hashing y tokens:** Argon2id en `spawn_blocking`, JWT RS256 (15 min) con rotación de `kid`, y refresh tokens opacos (SHA-256 en `refresh_tokens` con RLS y detección de robo por `family_id`).
+- **Hashing y tokens:** Argon2id en `spawn_blocking`, JWT RS256 (15 min) con rotación de `kid` y claim `features` con los módulos activos del tenant, y refresh tokens opacos (SHA-256 en `refresh_tokens` con RLS y detección de robo por `family_id`).
 - **Sesión BFF:** `portal/bff` guarda la sesión en `SessionStore` (memoria acotada `MAX_SESSIONS=10_000`, lista para Redis) con cookie `ikeda_bff_session` (`HttpOnly`, `SameSite=Lax`, `Secure` en HTTPS).
 - **Usuarios demo pre-cargados** (asociados a `demo-tenant`, UUID `11111111-1111-4111-8111-111111111111`):
   - **Admin (`tenant:admin`, `platform:admin`):** `admin@demo.ikedadev.com` / `Admin123!`

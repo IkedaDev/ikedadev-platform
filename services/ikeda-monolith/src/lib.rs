@@ -292,7 +292,7 @@ pub async fn build_from_env(lazy_pools: bool) -> Result<MonolithApp, AppError> {
         .await?;
         let module = catalog_api::build_with_pool(
             pool,
-            cfg.allow_http_urls,
+            &cfg,
             shared_auth.clone(),
             RouterOptions::nested("/catalog"),
         );

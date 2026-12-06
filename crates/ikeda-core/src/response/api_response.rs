@@ -50,6 +50,9 @@ impl PaginationMeta {
 pub struct ApiResponse<T> {
     /// Indicates whether the operation succeeded.
     pub success: bool,
+    /// Optional machine-readable error code (e.g. `"MODULE_DISABLED"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
     /// Optional human-readable message describing the outcome.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
@@ -65,6 +68,7 @@ impl<T> ApiResponse<T> {
     pub fn ok(data: T) -> Self {
         Self {
             success: true,
+            code: None,
             message: None,
             data: Some(data),
             timestamp: Utc::now(),
@@ -75,6 +79,7 @@ impl<T> ApiResponse<T> {
     pub fn created(data: T, message: impl Into<String>) -> Self {
         Self {
             success: true,
+            code: None,
             message: Some(message.into()),
             data: Some(data),
             timestamp: Utc::now(),
@@ -85,6 +90,18 @@ impl<T> ApiResponse<T> {
     pub fn error_with_data(message: impl Into<String>, data: T) -> Self {
         Self {
             success: false,
+            code: None,
+            message: Some(message.into()),
+            data: Some(data),
+            timestamp: Utc::now(),
+        }
+    }
+
+    /// Creates an error response with a machine-readable error code and error data/details.
+    pub fn error_with_code(code: impl Into<String>, message: impl Into<String>, data: T) -> Self {
+        Self {
+            success: false,
+            code: Some(code.into()),
             message: Some(message.into()),
             data: Some(data),
             timestamp: Utc::now(),
@@ -105,6 +122,7 @@ impl ApiResponse<()> {
     pub fn message(message: impl Into<String>) -> Self {
         Self {
             success: true,
+            code: None,
             message: Some(message.into()),
             data: None,
             timestamp: Utc::now(),
@@ -115,6 +133,7 @@ impl ApiResponse<()> {
     pub fn error(message: impl Into<String>) -> Self {
         Self {
             success: false,
+            code: None,
             message: Some(message.into()),
             data: None,
             timestamp: Utc::now(),

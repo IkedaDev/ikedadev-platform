@@ -2,12 +2,15 @@ use super::category_handlers::{self, *};
 use super::item_handlers::{self, *};
 use super::state::AppState;
 use super::variant_handlers::{self, *};
+use super::webhook_handlers::{self, *};
 use crate::application::use_cases::{
-    BatchCatalogItemsQuery, CreateCatalogItemCommand, CreateCategoryCommand, CreateVariantCommand,
-    UpdateCatalogItemCommand, UpdateCategoryCommand, UpdateVariantCommand,
+    BatchCatalogItemsQuery, CreateCatalogItemCommand, CreateCatalogWebhookCommand,
+    CreateCategoryCommand, CreateVariantCommand, UpdateCatalogItemCommand,
+    UpdateCatalogWebhookCommand, UpdateCategoryCommand, UpdateVariantCommand,
 };
 use crate::domain::models::{
-    BundleComponent, CatalogItem, CatalogItemVariant, Category, ItemDetails,
+    BundleComponent, CatalogItem, CatalogItemVariant, CatalogWebhook, CatalogWebhookEvent,
+    Category, ItemDetails,
 };
 use axum::{
     extract::DefaultBodyLimit,
@@ -15,6 +18,9 @@ use axum::{
     Json, Router,
 };
 use ikeda_core::prelude::*;
+use ikeda_core::webhooks::{
+    WebhookFlushItemResult, WebhookFlushSummary, WebhookTestResult, WebhookTriggerMode,
+};
 use ikeda_core::RouterOptions;
 use serde::{Deserialize, Serialize};
 use utoipa::{OpenApi, ToSchema};
@@ -45,7 +51,15 @@ pub struct HealthStatus {
         item_handlers::batch_get_items,
         variant_handlers::create_variant,
         variant_handlers::patch_variant,
-        variant_handlers::delete_variant
+        variant_handlers::delete_variant,
+        webhook_handlers::create_webhook,
+        webhook_handlers::list_webhooks,
+        webhook_handlers::update_webhook,
+        webhook_handlers::delete_webhook,
+        webhook_handlers::test_webhook,
+        webhook_handlers::flush_all_webhooks,
+        webhook_handlers::flush_webhook,
+        webhook_handlers::qstash_flush_webhooks_callback
     ),
     components(
         schemas(
@@ -56,6 +70,10 @@ pub struct HealthStatus {
             ApiResponse<CatalogItem>,
             ApiResponse<Vec<CatalogItem>>,
             ApiResponse<CatalogItemVariant>,
+            ApiResponse<CatalogWebhook>,
+            ApiResponse<Vec<CatalogWebhook>>,
+            ApiResponse<WebhookTestResult>,
+            ApiResponse<WebhookFlushSummary>,
             PaginatedApiResponse<CatalogItem>,
             Category,
             CreateCategoryCommand,
@@ -64,6 +82,14 @@ pub struct HealthStatus {
             ItemDetails,
             BundleComponent,
             CatalogItemVariant,
+            CatalogWebhook,
+            CatalogWebhookEvent,
+            WebhookTriggerMode,
+            WebhookTestResult,
+            WebhookFlushItemResult,
+            WebhookFlushSummary,
+            CreateCatalogWebhookCommand,
+            UpdateCatalogWebhookCommand,
             CreateCatalogItemCommand,
             UpdateCatalogItemCommand,
             BatchCatalogItemsQuery,
@@ -84,7 +110,9 @@ pub struct HealthStatus {
         (name = "Health", description = "Service lifecycle and readiness endpoints"),
         (name = "Categories", description = "Hierarchical catalog categories per tenant"),
         (name = "Items", description = "Unified commercial catalog items (SERVICE, PRODUCT, BUNDLE)"),
-        (name = "Variants", description = "Configurable price and duration variants per item")
+        (name = "Variants", description = "Configurable price and duration variants per item"),
+        (name = "Deploy Hooks", description = "Hybrid SSG Deploy Hooks (IMMEDIATE, DEBOUNCED, MANUAL) with anti-SSRF protection"),
+        (name = "Internal", description = "Signed Upstash QStash internal callbacks")
     ),
     info(
         title = "IkedaDev Catalog API",
@@ -127,8 +155,7 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
     let openapi_url = opts.openapi_url();
     let swagger_redirect = opts.swagger_ui_redirect_url();
 
-    Router::new()
-        .route("/health", get(health_check))
+    let protected = Router::new()
         // Categories
         .route("/v1/categories", post(create_category).get(list_categories))
         .route(
@@ -151,6 +178,25 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
         .route(
             "/v1/items/{id}/variants/{variant_id}",
             patch(patch_variant).delete(delete_variant),
+        )
+        // SSG Deploy Hooks
+        .route("/v1/webhooks", post(create_webhook).get(list_webhooks))
+        .route("/v1/webhooks/flush", post(flush_all_webhooks))
+        .route(
+            "/v1/webhooks/{id}",
+            patch(update_webhook).delete(delete_webhook),
+        )
+        .route("/v1/webhooks/{id}/test", post(test_webhook))
+        .route("/v1/webhooks/{id}/flush", post(flush_webhook))
+        .layer(require_feature_layer(&state, "catalog"));
+
+    Router::new()
+        .route("/health", get(health_check))
+        .merge(protected)
+        // Internal QStash callback (signed via Upstash-Signature, outside feature layer)
+        .route(
+            "/v1/internal/qstash/flush-webhooks",
+            post(qstash_flush_webhooks_callback),
         )
         // OpenAPI JSON + Swagger UI
         .route("/openapi.json", get(move || async move { Json(openapi) }))

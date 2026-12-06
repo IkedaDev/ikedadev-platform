@@ -23,6 +23,10 @@ pub struct ScopeFeatureGroup {
     pub id: String,
     /// Human-readable label for UI display.
     pub label: String,
+    /// Optional tenant `settings.features` key associated with this commercial module
+    /// (supports 1 API : N commercial modules, e.g. `blog` and `site_sections` inside `content-api`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feature_flag: Option<String>,
     /// Scopes belonging to this feature.
     pub scopes: Vec<ScopeDefinition>,
 }
@@ -54,9 +58,10 @@ struct ScopeSpec {
     scope: &'static str,
     api: &'static str,
     api_label: &'static str,
-    feature_flag: Option<&'static str>,
+    api_feature_flag: Option<&'static str>,
     feature: &'static str,
     feature_label: &'static str,
+    feature_flag: Option<&'static str>,
     action: &'static str,
     description: &'static str,
 }
@@ -67,9 +72,10 @@ const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
         scope: "content:blog:read",
         api: "content",
         api_label: "Contenido",
-        feature_flag: Some("content"),
+        api_feature_flag: None,
         feature: "blog",
         feature_label: "Blog (Artículos, Revisiones y Taxonomías)",
+        feature_flag: Some("blog"),
         action: "read",
         description: "Leer artículos, categorías, etiquetas, revisiones y tokens de vista previa.",
     },
@@ -77,9 +83,10 @@ const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
         scope: "content:blog:write",
         api: "content",
         api_label: "Contenido",
-        feature_flag: Some("content"),
+        api_feature_flag: None,
         feature: "blog",
         feature_label: "Blog (Artículos, Revisiones y Taxonomías)",
+        feature_flag: Some("blog"),
         action: "write",
         description: "Crear y editar borradores (DRAFT) y gestionar categorías y etiquetas.",
     },
@@ -87,9 +94,10 @@ const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
         scope: "content:blog:publish",
         api: "content",
         api_label: "Contenido",
-        feature_flag: Some("content"),
+        api_feature_flag: None,
         feature: "blog",
         feature_label: "Blog (Artículos, Revisiones y Taxonomías)",
+        feature_flag: Some("blog"),
         action: "publish",
         description: "Publicar, programar, archivar, restaurar revisiones, editar publicados y eliminar artículos.",
     },
@@ -98,9 +106,10 @@ const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
         scope: "content:sections:read",
         api: "content",
         api_label: "Contenido",
-        feature_flag: Some("content"),
+        api_feature_flag: None,
         feature: "sections",
         feature_label: "Mi Sitio Web (Secciones Dinámicas)",
+        feature_flag: Some("site_sections"),
         action: "read",
         description: "Leer secciones publicadas y borradores del sitio web.",
     },
@@ -108,9 +117,10 @@ const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
         scope: "content:sections:write",
         api: "content",
         api_label: "Contenido",
-        feature_flag: Some("content"),
+        api_feature_flag: None,
         feature: "sections",
         feature_label: "Mi Sitio Web (Secciones Dinámicas)",
+        feature_flag: Some("site_sections"),
         action: "write",
         description: "Editar el contenido de secciones en estado borrador (DRAFT).",
     },
@@ -118,9 +128,10 @@ const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
         scope: "content:sections:publish",
         api: "content",
         api_label: "Contenido",
-        feature_flag: Some("content"),
+        api_feature_flag: None,
         feature: "sections",
         feature_label: "Mi Sitio Web (Secciones Dinámicas)",
+        feature_flag: Some("site_sections"),
         action: "publish",
         description: "Crear secciones, editar estructura no bloqueada, publicar/despublicar y eliminar.",
     },
@@ -129,9 +140,10 @@ const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
         scope: "content:webhooks:read",
         api: "content",
         api_label: "Contenido",
-        feature_flag: Some("content"),
+        api_feature_flag: None,
         feature: "webhooks",
         feature_label: "Deploy Hooks (Webhooks SSG)",
+        feature_flag: None,
         action: "read",
         description: "Listar webhooks de despliegue configurados.",
     },
@@ -139,9 +151,10 @@ const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
         scope: "content:webhooks:write",
         api: "content",
         api_label: "Contenido",
-        feature_flag: Some("content"),
+        api_feature_flag: None,
         feature: "webhooks",
         feature_label: "Deploy Hooks (Webhooks SSG)",
+        feature_flag: None,
         action: "write",
         description: "Crear, editar, probar y eliminar webhooks de despliegue.",
     },
@@ -150,9 +163,10 @@ const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
         scope: "media:read",
         api: "media",
         api_label: "Medios",
-        feature_flag: Some("media"),
+        api_feature_flag: Some("media"),
         feature: "general",
         feature_label: "Biblioteca de Medios",
+        feature_flag: Some("media"),
         action: "read",
         description: "Listar, buscar archivos multimedia y consultar cuota de almacenamiento.",
     },
@@ -160,9 +174,10 @@ const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
         scope: "media:write",
         api: "media",
         api_label: "Medios",
-        feature_flag: Some("media"),
+        api_feature_flag: Some("media"),
         feature: "general",
         feature_label: "Biblioteca de Medios",
+        feature_flag: Some("media"),
         action: "write",
         description: "Subir archivos (presign/confirm) y editar texto alternativo fuera de branding.",
     },
@@ -170,9 +185,10 @@ const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
         scope: "media:delete",
         api: "media",
         api_label: "Medios",
-        feature_flag: Some("media"),
+        api_feature_flag: Some("media"),
         feature: "general",
         feature_label: "Biblioteca de Medios",
+        feature_flag: Some("media"),
         action: "delete",
         description: "Enviar a papelera, restaurar y purgar archivos permanentemente.",
     },
@@ -181,9 +197,10 @@ const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
         scope: "crm:read",
         api: "crm",
         api_label: "CRM",
-        feature_flag: Some("crm"),
+        api_feature_flag: Some("crm"),
         feature: "general",
         feature_label: "Clientes",
+        feature_flag: Some("crm"),
         action: "read",
         description: "Consultar y buscar clientes del tenant.",
     },
@@ -191,9 +208,10 @@ const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
         scope: "crm:write",
         api: "crm",
         api_label: "CRM",
-        feature_flag: Some("crm"),
+        api_feature_flag: Some("crm"),
         feature: "general",
         feature_label: "Clientes",
+        feature_flag: Some("crm"),
         action: "write",
         description: "Crear, editar y eliminar clientes.",
     },
@@ -202,9 +220,10 @@ const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
         scope: "catalog:read",
         api: "catalog",
         api_label: "Catálogo",
-        feature_flag: Some("catalog"),
+        api_feature_flag: Some("catalog"),
         feature: "general",
         feature_label: "Servicios, Productos y Categorías",
+        feature_flag: Some("catalog"),
         action: "read",
         description: "Leer categorías, ítems, variantes y consultas batch.",
     },
@@ -212,20 +231,45 @@ const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
         scope: "catalog:write",
         api: "catalog",
         api_label: "Catálogo",
-        feature_flag: Some("catalog"),
+        api_feature_flag: Some("catalog"),
         feature: "general",
         feature_label: "Servicios, Productos y Categorías",
+        feature_flag: Some("catalog"),
         action: "write",
         description: "Crear, editar y eliminar categorías, ítems y variantes.",
+    },
+    // 4. Catalog API — Deploy Hooks
+    ScopeSpec {
+        scope: "catalog:webhooks:read",
+        api: "catalog",
+        api_label: "Catálogo",
+        api_feature_flag: Some("catalog"),
+        feature: "webhooks",
+        feature_label: "Deploy Hooks (Webhooks SSG)",
+        feature_flag: Some("catalog"),
+        action: "read",
+        description: "Listar webhooks de despliegue del catálogo configurados.",
+    },
+    ScopeSpec {
+        scope: "catalog:webhooks:write",
+        api: "catalog",
+        api_label: "Catálogo",
+        api_feature_flag: Some("catalog"),
+        feature: "webhooks",
+        feature_label: "Deploy Hooks (Webhooks SSG)",
+        feature_flag: Some("catalog"),
+        action: "write",
+        description: "Crear, editar, probar, publicar cambios pendientes y eliminar webhooks del catálogo.",
     },
     // 5. Events API
     ScopeSpec {
         scope: "events:read",
         api: "events",
         api_label: "Agenda / Eventos",
-        feature_flag: Some("events"),
+        api_feature_flag: Some("events"),
         feature: "general",
         feature_label: "Calendarios y Disponibilidad",
+        feature_flag: Some("events"),
         action: "read",
         description: "Leer calendarios, eventos y bloques de disponibilidad.",
     },
@@ -233,9 +277,10 @@ const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
         scope: "events:write",
         api: "events",
         api_label: "Agenda / Eventos",
-        feature_flag: Some("events"),
+        api_feature_flag: Some("events"),
         feature: "general",
         feature_label: "Calendarios y Disponibilidad",
+        feature_flag: Some("events"),
         action: "write",
         description: "Crear, editar y eliminar calendarios, eventos y excepciones.",
     },
@@ -244,9 +289,10 @@ const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
         scope: "bookings:read",
         api: "bookings",
         api_label: "Reservas",
-        feature_flag: Some("bookings"),
+        api_feature_flag: Some("bookings"),
         feature: "general",
         feature_label: "Gestión de Reservas",
+        feature_flag: Some("bookings"),
         action: "read",
         description: "Consultar y buscar reservas del tenant.",
     },
@@ -254,9 +300,10 @@ const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
         scope: "bookings:write",
         api: "bookings",
         api_label: "Reservas",
-        feature_flag: Some("bookings"),
+        api_feature_flag: Some("bookings"),
         feature: "general",
         feature_label: "Gestión de Reservas",
+        feature_flag: Some("bookings"),
         action: "write",
         description: "Crear, confirmar, completar, cancelar y eliminar reservas.",
     },
@@ -265,9 +312,10 @@ const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
         scope: "telemetry:read",
         api: "telemetry",
         api_label: "Telemetría",
-        feature_flag: Some("telemetry"),
+        api_feature_flag: Some("telemetry"),
         feature: "general",
         feature_label: "Actividad y Métricas",
+        feature_flag: Some("telemetry"),
         action: "read",
         description: "Consultar timeline de clientes, búsqueda de eventos y métricas.",
     },
@@ -275,9 +323,10 @@ const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
         scope: "telemetry:write",
         api: "telemetry",
         api_label: "Telemetría",
-        feature_flag: Some("telemetry"),
+        api_feature_flag: Some("telemetry"),
         feature: "general",
         feature_label: "Actividad y Métricas",
+        feature_flag: Some("telemetry"),
         action: "write",
         description: "Ingestar eventos de tracking y auditoría (individual y batch).",
     },
@@ -286,9 +335,10 @@ const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
         scope: "identity:read",
         api: "identity",
         api_label: "Identidad",
-        feature_flag: None,
+        api_feature_flag: None,
         feature: "general",
         feature_label: "Usuarios y Claves del Tenant",
+        feature_flag: None,
         action: "read",
         description: "Leer usuarios y API Keys del tenant.",
     },
@@ -296,9 +346,10 @@ const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
         scope: "identity:write",
         api: "identity",
         api_label: "Identidad",
-        feature_flag: None,
+        api_feature_flag: None,
         feature: "general",
         feature_label: "Usuarios y Claves del Tenant",
+        feature_flag: None,
         action: "write",
         description: "Gestionar usuarios y API Keys del tenant (nunca privilegios de administrador).",
     },
@@ -340,6 +391,35 @@ pub fn is_allowed_user_granular_scope(scope: &str) -> bool {
     is_allowed_api_key_scope(scope) && !scope.starts_with("identity:")
 }
 
+/// Returns the list of commercial feature keys of which AT LEAST ONE must be active on the tenant
+/// to mint an API Key carrying `scope`. Returns `None` when the scope is not gated by a feature flag.
+#[must_use]
+pub fn required_any_feature_for_scope(scope: &str) -> Option<&'static [&'static str]> {
+    if scope.starts_with("content:blog:") {
+        Some(&["blog"])
+    } else if scope.starts_with("content:sections:") {
+        Some(&["site_sections"])
+    } else if scope.starts_with("content:webhooks:")
+        || matches!(scope, "content:read" | "content:write" | "content:publish")
+    {
+        Some(&["blog", "site_sections"])
+    } else if scope.starts_with("media:") {
+        Some(&["media"])
+    } else if scope.starts_with("crm:") {
+        Some(&["crm"])
+    } else if scope.starts_with("catalog:") {
+        Some(&["catalog"])
+    } else if scope.starts_with("events:") {
+        Some(&["events"])
+    } else if scope.starts_with("bookings:") {
+        Some(&["bookings"])
+    } else if scope.starts_with("telemetry:") {
+        Some(&["telemetry"])
+    } else {
+        None
+    }
+}
+
 /// Builds the structured API Key scope catalog grouped by API and functionality.
 #[must_use]
 pub fn api_key_scope_catalog() -> ApiKeyScopeCatalog {
@@ -362,7 +442,7 @@ pub fn api_key_scope_catalog() -> ApiKeyScopeCatalog {
                 groups.push(ScopeApiGroup {
                     api: spec.api.to_string(),
                     label: spec.api_label.to_string(),
-                    feature_flag: spec.feature_flag.map(ToString::to_string),
+                    feature_flag: spec.api_feature_flag.map(ToString::to_string),
                     features: Vec::new(),
                 });
                 match groups.last_mut() {
@@ -378,6 +458,7 @@ pub fn api_key_scope_catalog() -> ApiKeyScopeCatalog {
                 api_group.features.push(ScopeFeatureGroup {
                     id: spec.feature.to_string(),
                     label: spec.feature_label.to_string(),
+                    feature_flag: spec.feature_flag.map(ToString::to_string),
                     scopes: Vec::new(),
                 });
                 match api_group.features.last_mut() {

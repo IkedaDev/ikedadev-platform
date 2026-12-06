@@ -39,6 +39,9 @@ pub struct AuthUserInfo {
     pub email: String,
     pub full_name: String,
     pub roles: Vec<String>,
+    /// Active commercial feature keys for the user's tenant (embedded in JWT `features` claim).
+    #[serde(default)]
+    pub features: Vec<String>,
     pub must_change_password: bool,
 }
 

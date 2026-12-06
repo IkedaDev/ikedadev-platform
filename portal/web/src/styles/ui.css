@@ -5324,3 +5324,32 @@ textarea {
   color: var(--color-text-muted);
   text-align: center;
 }
+
+/* Compact aligned row actions in data tables */
+.table-actions-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.table-actions-cell > .btn {
+  flex-shrink: 0;
+}
+
+.table-action-danger {
+  color: var(--color-text-muted);
+}
+
+.table-action-danger:hover:not(:disabled) {
+  color: var(--color-danger);
+  background-color: var(--color-danger-soft);
+}
+
+@media (max-width: 768px) {
+  .table-actions-cell {
+    flex-wrap: wrap;
+    white-space: normal;
+  }
+}

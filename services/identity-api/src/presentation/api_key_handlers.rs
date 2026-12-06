@@ -6,7 +6,7 @@ use crate::application::use_cases::{
 use crate::domain::models::{ApiKeySummary, CreatedApiKey};
 use crate::domain::scopes::{
     api_key_scope_catalog, is_allowed_api_key_scope, is_privileged_escalation_scope,
-    is_valid_scope_identifier, ApiKeyScopeCatalog,
+    is_valid_scope_identifier, required_any_feature_for_scope, ApiKeyScopeCatalog,
 };
 use axum::{
     extract::{Path, State},
@@ -16,7 +16,8 @@ use axum::{
 };
 use ikeda_core::error::{AppError, ValidationErrorDetail};
 use ikeda_core::response::ApiResponse;
-use ikeda_core::tenant::TenantContext;
+use ikeda_core::tenant::{resolve_enabled_features_from_json, TenantContext};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 /// Required scope for tenant-level administration.
@@ -120,6 +121,24 @@ pub(crate) fn validate_and_authorize_scopes(
     Ok(normalized)
 }
 
+/// Ensures no requested API key scope targets a commercial module disabled for the tenant.
+pub(crate) fn validate_scopes_against_enabled_features(
+    scopes: &[String],
+    enabled_features: &HashSet<String>,
+) -> Result<(), AppError> {
+    for scope in scopes {
+        if let Some(required_any) = required_any_feature_for_scope(scope) {
+            if !required_any.iter().any(|f| enabled_features.contains(*f)) {
+                return Err(AppError::ModuleDisabled(format!(
+                    "Cannot grant scope '{scope}' because its required module ({}) is disabled for this tenant",
+                    required_any.join(" or ")
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Returns the official catalog of granular API key scopes grouped by API and functionality.
 #[utoipa::path(
     get,
@@ -157,6 +176,17 @@ pub async fn create_api_key(
 ) -> Result<impl IntoResponse, AppError> {
     require_identity_write(&ctx)?;
     cmd.scopes = validate_and_authorize_scopes(&ctx, &cmd.scopes)?;
+    if let Some(tenant) = state.tenant_repo.find_by_id(ctx.tenant_id).await? {
+        let raw_features = tenant
+            .config
+            .get("features")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}));
+        let enabled = resolve_enabled_features_from_json(&raw_features);
+        validate_scopes_against_enabled_features(&cmd.scopes, &enabled)?;
+    } else if let Some(ref enabled) = ctx.enabled_features {
+        validate_scopes_against_enabled_features(&cmd.scopes, enabled)?;
+    }
     let use_case = CreateApiKeyUseCase::new(state.api_key_repo.clone());
     let created = use_case.execute(ctx.tenant_id, cmd).await?;
     Ok((

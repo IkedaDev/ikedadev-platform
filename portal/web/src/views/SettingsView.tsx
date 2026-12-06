@@ -85,9 +85,14 @@ const FEATURE_MODULES: Array<{
     description: 'Historial de acciones y cambios del equipo.',
   },
   {
-    key: 'content',
-    label: 'Contenido / Blog',
-    description: 'Editor visual de artículos, categorías, secciones web y Deploy Hooks SSG.',
+    key: 'blog',
+    label: 'Blog',
+    description: 'Editor visual de artículos, revisiones, vista previa y taxonomías.',
+  },
+  {
+    key: 'site_sections',
+    label: 'Mi Sitio Web',
+    description: 'Secciones dinámicas y variables estáticas de tu sitio público.',
   },
   {
     key: 'media',

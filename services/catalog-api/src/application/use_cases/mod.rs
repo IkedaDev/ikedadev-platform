@@ -1,6 +1,7 @@
 pub mod category_use_cases;
 pub mod item_use_cases;
 pub mod variant_use_cases;
+pub mod webhook_use_cases;
 
 pub use category_use_cases::{
     CreateCategoryCommand, CreateCategoryUseCase, DeleteCategoryUseCase, ListCategoriesUseCase,
@@ -15,3 +16,4 @@ pub use variant_use_cases::{
     CreateVariantCommand, CreateVariantUseCase, DeleteVariantUseCase, UpdateVariantCommand,
     UpdateVariantUseCase,
 };
+pub use webhook_use_cases::{CreateCatalogWebhookCommand, UpdateCatalogWebhookCommand};

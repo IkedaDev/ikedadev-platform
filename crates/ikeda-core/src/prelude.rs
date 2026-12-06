@@ -11,8 +11,8 @@ pub use crate::observability::{
 };
 pub use crate::response::{ApiResponse, PaginatedApiResponse, PaginationMeta};
 pub use crate::tenant::{
-    hash_api_key, ApiKeyValidator, AuthSource, AuthenticatedKey, AuthenticatedUser,
-    CachedApiKeyValidator, JwksConfig, JwksJwtValidator, JwtValidator, TenantContext,
-    DEFAULT_API_KEY_CACHE_TTL_SECS, HEADER_API_KEY, HEADER_SCOPES, HEADER_TENANT_ID,
-    HEADER_USER_ID,
+    hash_api_key, require_any_feature_layer, require_feature_layer, ApiKeyValidator, AuthSource,
+    AuthenticatedKey, AuthenticatedUser, CachedApiKeyValidator, JwksConfig, JwksJwtValidator,
+    JwtValidator, TenantContext, DEFAULT_API_KEY_CACHE_TTL_SECS, HEADER_API_KEY, HEADER_SCOPES,
+    HEADER_TENANT_ID, HEADER_USER_ID,
 };

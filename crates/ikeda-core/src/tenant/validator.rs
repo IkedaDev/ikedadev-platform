@@ -1,6 +1,6 @@
 use crate::error::AppError;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 use uuid::Uuid;
@@ -18,6 +18,8 @@ pub struct AuthenticatedKey {
     pub tenant_id: Uuid,
     /// Authorized scopes/permissions.
     pub scopes: Vec<String>,
+    /// Commercial modules/features enabled for the owning tenant (resolved from `tenants.config.features`).
+    pub enabled_features: Option<HashSet<String>>,
 }
 
 /// Asynchronous port for validating API key hashes against a persistence store.
@@ -26,6 +28,9 @@ pub trait ApiKeyValidator: Send + Sync {
     /// Validates a SHA-256 key hash and returns the authorized tenant and scopes if valid and active.
     async fn validate_key_hash(&self, key_hash: &str)
         -> Result<Option<AuthenticatedKey>, AppError>;
+
+    /// Invalidates any cached API key entries belonging to `tenant_id` (default no-op for uncached validators).
+    async fn invalidate_tenant(&self, _tenant_id: Uuid) {}
 }
 
 /// Generic in-memory TTL caching decorator wrapping any `ApiKeyValidator`.
@@ -53,6 +58,12 @@ impl<V: ApiKeyValidator> CachedApiKeyValidator<V> {
             ttl,
             cache: RwLock::new(HashMap::new()),
         }
+    }
+
+    /// Removes all cached API key entries belonging to `tenant_id` without affecting other tenants.
+    pub async fn invalidate_tenant_entries(&self, tenant_id: Uuid) {
+        let mut guard = self.cache.write().await;
+        guard.retain(|_, (_, auth)| auth.tenant_id != tenant_id);
     }
 }
 
@@ -96,6 +107,11 @@ impl<V: ApiKeyValidator> ApiKeyValidator for CachedApiKeyValidator<V> {
         }
 
         Ok(result)
+    }
+
+    async fn invalidate_tenant(&self, tenant_id: Uuid) {
+        self.invalidate_tenant_entries(tenant_id).await;
+        self.inner.invalidate_tenant(tenant_id).await;
     }
 }
 

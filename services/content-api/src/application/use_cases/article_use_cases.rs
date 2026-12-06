@@ -17,6 +17,7 @@ use chrono::{DateTime, Utc};
 use ikeda_core::criteria::Criteria;
 use ikeda_core::error::AppError;
 use ikeda_core::tenant::TenantContext;
+use ikeda_core::webhooks::WebhookDelayScheduler;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use utoipa::ToSchema;
@@ -214,7 +215,7 @@ pub async fn search_articles(
 pub async fn update_article(
     repo: &dyn ArticleRepository,
     webhook_repo: Arc<dyn WebhookRepository>,
-    http_client: reqwest::Client,
+    webhook_scheduler: Arc<dyn WebhookDelayScheduler>,
     ctx: &TenantContext,
     id: Uuid,
     cmd: UpdateArticleCommand,
@@ -340,7 +341,7 @@ pub async fn update_article(
     if updated.status == ArticleStatus::Published {
         dispatch_deploy_hooks(
             webhook_repo,
-            http_client,
+            webhook_scheduler,
             ctx.tenant_id,
             WebhookEvent::ArticleUpdated,
             updated.id,
@@ -357,7 +358,7 @@ pub async fn update_article_status(
     repo: &dyn ArticleRepository,
     scheduler: &dyn SchedulerPort,
     webhook_repo: Arc<dyn WebhookRepository>,
-    http_client: reqwest::Client,
+    webhook_scheduler: Arc<dyn WebhookDelayScheduler>,
     ctx: &TenantContext,
     id: Uuid,
     cmd: UpdateArticleStatusCommand,
@@ -413,7 +414,7 @@ pub async fn update_article_status(
     } else if cmd.status == ArticleStatus::Published {
         dispatch_deploy_hooks(
             webhook_repo,
-            http_client,
+            webhook_scheduler,
             ctx.tenant_id,
             WebhookEvent::ArticlePublished,
             updated.id,
@@ -424,7 +425,7 @@ pub async fn update_article_status(
     {
         dispatch_deploy_hooks(
             webhook_repo,
-            http_client,
+            webhook_scheduler,
             ctx.tenant_id,
             WebhookEvent::ArticleUnpublished,
             updated.id,
@@ -439,7 +440,7 @@ pub async fn update_article_status(
 pub async fn delete_article(
     repo: &dyn ArticleRepository,
     webhook_repo: Arc<dyn WebhookRepository>,
-    http_client: reqwest::Client,
+    webhook_scheduler: Arc<dyn WebhookDelayScheduler>,
     ctx: &TenantContext,
     id: Uuid,
 ) -> Result<(), AppError> {
@@ -449,7 +450,7 @@ pub async fn delete_article(
     if deleted.status == ArticleStatus::Published {
         dispatch_deploy_hooks(
             webhook_repo,
-            http_client,
+            webhook_scheduler,
             ctx.tenant_id,
             WebhookEvent::ArticleUnpublished,
             deleted.id,
@@ -478,7 +479,7 @@ pub async fn list_article_revisions(
 pub async fn restore_article_revision(
     repo: &dyn ArticleRepository,
     webhook_repo: Arc<dyn WebhookRepository>,
-    http_client: reqwest::Client,
+    webhook_scheduler: Arc<dyn WebhookDelayScheduler>,
     ctx: &TenantContext,
     article_id: Uuid,
     revision_id: Uuid,
@@ -536,7 +537,7 @@ pub async fn restore_article_revision(
     if updated.status == ArticleStatus::Published {
         dispatch_deploy_hooks(
             webhook_repo,
-            http_client,
+            webhook_scheduler,
             ctx.tenant_id,
             WebhookEvent::ArticleUpdated,
             updated.id,
@@ -580,7 +581,7 @@ pub async fn handle_qstash_scheduled_publish(
     repo: &dyn ArticleRepository,
     scheduler: &dyn SchedulerPort,
     webhook_repo: Arc<dyn WebhookRepository>,
-    http_client: reqwest::Client,
+    webhook_scheduler: Arc<dyn WebhookDelayScheduler>,
     signature_header: &str,
     raw_body: &[u8],
 ) -> Result<Article, AppError> {
@@ -615,7 +616,7 @@ pub async fn handle_qstash_scheduled_publish(
 
     dispatch_deploy_hooks(
         webhook_repo,
-        http_client,
+        webhook_scheduler,
         payload.tenant_id,
         WebhookEvent::ArticlePublished,
         published.id,

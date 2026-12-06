@@ -66,6 +66,13 @@ export function extractRolesFromClaims(claims: Record<string, unknown>): string[
   return rawRoles.filter((r): r is string => typeof r === 'string' && r.trim().length > 0);
 }
 
+export function extractFeaturesFromClaims(claims: Record<string, unknown>): string[] | undefined {
+  if (!Array.isArray(claims.features)) return undefined;
+  return claims.features
+    .filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+    .map((f) => f.trim());
+}
+
 export function extractSessionUser(
   accessToken: string,
   userHint?: NativeAuthTokenResponse['user'],
@@ -92,12 +99,18 @@ export function extractSessionUser(
     (typeof accessClaims.tenant_id === 'string' && accessClaims.tenant_id) ||
     null;
 
+  const features =
+    Array.isArray(userHint?.features)
+      ? userHint.features
+      : extractFeaturesFromClaims(accessClaims);
+
   return {
     id: userHint?.id || (typeof accessClaims.sub === 'string' ? accessClaims.sub : ''),
     email,
     name,
     tenant_id,
     roles,
+    ...(features !== undefined ? { features } : {}),
     must_change_password: Boolean(userHint?.must_change_password),
   };
 }
@@ -166,6 +179,7 @@ export async function refreshSessionTokens(session: BffSession): Promise<BffSess
   let activeExpiresAt = now + tokens.expires_in * 1000;
   let activeImpersonating: ImpersonatedTenant | null = null;
   let activeTenantId = baseUser.tenant_id;
+  let activeFeatures = baseUser.features;
 
   // Preserve active platform:admin tenant switch across proactive access token refresh
   if (
@@ -181,6 +195,7 @@ export async function refreshSessionTokens(session: BffSession): Promise<BffSess
       activeAccessToken = switched.data.access_token;
       activeExpiresAt = now + switched.data.expires_in * 1000;
       activeTenantId = switched.data.tenant_id;
+      activeFeatures = extractFeaturesFromClaims(decodeJwtPayload(switched.data.access_token));
       activeImpersonating = {
         id: switched.data.tenant_id,
         slug: switched.data.tenant_slug,
@@ -200,6 +215,7 @@ export async function refreshSessionTokens(session: BffSession): Promise<BffSess
     user: {
       ...baseUser,
       tenant_id: activeTenantId,
+      ...(activeFeatures !== undefined ? { features: activeFeatures } : {}),
       home_tenant_id: homeTenantId,
       impersonating_tenant: activeImpersonating,
     },
@@ -304,6 +320,8 @@ export async function switchSessionTenant(
         name: switched.data.tenant_name,
       };
 
+  const switchedFeatures = extractFeaturesFromClaims(decodeJwtPayload(switched.data.access_token));
+
   const updated: BffSession = {
     ...session,
     accessToken: switched.data.access_token,
@@ -313,6 +331,7 @@ export async function switchSessionTenant(
     user: {
       ...session.user,
       tenant_id: switched.data.tenant_id,
+      ...(switchedFeatures !== undefined ? { features: switchedFeatures } : {}),
       home_tenant_id: homeTenantId,
       impersonating_tenant: nextImpersonating,
     },
@@ -320,4 +339,22 @@ export async function switchSessionTenant(
 
   await activeStore.set(updated);
   return { ok: true, session: updated };
+}
+
+/**
+ * Forces an immediate token refresh for an active BFF session (e.g. after `platform:admin`
+ * toggles commercial `features` on the currently active tenant so the JWT `features` claim
+ * reflects the change immediately without waiting for TTL expiry).
+ */
+export async function forceRefreshSessionById(
+  sessionId: string | undefined,
+): Promise<BffSession | null> {
+  if (!sessionId) return null;
+  const session = await activeStore.get(sessionId);
+  if (!session || !session.refreshToken) return null;
+  try {
+    return await refreshSessionTokens(session);
+  } catch {
+    return null;
+  }
 }

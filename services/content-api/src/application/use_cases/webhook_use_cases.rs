@@ -1,61 +1,19 @@
 use crate::application::rbac::{require_webhooks_read, require_webhooks_write};
 use crate::domain::models::{PublishWebhook, WebhookEvent};
 use crate::domain::ports::{CreateWebhookData, UpdateWebhookData, WebhookRepository};
-use crate::domain::services::{
-    is_blocked_ip, validate_webhook_events, validate_webhook_target_url,
-};
+use crate::domain::services::{validate_webhook_events, validate_webhook_target_url};
 use chrono::Utc;
 use ikeda_core::error::AppError;
 use ikeda_core::tenant::TenantContext;
+use ikeda_core::webhooks::{
+    deliver_webhook, validate_cooldown_seconds, WebhookDelayScheduler, WebhookFlushItemResult,
+    WebhookFlushPayload, WebhookFlushSummary, WebhookTestResult, WebhookTriggerMode,
+    DEFAULT_COOLDOWN_SECONDS,
+};
 use serde::{Deserialize, Serialize};
-use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
-use url::Url;
 use utoipa::ToSchema;
 use uuid::Uuid;
-
-/// Resolves DNS for a validated webhook URL, rejects any non-public IP address,
-/// and returns a redirect-disabled `reqwest::Client` pinned to the verified IP
-/// to prevent both DNS-based SSRF and DNS rebinding.
-async fn build_ssrf_safe_client(safe_url: &str) -> Result<reqwest::Client, AppError> {
-    let parsed = Url::parse(safe_url)
-        .map_err(|_| AppError::BadRequest("target_url is not a valid URL".to_string()))?;
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| AppError::BadRequest("target_url must include a host".to_string()))?;
-    let port = parsed.port_or_known_default().unwrap_or(443);
-
-    let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|e| AppError::BadRequest(format!("Failed to resolve webhook host '{host}': {e}")))?
-        .collect();
-
-    if resolved.is_empty() {
-        return Err(AppError::BadRequest(format!(
-            "Webhook host '{host}' did not resolve to any IP address"
-        )));
-    }
-
-    for addr in &resolved {
-        if is_blocked_ip(addr.ip()) {
-            return Err(AppError::BadRequest(format!(
-                "SSRF protection blocked resolved non-public IP '{}' for host '{host}'",
-                addr.ip()
-            )));
-        }
-    }
-
-    let pinned = resolved[0];
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(5))
-        .resolve(host, pinned)
-        .build()
-        .map_err(|e| {
-            AppError::InternalServerError(format!("Failed to build webhook HTTP client: {e}"))
-        })
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CreateWebhookCommand {
@@ -65,6 +23,10 @@ pub struct CreateWebhookCommand {
     pub events: Option<Vec<String>>,
     #[serde(default)]
     pub is_active: Option<bool>,
+    #[serde(default)]
+    pub trigger_mode: Option<WebhookTriggerMode>,
+    #[serde(default)]
+    pub cooldown_seconds: Option<i32>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
@@ -73,13 +35,41 @@ pub struct UpdateWebhookCommand {
     pub target_url: Option<String>,
     pub events: Option<Vec<String>>,
     pub is_active: Option<bool>,
+    pub trigger_mode: Option<WebhookTriggerMode>,
+    pub cooldown_seconds: Option<i32>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct WebhookTestResult {
-    pub webhook_id: Uuid,
-    pub status_code: i16,
-    pub ok: bool,
+fn validate_webhook_events_against_features(
+    ctx: &TenantContext,
+    events: &[String],
+) -> Result<(), AppError> {
+    for ev in events {
+        if ev.starts_with("article.") {
+            ctx.require_feature("blog")?;
+        } else if ev.starts_with("section.") {
+            ctx.require_feature("site_sections")?;
+        }
+    }
+    Ok(())
+}
+
+fn default_webhook_events_for_context(ctx: &TenantContext) -> Vec<String> {
+    let mut events = Vec::new();
+    if ctx.has_feature("blog") {
+        events.extend([
+            "article.published".to_string(),
+            "article.updated".to_string(),
+            "article.unpublished".to_string(),
+        ]);
+    }
+    if ctx.has_feature("site_sections") {
+        events.extend([
+            "section.published".to_string(),
+            "section.updated".to_string(),
+            "section.unpublished".to_string(),
+        ]);
+    }
+    events
 }
 
 pub async fn create_webhook(
@@ -98,13 +88,16 @@ pub async fn create_webhook(
 
     let target_url = validate_webhook_target_url(&cmd.target_url)?;
     let events = match cmd.events {
-        Some(ev) => validate_webhook_events(&ev)?,
-        None => vec![
-            "article.published".to_string(),
-            "article.updated".to_string(),
-            "article.unpublished".to_string(),
-        ],
+        Some(ev) => {
+            let validated = validate_webhook_events(&ev)?;
+            validate_webhook_events_against_features(ctx, &validated)?;
+            validated
+        }
+        None => default_webhook_events_for_context(ctx),
     };
+    let trigger_mode = cmd.trigger_mode.unwrap_or(WebhookTriggerMode::Debounced);
+    let cooldown_seconds =
+        validate_cooldown_seconds(cmd.cooldown_seconds.unwrap_or(DEFAULT_COOLDOWN_SECONDS))?;
 
     repo.create(CreateWebhookData {
         tenant_id: ctx.tenant_id,
@@ -112,6 +105,8 @@ pub async fn create_webhook(
         target_url,
         events,
         is_active: cmd.is_active.unwrap_or(true),
+        trigger_mode,
+        cooldown_seconds,
     })
     .await
 }
@@ -151,7 +146,16 @@ pub async fn update_webhook(
     };
 
     let events = match cmd.events {
-        Some(ev) => Some(validate_webhook_events(&ev)?),
+        Some(ev) => {
+            let validated = validate_webhook_events(&ev)?;
+            validate_webhook_events_against_features(ctx, &validated)?;
+            Some(validated)
+        }
+        None => None,
+    };
+
+    let cooldown_seconds = match cmd.cooldown_seconds {
+        Some(secs) => Some(validate_cooldown_seconds(secs)?),
         None => None,
     };
 
@@ -163,6 +167,8 @@ pub async fn update_webhook(
             target_url,
             events,
             is_active: cmd.is_active,
+            trigger_mode: cmd.trigger_mode,
+            cooldown_seconds,
         },
     )
     .await
@@ -180,7 +186,6 @@ pub async fn delete_webhook(
 /// Sends a test POST request to a configured Deploy Hook and records the status code.
 pub async fn test_webhook(
     repo: &dyn WebhookRepository,
-    http_client: &reqwest::Client,
     ctx: &TenantContext,
     id: Uuid,
 ) -> Result<WebhookTestResult, AppError> {
@@ -191,44 +196,258 @@ pub async fn test_webhook(
         .await?
         .ok_or_else(|| AppError::NotFound(format!("Webhook '{id}' not found")))?;
 
+    // Validate upfront so SSRF-blocked URLs return 400 directly on manual test
     let safe_url = validate_webhook_target_url(&webhook.target_url)?;
-    let _ = http_client;
-    let safe_client = build_ssrf_safe_client(&safe_url).await?;
     let payload = serde_json::json!({
         "event": "webhook.test",
+        "service": "content",
         "tenant_id": ctx.tenant_id,
         "webhook_id": webhook.id,
         "timestamp": Utc::now().to_rfc3339(),
     });
 
-    let status_code: i16 = match safe_client
-        .post(&safe_url)
-        .timeout(Duration::from_secs(5))
-        .json(&payload)
-        .send()
-        .await
-    {
-        Ok(res) => i16::try_from(res.status().as_u16()).unwrap_or(500),
-        Err(err) => {
-            tracing::warn!(webhook_id = %webhook.id, error = %err, "Deploy hook test delivery failed");
-            0
-        }
-    };
+    let delivery = deliver_webhook(&safe_url, &payload).await;
+    if let Some(ref err) = delivery.error {
+        tracing::warn!(webhook_id = %webhook.id, error = %err, "Deploy hook test delivery failed");
+    }
 
-    repo.record_delivery(ctx.tenant_id, webhook.id, status_code)
+    repo.record_delivery(ctx.tenant_id, webhook.id, delivery.status_code)
         .await?;
 
     Ok(WebhookTestResult {
         webhook_id: webhook.id,
-        status_code,
-        ok: (200..300).contains(&status_code),
+        status_code: delivery.status_code,
+        ok: delivery.ok,
     })
 }
 
-/// Fires all active tenant Deploy Hooks subscribed to `event` asynchronously (fire-and-forget).
+/// Atomically claims and delivers a single claimed webhook, always recording `last_triggered_at`
+/// and `last_status_code` (both on success and on HTTP/network failure).
+async fn deliver_claimed_webhook(
+    repo: &dyn WebhookRepository,
+    hook: PublishWebhook,
+    flushed_changes: i32,
+    trigger_reason: &str,
+) -> WebhookFlushItemResult {
+    let payload = serde_json::json!({
+        "event": "content.flush",
+        "service": "content",
+        "trigger": trigger_reason,
+        "tenant_id": hook.tenant_id,
+        "webhook_id": hook.id,
+        "flushed_changes": flushed_changes,
+        "timestamp": Utc::now().to_rfc3339(),
+    });
+
+    let delivery = deliver_webhook(&hook.target_url, &payload).await;
+    if let Some(ref err) = delivery.error {
+        tracing::warn!(
+            tenant_id = %hook.tenant_id,
+            webhook_id = %hook.id,
+            status_code = delivery.status_code,
+            error = %err,
+            "Content deploy hook flush delivery failed"
+        );
+    }
+
+    if let Err(err) = repo
+        .record_delivery(hook.tenant_id, hook.id, delivery.status_code)
+        .await
+    {
+        tracing::warn!(
+            tenant_id = %hook.tenant_id,
+            webhook_id = %hook.id,
+            error = %err,
+            "Failed to record content webhook flush delivery status"
+        );
+    }
+
+    WebhookFlushItemResult {
+        webhook_id: hook.id,
+        status_code: delivery.status_code,
+        ok: delivery.ok,
+        flushed_changes,
+    }
+}
+
+/// Manually flushes all pending active Deploy Hooks for the authenticated tenant.
+pub async fn flush_all_webhooks(
+    repo: &dyn WebhookRepository,
+    ctx: &TenantContext,
+) -> Result<WebhookFlushSummary, AppError> {
+    require_webhooks_write(ctx)?;
+
+    let claimed = repo.claim_all_pending(ctx.tenant_id).await?;
+    let mut results = Vec::with_capacity(claimed.len());
+    for (hook, flushed_changes) in claimed {
+        results.push(deliver_claimed_webhook(repo, hook, flushed_changes, "manual").await);
+    }
+
+    Ok(WebhookFlushSummary {
+        flushed_count: results.len(),
+        results,
+    })
+}
+
+/// Manually flushes a single pending Deploy Hook for the authenticated tenant.
+pub async fn flush_webhook_by_id(
+    repo: &dyn WebhookRepository,
+    ctx: &TenantContext,
+    id: Uuid,
+) -> Result<WebhookFlushSummary, AppError> {
+    require_webhooks_write(ctx)?;
+
+    // Ensure webhook exists for this tenant (404 if missing)
+    if repo.find_by_id(ctx.tenant_id, id).await?.is_none() {
+        return Err(AppError::NotFound(format!("Webhook '{id}' not found")));
+    }
+
+    let mut results = Vec::new();
+    if let Some((hook, flushed_changes)) = repo.claim_pending_by_id(ctx.tenant_id, id).await? {
+        results.push(deliver_claimed_webhook(repo, hook, flushed_changes, "manual").await);
+    }
+
+    Ok(WebhookFlushSummary {
+        flushed_count: results.len(),
+        results,
+    })
+}
+
+/// Executes an atomic claim + delivery for a delayed flush (invoked by QStash callback or local timer).
+pub async fn execute_scheduled_flush(
+    repo: &dyn WebhookRepository,
+    payload: WebhookFlushPayload,
+) -> Result<WebhookFlushSummary, AppError> {
+    let mut results = Vec::new();
+    if let Some((hook, flushed_changes)) = repo
+        .claim_pending_by_id(payload.tenant_id, payload.webhook_id)
+        .await?
+    {
+        results.push(deliver_claimed_webhook(repo, hook, flushed_changes, "debounced").await);
+    } else {
+        tracing::info!(
+            tenant_id = %payload.tenant_id,
+            webhook_id = %payload.webhook_id,
+            "Scheduled content webhook flush was already published (no-op)"
+        );
+    }
+
+    Ok(WebhookFlushSummary {
+        flushed_count: results.len(),
+        results,
+    })
+}
+
+/// Handles the signed Upstash QStash callback (`POST /v1/internal/qstash/flush-webhooks`).
+pub async fn handle_qstash_flush_callback(
+    repo: &dyn WebhookRepository,
+    scheduler: &dyn WebhookDelayScheduler,
+    signature_header: &str,
+    raw_body: &[u8],
+) -> Result<WebhookFlushSummary, AppError> {
+    scheduler.verify_callback_signature(signature_header, raw_body)?;
+    let payload: WebhookFlushPayload = serde_json::from_slice(raw_body)
+        .map_err(|e| AppError::BadRequest(format!("Invalid webhook flush payload: {e}")))?;
+
+    execute_scheduled_flush(repo, payload).await
+}
+
+/// Core hybrid event handler executed asynchronously (fire-and-forget, never blocks mutations).
+async fn handle_event_for_hooks(
+    webhook_repo: Arc<dyn WebhookRepository>,
+    webhook_scheduler: Arc<dyn WebhookDelayScheduler>,
+    tenant_id: Uuid,
+    event_name: &'static str,
+    immediate_payload: serde_json::Value,
+) {
+    let hooks = match webhook_repo
+        .find_active_for_event(tenant_id, event_name)
+        .await
+    {
+        Ok(h) => h,
+        Err(err) => {
+            tracing::warn!(
+                tenant_id = %tenant_id,
+                event = event_name,
+                error = %err,
+                "Failed to load publish webhooks for dispatch"
+            );
+            return;
+        }
+    };
+
+    for hook in hooks {
+        match hook.trigger_mode {
+            WebhookTriggerMode::Immediate => {
+                let delivery = deliver_webhook(&hook.target_url, &immediate_payload).await;
+                if let Some(ref err) = delivery.error {
+                    tracing::warn!(
+                        webhook_id = %hook.id,
+                        event = event_name,
+                        error = %err,
+                        "Immediate deploy hook delivery failed"
+                    );
+                }
+                if let Err(err) = webhook_repo
+                    .record_delivery(tenant_id, hook.id, delivery.status_code)
+                    .await
+                {
+                    tracing::warn!(
+                        webhook_id = %hook.id,
+                        error = %err,
+                        "Failed to record webhook delivery status"
+                    );
+                }
+            }
+            WebhookTriggerMode::Manual => {
+                if let Err(err) = webhook_repo.mark_pending(tenant_id, hook.id).await {
+                    tracing::warn!(
+                        webhook_id = %hook.id,
+                        event = event_name,
+                        error = %err,
+                        "Failed to mark manual deploy hook pending"
+                    );
+                }
+            }
+            WebhookTriggerMode::Debounced => {
+                match webhook_repo.mark_pending(tenant_id, hook.id).await {
+                    Ok(Some((true, cooldown_secs))) => {
+                        let delay = u64::try_from(cooldown_secs.max(1)).unwrap_or(300);
+                        let flush_payload = WebhookFlushPayload {
+                            tenant_id,
+                            webhook_id: hook.id,
+                        };
+                        if let Err(err) =
+                            webhook_scheduler.schedule_flush(flush_payload, delay).await
+                        {
+                            tracing::warn!(
+                                tenant_id = %tenant_id,
+                                webhook_id = %hook.id,
+                                event = event_name,
+                                error = %err,
+                                "Failed to schedule debounced deploy hook flush; pending changes remain recoverable via manual flush"
+                            );
+                        }
+                    }
+                    Ok(Some((false, _))) | Ok(None) => {}
+                    Err(err) => {
+                        tracing::warn!(
+                            webhook_id = %hook.id,
+                            event = event_name,
+                            error = %err,
+                            "Failed to mark debounced deploy hook pending"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Fires/queues all active tenant Deploy Hooks subscribed to an article `event` asynchronously.
 pub fn dispatch_deploy_hooks(
     webhook_repo: Arc<dyn WebhookRepository>,
-    http_client: reqwest::Client,
+    webhook_scheduler: Arc<dyn WebhookDelayScheduler>,
     tenant_id: Uuid,
     event: WebhookEvent,
     article_id: Uuid,
@@ -236,85 +455,29 @@ pub fn dispatch_deploy_hooks(
 ) {
     tokio::spawn(async move {
         let event_name = event.as_str();
-        let hooks = match webhook_repo
-            .find_active_for_event(tenant_id, event_name)
-            .await
-        {
-            Ok(h) => h,
-            Err(err) => {
-                tracing::warn!(
-                    tenant_id = %tenant_id,
-                    event = event_name,
-                    error = %err,
-                    "Failed to load publish webhooks for dispatch"
-                );
-                return;
-            }
-        };
-
-        let _ = http_client;
-        for hook in hooks {
-            let safe_url = match validate_webhook_target_url(&hook.target_url) {
-                Ok(u) => u,
-                Err(err) => {
-                    tracing::warn!(webhook_id = %hook.id, error = %err, "Skipping blocked webhook URL");
-                    continue;
-                }
-            };
-
-            let safe_client = match build_ssrf_safe_client(&safe_url).await {
-                Ok(c) => c,
-                Err(err) => {
-                    tracing::warn!(webhook_id = %hook.id, error = %err, "Skipping webhook blocked by DNS SSRF check");
-                    continue;
-                }
-            };
-
-            let payload = serde_json::json!({
-                "event": event_name,
-                "tenant_id": tenant_id,
-                "article_id": article_id,
-                "slug": slug,
-                "timestamp": Utc::now().to_rfc3339(),
-            });
-
-            let status_code: i16 = match safe_client
-                .post(&safe_url)
-                .timeout(Duration::from_secs(5))
-                .json(&payload)
-                .send()
-                .await
-            {
-                Ok(res) => i16::try_from(res.status().as_u16()).unwrap_or(500),
-                Err(err) => {
-                    tracing::warn!(
-                        webhook_id = %hook.id,
-                        event = event_name,
-                        error = %err,
-                        "Deploy hook delivery failed"
-                    );
-                    0
-                }
-            };
-
-            if let Err(err) = webhook_repo
-                .record_delivery(tenant_id, hook.id, status_code)
-                .await
-            {
-                tracing::warn!(
-                    webhook_id = %hook.id,
-                    error = %err,
-                    "Failed to record webhook delivery status"
-                );
-            }
-        }
+        let payload = serde_json::json!({
+            "event": event_name,
+            "service": "content",
+            "tenant_id": tenant_id,
+            "article_id": article_id,
+            "slug": slug,
+            "timestamp": Utc::now().to_rfc3339(),
+        });
+        handle_event_for_hooks(
+            webhook_repo,
+            webhook_scheduler,
+            tenant_id,
+            event_name,
+            payload,
+        )
+        .await;
     });
 }
 
-/// Dispatches all active Deploy Hooks subscribed to a `section.*` event asynchronously (best-effort).
+/// Fires/queues all active tenant Deploy Hooks subscribed to a `section.*` event asynchronously.
 pub fn dispatch_section_webhooks_async(
     webhook_repo: Arc<dyn WebhookRepository>,
-    http_client: reqwest::Client,
+    webhook_scheduler: Arc<dyn WebhookDelayScheduler>,
     tenant_id: Uuid,
     event: WebhookEvent,
     section_id: Uuid,
@@ -322,77 +485,21 @@ pub fn dispatch_section_webhooks_async(
 ) {
     tokio::spawn(async move {
         let event_name = event.as_str();
-        let hooks = match webhook_repo
-            .find_active_for_event(tenant_id, event_name)
-            .await
-        {
-            Ok(h) => h,
-            Err(err) => {
-                tracing::warn!(
-                    tenant_id = %tenant_id,
-                    event = event_name,
-                    error = %err,
-                    "Failed to load publish webhooks for section dispatch"
-                );
-                return;
-            }
-        };
-
-        let _ = http_client;
-        for hook in hooks {
-            let safe_url = match validate_webhook_target_url(&hook.target_url) {
-                Ok(u) => u,
-                Err(err) => {
-                    tracing::warn!(webhook_id = %hook.id, error = %err, "Skipping blocked webhook URL");
-                    continue;
-                }
-            };
-
-            let safe_client = match build_ssrf_safe_client(&safe_url).await {
-                Ok(c) => c,
-                Err(err) => {
-                    tracing::warn!(webhook_id = %hook.id, error = %err, "Skipping webhook blocked by DNS SSRF check");
-                    continue;
-                }
-            };
-
-            let payload = serde_json::json!({
-                "event": event_name,
-                "tenant_id": tenant_id,
-                "section_id": section_id,
-                "section_key": section_key,
-                "timestamp": Utc::now().to_rfc3339(),
-            });
-
-            let status_code: i16 = match safe_client
-                .post(&safe_url)
-                .timeout(Duration::from_secs(5))
-                .json(&payload)
-                .send()
-                .await
-            {
-                Ok(res) => i16::try_from(res.status().as_u16()).unwrap_or(500),
-                Err(err) => {
-                    tracing::warn!(
-                        webhook_id = %hook.id,
-                        event = event_name,
-                        error = %err,
-                        "Section deploy hook delivery failed"
-                    );
-                    0
-                }
-            };
-
-            if let Err(err) = webhook_repo
-                .record_delivery(tenant_id, hook.id, status_code)
-                .await
-            {
-                tracing::warn!(
-                    webhook_id = %hook.id,
-                    error = %err,
-                    "Failed to record webhook delivery status"
-                );
-            }
-        }
+        let payload = serde_json::json!({
+            "event": event_name,
+            "service": "content",
+            "tenant_id": tenant_id,
+            "section_id": section_id,
+            "section_key": section_key,
+            "timestamp": Utc::now().to_rfc3339(),
+        });
+        handle_event_for_hooks(
+            webhook_repo,
+            webhook_scheduler,
+            tenant_id,
+            event_name,
+            payload,
+        )
+        .await;
     });
 }

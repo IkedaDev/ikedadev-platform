@@ -610,7 +610,7 @@
           <tr>
             <td><code>tenant</code></td>
             <td><code>TenantContext</code>, <code>ApiKeyValidator</code>, <code>CachedApiKeyValidator</code>, <code>JwtValidator</code>, <code>JwksJwtValidator</code></td>
-            <td>Extractor Axum <code>FromRequestParts</code> con prioridad estricta: 1) <code>X-Api-Key</code> (SHA-256 + caché 60s), 2) <code>Bearer JWT</code> (RS256 JWKS), 3) <code>dev-auth</code> (solo compilando con feature).</td>
+            <td>Extractor Axum <code>FromRequestParts</code> con prioridad estricta: 1) <code>X-Api-Key</code> (SHA-256 + caché 60s + <code>tenant_features</code> vía <code>authenticate_api_key</code>), 2) <code>Bearer JWT</code> (RS256 JWKS + claim <code>features</code>), 3) <code>dev-auth</code> (solo compilando con feature). Expone <code>has_feature</code>, <code>require_feature</code> y <code>require_any_feature</code> (<code>403 MODULE_DISABLED</code>).</td>
           </tr>
           <tr>
             <td><code>observability</code></td>
@@ -640,7 +640,7 @@
           <tr><td><code>GET /v1/api-keys</code></td><td><span class="badge b-amber">identity:read / tenant:admin</span></td><td>Lista las llaves del tenant exponiendo solo <code>key_prefix</code>, scopes y fechas (nunca el hash).</td></tr>
           <tr><td><code>DELETE /v1/api-keys/{id}</code></td><td><span class="badge b-amber">identity:write / tenant:admin</span></td><td>Revoca inmediatamente una llave (<code>is_active = false, revoked_at = NOW()</code>).</td></tr>
           <tr><td><code>GET /.well-known/jwks.json</code></td><td><span class="badge b-green">Público</span></td><td>Publica el JWKS RS256 estándar (llave activa + llave anterior opcional para rotación sin downtime).</td></tr>
-          <tr><td><code>POST /v1/auth/login</code> · <code>/refresh</code> · <code>/logout</code></td><td><span class="badge b-green">Público</span></td><td>Auth Nativo con Argon2id, rate limiting, anti-enumeración, rotación de refresh tokens con detección de robo por <code>family_id</code>.</td></tr>
+          <tr><td><code>POST /v1/auth/login</code> · <code>/refresh</code> · <code>/logout</code></td><td><span class="badge b-green">Público</span></td><td>Auth Nativo con Argon2id, rate limiting, anti-enumeración, claim <code>features[]</code> actualizado desde <code>tenants.config.features</code> en cada login/refresh/switch-tenant, y rotación de refresh tokens con detección de robo por <code>family_id</code>.</td></tr>
           <tr><td><code>POST /v1/auth/change-password</code></td><td><span class="badge b-blue">Autenticado</span></td><td>Actualiza la contraseña con Argon2id y revoca los demás refresh tokens activos del usuario.</td></tr>
           <tr><td><code>POST /v1/users</code></td><td><span class="badge b-blue">Autenticado</span></td><td>Provisiona usuario con hash Argon2id en <code>tenant_users</code> (contraseña inicial o generada con <code>must_change_password</code>).</td></tr>
           <tr><td><code>GET /v1/users</code></td><td><span class="badge b-blue">Autenticado</span></td><td>Lista usuarios activos del tenant bajo aislamiento RLS.</td></tr>
@@ -648,22 +648,25 @@
         </tbody>
       </table>
 
-      <h3>Taxonomía de Scopes Granulares para API Keys (<code>X-Api-Key</code>)</h3>
+      <h3>Taxonomía de Scopes Granulares y Módulos Comerciales (<code>1 API : N Módulos</code>)</h3>
+      <p>
+        Los módulos comerciales (<code>tenants.config.features</code>) se aplican en 3 capas (<code>portal/web</code>, <code>portal/bff</code> y Rust <code>ctx.require_feature</code> → <code>403 MODULE_DISABLED</code>). En <code>content-api</code>, <code>blog</code> y <code>site_sections</code> se habilitan de forma independiente (con fallback legacy desde <code>content</code>) y <code>POST /v1/api-keys</code> bloquea emitir scopes de módulos inactivos.
+      </p>
       <table>
         <thead>
-          <tr><th>API</th><th>Funcionalidad</th><th>Scopes Permitidos</th><th>Retrocompatibilidad</th></tr>
+          <tr><th>API</th><th>Módulo (<code>features</code>)</th><th>Funcionalidad</th><th>Scopes Permitidos</th><th>Retrocompatibilidad</th></tr>
         </thead>
         <tbody>
-          <tr><td><code>content-api</code></td><td>Blog (Artículos, Revisiones, Taxonomías)</td><td><code>content:blog:read</code>, <code>content:blog:write</code>, <code>content:blog:publish</code></td><td><code>content:read</code>, <code>content:write</code>, <code>content:publish</code></td></tr>
-          <tr><td><code>content-api</code></td><td>Mi Sitio Web (<code>site_sections</code>)</td><td><code>content:sections:read</code>, <code>content:sections:write</code>, <code>content:sections:publish</code></td><td><code>content:read</code>, <code>content:write</code>, <code>content:publish</code></td></tr>
-          <tr><td><code>content-api</code></td><td>Deploy Hooks (Webhooks SSG)</td><td><code>content:webhooks:read</code>, <code>content:webhooks:write</code></td><td><code>content:read</code>, <code>content:publish</code></td></tr>
-          <tr><td><code>media-api</code></td><td>Biblioteca de Medios</td><td><code>media:read</code>, <code>media:write</code>, <code>media:delete</code></td><td><code>branding</code> restringido a <code>tenant:admin</code>/<code>platform:admin</code></td></tr>
-          <tr><td><code>crm-api</code></td><td>Clientes</td><td><code>crm:read</code>, <code>crm:write</code></td><td><code>tenant:admin</code> / <code>platform:admin</code></td></tr>
-          <tr><td><code>catalog-api</code></td><td>Categorías, Ítems y Variantes</td><td><code>catalog:read</code>, <code>catalog:write</code></td><td><code>tenant:admin</code> / <code>platform:admin</code></td></tr>
-          <tr><td><code>events-api</code></td><td>Calendarios, Eventos y Disponibilidad</td><td><code>events:read</code>, <code>events:write</code></td><td><code>tenant:admin</code> / <code>platform:admin</code></td></tr>
-          <tr><td><code>bookings-api</code></td><td>Reservas</td><td><code>bookings:read</code>, <code>bookings:write</code></td><td><code>tenant:admin</code> / <code>platform:admin</code></td></tr>
-          <tr><td><code>telemetry-api</code></td><td>Timeline y Métricas</td><td><code>telemetry:read</code>, <code>telemetry:write</code></td><td><code>tenant:admin</code> / <code>platform:admin</code></td></tr>
-          <tr><td><code>identity-api</code></td><td>Usuarios y API Keys del Tenant</td><td><code>identity:read</code>, <code>identity:write</code></td><td>Prohíbe emitir <code>tenant:admin</code>, <code>platform:admin</code> y <code>*</code></td></tr>
+          <tr><td><code>content-api</code></td><td><code>blog</code></td><td>Blog (Artículos, Revisiones, Taxonomías)</td><td><code>content:blog:read</code>, <code>content:blog:write</code>, <code>content:blog:publish</code></td><td><code>content:read</code>, <code>content:write</code>, <code>content:publish</code> (si <code>blog: true</code>)</td></tr>
+          <tr><td><code>content-api</code></td><td><code>site_sections</code></td><td>Mi Sitio Web (<code>site_sections</code>)</td><td><code>content:sections:read</code>, <code>content:sections:write</code>, <code>content:sections:publish</code></td><td><code>content:read</code>, <code>content:write</code>, <code>content:publish</code> (si <code>site_sections: true</code>)</td></tr>
+          <tr><td><code>content-api</code></td><td><code>blog</code> / <code>site_sections</code></td><td>Deploy Hooks (Webhooks SSG)</td><td><code>content:webhooks:read</code>, <code>content:webhooks:write</code></td><td><code>content:read</code>, <code>content:publish</code> (eventos filtrados por módulo activo)</td></tr>
+          <tr><td><code>media-api</code></td><td><code>media</code></td><td>Biblioteca de Medios</td><td><code>media:read</code>, <code>media:write</code>, <code>media:delete</code></td><td><code>branding</code> restringido a <code>tenant:admin</code>/<code>platform:admin</code></td></tr>
+          <tr><td><code>crm-api</code></td><td><code>crm</code></td><td>Clientes</td><td><code>crm:read</code>, <code>crm:write</code></td><td><code>tenant:admin</code> / <code>platform:admin</code></td></tr>
+          <tr><td><code>catalog-api</code></td><td><code>catalog</code></td><td>Categorías, Ítems, Variantes y Deploy Hooks</td><td><code>catalog:read</code>, <code>catalog:write</code>, <code>catalog:webhooks:read</code>, <code>catalog:webhooks:write</code></td><td><code>tenant:admin</code> / <code>platform:admin</code></td></tr>
+          <tr><td><code>events-api</code></td><td><code>events</code></td><td>Calendarios, Eventos y Disponibilidad</td><td><code>events:read</code>, <code>events:write</code></td><td><code>tenant:admin</code> / <code>platform:admin</code></td></tr>
+          <tr><td><code>bookings-api</code></td><td><code>bookings</code></td><td>Reservas</td><td><code>bookings:read</code>, <code>bookings:write</code></td><td><code>tenant:admin</code> / <code>platform:admin</code></td></tr>
+          <tr><td><code>telemetry-api</code></td><td><code>telemetry</code></td><td>Timeline y Métricas</td><td><code>telemetry:read</code>, <code>telemetry:write</code></td><td><code>tenant:admin</code> / <code>platform:admin</code></td></tr>
+          <tr><td><code>identity-api</code></td><td>—</td><td>Usuarios y API Keys del Tenant</td><td><code>identity:read</code>, <code>identity:write</code></td><td>Prohíbe emitir <code>tenant:admin</code>, <code>platform:admin</code> y <code>*</code></td></tr>
         </tbody>
       </table>
     </section>

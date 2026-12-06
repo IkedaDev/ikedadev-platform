@@ -2,15 +2,17 @@ use super::api_key_handlers::{self, *};
 use super::auth_handlers::{self, *};
 use super::state::AppState;
 use super::tenant_handlers::{self, *};
+use super::tenant_webhook_handlers::{self, *};
 use super::user_handlers::{self, *};
 use crate::application::use_cases::{
     ChangePasswordCommand, CreateApiKeyCommand, CreateTenantCommand, CreateTenantUserCommand,
-    LoginCommand, LogoutCommand, RefreshCommand, SwitchTenantCommand, SwitchTenantTokenResponse,
-    UpdateTenantCommand, UpdateTenantUserRolesCommand,
+    CreateTenantWebhookCommand, LoginCommand, LogoutCommand, RefreshCommand, SwitchTenantCommand,
+    SwitchTenantTokenResponse, UpdateTenantCommand, UpdateTenantUserRolesCommand,
+    UpdateTenantWebhookCommand,
 };
 use crate::domain::models::{
     ApiKeySummary, AuthTokenResponse, AuthUserInfo, CreatedApiKey, CreatedTenantUser, Tenant,
-    TenantSelectionOption, TenantUser,
+    TenantSelectionOption, TenantUser, TenantWebhook, TenantWebhookEvent,
 };
 use crate::domain::scopes::{
     ApiKeyScopeCatalog, ScopeApiGroup, ScopeDefinition, ScopeFeatureGroup,
@@ -21,6 +23,9 @@ use axum::{
     Json, Router,
 };
 use ikeda_core::prelude::*;
+use ikeda_core::webhooks::{
+    WebhookFlushItemResult, WebhookFlushSummary, WebhookTestResult, WebhookTriggerMode,
+};
 use ikeda_core::RouterOptions;
 use serde::{Deserialize, Serialize};
 use utoipa::{OpenApi, ToSchema};
@@ -56,6 +61,14 @@ pub struct HealthStatus {
         tenant_handlers::list_tenant_api_keys,
         tenant_handlers::create_tenant_api_key,
         tenant_handlers::revoke_tenant_api_key,
+        tenant_webhook_handlers::list_tenant_webhooks,
+        tenant_webhook_handlers::create_tenant_webhook,
+        tenant_webhook_handlers::update_tenant_webhook,
+        tenant_webhook_handlers::delete_tenant_webhook,
+        tenant_webhook_handlers::test_tenant_webhook,
+        tenant_webhook_handlers::flush_all_tenant_webhooks,
+        tenant_webhook_handlers::flush_tenant_webhook,
+        tenant_webhook_handlers::qstash_flush_webhooks_callback,
         api_key_handlers::list_api_key_scopes,
         api_key_handlers::create_api_key,
         api_key_handlers::list_api_keys,
@@ -86,6 +99,18 @@ pub struct HealthStatus {
             ApiResponse<CreatedTenantUser>,
             ApiResponse<TenantUser>,
             ApiResponse<Vec<TenantUser>>,
+            ApiResponse<TenantWebhook>,
+            ApiResponse<Vec<TenantWebhook>>,
+            ApiResponse<WebhookTestResult>,
+            ApiResponse<WebhookFlushSummary>,
+            TenantWebhook,
+            TenantWebhookEvent,
+            WebhookTriggerMode,
+            WebhookTestResult,
+            WebhookFlushItemResult,
+            WebhookFlushSummary,
+            CreateTenantWebhookCommand,
+            UpdateTenantWebhookCommand,
             AuthTokenResponse,
             AuthUserInfo,
             TenantSelectionOption,
@@ -109,6 +134,8 @@ pub struct HealthStatus {
         (name = "Health", description = "Service lifecycle and readiness endpoints"),
         (name = "Auth", description = "Native RS256 authentication, JWKS, refresh token rotation, and password management"),
         (name = "Tenants", description = "Platform tenant provisioning (requires platform:admin)"),
+        (name = "Tenant Webhooks", description = "Platform-managed site rebuild Deploy Hooks triggered on tenant feature/status changes (DEBOUNCED >= 70s or MANUAL)"),
+        (name = "Internal", description = "Signed Upstash QStash internal callbacks"),
         (name = "API Keys", description = "Per-tenant M2M API key lifecycle (requires tenant:admin or platform:admin)"),
         (name = "Users", description = "Tenant user provisioning with Argon2id credentials")
     ),
@@ -183,6 +210,32 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
         .route(
             "/v1/tenants/{id}/api-keys/{key_id}",
             delete(revoke_tenant_api_key),
+        )
+        // Tenant Lifecycle Deploy Hooks (platform:admin only, RLS-scoped to target tenant)
+        .route(
+            "/v1/tenants/{id}/webhooks",
+            get(list_tenant_webhooks).post(create_tenant_webhook),
+        )
+        .route(
+            "/v1/tenants/{id}/webhooks/flush",
+            post(flush_all_tenant_webhooks),
+        )
+        .route(
+            "/v1/tenants/{id}/webhooks/{webhook_id}",
+            patch(update_tenant_webhook).delete(delete_tenant_webhook),
+        )
+        .route(
+            "/v1/tenants/{id}/webhooks/{webhook_id}/test",
+            post(test_tenant_webhook),
+        )
+        .route(
+            "/v1/tenants/{id}/webhooks/{webhook_id}/flush",
+            post(flush_tenant_webhook),
+        )
+        // Internal QStash callback for debounced tenant lifecycle webhooks
+        .route(
+            "/v1/internal/qstash/flush-webhooks",
+            post(qstash_flush_webhooks_callback),
         )
         // API Keys (identity:read / identity:write / tenant:admin / platform:admin)
         .route("/v1/api-keys/scopes", get(list_api_key_scopes))

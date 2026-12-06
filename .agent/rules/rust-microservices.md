@@ -14,7 +14,7 @@
   - **Errores:** `AppError` (sanitiza mensajes 500 automáticamente mediante `client_message()`).
   - **Consultas dinámicas:** `Criteria` + `ikeda_core::criteria::sqlx_builder` (features `["sqlx"]`), siempre con whitelist explícita de columnas y límites DoS (`MAX_FILTER_DEPTH = 10`, `MAX_TOTAL_CONDITIONS = 50`, `MAX_IN_VALUES = 100`, `MAX_ORDER_BY_FIELDS = 5`).
   - **Observabilidad:** `init_tracing(service_name)`, `request_id_layer()`, `http_trace_layer(service_name)` (JSON plano compatible con Cloud Logging; nunca loggear `Authorization`, `X-Api-Key` ni `Cookie`).
-  - **Auth/Tenant y Runtime:** `TenantContext`, `JwksJwtValidator` (RS256), `SqlxApiKeyValidator` + `CachedApiKeyValidator` (SHA-256, TTL 60s), `SharedAuth`, `RouterOptions`, `shared_auth_from_env()`, `shutdown_signal()`.
+  - **Auth/Tenant y Runtime:** `TenantContext` (con `enabled_features`, `has_feature`, `require_feature` → `403 MODULE_DISABLED`, `require_any_feature`), `require_feature_layer(&state, "<modulo>")` / `require_any_feature_layer(&state, &[...])` (middleware Axum centralizado que resuelve `TenantContext` una sola vez y lo guarda en `req.extensions()` sin doble validación), `JwksJwtValidator` (RS256 con extracción de claim `features`), `SqlxApiKeyValidator` + `CachedApiKeyValidator` (SHA-256, TTL 60s, con `tenant_features` desde `authenticate_api_key` e `invalidate_tenant(tenant_id)`), `SharedAuth`, `RouterOptions`, `shared_auth_from_env()`, `shutdown_signal()`.
 - La feature `dev-auth` (`ikeda-core/dev-auth`) debe permanecer desactivada por defecto en compilaciones de producción y Dockerfiles.
 
 ## 3. Regla de Compatibilidad con Versión Lite (OBLIGATORIA para toda API o Feature nuevo)
@@ -28,6 +28,8 @@ Todo servicio nuevo en `services/<nombre>-api` y toda modificación a un servici
 ## 4. Calidad y Seguridad en Rust
 - **Prohibido `.unwrap()`, `.expect()`, `todo!()` y `panic!()` fuera de `#[cfg(test)]`:** propaga errores con `?` hacia `AppError`.
 - **Validación de API Keys Cross-DB:** Los servicios de dominio validan API Keys contra `IDENTITY_DATABASE_URL` usando `ikeda_core::tenant::SqlxApiKeyValidator` envuelto en `CachedApiKeyValidator` sobre `public.authenticate_api_key(VARCHAR)`. En `ikeda-monolith` se comparte una única instancia entre todos los módulos.
+- **Guardia obligatoria de módulo comercial (`require_feature_layer`):** Todo servicio de dominio en `services/*-api` (excepto `identity-api`) DEBE proteger sus sub-routers `/v1/*` con `require_feature_layer(&state, "<modulo>")` (o `require_any_feature_layer`) dejando exentos únicamente `/health`, `/openapi.json`, `/swagger-ui`, callbacks internos firmados (`/v1/internal/qstash/*`) y rutas públicas opt-in explícitas (`/v1/articles/preview`, `/v1/public/calendars/{id}/schedule`, `/v1/media/local/*`).
+- **Deploy Hooks de ciclo de vida del tenant (`tenant_webhooks` en `identity-api`):** Disparan reconstrucción SSG cuando cambian `features` o `status` en `PATCH /v1/tenants/{id}` (cero llamadas HTTP entre microservicios Rust), restringidos a `DEBOUNCED` (mínimo `70s`, default `90s` para superar el TTL de 60s de `CachedApiKeyValidator`) o `MANUAL`.
 - **Gate obligatorio antes de cerrar cambios:**
   - `cargo fmt --all -- --check`
   - `cargo clippy --workspace --all-targets -- -D warnings`

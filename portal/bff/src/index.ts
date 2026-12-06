@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import { requireFeature } from './auth/permissions.js';
 import { bookingsClient } from './clients/bookingsClient.js';
 import { catalogClient } from './clients/catalogClient.js';
 import { contentClient } from './clients/contentClient.js';
@@ -18,7 +19,7 @@ import { requestIdMiddleware } from './middleware/requestId.js';
 import { authRoutes } from './routes/auth.js';
 import { bookingsRoutes } from './routes/bookings.js';
 import { calendarsRoutes } from './routes/calendars.js';
-import { categoriesRoutes, itemsRoutes } from './routes/catalog.js';
+import { catalogWebhooksRoutes, categoriesRoutes, itemsRoutes } from './routes/catalog.js';
 import { clientsRoutes } from './routes/clients.js';
 import { contentRoutes } from './routes/content.js';
 import { dashboardRoutes } from './routes/dashboard.js';
@@ -82,6 +83,26 @@ app.route('/api/branding', publicBrandingRoutes);
 // Protect all other `/api/*` endpoints with native session/JWT authentication
 app.use('/api/*', requireAuth);
 
+// Commercial module (feature) guards per domain prefix (fail-fast before proxying to Rust)
+// `/api/content/*` applies its own granular `blog` / `site_sections` guards inside contentRoutes.
+app.use('/api/clients', requireFeature('crm'));
+app.use('/api/clients/*', requireFeature('crm'));
+app.use('/api/categories', requireFeature('catalog'));
+app.use('/api/categories/*', requireFeature('catalog'));
+app.use('/api/items', requireFeature('catalog'));
+app.use('/api/items/*', requireFeature('catalog'));
+app.use('/api/catalog/*', requireFeature('catalog'));
+app.use('/api/calendars', requireFeature('events'));
+app.use('/api/calendars/*', requireFeature('events'));
+app.use('/api/events', requireFeature('events'));
+app.use('/api/events/*', requireFeature('events'));
+app.use('/api/bookings', requireFeature('bookings'));
+app.use('/api/bookings/*', requireFeature('bookings'));
+app.use('/api/media', requireFeature('media'));
+app.use('/api/media/*', requireFeature('media'));
+app.use('/api/telemetry', requireFeature('telemetry'));
+app.use('/api/telemetry/*', requireFeature('telemetry'));
+
 // BFF Orchestration & CRUD Routes
 app.route('/api/settings', settingsRoutes);
 app.route('/api/dashboard', dashboardRoutes);
@@ -89,6 +110,7 @@ app.route('/api/bookings', bookingsRoutes);
 app.route('/api/clients', clientsRoutes);
 app.route('/api/categories', categoriesRoutes);
 app.route('/api/items', itemsRoutes);
+app.route('/api/catalog/webhooks', catalogWebhooksRoutes);
 app.route('/api/calendars', calendarsRoutes);
 app.route('/api/events', eventsRoutes);
 app.route('/api/identity', identityRoutes);
@@ -115,7 +137,8 @@ app.onError((err, c) => {
     ) as ContentfulStatusCode;
 
     const code =
-      status === 401
+      err.upstreamCode ??
+      (status === 401
         ? 'UNAUTHENTICATED'
         : status === 403
           ? 'FORBIDDEN'
@@ -125,7 +148,7 @@ app.onError((err, c) => {
               ? 'CONFLICT'
               : status === 422
                 ? 'VALIDATION_ERROR'
-                : 'UPSTREAM_ERROR';
+                : 'UPSTREAM_ERROR');
 
     return c.json(
       {

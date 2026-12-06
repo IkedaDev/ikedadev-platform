@@ -1,13 +1,18 @@
-use super::api_key_handlers::validate_and_authorize_scopes;
+use super::api_key_handlers::{
+    validate_and_authorize_scopes, validate_scopes_against_enabled_features,
+};
 use super::state::AppState;
 use super::user_handlers::validate_and_authorize_roles;
 use crate::application::use_cases::{
-    CreateApiKeyCommand, CreateApiKeyUseCase, CreateTenantCommand, CreateTenantUseCase,
-    CreateTenantUserCommand, CreateTenantUserUseCase, DeleteTenantUseCase, DeleteTenantUserUseCase,
-    GetTenantUseCase, ListApiKeysUseCase, ListTenantUsersUseCase, ListTenantsQuery,
-    ListTenantsUseCase, RevokeApiKeyUseCase, UpdateTenantCommand, UpdateTenantUseCase,
+    tenant_webhook_use_cases, CreateApiKeyCommand, CreateApiKeyUseCase, CreateTenantCommand,
+    CreateTenantUseCase, CreateTenantUserCommand, CreateTenantUserUseCase, DeleteTenantUseCase,
+    DeleteTenantUserUseCase, GetTenantUseCase, ListApiKeysUseCase, ListTenantUsersUseCase,
+    ListTenantsQuery, ListTenantsUseCase, RevokeApiKeyUseCase, UpdateTenantCommand,
+    UpdateTenantUseCase,
 };
-use crate::domain::models::{ApiKeySummary, CreatedApiKey, CreatedTenantUser, Tenant, TenantUser};
+use crate::domain::models::{
+    ApiKeySummary, CreatedApiKey, CreatedTenantUser, Tenant, TenantUser, TenantWebhookEvent,
+};
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
@@ -16,7 +21,7 @@ use axum::{
 };
 use ikeda_core::error::AppError;
 use ikeda_core::response::{ApiResponse, PaginatedApiResponse};
-use ikeda_core::tenant::TenantContext;
+use ikeda_core::tenant::{resolve_enabled_features_from_json, TenantContext};
 use uuid::Uuid;
 
 /// Required scope for platform-level tenant administration.
@@ -198,7 +203,40 @@ pub async fn patch_tenant(
                 }
             }
         }
+        let previous = state.tenant_repo.find_by_id(id).await?;
+        let prev_features = previous.as_ref().map(Tenant::enabled_feature_keys);
+        let prev_status = previous.as_ref().map(|t| t.status.clone());
+
         let tenant = use_case.execute(id, cmd).await?;
+
+        let features_changed = prev_features
+            .as_ref()
+            .is_some_and(|before| *before != tenant.enabled_feature_keys());
+        let status_changed = prev_status
+            .as_ref()
+            .is_some_and(|before| !before.eq_ignore_ascii_case(&tenant.status));
+
+        if features_changed || status_changed {
+            // Immediately purge cached API keys for this tenant in shared monolith / local validator
+            state.api_key_validator.invalidate_tenant(id).await;
+        }
+        if features_changed {
+            tenant_webhook_use_cases::dispatch_tenant_lifecycle_event_async(
+                state.webhook_repo.clone(),
+                state.webhook_scheduler.clone(),
+                id,
+                TenantWebhookEvent::FeaturesUpdated,
+            );
+        }
+        if status_changed {
+            tenant_webhook_use_cases::dispatch_tenant_lifecycle_event_async(
+                state.webhook_repo.clone(),
+                state.webhook_scheduler.clone(),
+                id,
+                TenantWebhookEvent::StatusUpdated,
+            );
+        }
+
         return Ok(Json(ApiResponse::ok(tenant)));
     }
 
@@ -393,8 +431,15 @@ pub async fn create_tenant_api_key(
     Json(mut cmd): Json<CreateApiKeyCommand>,
 ) -> Result<impl IntoResponse, AppError> {
     ctx.require_scope(SCOPE_PLATFORM_ADMIN)?;
-    ensure_target_tenant_exists(&state, tenant_id).await?;
+    let tenant = ensure_target_tenant_exists(&state, tenant_id).await?;
     cmd.scopes = validate_and_authorize_scopes(&ctx, &cmd.scopes)?;
+    let raw_features = tenant
+        .config
+        .get("features")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    let enabled = resolve_enabled_features_from_json(&raw_features);
+    validate_scopes_against_enabled_features(&cmd.scopes, &enabled)?;
     let use_case = CreateApiKeyUseCase::new(state.api_key_repo.clone());
     let created = use_case.execute(tenant_id, cmd).await?;
     Ok((
@@ -445,6 +490,7 @@ mod tests {
             user_id: Some(Uuid::new_v4()),
             scopes: scopes.iter().map(|s| s.to_string()).collect(),
             auth_source: AuthSource::Jwt,
+            enabled_features: None,
         }
     }
 

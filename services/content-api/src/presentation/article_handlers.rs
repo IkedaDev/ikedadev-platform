@@ -29,7 +29,7 @@ pub struct PreviewQuery {
     responses(
         (status = 201, description = "Article created in DRAFT status", body = ApiResponse<Article>),
         (status = 400, description = "Validation error"),
-        (status = 403, description = "Missing content:write scope"),
+        (status = 403, description = "Forbidden: missing content:blog:write scope or blog module disabled (MODULE_DISABLED)"),
         (status = 409, description = "Duplicate slug within tenant")
     )
 )]
@@ -163,7 +163,7 @@ pub async fn search_articles(
     request_body = UpdateArticleCommand,
     responses(
         (status = 200, description = "Article updated", body = ApiResponse<Article>),
-        (status = 403, description = "Forbidden (staff cannot edit non-DRAFT articles)"),
+        (status = 403, description = "Forbidden: staff cannot edit non-DRAFT articles or blog module disabled (MODULE_DISABLED)"),
         (status = 404, description = "Article not found")
     )
 )]
@@ -176,7 +176,7 @@ pub async fn update_article(
     let article = article_use_cases::update_article(
         state.article_repo.as_ref(),
         state.webhook_repo.clone(),
-        state.http_client.clone(),
+        state.webhook_scheduler.clone(),
         &ctx,
         id,
         cmd,
@@ -194,7 +194,7 @@ pub async fn update_article(
     request_body = UpdateArticleStatusCommand,
     responses(
         (status = 200, description = "Article status updated", body = ApiResponse<Article>),
-        (status = 403, description = "Missing content:publish scope"),
+        (status = 403, description = "Forbidden: missing content:blog:publish scope or blog module disabled (MODULE_DISABLED)"),
         (status = 404, description = "Article not found")
     )
 )]
@@ -208,7 +208,7 @@ pub async fn update_article_status(
         state.article_repo.as_ref(),
         state.scheduler.as_ref(),
         state.webhook_repo.clone(),
-        state.http_client.clone(),
+        state.webhook_scheduler.clone(),
         &ctx,
         id,
         cmd,
@@ -224,7 +224,7 @@ pub async fn update_article_status(
     params(("id" = Uuid, Path, description = "Article UUID")),
     responses(
         (status = 204, description = "Article soft-deleted"),
-        (status = 403, description = "Missing content:publish scope"),
+        (status = 403, description = "Forbidden: missing content:blog:publish scope or blog module disabled (MODULE_DISABLED)"),
         (status = 404, description = "Article not found")
     )
 )]
@@ -236,7 +236,7 @@ pub async fn delete_article(
     article_use_cases::delete_article(
         state.article_repo.as_ref(),
         state.webhook_repo.clone(),
-        state.http_client.clone(),
+        state.webhook_scheduler.clone(),
         &ctx,
         id,
     )
@@ -284,7 +284,7 @@ pub async fn restore_article_revision(
     let article = article_use_cases::restore_article_revision(
         state.article_repo.as_ref(),
         state.webhook_repo.clone(),
-        state.http_client.clone(),
+        state.webhook_scheduler.clone(),
         &ctx,
         id,
         revision_id,
@@ -367,7 +367,7 @@ pub async fn qstash_publish_callback(
         state.article_repo.as_ref(),
         state.scheduler.as_ref(),
         state.webhook_repo.clone(),
-        state.http_client.clone(),
+        state.webhook_scheduler.clone(),
         signature,
         &body,
     )

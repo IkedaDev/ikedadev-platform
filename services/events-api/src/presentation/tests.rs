@@ -143,6 +143,7 @@ impl ApiKeyValidator for PresentationMockApiKeyValidator {
         Ok(Some(AuthenticatedKey {
             tenant_id: self.tenant_id,
             scopes: vec!["*".into()],
+            enabled_features: None,
         }))
     }
 }
@@ -340,6 +341,7 @@ async fn test_events_write_requires_events_write_scope_and_enforces_body_limit()
             Ok(Some(AuthenticatedKey {
                 tenant_id: self.tenant_id,
                 scopes: vec!["tenant:member".into()],
+                enabled_features: None,
             }))
         }
     }

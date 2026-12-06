@@ -1,6 +1,7 @@
 import { config } from '../config.js';
 import type {
   CatalogItem,
+  CatalogWebhook,
   Category,
   CreateCatalogItemCommand,
   CreateCategoryCommand,
@@ -8,6 +9,8 @@ import type {
   PaginatedApiResponse,
   UpdateCatalogItemCommand,
   UpdateCategoryCommand,
+  WebhookFlushSummary,
+  WebhookTestResult,
 } from '../types/platform.js';
 import { ServiceHttpClient, type RequestContext } from './http.js';
 
@@ -79,5 +82,52 @@ export const catalogClient = {
 
   deleteItem(id: string, ctx?: RequestContext): Promise<void> {
     return http.request<void>('DELETE', `/v1/items/${encodeURIComponent(id)}`, { ctx });
+  },
+
+  // Deploy Hooks (SSG)
+  listWebhooks(ctx?: RequestContext): Promise<CatalogWebhook[]> {
+    return http.requestData<CatalogWebhook[]>('GET', '/v1/webhooks', { ctx });
+  },
+
+  createWebhook(
+    payload: Record<string, unknown>,
+    ctx?: RequestContext,
+  ): Promise<CatalogWebhook> {
+    return http.requestData<CatalogWebhook>('POST', '/v1/webhooks', { body: payload, ctx });
+  },
+
+  updateWebhook(
+    id: string,
+    payload: Record<string, unknown>,
+    ctx?: RequestContext,
+  ): Promise<CatalogWebhook> {
+    return http.requestData<CatalogWebhook>('PATCH', `/v1/webhooks/${encodeURIComponent(id)}`, {
+      body: payload,
+      ctx,
+    });
+  },
+
+  deleteWebhook(id: string, ctx?: RequestContext): Promise<void> {
+    return http.request<void>('DELETE', `/v1/webhooks/${encodeURIComponent(id)}`, { ctx });
+  },
+
+  testWebhook(id: string, ctx?: RequestContext): Promise<WebhookTestResult> {
+    return http.requestData<WebhookTestResult>(
+      'POST',
+      `/v1/webhooks/${encodeURIComponent(id)}/test`,
+      { ctx },
+    );
+  },
+
+  flushAllWebhooks(ctx?: RequestContext): Promise<WebhookFlushSummary> {
+    return http.requestData<WebhookFlushSummary>('POST', '/v1/webhooks/flush', { ctx });
+  },
+
+  flushWebhook(id: string, ctx?: RequestContext): Promise<WebhookFlushSummary> {
+    return http.requestData<WebhookFlushSummary>(
+      'POST',
+      `/v1/webhooks/${encodeURIComponent(id)}/flush`,
+      { ctx },
+    );
   },
 };

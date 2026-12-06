@@ -1,7 +1,11 @@
-use crate::domain::repositories::{ApiKeyRepository, TenantRepository, TenantUserRepository};
+use crate::domain::repositories::{
+    ApiKeyRepository, NoopTenantWebhookRepository, TenantRepository, TenantUserRepository,
+    TenantWebhookRepository,
+};
 use crate::domain::services::IdentityProviderPort;
 use axum::extract::FromRef;
 use ikeda_core::tenant::{ApiKeyValidator, JwtValidator};
+use ikeda_core::webhooks::{InMemoryWebhookScheduler, WebhookDelayScheduler};
 use std::sync::Arc;
 
 /// Shared application state for `identity-api`.
@@ -10,6 +14,8 @@ pub struct AppState {
     pub tenant_repo: Arc<dyn TenantRepository>,
     pub user_repo: Arc<dyn TenantUserRepository>,
     pub api_key_repo: Arc<dyn ApiKeyRepository>,
+    pub webhook_repo: Arc<dyn TenantWebhookRepository>,
+    pub webhook_scheduler: Arc<dyn WebhookDelayScheduler>,
     pub idp: Arc<dyn IdentityProviderPort>,
     pub api_key_validator: Arc<dyn ApiKeyValidator>,
     pub jwt_validator: Option<Arc<dyn JwtValidator>>,
@@ -31,11 +37,25 @@ impl AppState {
             tenant_repo,
             user_repo,
             api_key_repo,
+            webhook_repo: Arc::new(NoopTenantWebhookRepository),
+            webhook_scheduler: Arc::new(InMemoryWebhookScheduler::noop(None)),
             idp,
             api_key_validator,
             jwt_validator: None,
             trust_forwarded_for: false,
         }
+    }
+
+    /// Attaches tenant lifecycle webhook persistence and delayed scheduler.
+    #[must_use]
+    pub fn with_webhooks(
+        mut self,
+        webhook_repo: Arc<dyn TenantWebhookRepository>,
+        webhook_scheduler: Arc<dyn WebhookDelayScheduler>,
+    ) -> Self {
+        self.webhook_repo = webhook_repo;
+        self.webhook_scheduler = webhook_scheduler;
+        self
     }
 
     /// Attaches an optional JWT/JWKS validator for Bearer token authentication.

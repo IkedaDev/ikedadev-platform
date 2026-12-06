@@ -50,7 +50,9 @@ import type {
   TenantUser,
   TrackEventInput,
   UpdatePlatformTenantPayload,
+  WebhookFlushSummary,
   WebhookTestResult,
+  WebhookTriggerMode,
   WorkingHoursMap,
 } from '../types/api';
 
@@ -981,6 +983,8 @@ export const bffClient = {
     target_url: string;
     events?: string[];
     is_active?: boolean;
+    trigger_mode?: WebhookTriggerMode;
+    cooldown_seconds?: number;
   }) => {
     const res = await request<{ success: boolean; data: PublishWebhook }>(
       'POST',
@@ -997,6 +1001,8 @@ export const bffClient = {
       target_url?: string;
       events?: string[];
       is_active?: boolean;
+      trigger_mode?: WebhookTriggerMode;
+      cooldown_seconds?: number;
     },
   ) => {
     const res = await request<{ success: boolean; data: PublishWebhook }>(
@@ -1014,6 +1020,93 @@ export const bffClient = {
     const res = await request<{ success: boolean; data: WebhookTestResult }>(
       'POST',
       `/api/content/webhooks/${encodeURIComponent(id)}/test`,
+    );
+    return res.data;
+  },
+
+  flushContentWebhooks: async () => {
+    const res = await request<{ success: boolean; data: WebhookFlushSummary }>(
+      'POST',
+      '/api/content/webhooks/flush',
+    );
+    return res.data;
+  },
+
+  flushContentWebhook: async (id: string) => {
+    const res = await request<{ success: boolean; data: WebhookFlushSummary }>(
+      'POST',
+      `/api/content/webhooks/${encodeURIComponent(id)}/flush`,
+    );
+    return res.data;
+  },
+
+  // Catalog Deploy Hooks (SSG)
+  listCatalogWebhooks: async () => {
+    const res = await request<{ success: boolean; data: PublishWebhook[] }>(
+      'GET',
+      '/api/catalog/webhooks',
+    );
+    return res.data;
+  },
+
+  createCatalogWebhook: async (payload: {
+    name: string;
+    target_url: string;
+    events?: string[];
+    is_active?: boolean;
+    trigger_mode?: WebhookTriggerMode;
+    cooldown_seconds?: number;
+  }) => {
+    const res = await request<{ success: boolean; data: PublishWebhook }>(
+      'POST',
+      '/api/catalog/webhooks',
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  updateCatalogWebhook: async (
+    id: string,
+    payload: {
+      name?: string;
+      target_url?: string;
+      events?: string[];
+      is_active?: boolean;
+      trigger_mode?: WebhookTriggerMode;
+      cooldown_seconds?: number;
+    },
+  ) => {
+    const res = await request<{ success: boolean; data: PublishWebhook }>(
+      'PATCH',
+      `/api/catalog/webhooks/${encodeURIComponent(id)}`,
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  deleteCatalogWebhook: (id: string) =>
+    request<{ success: boolean }>('DELETE', `/api/catalog/webhooks/${encodeURIComponent(id)}`),
+
+  testCatalogWebhook: async (id: string) => {
+    const res = await request<{ success: boolean; data: WebhookTestResult }>(
+      'POST',
+      `/api/catalog/webhooks/${encodeURIComponent(id)}/test`,
+    );
+    return res.data;
+  },
+
+  flushCatalogWebhooks: async () => {
+    const res = await request<{ success: boolean; data: WebhookFlushSummary }>(
+      'POST',
+      '/api/catalog/webhooks/flush',
+    );
+    return res.data;
+  },
+
+  flushCatalogWebhook: async (id: string) => {
+    const res = await request<{ success: boolean; data: WebhookFlushSummary }>(
+      'POST',
+      `/api/catalog/webhooks/${encodeURIComponent(id)}/flush`,
     );
     return res.data;
   },
@@ -1120,6 +1213,84 @@ export const bffClient = {
       'DELETE',
       `/api/platform/tenants/${encodeURIComponent(tenantId)}/api-keys/${encodeURIComponent(keyId)}`,
     ),
+
+  // Platform Tenant Lifecycle Deploy Hooks (Site Rebuild on features/status changes)
+  listPlatformTenantWebhooks: async (tenantId: string) => {
+    const res = await request<{ success: boolean; data: PublishWebhook[] }>(
+      'GET',
+      `/api/platform/tenants/${encodeURIComponent(tenantId)}/webhooks`,
+    );
+    return res.data;
+  },
+
+  createPlatformTenantWebhook: async (
+    tenantId: string,
+    payload: {
+      name: string;
+      target_url: string;
+      events: string[];
+      is_active?: boolean;
+      trigger_mode?: WebhookTriggerMode;
+      cooldown_seconds?: number;
+    },
+  ) => {
+    const res = await request<{ success: boolean; data: PublishWebhook }>(
+      'POST',
+      `/api/platform/tenants/${encodeURIComponent(tenantId)}/webhooks`,
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  updatePlatformTenantWebhook: async (
+    tenantId: string,
+    webhookId: string,
+    payload: {
+      name?: string;
+      target_url?: string;
+      events?: string[];
+      is_active?: boolean;
+      trigger_mode?: WebhookTriggerMode;
+      cooldown_seconds?: number;
+    },
+  ) => {
+    const res = await request<{ success: boolean; data: PublishWebhook }>(
+      'PATCH',
+      `/api/platform/tenants/${encodeURIComponent(tenantId)}/webhooks/${encodeURIComponent(webhookId)}`,
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  deletePlatformTenantWebhook: (tenantId: string, webhookId: string) =>
+    request<{ success: boolean }>(
+      'DELETE',
+      `/api/platform/tenants/${encodeURIComponent(tenantId)}/webhooks/${encodeURIComponent(webhookId)}`,
+    ),
+
+  testPlatformTenantWebhook: async (tenantId: string, webhookId: string) => {
+    const res = await request<{ success: boolean; data: WebhookTestResult }>(
+      'POST',
+      `/api/platform/tenants/${encodeURIComponent(tenantId)}/webhooks/${encodeURIComponent(webhookId)}/test`,
+    );
+    return res.data;
+  },
+
+  flushPlatformTenantWebhooks: async (tenantId: string) => {
+    const res = await request<{ success: boolean; data: WebhookFlushSummary }>(
+      'POST',
+      `/api/platform/tenants/${encodeURIComponent(tenantId)}/webhooks/flush`,
+    );
+    return res.data;
+  },
+
+  flushPlatformTenantWebhook: async (tenantId: string, webhookId: string) => {
+    const res = await request<{ success: boolean; data: WebhookFlushSummary }>(
+      'POST',
+      `/api/platform/tenants/${encodeURIComponent(tenantId)}/webhooks/${encodeURIComponent(webhookId)}/flush`,
+    );
+    return res.data;
+  },
 
   // Site Sections (Dynamic Website Sections)
   listSiteSections: async (status?: SectionStatus) => {

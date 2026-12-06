@@ -33,8 +33,11 @@ export interface TenantFeaturesConfig {
   events?: boolean;
   bookings?: boolean;
   telemetry?: boolean;
-  content?: boolean;
+  blog?: boolean;
+  site_sections?: boolean;
   media?: boolean;
+  /** @deprecated Legacy unified flag kept optional for backwards compatibility. */
+  content?: boolean;
   [key: string]: unknown;
 }
 

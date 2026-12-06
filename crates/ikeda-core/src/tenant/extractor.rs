@@ -23,6 +23,12 @@ where
     type Rejection = AppError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        // -1. Reuse pre-validated TenantContext inserted by `require_feature_layer` middleware
+        //     to guarantee zero double validation of JWT or X-Api-Key per request.
+        if let Some(cached) = parts.extensions.get::<Self>() {
+            return Ok(cached.clone());
+        }
+
         let has_api_key = parts.headers.contains_key(HEADER_API_KEY);
         let has_authorization = parts.headers.contains_key(header::AUTHORIZATION);
 
@@ -54,6 +60,7 @@ where
                     user_id: None,
                     scopes: auth_key.scopes,
                     auth_source: AuthSource::ApiKey,
+                    enabled_features: auth_key.enabled_features,
                 };
                 tracing::Span::current()
                     .record("tenant_id", tracing::field::display(ctx.tenant_id));
@@ -94,6 +101,7 @@ where
                     user_id: Some(user.user_id),
                     scopes: user.scopes,
                     auth_source: AuthSource::Jwt,
+                    enabled_features: user.enabled_features,
                 };
                 tracing::Span::current()
                     .record("tenant_id", tracing::field::display(ctx.tenant_id));
@@ -157,6 +165,7 @@ where
                     user_id,
                     scopes,
                     auth_source: AuthSource::DevHeaders,
+                    enabled_features: None,
                 };
                 tracing::Span::current()
                     .record("tenant_id", tracing::field::display(ctx.tenant_id));

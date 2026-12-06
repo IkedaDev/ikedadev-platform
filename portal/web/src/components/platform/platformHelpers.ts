@@ -1,6 +1,6 @@
 import type { OnboardTenantResult, PlatformTenant, TenantFeatures } from '../../types/api';
 
-export type FeatureKey = keyof TenantFeatures;
+export type FeatureKey = keyof Omit<TenantFeatures, 'content'>;
 
 export interface ModuleOption {
   key: FeatureKey;
@@ -14,16 +14,19 @@ export const MODULE_OPTIONS: ModuleOption[] = [
   { key: 'catalog', label: 'Catálogo', shortLabel: 'Catálogo', description: 'Servicios, productos y bundles' },
   { key: 'events', label: 'Agenda', shortLabel: 'Agenda', description: 'Calendarios y disponibilidad' },
   { key: 'bookings', label: 'Reservas', shortLabel: 'Reservas', description: 'Gestión de citas y estados' },
-  { key: 'content', label: 'Contenido / Blog', shortLabel: 'CMS', description: 'Artículos, taxonomías y webhooks' },
+  { key: 'blog', label: 'Blog', shortLabel: 'Blog', description: 'Artículos, revisiones y taxonomías' },
+  { key: 'site_sections', label: 'Mi Sitio Web', shortLabel: 'Sitio Web', description: 'Secciones dinámicas y variables estáticas' },
   { key: 'media', label: 'Biblioteca de Medios', shortLabel: 'Medios', description: 'Imágenes y activos digitales' },
   { key: 'telemetry', label: 'Actividad y Métricas', shortLabel: 'Actividad', description: 'Auditoría y analítica' },
 ];
+
+export type ExplicitTenantFeatures = Required<Omit<TenantFeatures, 'content'>>;
 
 export interface PlanPreset {
   id: string;
   label: string;
   description: string;
-  features: Required<TenantFeatures>;
+  features: ExplicitTenantFeatures;
 }
 
 export const PLAN_PRESETS: PlanPreset[] = [
@@ -36,7 +39,8 @@ export const PLAN_PRESETS: PlanPreset[] = [
       catalog: true,
       events: true,
       bookings: true,
-      content: false,
+      blog: false,
+      site_sections: false,
       media: false,
       telemetry: false,
     },
@@ -44,13 +48,14 @@ export const PLAN_PRESETS: PlanPreset[] = [
   {
     id: 'cms',
     label: 'Contenido y Marca',
-    description: 'CRM + CMS + Medios',
+    description: 'CRM + Blog + Sitio Web + Medios',
     features: {
       crm: true,
       catalog: false,
       events: false,
       bookings: false,
-      content: true,
+      blog: true,
+      site_sections: true,
       media: true,
       telemetry: true,
     },
@@ -64,7 +69,8 @@ export const PLAN_PRESETS: PlanPreset[] = [
       catalog: true,
       events: true,
       bookings: true,
-      content: true,
+      blog: true,
+      site_sections: true,
       media: true,
       telemetry: true,
     },
@@ -164,14 +170,16 @@ export function getTenantLocale(tenant: PlatformTenant) {
   };
 }
 
-export function getTenantFeatures(tenant: PlatformTenant): Required<TenantFeatures> {
+export function getTenantFeatures(tenant: PlatformTenant): ExplicitTenantFeatures {
   const f = tenant.config?.features;
+  const legacyContent = typeof f?.content === 'boolean' ? f.content : undefined;
   return {
     crm: f?.crm !== false,
     catalog: f?.catalog !== false,
     events: f?.events !== false,
     bookings: f?.bookings !== false,
-    content: f?.content !== false,
+    blog: typeof f?.blog === 'boolean' ? f.blog : (legacyContent ?? true),
+    site_sections: typeof f?.site_sections === 'boolean' ? f.site_sections : (legacyContent ?? true),
     media: f?.media !== false,
     telemetry: f?.telemetry !== false,
   };

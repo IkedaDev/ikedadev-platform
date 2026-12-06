@@ -183,7 +183,7 @@ pub async fn get_section(
     responses(
         (status = 201, description = "Section created in DRAFT status", body = ApiResponse<SiteSection>),
         (status = 400, description = "Validation error"),
-        (status = 403, description = "Missing content:publish scope"),
+        (status = 403, description = "Forbidden: missing content:sections:publish scope or site_sections module disabled (MODULE_DISABLED)"),
         (status = 409, description = "Duplicate section_key within tenant")
     )
 )]
@@ -211,7 +211,7 @@ pub async fn create_section(
     responses(
         (status = 200, description = "Section updated", body = ApiResponse<SiteSection>),
         (status = 400, description = "Validation error"),
-        (status = 403, description = "Insufficient permissions or locked structure"),
+        (status = 403, description = "Forbidden: insufficient permissions, locked structure, or site_sections module disabled (MODULE_DISABLED)"),
         (status = 404, description = "Section not found"),
         (status = 409, description = "Duplicate section_key within tenant")
     )
@@ -225,7 +225,7 @@ pub async fn update_section(
     let section = section_use_cases::update_section(
         state.section_repo.as_ref(),
         state.webhook_repo.clone(),
-        state.http_client.clone(),
+        state.webhook_scheduler.clone(),
         &ctx,
         id,
         cmd,
@@ -244,7 +244,7 @@ pub async fn update_section(
     responses(
         (status = 200, description = "Section status updated", body = ApiResponse<SiteSection>),
         (status = 400, description = "Validation error (missing required fields when publishing)"),
-        (status = 403, description = "Missing content:publish scope"),
+        (status = 403, description = "Forbidden: missing content:sections:publish scope or site_sections module disabled (MODULE_DISABLED)"),
         (status = 404, description = "Section not found")
     )
 )]
@@ -257,7 +257,7 @@ pub async fn update_section_status(
     let section = section_use_cases::update_section_status(
         state.section_repo.as_ref(),
         state.webhook_repo.clone(),
-        state.http_client.clone(),
+        state.webhook_scheduler.clone(),
         &ctx,
         id,
         cmd,
@@ -274,7 +274,7 @@ pub async fn update_section_status(
     params(("id" = Uuid, Path, description = "Section UUID")),
     responses(
         (status = 204, description = "Section soft-deleted"),
-        (status = 403, description = "Missing content:publish scope or structure locked"),
+        (status = 403, description = "Forbidden: missing content:sections:publish scope, structure locked, or site_sections module disabled (MODULE_DISABLED)"),
         (status = 404, description = "Section not found")
     )
 )]
@@ -286,7 +286,7 @@ pub async fn delete_section(
     section_use_cases::delete_section(
         state.section_repo.as_ref(),
         state.webhook_repo.clone(),
-        state.http_client.clone(),
+        state.webhook_scheduler.clone(),
         &ctx,
         id,
     )

@@ -10,5 +10,5 @@ pub use native_auth::{
 };
 pub use repositories::{
     SqlxApiKeyRepository, SqlxCredentialRepository, SqlxRefreshTokenRepository,
-    SqlxTenantRepository, SqlxTenantUserRepository,
+    SqlxTenantRepository, SqlxTenantUserRepository, SqlxTenantWebhookRepository,
 };

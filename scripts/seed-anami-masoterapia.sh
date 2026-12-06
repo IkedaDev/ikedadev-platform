@@ -8,8 +8,8 @@ set -eu
 #
 # Security:
 #   - Zero real passwords (uses local dev Argon2id hash for Admin123!).
-#   - Zero production API keys in plaintext.
-#   - Zero end-user PII (no crm_db or bookings_db rows).
+#   - Zero production API keys in plaintext (only SHA-256 hashes for local dev).
+#   - Local dev seed only (no bookings_db rows).
 # ==============================================================================
 
 PG_USER="${POSTGRES_USER:-postgres}"
@@ -45,6 +45,66 @@ VALUES (
     false
 )
 ON CONFLICT (id) DO NOTHING;
+
+INSERT INTO api_keys (id, tenant_id, name, key_prefix, key_hash, scopes, is_active, expires_at, revoked_at)
+VALUES (
+    '8bb8e24b-c8f6-4674-967f-e232c5ae9692'::uuid,
+    :'anami_tenant_id'::uuid,
+    'Anami BFF',
+    'ik_live_1e7d00fe',
+    'f73c6f6303f5c8e7cbc4d1b73aca84d6bd7fd440e70b9fecd0afb156935aa161',
+    ARRAY['content:sections:read', 'content:blog:read', 'content:webhooks:read', 'media:read', 'crm:read', 'crm:write', 'events:read', 'events:write', 'catalog:read', 'bookings:read', 'bookings:write'],
+    true,
+    NULL,
+    NULL
+)
+ON CONFLICT DO NOTHING;
+
+INSERT INTO api_keys (id, tenant_id, name, key_prefix, key_hash, scopes, is_active, expires_at, revoked_at)
+VALUES (
+    '3c762f42-e993-4d6e-894a-e6e48989d930'::uuid,
+    :'anami_tenant_id'::uuid,
+    'Web Astro',
+    'ik_live_0cd89874',
+    '01b569c032bd01c61fc96e850502d17274f831f69bd2a9656155a311a2afc878',
+    ARRAY['content:sections:read', 'content:blog:read', 'content:webhooks:read', 'events:read', 'catalog:read', 'media:read', 'bookings:read'],
+    true,
+    NULL,
+    NULL
+)
+ON CONFLICT DO NOTHING;
+COMMIT;
+EOSQL
+fi
+
+if db_exists "crm_db"; then
+psql -v ON_ERROR_STOP=1 --username "$PG_USER" --dbname "crm_db" \
+    -v anami_tenant_id="$ANAMI_TENANT_ID" <<-'EOSQL'
+BEGIN;
+SELECT set_config('app.current_tenant', :'anami_tenant_id', true);
+
+INSERT INTO client_tags (id, tenant_id, name, tone)
+VALUES
+    ('f12349fe-539e-4313-8175-5710bdbe9175'::uuid, :'anami_tenant_id'::uuid, 'Frecuente', 'blue'),
+    ('c1f4a545-35d5-49be-a5ba-6a60d2a4c521'::uuid, :'anami_tenant_id'::uuid, 'Confianza', 'green')
+ON CONFLICT DO NOTHING;
+
+INSERT INTO clients (id, tenant_id, full_name, email, phone, tax_id, address, notes, external_user_id, is_active, metadata, tags)
+VALUES (
+    '4000df95-c663-4f86-8f3c-d1db8a4fab59'::uuid,
+    :'anami_tenant_id'::uuid,
+    'Sebastian Torrealba',
+    'sebaaignacio111@gmail.comq',
+    '+56989095115',
+    '19158143-1',
+    'Pje. Cerro Ñielol 01539q',
+    'ah',
+    NULL,
+    true,
+    '{}'::jsonb,
+    '{}'::text[]
+)
+ON CONFLICT DO NOTHING;
 COMMIT;
 EOSQL
 fi

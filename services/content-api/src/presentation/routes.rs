@@ -7,7 +7,7 @@ use crate::application::preview_token::PreviewTokenResponse;
 use crate::application::use_cases::{
     CreateArticleCommand, CreateCategoryCommand, CreateSectionCommand, CreateTagCommand,
     CreateWebhookCommand, UpdateArticleCommand, UpdateArticleStatusCommand, UpdateCategoryCommand,
-    UpdateSectionCommand, UpdateSectionStatusCommand, UpdateWebhookCommand, WebhookTestResult,
+    UpdateSectionCommand, UpdateSectionStatusCommand, UpdateWebhookCommand,
 };
 use crate::domain::models::{
     Article, ArticleRevision, ArticleSeo, ArticleStatus, ContentCategory, ContentTag,
@@ -20,6 +20,9 @@ use axum::{
     Json, Router,
 };
 use ikeda_core::prelude::*;
+use ikeda_core::webhooks::{
+    WebhookFlushItemResult, WebhookFlushSummary, WebhookTestResult, WebhookTriggerMode,
+};
 use ikeda_core::RouterOptions;
 use serde::{Deserialize, Serialize};
 use utoipa::{OpenApi, ToSchema};
@@ -60,6 +63,9 @@ pub struct HealthStatus {
         webhook_handlers::update_webhook,
         webhook_handlers::delete_webhook,
         webhook_handlers::test_webhook,
+        webhook_handlers::flush_all_webhooks,
+        webhook_handlers::flush_webhook,
+        webhook_handlers::qstash_flush_webhooks_callback,
         section_handlers::list_sections,
         section_handlers::get_section_by_key,
         section_handlers::get_section,
@@ -83,6 +89,7 @@ pub struct HealthStatus {
             ApiResponse<PublishWebhook>,
             ApiResponse<Vec<PublishWebhook>>,
             ApiResponse<WebhookTestResult>,
+            ApiResponse<WebhookFlushSummary>,
             ApiResponse<SiteSection>,
             ApiResponse<Vec<SiteSection>>,
             Article,
@@ -94,7 +101,10 @@ pub struct HealthStatus {
             ContentTag,
             PublishWebhook,
             WebhookEvent,
+            WebhookTriggerMode,
             WebhookTestResult,
+            WebhookFlushItemResult,
+            WebhookFlushSummary,
             SiteSection,
             SectionStatus,
             SectionFieldType,
@@ -167,12 +177,10 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
     let openapi_url = opts.openapi_url();
     let swagger_redirect = opts.swagger_ui_redirect_url();
 
-    Router::new()
-        .route("/health", get(health_check))
-        // Articles
+    let blog_routes = Router::new()
+        // Articles (authenticated; /v1/articles/preview stays outside feature layer)
         .route("/v1/articles", post(create_article))
         .route("/v1/articles/search", post(search_articles))
-        .route("/v1/articles/preview", get(preview_article))
         .route("/v1/articles/by-slug/{slug}", get(get_article_by_slug))
         .route(
             "/v1/articles/{id}",
@@ -190,8 +198,6 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
             "/v1/articles/{id}/preview-token",
             post(generate_preview_token),
         )
-        // Internal QStash callback
-        .route("/v1/internal/qstash/publish", post(qstash_publish_callback))
         // Taxonomy
         .route("/v1/categories", post(create_category).get(list_categories))
         .route(
@@ -200,14 +206,9 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
         )
         .route("/v1/tags", post(create_tag).get(list_tags))
         .route("/v1/tags/{id}", delete(delete_tag))
-        // SSG Deploy Hooks
-        .route("/v1/webhooks", post(create_webhook).get(list_webhooks))
-        .route(
-            "/v1/webhooks/{id}",
-            patch(update_webhook).delete(delete_webhook),
-        )
-        .route("/v1/webhooks/{id}/test", post(test_webhook))
-        // Site Sections (Dynamic Website Sections)
+        .layer(require_feature_layer(&state, "blog"));
+
+    let sections_routes = Router::new()
         .route("/v1/sections", get(list_sections).post(create_section))
         .route("/v1/sections/by-key/{key}", get(get_section_by_key))
         .route(
@@ -217,6 +218,35 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
                 .delete(delete_section),
         )
         .route("/v1/sections/{id}/status", patch(update_section_status))
+        .layer(require_feature_layer(&state, "site_sections"));
+
+    let webhooks_routes = Router::new()
+        .route("/v1/webhooks", post(create_webhook).get(list_webhooks))
+        .route("/v1/webhooks/flush", post(flush_all_webhooks))
+        .route(
+            "/v1/webhooks/{id}",
+            patch(update_webhook).delete(delete_webhook),
+        )
+        .route("/v1/webhooks/{id}/test", post(test_webhook))
+        .route("/v1/webhooks/{id}/flush", post(flush_webhook))
+        .layer(require_any_feature_layer(
+            &state,
+            &["blog", "site_sections"],
+        ));
+
+    Router::new()
+        .route("/health", get(health_check))
+        // Public signed draft preview (outside feature layer)
+        .route("/v1/articles/preview", get(preview_article))
+        // Internal QStash callbacks (signed via Upstash-Signature, outside feature layer)
+        .route("/v1/internal/qstash/publish", post(qstash_publish_callback))
+        .route(
+            "/v1/internal/qstash/flush-webhooks",
+            post(qstash_flush_webhooks_callback),
+        )
+        .merge(blog_routes)
+        .merge(sections_routes)
+        .merge(webhooks_routes)
         // OpenAPI JSON + Swagger UI
         .route("/openapi.json", get(move || async move { Json(openapi) }))
         .route(

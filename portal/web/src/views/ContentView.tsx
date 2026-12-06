@@ -15,6 +15,7 @@ import { usePermissions } from '../auth/permissions';
 import { ArticleEditorDrawer } from '../components/content/ArticleEditorDrawer';
 import { TaxonomyTab } from '../components/content/TaxonomyTab';
 import { WebhooksTab } from '../components/content/WebhooksTab';
+import { PendingPublishBanner } from '../components/shared/PendingPublishBanner';
 import type {
   Article,
   ArticleStatus,
@@ -50,8 +51,10 @@ export interface ContentViewProps {
 
 export function ContentView({ user }: ContentViewProps) {
   const { can } = usePermissions(user);
-  const canWrite = can('content:write');
-  const canPublish = can('content:publish');
+  const canWrite = can('content:blog:write');
+  const canPublish = can('content:blog:publish');
+  const canReadWebhooks = can('content:webhooks:read');
+  const canWriteWebhooks = can('content:webhooks:write');
   const { openDrawer, closeDrawer } = useDrawer();
   const { confirm } = useModal();
   const { toast } = useToast();
@@ -105,7 +108,7 @@ export function ContentView({ user }: ContentViewProps) {
   }, []);
 
   const loadWebhooks = useCallback(async () => {
-    if (!canPublish) return;
+    if (!canReadWebhooks) return;
     setWebhooksLoading(true);
     try {
       const list = await bffClient.listContentWebhooks();
@@ -115,7 +118,7 @@ export function ContentView({ user }: ContentViewProps) {
     } finally {
       setWebhooksLoading(false);
     }
-  }, [canPublish]);
+  }, [canReadWebhooks]);
 
   useEffect(() => {
     void loadArticles();
@@ -126,10 +129,10 @@ export function ContentView({ user }: ContentViewProps) {
   }, [loadTaxonomy]);
 
   useEffect(() => {
-    if (tab === 'webhooks' && canPublish) {
+    if (tab === 'webhooks' && canReadWebhooks) {
       void loadWebhooks();
     }
-  }, [tab, canPublish, loadWebhooks]);
+  }, [tab, canReadWebhooks, loadWebhooks]);
 
   const openArticleEditor = (article: Article | null) => {
     openDrawer({
@@ -329,6 +332,17 @@ export function ContentView({ user }: ContentViewProps) {
         )}
       </div>
 
+      {/* Pending publish banner (visible across all tabs) */}
+      {tab !== 'webhooks' && canPublish && (
+        <PendingPublishBanner
+          webhooks={webhooks}
+          canPublish={canPublish}
+          onFlushAll={() => bffClient.flushContentWebhooks()}
+          onFlushed={() => void loadWebhooks()}
+          scopeLabel="de contenido"
+        />
+      )}
+
       {/* Tabs */}
       <div className="content-tabs" role="tablist">
         <button
@@ -351,7 +365,7 @@ export function ContentView({ user }: ContentViewProps) {
           <FolderTree size={15} />
           <span>Categorías y Etiquetas</span>
         </button>
-        {canPublish && (
+        {canReadWebhooks && (
           <button
             type="button"
             role="tab"
@@ -412,10 +426,11 @@ export function ContentView({ user }: ContentViewProps) {
         />
       )}
 
-      {tab === 'webhooks' && canPublish && (
+      {tab === 'webhooks' && canReadWebhooks && (
         <WebhooksTab
           webhooks={webhooks}
           loading={webhooksLoading}
+          canWrite={canWriteWebhooks}
           onRefresh={() => void loadWebhooks()}
         />
       )}

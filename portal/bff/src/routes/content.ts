@@ -1,11 +1,20 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import {
-  canPublishContent,
-  canReadContent,
-  canWriteContent,
+  canManageContentWebhooks,
+  canPublishBlog,
+  canPublishSections,
+  canReadBlog,
+  canReadContentWebhooks,
+  canReadSections,
+  canWriteBlog,
+  canWriteSections,
   forbiddenResponse,
+  hasFeature,
   isPlatformAdmin,
+  moduleDisabledResponse,
+  requireAnyFeature,
+  requireFeature,
 } from '../auth/permissions.js';
 import { contentClient } from '../clients/contentClient.js';
 import { telemetryClient } from '../clients/telemetryClient.js';
@@ -86,11 +95,15 @@ const WEBHOOK_EVENT_VALUES = [
   'section.unpublished',
 ] as const;
 
+const WEBHOOK_TRIGGER_MODES = ['IMMEDIATE', 'DEBOUNCED', 'MANUAL'] as const;
+
 const createWebhookSchema = z.object({
   name: z.string().trim().min(1, 'El nombre es obligatorio').max(150),
   target_url: z.string().url('URL inválida'),
   events: z.array(z.enum(WEBHOOK_EVENT_VALUES)).min(1).optional(),
   is_active: z.boolean().optional(),
+  trigger_mode: z.enum(WEBHOOK_TRIGGER_MODES).optional(),
+  cooldown_seconds: z.coerce.number().int().min(30).max(3600).optional(),
 });
 
 const updateWebhookSchema = z.object({
@@ -98,6 +111,8 @@ const updateWebhookSchema = z.object({
   target_url: z.string().url('URL inválida').optional(),
   events: z.array(z.enum(WEBHOOK_EVENT_VALUES)).min(1).optional(),
   is_active: z.boolean().optional(),
+  trigger_mode: z.enum(WEBHOOK_TRIGGER_MODES).optional(),
+  cooldown_seconds: z.coerce.number().int().min(30).max(3600).optional(),
 });
 
 const SCALAR_FIELD_TYPES = [
@@ -157,13 +172,31 @@ const updateSectionStatusSchema = z.object({
 
 export const contentRoutes = new Hono();
 
+// Commercial module entitlement guards (3-layer defense: BFF layer)
+// Note: `/articles/preview` is self-signed by preview token and excluded from `blog` gate.
+contentRoutes.use('/articles', requireFeature('blog'));
+contentRoutes.use('/articles/*', async (c, next) => {
+  if (c.req.path.endsWith('/articles/preview')) {
+    return next();
+  }
+  return requireFeature('blog')(c, next);
+});
+contentRoutes.use('/categories', requireFeature('blog'));
+contentRoutes.use('/categories/*', requireFeature('blog'));
+contentRoutes.use('/tags', requireFeature('blog'));
+contentRoutes.use('/tags/*', requireFeature('blog'));
+contentRoutes.use('/sections', requireFeature('site_sections'));
+contentRoutes.use('/sections/*', requireFeature('site_sections'));
+contentRoutes.use('/webhooks', requireAnyFeature(['blog', 'site_sections']));
+contentRoutes.use('/webhooks/*', requireAnyFeature(['blog', 'site_sections']));
+
 // ============================================================================
 // Articles
 // ============================================================================
 
 contentRoutes.get('/articles', async (c) => {
   const ctx = getCtx(c);
-  if (!canReadContent(ctx.roles)) {
+  if (!canReadBlog(ctx.roles)) {
     return forbiddenResponse(c, 'No tienes permisos para ver los artículos.');
   }
   const page = Math.max(1, Number(c.req.query('page') ?? 1) || 1);
@@ -213,7 +246,7 @@ contentRoutes.get('/articles/preview', async (c) => {
 
 contentRoutes.get('/articles/by-slug/:slug', async (c) => {
   const ctx = getCtx(c);
-  if (!canReadContent(ctx.roles)) {
+  if (!canReadBlog(ctx.roles)) {
     return forbiddenResponse(c, 'No tienes permisos para consultar artículos.');
   }
   const slug = c.req.param('slug').trim();
@@ -229,7 +262,7 @@ contentRoutes.get('/articles/by-slug/:slug', async (c) => {
 
 contentRoutes.get('/articles/:id', async (c) => {
   const ctx = getCtx(c);
-  if (!canReadContent(ctx.roles)) {
+  if (!canReadBlog(ctx.roles)) {
     return forbiddenResponse(c, 'No tienes permisos para consultar artículos.');
   }
   const id = c.req.param('id');
@@ -245,7 +278,7 @@ contentRoutes.get('/articles/:id', async (c) => {
 
 contentRoutes.post('/articles', async (c) => {
   const ctx = getCtx(c);
-  if (!canWriteContent(ctx.roles)) {
+  if (!canWriteBlog(ctx.roles)) {
     return forbiddenResponse(c, 'No tienes permisos para crear artículos.');
   }
   const raw = await c.req.json().catch(() => null);
@@ -267,7 +300,7 @@ contentRoutes.post('/articles', async (c) => {
 
 contentRoutes.patch('/articles/:id', async (c) => {
   const ctx = getCtx(c);
-  if (!canWriteContent(ctx.roles)) {
+  if (!canWriteBlog(ctx.roles)) {
     return forbiddenResponse(c, 'No tienes permisos para editar artículos.');
   }
   const id = c.req.param('id');
@@ -296,7 +329,7 @@ contentRoutes.patch('/articles/:id', async (c) => {
 
 contentRoutes.patch('/articles/:id/status', async (c) => {
   const ctx = getCtx(c);
-  if (!canPublishContent(ctx.roles)) {
+  if (!canPublishBlog(ctx.roles)) {
     return forbiddenResponse(
       c,
       'No tienes permisos para publicar, programar o archivar artículos.',
@@ -361,7 +394,7 @@ contentRoutes.patch('/articles/:id/status', async (c) => {
 
 contentRoutes.delete('/articles/:id', async (c) => {
   const ctx = getCtx(c);
-  if (!canPublishContent(ctx.roles)) {
+  if (!canPublishBlog(ctx.roles)) {
     return forbiddenResponse(c, 'No tienes permisos para eliminar artículos.');
   }
   const id = c.req.param('id');
@@ -387,7 +420,7 @@ contentRoutes.delete('/articles/:id', async (c) => {
 
 contentRoutes.get('/articles/:id/revisions', async (c) => {
   const ctx = getCtx(c);
-  if (!canReadContent(ctx.roles)) {
+  if (!canReadBlog(ctx.roles)) {
     return forbiddenResponse(c, 'No tienes permisos para consultar revisiones.');
   }
   const id = c.req.param('id');
@@ -403,7 +436,7 @@ contentRoutes.get('/articles/:id/revisions', async (c) => {
 
 contentRoutes.post('/articles/:id/revisions/:revisionId/restore', async (c) => {
   const ctx = getCtx(c);
-  if (!canPublishContent(ctx.roles)) {
+  if (!canPublishBlog(ctx.roles)) {
     return forbiddenResponse(c, 'No tienes permisos para restaurar revisiones.');
   }
   const id = c.req.param('id');
@@ -420,7 +453,7 @@ contentRoutes.post('/articles/:id/revisions/:revisionId/restore', async (c) => {
 
 contentRoutes.post('/articles/:id/preview-token', async (c) => {
   const ctx = getCtx(c);
-  if (!canWriteContent(ctx.roles)) {
+  if (!canWriteBlog(ctx.roles)) {
     return forbiddenResponse(c, 'No tienes permisos para generar enlaces de vista previa.');
   }
   const id = c.req.param('id');
@@ -440,7 +473,7 @@ contentRoutes.post('/articles/:id/preview-token', async (c) => {
 
 contentRoutes.get('/categories', async (c) => {
   const ctx = getCtx(c);
-  if (!canReadContent(ctx.roles)) {
+  if (!canReadBlog(ctx.roles)) {
     return forbiddenResponse(c, 'No tienes permisos para consultar categorías editoriales.');
   }
   const data = await contentClient.listCategories(ctx);
@@ -449,7 +482,7 @@ contentRoutes.get('/categories', async (c) => {
 
 contentRoutes.post('/categories', async (c) => {
   const ctx = getCtx(c);
-  if (!canWriteContent(ctx.roles)) {
+  if (!canWriteBlog(ctx.roles)) {
     return forbiddenResponse(c, 'No tienes permisos para crear categorías editoriales.');
   }
   const raw = await c.req.json().catch(() => null);
@@ -471,7 +504,7 @@ contentRoutes.post('/categories', async (c) => {
 
 contentRoutes.patch('/categories/:id', async (c) => {
   const ctx = getCtx(c);
-  if (!canWriteContent(ctx.roles)) {
+  if (!canWriteBlog(ctx.roles)) {
     return forbiddenResponse(c, 'No tienes permisos para editar categorías editoriales.');
   }
   const id = c.req.param('id');
@@ -500,7 +533,7 @@ contentRoutes.patch('/categories/:id', async (c) => {
 
 contentRoutes.delete('/categories/:id', async (c) => {
   const ctx = getCtx(c);
-  if (!canWriteContent(ctx.roles)) {
+  if (!canWriteBlog(ctx.roles)) {
     return forbiddenResponse(c, 'No tienes permisos para eliminar categorías editoriales.');
   }
   const id = c.req.param('id');
@@ -516,7 +549,7 @@ contentRoutes.delete('/categories/:id', async (c) => {
 
 contentRoutes.get('/tags', async (c) => {
   const ctx = getCtx(c);
-  if (!canReadContent(ctx.roles)) {
+  if (!canReadBlog(ctx.roles)) {
     return forbiddenResponse(c, 'No tienes permisos para consultar etiquetas.');
   }
   const data = await contentClient.listTags(ctx);
@@ -525,7 +558,7 @@ contentRoutes.get('/tags', async (c) => {
 
 contentRoutes.post('/tags', async (c) => {
   const ctx = getCtx(c);
-  if (!canWriteContent(ctx.roles)) {
+  if (!canWriteBlog(ctx.roles)) {
     return forbiddenResponse(c, 'No tienes permisos para crear etiquetas.');
   }
   const raw = await c.req.json().catch(() => null);
@@ -547,7 +580,7 @@ contentRoutes.post('/tags', async (c) => {
 
 contentRoutes.delete('/tags/:id', async (c) => {
   const ctx = getCtx(c);
-  if (!canWriteContent(ctx.roles)) {
+  if (!canWriteBlog(ctx.roles)) {
     return forbiddenResponse(c, 'No tienes permisos para eliminar etiquetas.');
   }
   const id = c.req.param('id');
@@ -567,7 +600,7 @@ contentRoutes.delete('/tags/:id', async (c) => {
 
 contentRoutes.get('/webhooks', async (c) => {
   const ctx = getCtx(c);
-  if (!canPublishContent(ctx.roles)) {
+  if (!canReadContentWebhooks(ctx.roles)) {
     return forbiddenResponse(c, 'No tienes permisos para ver los Deploy Hooks.');
   }
   const data = await contentClient.listWebhooks(ctx);
@@ -576,7 +609,7 @@ contentRoutes.get('/webhooks', async (c) => {
 
 contentRoutes.post('/webhooks', async (c) => {
   const ctx = getCtx(c);
-  if (!canPublishContent(ctx.roles)) {
+  if (!canManageContentWebhooks(ctx.roles)) {
     return forbiddenResponse(c, 'No tienes permisos para crear Deploy Hooks.');
   }
   const raw = await c.req.json().catch(() => null);
@@ -592,13 +625,33 @@ contentRoutes.post('/webhooks', async (c) => {
       422,
     );
   }
+  if (parsed.data.events) {
+    if (parsed.data.events.some((e) => e.startsWith('article.')) && !hasFeature(ctx.features, 'blog')) {
+      return moduleDisabledResponse(c, 'blog');
+    }
+    if (
+      parsed.data.events.some((e) => e.startsWith('section.')) &&
+      !hasFeature(ctx.features, 'site_sections')
+    ) {
+      return moduleDisabledResponse(c, 'site_sections');
+    }
+  }
   const data = await contentClient.createWebhook(parsed.data, ctx);
   return c.json({ success: true, data }, 201);
 });
 
+contentRoutes.post('/webhooks/flush', async (c) => {
+  const ctx = getCtx(c);
+  if (!canManageContentWebhooks(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para publicar cambios pendientes.');
+  }
+  const data = await contentClient.flushAllWebhooks(ctx);
+  return c.json({ success: true, data });
+});
+
 contentRoutes.patch('/webhooks/:id', async (c) => {
   const ctx = getCtx(c);
-  if (!canPublishContent(ctx.roles)) {
+  if (!canManageContentWebhooks(ctx.roles)) {
     return forbiddenResponse(c, 'No tienes permisos para editar Deploy Hooks.');
   }
   const id = c.req.param('id');
@@ -621,13 +674,24 @@ contentRoutes.patch('/webhooks/:id', async (c) => {
       422,
     );
   }
+  if (parsed.data.events) {
+    if (parsed.data.events.some((e) => e.startsWith('article.')) && !hasFeature(ctx.features, 'blog')) {
+      return moduleDisabledResponse(c, 'blog');
+    }
+    if (
+      parsed.data.events.some((e) => e.startsWith('section.')) &&
+      !hasFeature(ctx.features, 'site_sections')
+    ) {
+      return moduleDisabledResponse(c, 'site_sections');
+    }
+  }
   const data = await contentClient.updateWebhook(id, parsed.data, ctx);
   return c.json({ success: true, data });
 });
 
 contentRoutes.delete('/webhooks/:id', async (c) => {
   const ctx = getCtx(c);
-  if (!canPublishContent(ctx.roles)) {
+  if (!canManageContentWebhooks(ctx.roles)) {
     return forbiddenResponse(c, 'No tienes permisos para eliminar Deploy Hooks.');
   }
   const id = c.req.param('id');
@@ -643,7 +707,7 @@ contentRoutes.delete('/webhooks/:id', async (c) => {
 
 contentRoutes.post('/webhooks/:id/test', async (c) => {
   const ctx = getCtx(c);
-  if (!canPublishContent(ctx.roles)) {
+  if (!canManageContentWebhooks(ctx.roles)) {
     return forbiddenResponse(c, 'No tienes permisos para probar Deploy Hooks.');
   }
   const id = c.req.param('id');
@@ -657,13 +721,29 @@ contentRoutes.post('/webhooks/:id/test', async (c) => {
   return c.json({ success: true, data });
 });
 
+contentRoutes.post('/webhooks/:id/flush', async (c) => {
+  const ctx = getCtx(c);
+  if (!canManageContentWebhooks(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para publicar cambios pendientes.');
+  }
+  const id = c.req.param('id');
+  if (!isValidUuid(id)) {
+    return c.json(
+      { success: false, code: 'VALIDATION_ERROR', message: 'ID de webhook inválido' },
+      422,
+    );
+  }
+  const data = await contentClient.flushWebhook(id, ctx);
+  return c.json({ success: true, data });
+});
+
 // ============================================================================
 // Site Sections (Dynamic Website Sections)
 // ============================================================================
 
 contentRoutes.get('/sections', async (c) => {
   const ctx = getCtx(c);
-  if (!canReadContent(ctx.roles)) {
+  if (!canReadSections(ctx.roles)) {
     return forbiddenResponse(c, 'No tienes permisos para ver las secciones del sitio web.');
   }
   const rawStatus = c.req.query('status')?.trim().toUpperCase();
@@ -683,7 +763,7 @@ contentRoutes.get('/sections', async (c) => {
 
 contentRoutes.get('/sections/by-key/:key', async (c) => {
   const ctx = getCtx(c);
-  if (!canReadContent(ctx.roles)) {
+  if (!canReadSections(ctx.roles)) {
     return forbiddenResponse(c, 'No tienes permisos para consultar secciones del sitio web.');
   }
   const key = c.req.param('key').trim();
@@ -699,7 +779,7 @@ contentRoutes.get('/sections/by-key/:key', async (c) => {
 
 contentRoutes.get('/sections/:id', async (c) => {
   const ctx = getCtx(c);
-  if (!canReadContent(ctx.roles)) {
+  if (!canReadSections(ctx.roles)) {
     return forbiddenResponse(c, 'No tienes permisos para consultar secciones del sitio web.');
   }
   const id = c.req.param('id');
@@ -715,7 +795,7 @@ contentRoutes.get('/sections/:id', async (c) => {
 
 contentRoutes.post('/sections', async (c) => {
   const ctx = getCtx(c);
-  if (!canPublishContent(ctx.roles)) {
+  if (!canPublishSections(ctx.roles)) {
     return forbiddenResponse(c, 'No tienes permisos para crear secciones del sitio web.');
   }
   const raw = await c.req.json().catch(() => null);
@@ -758,7 +838,7 @@ contentRoutes.post('/sections', async (c) => {
 
 contentRoutes.patch('/sections/:id', async (c) => {
   const ctx = getCtx(c);
-  if (!canWriteContent(ctx.roles)) {
+  if (!canWriteSections(ctx.roles)) {
     return forbiddenResponse(c, 'No tienes permisos para editar secciones del sitio web.');
   }
   const id = c.req.param('id');
@@ -790,7 +870,7 @@ contentRoutes.patch('/sections/:id', async (c) => {
     parsed.data.fields_schema !== undefined ||
     parsed.data.is_structure_locked !== undefined;
 
-  if (touchesAdminMetadata && !canPublishContent(ctx.roles)) {
+  if (touchesAdminMetadata && !canPublishSections(ctx.roles)) {
     return forbiddenResponse(
       c,
       'No tienes permisos para modificar la estructura o configuración de una sección.',
@@ -809,7 +889,7 @@ contentRoutes.patch('/sections/:id', async (c) => {
 
 contentRoutes.patch('/sections/:id/status', async (c) => {
   const ctx = getCtx(c);
-  if (!canPublishContent(ctx.roles)) {
+  if (!canPublishSections(ctx.roles)) {
     return forbiddenResponse(c, 'No tienes permisos para publicar o despublicar secciones.');
   }
   const id = c.req.param('id');
@@ -861,7 +941,7 @@ contentRoutes.patch('/sections/:id/status', async (c) => {
 
 contentRoutes.delete('/sections/:id', async (c) => {
   const ctx = getCtx(c);
-  if (!canPublishContent(ctx.roles)) {
+  if (!canPublishSections(ctx.roles)) {
     return forbiddenResponse(c, 'No tienes permisos para eliminar secciones del sitio web.');
   }
   const id = c.req.param('id');

@@ -457,6 +457,7 @@ mod tests {
             Ok(Some(AuthenticatedKey {
                 tenant_id: self.tenant_id,
                 scopes: self.scopes.clone(),
+                enabled_features: None,
             }))
         }
     }

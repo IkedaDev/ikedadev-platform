@@ -1,4 +1,4 @@
-import type { Context } from 'hono';
+import type { Context, MiddlewareHandler } from 'hono';
 import type { MediaContext } from '../types/platform.js';
 
 function normalizeRoles(roles: string[] | undefined): Set<string> {
@@ -36,6 +36,14 @@ export function canWriteCatalog(roles: string[] | undefined): boolean {
   return isTenantAdmin(roles) || hasAnyRole(roles, ['catalog:write']);
 }
 
+export function canManageCatalogWebhooks(roles: string[] | undefined): boolean {
+  return isTenantAdmin(roles) || hasAnyRole(roles, ['catalog:webhooks:write']);
+}
+
+export function canReadCatalogWebhooks(roles: string[] | undefined): boolean {
+  return canManageCatalogWebhooks(roles) || hasAnyRole(roles, ['catalog:webhooks:read']);
+}
+
 export function canWriteBookings(roles: string[] | undefined): boolean {
   return isTenantAdmin(roles) || hasAnyRole(roles, ['bookings:write']);
 }
@@ -48,6 +56,7 @@ export function canWriteTelemetry(roles: string[] | undefined): boolean {
   return isTenantAdmin(roles) || hasAnyRole(roles, ['telemetry:write']);
 }
 
+// Legacy broad content helpers (backwards compatibility)
 export function canPublishContent(roles: string[] | undefined): boolean {
   return isTenantAdmin(roles) || hasAnyRole(roles, ['content:publish']);
 }
@@ -58,6 +67,43 @@ export function canWriteContent(roles: string[] | undefined): boolean {
 
 export function canReadContent(roles: string[] | undefined): boolean {
   return canWriteContent(roles) || hasAnyRole(roles, ['content:read']);
+}
+
+// Granular Blog helpers (content:blog:* + legacy content:*)
+export function canPublishBlog(roles: string[] | undefined): boolean {
+  return canPublishContent(roles) || hasAnyRole(roles, ['content:blog:publish']);
+}
+
+export function canWriteBlog(roles: string[] | undefined): boolean {
+  return canPublishBlog(roles) || hasAnyRole(roles, ['content:blog:write', 'content:write']);
+}
+
+export function canReadBlog(roles: string[] | undefined): boolean {
+  return canWriteBlog(roles) || hasAnyRole(roles, ['content:blog:read', 'content:read']);
+}
+
+// Granular Site Sections helpers (content:sections:* + legacy content:*)
+export function canPublishSections(roles: string[] | undefined): boolean {
+  return canPublishContent(roles) || hasAnyRole(roles, ['content:sections:publish']);
+}
+
+export function canWriteSections(roles: string[] | undefined): boolean {
+  return (
+    canPublishSections(roles) || hasAnyRole(roles, ['content:sections:write', 'content:write'])
+  );
+}
+
+export function canReadSections(roles: string[] | undefined): boolean {
+  return canWriteSections(roles) || hasAnyRole(roles, ['content:sections:read', 'content:read']);
+}
+
+// Granular Deploy Hooks (Webhooks SSG) helpers
+export function canManageContentWebhooks(roles: string[] | undefined): boolean {
+  return canPublishContent(roles) || hasAnyRole(roles, ['content:webhooks:write']);
+}
+
+export function canReadContentWebhooks(roles: string[] | undefined): boolean {
+  return canManageContentWebhooks(roles) || hasAnyRole(roles, ['content:webhooks:read']);
 }
 
 export function canDeleteMedia(roles: string[] | undefined): boolean {
@@ -80,6 +126,50 @@ export function canWriteMediaContext(
     return isTenantAdmin(roles);
   }
   return canWriteMedia(roles);
+}
+
+// Commercial module entitlement checks (from JWT `features` claim)
+export function hasFeature(features: string[] | undefined, feature: string): boolean {
+  // When `features` is undefined (legacy tokens issued before `features` claim existed),
+  // allow through so downstream Rust APIs remain the final authority.
+  if (features === undefined) return true;
+  return features.includes(feature);
+}
+
+export function hasAnyFeature(features: string[] | undefined, required: readonly string[]): boolean {
+  if (features === undefined) return true;
+  return required.some((f) => features.includes(f));
+}
+
+export function moduleDisabledResponse(c: Context, feature: string) {
+  return c.json(
+    {
+      success: false,
+      code: 'MODULE_DISABLED',
+      message: `El módulo "${feature}" no está activo para este negocio.`,
+    },
+    403,
+  );
+}
+
+export function requireFeature(feature: string): MiddlewareHandler {
+  return async (c, next) => {
+    const features = c.get('features') as string[] | undefined;
+    if (!hasFeature(features, feature)) {
+      return moduleDisabledResponse(c, feature);
+    }
+    return next();
+  };
+}
+
+export function requireAnyFeature(required: readonly string[]): MiddlewareHandler {
+  return async (c, next) => {
+    const features = c.get('features') as string[] | undefined;
+    if (!hasAnyFeature(features, required)) {
+      return moduleDisabledResponse(c, required.join(' / '));
+    }
+    return next();
+  };
 }
 
 export function forbiddenResponse(c: Context, message: string) {

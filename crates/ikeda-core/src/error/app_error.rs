@@ -53,6 +53,10 @@ pub enum AppError {
     #[error("Forbidden: {0}")]
     Forbidden(String),
 
+    /// 403 Forbidden (`MODULE_DISABLED`): Commercial module/feature is disabled for this tenant.
+    #[error("Module disabled: {0}")]
+    ModuleDisabled(String),
+
     /// 404 Not Found: The requested resource does not exist.
     #[error("Not found: {0}")]
     NotFound(String),
@@ -90,7 +94,7 @@ impl AppError {
         match self {
             Self::BadRequest(_) => StatusCode::BAD_REQUEST,
             Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
-            Self::Forbidden(_) => StatusCode::FORBIDDEN,
+            Self::Forbidden(_) | Self::ModuleDisabled(_) => StatusCode::FORBIDDEN,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Conflict(_) => StatusCode::CONFLICT,
             Self::UnprocessableEntity { .. } => StatusCode::UNPROCESSABLE_ENTITY,
@@ -108,6 +112,7 @@ impl AppError {
             Self::BadRequest(msg)
             | Self::Unauthorized(msg)
             | Self::Forbidden(msg)
+            | Self::ModuleDisabled(msg)
             | Self::NotFound(msg)
             | Self::Conflict(msg)
             | Self::TooManyRequests(msg) => msg.clone(),
@@ -158,6 +163,9 @@ impl IntoResponse for AppError {
                     Err(_) => serde_json::Value::Null,
                 };
                 ApiResponse::error_with_data(message, error_payload)
+            }
+            Self::ModuleDisabled(_) => {
+                ApiResponse::error_with_code("MODULE_DISABLED", message, serde_json::Value::Null)
             }
             _ => ApiResponse::error_with_data(message, serde_json::Value::Null),
         };

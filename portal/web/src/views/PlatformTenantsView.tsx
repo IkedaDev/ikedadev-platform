@@ -340,7 +340,7 @@ export function PlatformTenantsView({
           const isActive = t.status === 'ACTIVE';
 
           return (
-            <div className="row-xs row-end row-wrap">
+            <div className="table-actions-cell">
               {onOperateTenant && isActive && !isCurrent && (
                 <Button
                   type="button"
@@ -360,6 +360,7 @@ export function PlatformTenantsView({
                 variant="secondary"
                 size="sm"
                 icon={<Settings2 size={14} />}
+                disabled={busyRowId !== null}
                 onClick={() => openManageDrawer(t)}
               >
                 Gestionar
@@ -385,6 +386,7 @@ export function PlatformTenantsView({
                 type="button"
                 variant="ghost"
                 size="sm"
+                className="table-action-danger"
                 icon={<Trash2 size={15} />}
                 disabled={isOwn || busyRowId !== null}
                 isLoading={isBusy}

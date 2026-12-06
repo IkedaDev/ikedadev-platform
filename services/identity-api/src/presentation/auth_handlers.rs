@@ -282,6 +282,7 @@ mod tests {
             user_id: Some(uid),
             scopes: vec!["platform:admin".to_string()],
             auth_source: AuthSource::Jwt,
+            enabled_features: None,
         };
         assert_eq!(authorize_switch_tenant(&valid).unwrap(), uid);
 
@@ -290,6 +291,7 @@ mod tests {
             user_id: Some(uid),
             scopes: vec!["tenant:admin".to_string()],
             auth_source: AuthSource::Jwt,
+            enabled_features: None,
         };
         assert!(matches!(
             authorize_switch_tenant(&tenant_admin),
@@ -301,6 +303,7 @@ mod tests {
             user_id: Some(uid),
             scopes: vec!["platform:admin".to_string()],
             auth_source: AuthSource::ApiKey,
+            enabled_features: None,
         };
         assert!(matches!(
             authorize_switch_tenant(&api_key_ctx),
@@ -312,6 +315,7 @@ mod tests {
             user_id: None,
             scopes: vec!["platform:admin".to_string()],
             auth_source: AuthSource::Jwt,
+            enabled_features: None,
         };
         assert!(matches!(
             authorize_switch_tenant(&no_user_id),

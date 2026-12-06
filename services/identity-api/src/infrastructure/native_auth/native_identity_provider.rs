@@ -1,10 +1,11 @@
 use super::argon2_hasher::{MAX_PASSWORD_LEN, MIN_PASSWORD_LEN};
 use crate::domain::models::{
     AuthError, AuthTokenResponse, AuthUserInfo, ClientMeta, LoginOutcome, RateLimitDecision,
-    RefreshTokenRecord, TenantSelectionOption,
+    RefreshTokenRecord, TenantFeatures, TenantSelectionOption,
 };
 use crate::domain::repositories::{
-    CredentialRepository, RefreshTokenRepository, RotateRefreshOutcome, TenantUserRepository,
+    CredentialRepository, RefreshTokenRepository, RotateRefreshOutcome, TenantRepository,
+    TenantUserRepository,
 };
 use crate::domain::services::{
     AuthRateLimiterPort, CreateIdpUserInput, IdentityProviderPort, PasswordHasherPort,
@@ -32,6 +33,7 @@ pub struct NativeIdentityProvider {
     cred_repo: Arc<dyn CredentialRepository>,
     refresh_repo: Arc<dyn RefreshTokenRepository>,
     user_repo: Arc<dyn TenantUserRepository>,
+    tenant_repo: Arc<dyn TenantRepository>,
     hasher: Arc<dyn PasswordHasherPort>,
     token_issuer: Arc<dyn TokenIssuerPort>,
     rate_limiter: Arc<dyn AuthRateLimiterPort>,
@@ -44,6 +46,7 @@ impl NativeIdentityProvider {
         cred_repo: Arc<dyn CredentialRepository>,
         refresh_repo: Arc<dyn RefreshTokenRepository>,
         user_repo: Arc<dyn TenantUserRepository>,
+        tenant_repo: Arc<dyn TenantRepository>,
         hasher: Arc<dyn PasswordHasherPort>,
         token_issuer: Arc<dyn TokenIssuerPort>,
         rate_limiter: Arc<dyn AuthRateLimiterPort>,
@@ -52,10 +55,19 @@ impl NativeIdentityProvider {
             cred_repo,
             refresh_repo,
             user_repo,
+            tenant_repo,
             hasher,
             token_issuer,
             rate_limiter,
         }
+    }
+
+    async fn resolve_tenant_features(&self, tenant_id: Uuid) -> Result<Vec<String>, AppError> {
+        let tenant = self.tenant_repo.find_by_id(tenant_id).await?;
+        Ok(match tenant {
+            Some(t) => t.enabled_feature_keys(),
+            None => TenantFeatures::enabled_keys_from_config(&serde_json::json!({})),
+        })
     }
 }
 
@@ -195,12 +207,15 @@ impl IdentityProviderPort for NativeIdentityProvider {
             return Err(AuthError::InvalidCredentials);
         };
 
+        let features = self.resolve_tenant_features(chosen.tenant_id).await?;
+
         let user_info = AuthUserInfo {
             id: chosen.user_id,
             tenant_id: chosen.tenant_id,
             email: chosen.email,
             full_name: chosen.full_name,
             roles: chosen.roles,
+            features,
             must_change_password: chosen.must_change_password,
         };
 
@@ -306,12 +321,15 @@ impl IdentityProviderPort for NativeIdentityProvider {
             return Err(AuthError::InvalidCredentials);
         }
 
+        let features = self.resolve_tenant_features(user.tenant_id).await?;
+
         let user_info = AuthUserInfo {
             id: user.id,
             tenant_id: user.tenant_id,
             email: user.email,
             full_name: user.full_name,
             roles: user.roles,
+            features,
             must_change_password: user.must_change_password,
         };
 

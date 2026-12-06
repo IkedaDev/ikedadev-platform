@@ -216,6 +216,8 @@ async fn test_content_rls_isolation_lifecycle_criteria_and_signed_endpoints() {
                                 .to_string(),
                         events: None,
                         is_active: Some(false), // inactive so tests don't make external HTTP calls
+                        trigger_mode: None,
+                        cooldown_seconds: None,
                     })
                     .unwrap(),
                 ))

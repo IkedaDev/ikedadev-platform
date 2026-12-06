@@ -1,4 +1,5 @@
 use chrono::{DateTime, Utc};
+use ikeda_core::webhooks::WebhookTriggerMode;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -43,6 +44,10 @@ pub struct PublishWebhook {
     pub target_url: String,
     pub events: Vec<String>,
     pub is_active: bool,
+    pub trigger_mode: WebhookTriggerMode,
+    pub cooldown_seconds: i32,
+    pub pending_since: Option<DateTime<Utc>>,
+    pub pending_changes_count: i32,
     pub last_triggered_at: Option<DateTime<Utc>>,
     pub last_status_code: Option<i16>,
     pub created_at: DateTime<Utc>,

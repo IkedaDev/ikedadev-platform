@@ -105,8 +105,7 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
     let openapi_url = opts.openapi_url();
     let swagger_redirect = opts.swagger_ui_redirect_url();
 
-    let mut router = Router::new()
-        .route("/health", get(health_check))
+    let protected = Router::new()
         .route("/v1/media/presign", post(presign_media))
         .route("/v1/media/confirm", post(confirm_media))
         .route("/v1/media/search", post(search_media))
@@ -117,6 +116,11 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
             get(get_media).patch(update_media).delete(delete_media),
         )
         .route("/v1/media/{id}/restore", post(restore_media))
+        .layer(require_feature_layer(&state, "media"));
+
+    let mut router = Router::new()
+        .route("/health", get(health_check))
+        .merge(protected)
         .route("/openapi.json", get(move || async move { Json(openapi) }))
         .route(
             "/swagger-ui",

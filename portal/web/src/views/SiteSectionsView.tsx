@@ -11,13 +11,16 @@ import {
   Sliders,
   Trash2,
   Undo2,
+  Webhook,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { bffClient } from '../api/bffClient';
 import { usePermissions } from '../auth/permissions';
+import { WebhooksTab } from '../components/content/WebhooksTab';
 import { SectionContentDrawer } from '../components/sections/SectionContentDrawer';
 import { SectionSchemaDrawer } from '../components/sections/SectionSchemaDrawer';
-import type { AuthUser, SectionStatus, SiteSection } from '../types/api';
+import { PendingPublishBanner } from '../components/shared/PendingPublishBanner';
+import type { AuthUser, PublishWebhook, SectionStatus, SiteSection } from '../types/api';
 import {
   Button,
   EmptyState,
@@ -33,33 +36,56 @@ export interface SiteSectionsViewProps {
   user: AuthUser;
 }
 
+type SectionsTab = 'sections' | 'webhooks';
+
 export function SiteSectionsView({ user }: SiteSectionsViewProps) {
   const { can, isPlatformAdmin } = usePermissions(user);
-  const canWrite = can('content:write');
-  const canPublish = can('content:publish');
+  const canWrite = can('content:sections:write');
+  const canPublish = can('content:sections:publish');
+  const canReadWebhooks = can('content:webhooks:read');
+  const canManageWebhooks = can('content:webhooks:write');
 
   const { openDrawer, closeDrawer } = useDrawer();
   const { confirm } = useModal();
   const { toast } = useToast();
   const drawerDirtyRef = useRef(false);
 
+  const [tab, setTab] = useState<SectionsTab>('sections');
   const [sections, setSections] = useState<SiteSection[]>([]);
+  const [webhooks, setWebhooks] = useState<PublishWebhook[]>([]);
+  const [webhooksLoading, setWebhooksLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState<'ALL' | SectionStatus>('ALL');
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const loadWebhooks = useCallback(async () => {
+    if (!canReadWebhooks) return;
+    setWebhooksLoading(true);
+    try {
+      const data = await bffClient.listContentWebhooks();
+      setWebhooks(data);
+    } catch {
+      // handled globally
+    } finally {
+      setWebhooksLoading(false);
+    }
+  }, [canReadWebhooks]);
 
   const loadSections = useCallback(async () => {
     setLoading(true);
     try {
       const data = await bffClient.listSiteSections();
       setSections(data);
+      if (canReadWebhooks) {
+        void loadWebhooks();
+      }
     } catch {
       // handled globally
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [canReadWebhooks, loadWebhooks]);
 
   useEffect(() => {
     void loadSections();
@@ -244,7 +270,49 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
         </div>
       </div>
 
-      <div className="row-between row-wrap gap-sm">
+      <PendingPublishBanner
+        webhooks={webhooks}
+        canPublish={canManageWebhooks}
+        onFlushAll={() => bffClient.flushContentWebhooks()}
+        onFlushed={() => void loadWebhooks()}
+        scopeLabel="de tu sitio web"
+      />
+
+      {canReadWebhooks && (
+        <div className="content-tabs" role="tablist" aria-label="Secciones de Mi Sitio Web">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'sections'}
+            className={`content-tab ${tab === 'sections' ? 'is-active' : ''}`}
+            onClick={() => setTab('sections')}
+          >
+            <Globe size={15} />
+            <span>Secciones</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'webhooks'}
+            className={`content-tab ${tab === 'webhooks' ? 'is-active' : ''}`}
+            onClick={() => setTab('webhooks')}
+          >
+            <Webhook size={15} />
+            <span>Deploy Hooks (SSG)</span>
+          </button>
+        </div>
+      )}
+
+      {tab === 'webhooks' && canReadWebhooks ? (
+        <WebhooksTab
+          webhooks={webhooks}
+          loading={webhooksLoading}
+          canWrite={canManageWebhooks}
+          onRefresh={() => void loadWebhooks()}
+        />
+      ) : (
+        <>
+          <div className="row-between row-wrap gap-sm">
         <div className="row-xs row-wrap" role="tablist" aria-label="Filtrar secciones por estado">
           {(
             [
@@ -433,6 +501,8 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
             );
           })}
         </div>
+      )}
+        </>
       )}
     </div>
   );

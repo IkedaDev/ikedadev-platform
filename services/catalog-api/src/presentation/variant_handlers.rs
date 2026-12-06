@@ -1,10 +1,11 @@
 use super::item_handlers::require_catalog_write;
 use super::state::AppState;
+use crate::application::use_cases::webhook_use_cases::dispatch_catalog_webhooks_async;
 use crate::application::use_cases::{
     CreateVariantCommand, CreateVariantUseCase, DeleteVariantUseCase, UpdateVariantCommand,
     UpdateVariantUseCase,
 };
-use crate::domain::models::CatalogItemVariant;
+use crate::domain::models::{CatalogItemVariant, CatalogWebhookEvent};
 use axum::{
     extract::{Path, State},
     http::StatusCode,
@@ -42,6 +43,13 @@ pub async fn create_variant(
     require_catalog_write(&tenant)?;
     let uc = CreateVariantUseCase::new(state.item_repo.clone());
     let variant = uc.execute(tenant.tenant_id, id, cmd).await?;
+    dispatch_catalog_webhooks_async(
+        state.webhook_repo.clone(),
+        state.webhook_scheduler.clone(),
+        tenant.tenant_id,
+        CatalogWebhookEvent::VariantChanged,
+        variant.id,
+    );
     Ok((
         StatusCode::CREATED,
         Json(ApiResponse::created(
@@ -78,6 +86,13 @@ pub async fn patch_variant(
     require_catalog_write(&tenant)?;
     let uc = UpdateVariantUseCase::new(state.item_repo.clone());
     let updated = uc.execute(tenant.tenant_id, id, variant_id, cmd).await?;
+    dispatch_catalog_webhooks_async(
+        state.webhook_repo.clone(),
+        state.webhook_scheduler.clone(),
+        tenant.tenant_id,
+        CatalogWebhookEvent::VariantChanged,
+        updated.id,
+    );
     Ok(Json(ApiResponse::ok(updated)))
 }
 
@@ -104,5 +119,12 @@ pub async fn delete_variant(
     require_catalog_write(&tenant)?;
     let uc = DeleteVariantUseCase::new(state.item_repo.clone());
     uc.execute(tenant.tenant_id, id, variant_id).await?;
+    dispatch_catalog_webhooks_async(
+        state.webhook_repo.clone(),
+        state.webhook_scheduler.clone(),
+        tenant.tenant_id,
+        CatalogWebhookEvent::VariantChanged,
+        variant_id,
+    );
     Ok(Json(ApiResponse::message("Variant deleted successfully")))
 }

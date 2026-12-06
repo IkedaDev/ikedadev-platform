@@ -8,10 +8,32 @@ import type {
   CreatedApiKey,
   CreatedTenantUser,
   PaginatedApiResponse,
+  PublishWebhook,
   Tenant,
   TenantUser,
   UpdateTenantCommand,
+  WebhookFlushSummary,
+  WebhookTestResult,
+  WebhookTriggerMode,
 } from '../types/platform.js';
+
+export interface CreateTenantWebhookCommand {
+  name: string;
+  target_url: string;
+  events?: string[];
+  is_active?: boolean;
+  trigger_mode?: WebhookTriggerMode;
+  cooldown_seconds?: number;
+}
+
+export interface UpdateTenantWebhookCommand {
+  name?: string;
+  target_url?: string;
+  events?: string[];
+  is_active?: boolean;
+  trigger_mode?: WebhookTriggerMode;
+  cooldown_seconds?: number;
+}
 import { ServiceHttpClient, type RequestContext } from './http.js';
 
 const http = new ServiceHttpClient({
@@ -127,6 +149,79 @@ export const identityClient = {
     return http.request<void>(
       'DELETE',
       `/v1/tenants/${encodeURIComponent(tenantId)}/api-keys/${encodeURIComponent(keyId)}`,
+      { ctx },
+    );
+  },
+
+  listTenantWebhooks(tenantId: string, ctx?: RequestContext): Promise<PublishWebhook[]> {
+    return http.requestData<PublishWebhook[]>(
+      'GET',
+      `/v1/tenants/${encodeURIComponent(tenantId)}/webhooks`,
+      { ctx },
+    );
+  },
+
+  createTenantWebhook(
+    tenantId: string,
+    cmd: CreateTenantWebhookCommand,
+    ctx?: RequestContext,
+  ): Promise<PublishWebhook> {
+    return http.requestData<PublishWebhook>(
+      'POST',
+      `/v1/tenants/${encodeURIComponent(tenantId)}/webhooks`,
+      { body: cmd, ctx },
+    );
+  },
+
+  updateTenantWebhook(
+    tenantId: string,
+    webhookId: string,
+    cmd: UpdateTenantWebhookCommand,
+    ctx?: RequestContext,
+  ): Promise<PublishWebhook> {
+    return http.requestData<PublishWebhook>(
+      'PATCH',
+      `/v1/tenants/${encodeURIComponent(tenantId)}/webhooks/${encodeURIComponent(webhookId)}`,
+      { body: cmd, ctx },
+    );
+  },
+
+  deleteTenantWebhook(tenantId: string, webhookId: string, ctx?: RequestContext): Promise<void> {
+    return http.request<void>(
+      'DELETE',
+      `/v1/tenants/${encodeURIComponent(tenantId)}/webhooks/${encodeURIComponent(webhookId)}`,
+      { ctx },
+    );
+  },
+
+  testTenantWebhook(
+    tenantId: string,
+    webhookId: string,
+    ctx?: RequestContext,
+  ): Promise<WebhookTestResult> {
+    return http.requestData<WebhookTestResult>(
+      'POST',
+      `/v1/tenants/${encodeURIComponent(tenantId)}/webhooks/${encodeURIComponent(webhookId)}/test`,
+      { ctx },
+    );
+  },
+
+  flushAllTenantWebhooks(tenantId: string, ctx?: RequestContext): Promise<WebhookFlushSummary> {
+    return http.requestData<WebhookFlushSummary>(
+      'POST',
+      `/v1/tenants/${encodeURIComponent(tenantId)}/webhooks/flush`,
+      { ctx },
+    );
+  },
+
+  flushTenantWebhook(
+    tenantId: string,
+    webhookId: string,
+    ctx?: RequestContext,
+  ): Promise<WebhookFlushSummary> {
+    return http.requestData<WebhookFlushSummary>(
+      'POST',
+      `/v1/tenants/${encodeURIComponent(tenantId)}/webhooks/${encodeURIComponent(webhookId)}/flush`,
       { ctx },
     );
   },

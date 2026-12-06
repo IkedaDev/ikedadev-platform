@@ -1,10 +1,11 @@
 use super::state::AppState;
+use crate::application::use_cases::webhook_use_cases::dispatch_catalog_webhooks_async;
 use crate::application::use_cases::{
     BatchCatalogItemsQuery, CreateCatalogItemCommand, CreateCatalogItemUseCase,
     DeleteCatalogItemUseCase, GetCatalogItemUseCase, GetCatalogItemsBatchUseCase,
     SearchCatalogItemsUseCase, UpdateCatalogItemCommand, UpdateCatalogItemUseCase,
 };
-use crate::domain::models::CatalogItem;
+use crate::domain::models::{CatalogItem, CatalogWebhookEvent};
 use axum::{
     extract::{Path, State},
     http::StatusCode,
@@ -70,6 +71,13 @@ pub async fn create_item(
     let uc = CreateCatalogItemUseCase::new(state.category_repo.clone(), state.item_repo.clone())
         .with_allow_http_urls(state.allow_http_urls);
     let item = uc.execute(tenant.tenant_id, cmd).await?;
+    dispatch_catalog_webhooks_async(
+        state.webhook_repo.clone(),
+        state.webhook_scheduler.clone(),
+        tenant.tenant_id,
+        CatalogWebhookEvent::ItemChanged,
+        item.id,
+    );
     Ok((
         StatusCode::CREATED,
         Json(ApiResponse::created(
@@ -131,6 +139,13 @@ pub async fn patch_item(
     let uc = UpdateCatalogItemUseCase::new(state.category_repo.clone(), state.item_repo.clone())
         .with_allow_http_urls(state.allow_http_urls);
     let updated = uc.execute(tenant.tenant_id, id, cmd).await?;
+    dispatch_catalog_webhooks_async(
+        state.webhook_repo.clone(),
+        state.webhook_scheduler.clone(),
+        tenant.tenant_id,
+        CatalogWebhookEvent::ItemChanged,
+        updated.id,
+    );
     Ok(Json(ApiResponse::ok(updated)))
 }
 
@@ -156,6 +171,13 @@ pub async fn delete_item(
     require_catalog_write(&tenant)?;
     let uc = DeleteCatalogItemUseCase::new(state.item_repo.clone());
     uc.execute(tenant.tenant_id, id).await?;
+    dispatch_catalog_webhooks_async(
+        state.webhook_repo.clone(),
+        state.webhook_scheduler.clone(),
+        tenant.tenant_id,
+        CatalogWebhookEvent::ItemChanged,
+        id,
+    );
     Ok(Json(ApiResponse::message(
         "Catalog item deleted successfully",
     )))
@@ -318,7 +340,78 @@ mod tests {
             Ok(Some(AuthenticatedKey {
                 tenant_id: Uuid::new_v4(),
                 scopes: self.scopes.clone(),
+                enabled_features: None,
             }))
+        }
+    }
+
+    struct DummyWebhookRepo;
+    #[async_trait]
+    impl crate::domain::repositories::CatalogWebhookRepository for DummyWebhookRepo {
+        async fn create(
+            &self,
+            _data: crate::domain::repositories::CreateCatalogWebhookData,
+        ) -> Result<crate::domain::models::CatalogWebhook, AppError> {
+            unimplemented!()
+        }
+        async fn list(
+            &self,
+            _tenant_id: Uuid,
+        ) -> Result<Vec<crate::domain::models::CatalogWebhook>, AppError> {
+            Ok(vec![])
+        }
+        async fn find_by_id(
+            &self,
+            _tenant_id: Uuid,
+            _id: Uuid,
+        ) -> Result<Option<crate::domain::models::CatalogWebhook>, AppError> {
+            Ok(None)
+        }
+        async fn find_active_for_event(
+            &self,
+            _tenant_id: Uuid,
+            _event_name: &str,
+        ) -> Result<Vec<crate::domain::models::CatalogWebhook>, AppError> {
+            Ok(vec![])
+        }
+        async fn update(
+            &self,
+            _tenant_id: Uuid,
+            _id: Uuid,
+            _data: crate::domain::repositories::UpdateCatalogWebhookData,
+        ) -> Result<crate::domain::models::CatalogWebhook, AppError> {
+            unimplemented!()
+        }
+        async fn record_delivery(
+            &self,
+            _tenant_id: Uuid,
+            _id: Uuid,
+            _status_code: i16,
+        ) -> Result<(), AppError> {
+            Ok(())
+        }
+        async fn mark_pending(
+            &self,
+            _tenant_id: Uuid,
+            _id: Uuid,
+        ) -> Result<Option<(bool, i32)>, AppError> {
+            Ok(None)
+        }
+        async fn claim_pending_by_id(
+            &self,
+            _tenant_id: Uuid,
+            _id: Uuid,
+        ) -> Result<Option<(crate::domain::models::CatalogWebhook, i32)>, AppError> {
+            Ok(None)
+        }
+        async fn claim_all_pending(
+            &self,
+            _tenant_id: Uuid,
+        ) -> Result<Vec<(crate::domain::models::CatalogWebhook, i32)>, AppError> {
+            Ok(vec![])
+        }
+        async fn soft_delete(&self, _tenant_id: Uuid, _id: Uuid) -> Result<(), AppError> {
+            Ok(())
         }
     }
 
@@ -327,6 +420,7 @@ mod tests {
         let state = AppState::new(
             Arc::new(DummyCatRepo),
             Arc::new(DummyItemRepo),
+            Arc::new(DummyWebhookRepo),
             Arc::new(ScopedValidator {
                 scopes: vec!["tenant:member".into(), "bookings:write".into()],
             }),
@@ -392,6 +486,7 @@ mod tests {
         let state = AppState::new(
             Arc::new(DummyCatRepo),
             Arc::new(DummyItemRepo),
+            Arc::new(DummyWebhookRepo),
             Arc::new(ScopedValidator {
                 scopes: vec!["content:sections:read".into()],
             }),

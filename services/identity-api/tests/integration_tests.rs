@@ -63,18 +63,20 @@ async fn test_identity_scopes_api_keys_users_and_rls_on_postgres() {
         }
     };
 
+    let tenant_repo = Arc::new(SqlxTenantRepository::new(pool.clone()));
     let user_repo = Arc::new(SqlxTenantUserRepository::new(pool.clone()));
     let key_ring = RsaKeyRing::generate_ephemeral("it-kid-1").expect("key ring");
     let idp = Arc::new(NativeIdentityProvider::new(
         Arc::new(SqlxCredentialRepository::new(pool.clone())),
         Arc::new(SqlxRefreshTokenRepository::new(pool.clone())),
         user_repo.clone(),
+        tenant_repo.clone(),
         Arc::new(Argon2PasswordHasher::with_params(8 * 1024, 1, 1).expect("hasher")),
         Arc::new(Rs256TokenIssuer::new(key_ring, JwtIssuerConfig::default())),
         Arc::new(InMemoryAuthRateLimiter::default()),
     ));
     let state = AppState::new(
-        Arc::new(SqlxTenantRepository::new(pool.clone())),
+        tenant_repo,
         user_repo,
         Arc::new(SqlxApiKeyRepository::new(pool.clone())),
         idp,
@@ -614,6 +616,7 @@ async fn test_identity_rbac_privilege_escalation_and_cross_tenant_isolation() {
         AuthenticatedKey {
             tenant_id: tenant_a,
             scopes: vec!["tenant:admin".to_string()],
+            enabled_features: None,
         },
     );
     keys.insert(
@@ -621,6 +624,7 @@ async fn test_identity_rbac_privilege_escalation_and_cross_tenant_isolation() {
         AuthenticatedKey {
             tenant_id: tenant_a,
             scopes: vec!["tenant:member".to_string()],
+            enabled_features: None,
         },
     );
     keys.insert(
@@ -628,6 +632,7 @@ async fn test_identity_rbac_privilege_escalation_and_cross_tenant_isolation() {
         AuthenticatedKey {
             tenant_id: tenant_b,
             scopes: vec!["tenant:admin".to_string()],
+            enabled_features: None,
         },
     );
 

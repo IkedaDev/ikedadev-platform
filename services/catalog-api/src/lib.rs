@@ -5,6 +5,10 @@ pub mod presentation;
 
 use axum::Router;
 use ikeda_core::error::AppError;
+use ikeda_core::webhooks::{
+    build_webhook_callback_url, InMemoryWebhookScheduler, QStashWebhookScheduler,
+    QStashWebhookSchedulerConfig, WebhookDelayScheduler,
+};
 use ikeda_core::{RouterOptions, SharedAuth};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -17,6 +21,11 @@ pub struct Config {
     pub database_url: String,
     pub db_max_connections: u32,
     pub allow_http_urls: bool,
+    pub qstash_token: Option<String>,
+    pub qstash_current_signing_key: Option<String>,
+    pub qstash_next_signing_key: Option<String>,
+    pub qstash_base_url: String,
+    pub public_base_url: Option<String>,
 }
 
 impl Config {
@@ -39,6 +48,20 @@ impl Config {
             database_url,
             db_max_connections,
             allow_http_urls,
+            qstash_token: std::env::var("QSTASH_TOKEN")
+                .ok()
+                .filter(|s| !s.trim().is_empty()),
+            qstash_current_signing_key: std::env::var("QSTASH_CURRENT_SIGNING_KEY")
+                .ok()
+                .filter(|s| !s.trim().is_empty()),
+            qstash_next_signing_key: std::env::var("QSTASH_NEXT_SIGNING_KEY")
+                .ok()
+                .filter(|s| !s.trim().is_empty()),
+            qstash_base_url: std::env::var("QSTASH_BASE_URL")
+                .unwrap_or_else(|_| "https://qstash.upstash.io/v2/publish".to_string()),
+            public_base_url: std::env::var("PUBLIC_BASE_URL")
+                .ok()
+                .filter(|s| !s.trim().is_empty()),
         }
     }
 }
@@ -53,14 +76,70 @@ pub struct Module {
 #[must_use]
 pub fn build_with_pool(
     pool: PgPool,
-    allow_http_urls: bool,
+    cfg: &Config,
     auth: SharedAuth,
     opts: RouterOptions,
 ) -> Module {
     let category_repo = Arc::new(infrastructure::SqlxCategoryRepository::new(pool.clone()));
     let item_repo = Arc::new(infrastructure::SqlxCatalogItemRepository::new(pool.clone()));
-    let mut state = presentation::AppState::new(category_repo, item_repo, auth.api_key_validator)
-        .with_allow_http_urls(allow_http_urls);
+    let webhook_repo = Arc::new(infrastructure::SqlxCatalogWebhookRepository::new(
+        pool.clone(),
+    ));
+
+    let webhook_scheduler: Arc<dyn WebhookDelayScheduler> = match (
+        cfg.qstash_token.clone(),
+        cfg.qstash_current_signing_key.clone(),
+        cfg.public_base_url.clone(),
+    ) {
+        (Some(token), Some(current_signing_key), Some(public_base_url)) => {
+            let callback_url = build_webhook_callback_url(
+                &public_base_url,
+                &opts.mount_prefix,
+                "/v1/internal/qstash/flush-webhooks",
+            );
+            tracing::info!(%callback_url, "Upstash QStash WebhookDelayScheduler enabled for catalog-api.");
+            Arc::new(QStashWebhookScheduler::new(
+                reqwest::Client::new(),
+                QStashWebhookSchedulerConfig {
+                    base_url: cfg.qstash_base_url.clone(),
+                    token,
+                    current_signing_key,
+                    next_signing_key: cfg.qstash_next_signing_key.clone(),
+                    callback_url,
+                },
+            ))
+        }
+        _ => {
+            let repo_for_timer: Arc<dyn domain::repositories::CatalogWebhookRepository> =
+                webhook_repo.clone();
+            Arc::new(InMemoryWebhookScheduler::new(
+                Arc::new(move |payload| {
+                    let repo = repo_for_timer.clone();
+                    Box::pin(async move {
+                        if let Err(err) =
+                            application::use_cases::webhook_use_cases::execute_scheduled_flush(
+                                repo.as_ref(),
+                                payload,
+                            )
+                            .await
+                        {
+                            tracing::warn!(error = %err, "Local debounced catalog webhook flush failed");
+                        }
+                    })
+                }),
+                cfg.qstash_current_signing_key.clone(),
+            ))
+        }
+    };
+
+    let mut state = presentation::AppState::new(
+        category_repo,
+        item_repo,
+        webhook_repo,
+        auth.api_key_validator,
+    )
+    .with_webhook_scheduler(webhook_scheduler)
+    .with_allow_http_urls(cfg.allow_http_urls);
     if let Some(jwt) = auth.jwt_validator {
         state = state.with_jwt_validator(jwt);
     }
@@ -73,10 +152,10 @@ pub fn build_with_pool(
 /// Connects to PostgreSQL and constructs the `catalog-api` module.
 pub async fn build(cfg: Config, auth: SharedAuth, opts: RouterOptions) -> Result<Module, AppError> {
     let pool = infrastructure::create_pool(&infrastructure::DatabaseConfig {
-        url: cfg.database_url,
+        url: cfg.database_url.clone(),
         max_connections: cfg.db_max_connections,
         ..Default::default()
     })
     .await?;
-    Ok(build_with_pool(pool, cfg.allow_http_urls, auth, opts))
+    Ok(build_with_pool(pool, &cfg, auth, opts))
 }

@@ -39,7 +39,8 @@ export const KROPY_DEFAULT_SETTINGS: TenantSettings = {
     events: true,
     bookings: true,
     telemetry: true,
-    content: true,
+    blog: true,
+    site_sections: true,
     media: true,
   },
 };
@@ -180,6 +181,10 @@ function mergeSettings(raw?: Partial<TenantSettings>): TenantSettings {
   };
   mergedBranding.logoUrl = sanitizeLogoUrl(mergedBranding.logoUrl) ?? '';
 
+  const rawFeatures = raw?.features;
+  const legacyContent =
+    typeof rawFeatures?.content === 'boolean' ? rawFeatures.content : undefined;
+
   return {
     branding: mergedBranding,
     locale: {
@@ -187,8 +192,17 @@ function mergeSettings(raw?: Partial<TenantSettings>): TenantSettings {
       ...(raw?.locale ?? {}),
     },
     features: {
-      ...KROPY_DEFAULT_SETTINGS.features,
-      ...(raw?.features ?? {}),
+      crm: rawFeatures?.crm ?? KROPY_DEFAULT_SETTINGS.features.crm,
+      catalog: rawFeatures?.catalog ?? KROPY_DEFAULT_SETTINGS.features.catalog,
+      events: rawFeatures?.events ?? KROPY_DEFAULT_SETTINGS.features.events,
+      bookings: rawFeatures?.bookings ?? KROPY_DEFAULT_SETTINGS.features.bookings,
+      telemetry: rawFeatures?.telemetry ?? KROPY_DEFAULT_SETTINGS.features.telemetry,
+      blog: rawFeatures?.blog ?? legacyContent ?? KROPY_DEFAULT_SETTINGS.features.blog,
+      site_sections:
+        rawFeatures?.site_sections ??
+        legacyContent ??
+        KROPY_DEFAULT_SETTINGS.features.site_sections,
+      media: rawFeatures?.media ?? KROPY_DEFAULT_SETTINGS.features.media,
     },
   };
 }

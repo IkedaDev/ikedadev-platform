@@ -10,4 +10,4 @@ pub use section_use_cases::{
     CreateSectionCommand, UpdateSectionCommand, UpdateSectionStatusCommand,
 };
 pub use taxonomy_use_cases::{CreateCategoryCommand, CreateTagCommand, UpdateCategoryCommand};
-pub use webhook_use_cases::{CreateWebhookCommand, UpdateWebhookCommand, WebhookTestResult};
+pub use webhook_use_cases::{CreateWebhookCommand, UpdateWebhookCommand};

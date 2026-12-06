@@ -85,6 +85,7 @@ async fn test_catalog_rls_criteria_batch_and_soft_delete_on_postgres() {
     let state = AppState::new(
         Arc::new(SqlxCategoryRepository::new(pool.clone())),
         Arc::new(SqlxCatalogItemRepository::new(pool.clone())),
+        Arc::new(catalog_api::infrastructure::SqlxCatalogWebhookRepository::new(pool.clone())),
         Arc::new(CachedApiKeyValidator::new(SqlxApiKeyValidator::new(pool))),
     );
     let app = create_router(state);

@@ -59,7 +59,8 @@ interface UserScopeOption {
 interface UserScopeGroup {
   id: string;
   label: string;
-  featureKey?: keyof TenantFeatures;
+  featureKey?: keyof Omit<TenantFeatures, 'content'>;
+  requiresAnyFeature?: Array<keyof Omit<TenantFeatures, 'content'>>;
   options: UserScopeOption[];
 }
 
@@ -106,24 +107,63 @@ const USER_SCOPE_GROUPS: UserScopeGroup[] = [
     ],
   },
   {
-    id: 'content',
-    label: 'Blog y Mi Sitio Web',
-    featureKey: 'content',
+    id: 'blog',
+    label: 'Blog',
+    featureKey: 'blog',
     options: [
       {
-        scope: 'content:read',
-        label: 'Ver contenido',
-        description: 'Acceder al blog y a las secciones del sitio web en modo lectura.',
+        scope: 'content:blog:read',
+        label: 'Leer',
+        description: 'Acceder a artículos, revisiones y taxonomías del blog en modo lectura.',
       },
       {
-        scope: 'content:write',
-        label: 'Editar borradores',
-        description: 'Crear y editar artículos o secciones en estado borrador.',
+        scope: 'content:blog:write',
+        label: 'Escribir',
+        description: 'Crear y editar borradores (DRAFT) y gestionar categorías y etiquetas.',
       },
       {
-        scope: 'content:publish',
-        label: 'Publicar y administrar',
-        description: 'Publicar, archivar, editar publicados y configurar secciones no bloqueadas.',
+        scope: 'content:blog:publish',
+        label: 'Publicar',
+        description: 'Publicar, programar, archivar, editar publicados y eliminar artículos.',
+      },
+    ],
+  },
+  {
+    id: 'site_sections',
+    label: 'Mi Sitio Web',
+    featureKey: 'site_sections',
+    options: [
+      {
+        scope: 'content:sections:read',
+        label: 'Leer',
+        description: 'Consultar secciones dinámicas publicadas y borradores del sitio web.',
+      },
+      {
+        scope: 'content:sections:write',
+        label: 'Escribir',
+        description: 'Editar el contenido de secciones en estado borrador (DRAFT).',
+      },
+      {
+        scope: 'content:sections:publish',
+        label: 'Publicar',
+        description: 'Crear secciones, editar estructura no bloqueada, publicar y eliminar.',
+      },
+    ],
+  },
+  {
+    id: 'content_webhooks',
+    label: 'Deploy Hooks (SSG)',
+    requiresAnyFeature: ['blog', 'site_sections'],
+    options: [
+      {
+        scope: 'content:webhooks:read',
+        label: 'Leer',
+        description: 'Listar webhooks de despliegue configurados para el sitio.',
+      },
+      {
+        scope: 'content:webhooks:write',
+        label: 'Gestionar',
+        description: 'Crear, editar, probar, publicar cambios pendientes y eliminar Deploy Hooks.',
       },
     ],
   },
@@ -176,22 +216,33 @@ const DEFAULT_COLLABORATOR_SCOPES: readonly string[] = [
   'crm:write',
   'bookings:write',
   'events:write',
-  'content:read',
-  'content:write',
+  'content:blog:read',
+  'content:blog:write',
+  'content:sections:read',
+  'content:sections:write',
   'media:read',
   'media:write',
 ];
 
-function getVisibleUserScopeGroups(features?: TenantFeatures): UserScopeGroup[] {
-  return USER_SCOPE_GROUPS.filter((group) => {
-    if (!group.featureKey || !features) return true;
-    return features[group.featureKey] !== false;
-  });
+function isUserScopeGroupInactive(
+  group: UserScopeGroup,
+  features?: TenantFeatures,
+): boolean {
+  if (!features) return false;
+  if (group.requiresAnyFeature && group.requiresAnyFeature.length > 0) {
+    return group.requiresAnyFeature.every((k) => features[k] === false);
+  }
+  if (group.featureKey) {
+    return features[group.featureKey] === false;
+  }
+  return false;
 }
 
 function getDefaultScopesForFeatures(features?: TenantFeatures): string[] {
   const allowed = new Set(
-    getVisibleUserScopeGroups(features).flatMap((g) => g.options.map((o) => o.scope)),
+    USER_SCOPE_GROUPS.filter((g) => !isUserScopeGroupInactive(g, features)).flatMap((g) =>
+      g.options.map((o) => o.scope),
+    ),
   );
   return DEFAULT_COLLABORATOR_SCOPES.filter((s) => allowed.has(s));
 }
@@ -218,12 +269,22 @@ function toggleUserScope(current: string[], scope: string): string[] {
     if (scope === 'bookings:write') {
       next.add('events:write');
     }
-    if (scope === 'content:write') {
-      next.add('content:read');
+    if (scope === 'content:blog:write') {
+      next.add('content:blog:read');
     }
-    if (scope === 'content:publish') {
-      next.add('content:read');
-      next.add('content:write');
+    if (scope === 'content:blog:publish') {
+      next.add('content:blog:read');
+      next.add('content:blog:write');
+    }
+    if (scope === 'content:sections:write') {
+      next.add('content:sections:read');
+    }
+    if (scope === 'content:sections:publish') {
+      next.add('content:sections:read');
+      next.add('content:sections:write');
+    }
+    if (scope === 'content:webhooks:write') {
+      next.add('content:webhooks:read');
     }
     if (scope === 'media:write') {
       next.add('media:read');
@@ -237,12 +298,22 @@ function toggleUserScope(current: string[], scope: string): string[] {
     if (scope === 'events:write') {
       next.delete('bookings:write');
     }
-    if (scope === 'content:read') {
-      next.delete('content:write');
-      next.delete('content:publish');
+    if (scope === 'content:blog:read') {
+      next.delete('content:blog:write');
+      next.delete('content:blog:publish');
     }
-    if (scope === 'content:write') {
-      next.delete('content:publish');
+    if (scope === 'content:blog:write') {
+      next.delete('content:blog:publish');
+    }
+    if (scope === 'content:sections:read') {
+      next.delete('content:sections:write');
+      next.delete('content:sections:publish');
+    }
+    if (scope === 'content:sections:write') {
+      next.delete('content:sections:publish');
+    }
+    if (scope === 'content:webhooks:read') {
+      next.delete('content:webhooks:write');
     }
     if (scope === 'media:read') {
       next.delete('media:write');
@@ -269,11 +340,13 @@ function UserPermissionsSelector({
   tenantFeatures,
   disabled = false,
 }: UserPermissionsSelectorProps) {
-  const groups = useMemo(() => getVisibleUserScopeGroups(tenantFeatures), [tenantFeatures]);
   const selectedSet = useMemo(() => new Set(selectedScopes), [selectedScopes]);
-  const allVisibleScopes = useMemo(
-    () => groups.flatMap((g) => g.options.map((o) => o.scope)),
-    [groups],
+  const allActiveScopes = useMemo(
+    () =>
+      USER_SCOPE_GROUPS.filter((g) => !isUserScopeGroupInactive(g, tenantFeatures)).flatMap((g) =>
+        g.options.map((o) => o.scope),
+      ),
+    [tenantFeatures],
   );
   const defaultOperational = useMemo(
     () => getDefaultScopesForFeatures(tenantFeatures),
@@ -302,9 +375,9 @@ function UserPermissionsSelector({
           type="button"
           className="scope-preset-btn"
           disabled={disabled}
-          onClick={() => onChange(allVisibleScopes)}
+          onClick={() => onChange(allActiveScopes)}
         >
-          Todos los módulos
+          Todos los módulos activos
         </button>
         <button
           type="button"
@@ -326,15 +399,19 @@ function UserPermissionsSelector({
       )}
 
       <div className="scope-groups-list">
-        {groups.map((group) => {
+        {USER_SCOPE_GROUPS.map((group) => {
           const groupSelectedCount = group.options.filter((o) => selectedSet.has(o.scope)).length;
+          const groupInactive = isUserScopeGroupInactive(group, tenantFeatures);
           return (
             <div
               key={group.id}
               className={`scope-api-card ${groupSelectedCount > 0 ? 'has-selection' : ''}`}
             >
               <div className="scope-api-header">
-                <span className="font-semibold text-sm">{group.label}</span>
+                <div className="row-xs row-wrap">
+                  <span className="font-semibold text-sm">{group.label}</span>
+                  {groupInactive && <StatusBadge label="Módulo inactivo" tone="amber" />}
+                </div>
                 <span className="text-xs text-muted">
                   {groupSelectedCount}/{group.options.length}
                 </span>
@@ -348,7 +425,7 @@ function UserPermissionsSelector({
                         key={opt.scope}
                         wrapperClassName={`scope-checkbox-item ${checked ? 'is-checked' : ''}`}
                         checked={checked}
-                        disabled={disabled}
+                        disabled={disabled || groupInactive}
                         onChange={() => onChange(toggleUserScope(selectedScopes, opt.scope))}
                       >
                         <div className="stack-xs min-w-0">

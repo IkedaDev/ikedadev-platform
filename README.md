@@ -92,7 +92,7 @@ const hero = sections.find((s: { section_key: string }) => s.section_key === 'he
 
 - **Backend (Rust 1.85+, Edición 2021):** `axum`, `tokio`, `tower-http`, `sqlx` (PostgreSQL + `tls-rustls`), `utoipa` + `utoipa-swagger-ui`, `jsonwebtoken` (JWKS RS256), `rrule` (RFC 5545).
 - **Observabilidad y Telemetría:** módulo compartido `ikeda_core::observability` (logs JSON/pretty vía `tracing`, correlación `X-Request-Id`, latencia y `tenant_id` sin registrar credenciales sensibles), microservicio `telemetry-api` (`:8085`) para eventos `TRACKING`/`AUDIT` y perfil opcional `observability` en Docker Compose (**Loki + Promtail + Grafana** en `deploy/observability/`).
-- **Identidad y Autenticación Nativa:** `identity-api` (`NativeIdentityProvider` detrás de `IdentityProviderPort`) gestiona hashing **Argon2id** en `spawn_blocking`, emisión **JWT RS256** con rotación de `kid` (`GET /.well-known/jwks.json`), **Refresh Tokens** opacos con rotación y detección de robo por `family_id` (RLS), rate limiting anti-fuerza bruta, y API Keys M2M (SHA-256) centralizadas en `identity_db` con caché (`CachedApiKeyValidator`).
+- **Identidad y Autenticación Nativa:** `identity-api` (`NativeIdentityProvider` detrás de `IdentityProviderPort`) gestiona hashing **Argon2id** en `spawn_blocking`, emisión **JWT RS256** con rotación de `kid` (`GET /.well-known/jwks.json`) y claim `features: Vec<String>` con los módulos comerciales activos del tenant, **Refresh Tokens** opacos con rotación y detección de robo por `family_id` (RLS), rate limiting anti-fuerza bruta, y API Keys M2M (SHA-256) centralizadas en `identity_db` con caché (`CachedApiKeyValidator`, incluyendo `tenant_features` desde `authenticate_api_key`).
 - **Aislamiento Multi-Tenant:** PostgreSQL **Row-Level Security (RLS)** habilitado y forzado (`ENABLE` + `FORCE ROW LEVEL SECURITY`) en todas las tablas de negocio.
 - **Portal SaaS (`portal/`):** BFF en TypeScript + Hono (`portal/bff`, `@hono/node-server`, `zod`, endpoints `/api/settings` y `/api/branding/:slug`, secreto opcional `PLATFORM_ADMIN_API_KEY` en GCP) y SPA en React 19 + Vite (`portal/web`, desplegable en Cloudflare Pages) con **Design System Kropy**, branding dinámico por tenant y feature toggles desde `SettingsView`.
 
@@ -117,22 +117,24 @@ CREATE POLICY tenant_isolation_<tabla> ON <tabla>
 - El traductor de `Criteria` a SQLx (`ikeda-core` con feature `sqlx`) valida todos los campos contra una whitelist por entidad, escapa wildcards `ILIKE` (`ESCAPE '\'`), limita la profundidad de anidamiento y usa parámetros vinculados (`push_bind`).
 - El feature flag `dev-auth` está **deshabilitado por defecto** en todos los `Cargo.toml` y `Dockerfile`.
 
-### 🔑 Taxonomía de Scopes Granulares para API Keys (`X-Api-Key`)
+### 🔑 Taxonomía de Scopes Granulares y Módulos Comerciales (`1 API : N Módulos`)
 
-`POST /v1/api-keys` exige al menos 1 scope válido perteneciente a la whitelist oficial (`GET /v1/api-keys/scopes`) y prohíbe emitir scopes administrativos o comodín (`tenant:admin`, `platform:admin`, `*`):
+La plataforma desacopla el **servicio técnico (API)** del **módulo comercial (`tenants.config.features`)** aplicando defensa en 3 capas (`portal/web`, `portal/bff` `requireFeature`, y Rust `ctx.require_feature(...)` → `403 MODULE_DISABLED`), 100% stateless desde el claim `features` del JWT o `tenant_features` de `authenticate_api_key`. En `content-api`, **`blog`** y **`site_sections`** se habilitan y comercializan de forma independiente (con fallback legacy desde `features.content`).
 
-| API | Funcionalidad | Scopes granulares | Retrocompatibilidad |
-| :--- | :--- | :--- | :--- |
-| **`content-api`** | **Blog** (Artículos, Revisiones, Taxonomías) | `content:blog:read`, `content:blog:write`, `content:blog:publish` | `content:read`, `content:write`, `content:publish` |
-| **`content-api`** | **Mi Sitio Web** (`site_sections`) | `content:sections:read`, `content:sections:write`, `content:sections:publish` | `content:read`, `content:write`, `content:publish` |
-| **`content-api`** | **Deploy Hooks** (Webhooks SSG) | `content:webhooks:read`, `content:webhooks:write` | `content:read` (lectura), `content:publish` (lectura y escritura) |
-| **`media-api`** | Biblioteca de Medios | `media:read`, `media:write`, `media:delete` | `tenant:admin` / `platform:admin` (requerido en contexto `branding`) |
-| **`crm-api`** | Clientes | `crm:read`, `crm:write` | `tenant:admin` / `platform:admin` |
-| **`catalog-api`** | Categorías, Ítems y Variantes | `catalog:read`, `catalog:write` | `tenant:admin` / `platform:admin` |
-| **`events-api`** | Calendarios, Eventos y Disponibilidad | `events:read`, `events:write` | `tenant:admin` / `platform:admin` |
-| **`bookings-api`** | Reservas | `bookings:read`, `bookings:write` | `tenant:admin` / `platform:admin` |
-| **`telemetry-api`** | Tracking, Auditoría y Métricas | `telemetry:read`, `telemetry:write` | `tenant:admin` / `platform:admin` |
-| **`identity-api`** | Usuarios y API Keys del Tenant | `identity:read`, `identity:write` | Nunca permite escalar a `tenant:admin`, `platform:admin` ni `*` |
+`POST /v1/api-keys` exige al menos 1 scope válido perteneciente a la whitelist oficial (`GET /v1/api-keys/scopes`), valida que los módulos asociados estén activos en el tenant (`403 MODULE_DISABLED`) y prohíbe emitir scopes administrativos o comodín (`tenant:admin`, `platform:admin`, `*`):
+
+| API | Módulo Comercial (`features`) | Funcionalidad | Scopes granulares | Retrocompatibilidad |
+| :--- | :--- | :--- | :--- | :--- |
+| **`content-api`** | `blog` | **Blog** (Artículos, Revisiones, Taxonomías) | `content:blog:read`, `content:blog:write`, `content:blog:publish` | `content:read`, `content:write`, `content:publish` (subordinados a `blog: true`) |
+| **`content-api`** | `site_sections` | **Mi Sitio Web** (`site_sections`) | `content:sections:read`, `content:sections:write`, `content:sections:publish` | `content:read`, `content:write`, `content:publish` (subordinados a `site_sections: true`) |
+| **`content-api`** | `blog` o `site_sections` | **Deploy Hooks** (Webhooks SSG) | `content:webhooks:read`, `content:webhooks:write` | `content:read` (lectura), `content:publish` (lectura y escritura); eventos `article.*`/`section.*` validados por módulo |
+| **`media-api`** | `media` | Biblioteca de Medios | `media:read`, `media:write`, `media:delete` | `tenant:admin` / `platform:admin` (requerido en contexto `branding`) |
+| **`crm-api`** | `crm` | Clientes | `crm:read`, `crm:write` | `tenant:admin` / `platform:admin` |
+| **`catalog-api`** | `catalog` | Categorías, Ítems, Variantes y Deploy Hooks | `catalog:read`, `catalog:write`, `catalog:webhooks:read`, `catalog:webhooks:write` | `tenant:admin` / `platform:admin` |
+| **`events-api`** | `events` | Calendarios, Eventos y Disponibilidad | `events:read`, `events:write` | `tenant:admin` / `platform:admin` |
+| **`bookings-api`** | `bookings` | Reservas | `bookings:read`, `bookings:write` | `tenant:admin` / `platform:admin` |
+| **`telemetry-api`** | `telemetry` | Tracking, Auditoría y Métricas | `telemetry:read`, `telemetry:write` | `tenant:admin` / `platform:admin` |
+| **`identity-api`** | — | Usuarios y API Keys del Tenant | `identity:read`, `identity:write` | Nunca permite escalar a `tenant:admin`, `platform:admin` ni `*` |
 
 ---
 

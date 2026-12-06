@@ -42,8 +42,14 @@ impl MockApiKeyValidator {
 
     fn add_key(&mut self, raw_key: &str, tenant_id: Uuid, scopes: Vec<String>) {
         let hash = hash_api_key(raw_key);
-        self.keys
-            .insert(hash, AuthenticatedKey { tenant_id, scopes });
+        self.keys.insert(
+            hash,
+            AuthenticatedKey {
+                tenant_id,
+                scopes,
+                enabled_features: None,
+            },
+        );
     }
 }
 
@@ -899,4 +905,256 @@ fn test_router_options_swagger_ui_redirect_url() {
         RouterOptions::nested("/crm/").swagger_ui_redirect_url(),
         "/crm/swagger-ui/"
     );
+}
+
+#[test]
+fn test_resolve_enabled_features_from_json_defaults_and_legacy_content_fallback() {
+    use super::context::resolve_enabled_features_from_json;
+
+    // Empty object -> all default modules enabled (aligned with DEFAULT_TENANT_SETTINGS)
+    let empty = resolve_enabled_features_from_json(&json!({}));
+    assert!(empty.contains("crm"));
+    assert!(empty.contains("catalog"));
+    assert!(empty.contains("events"));
+    assert!(empty.contains("bookings"));
+    assert!(empty.contains("telemetry"));
+    assert!(empty.contains("media"));
+    assert!(empty.contains("blog"));
+    assert!(empty.contains("site_sections"));
+
+    // Legacy `content: false` disables both `blog` and `site_sections` when explicit keys absent
+    let legacy_off = resolve_enabled_features_from_json(&json!({ "content": false }));
+    assert!(!legacy_off.contains("blog"));
+    assert!(!legacy_off.contains("site_sections"));
+    assert!(legacy_off.contains("crm"));
+
+    // Explicit `site_sections: true` overrides legacy `content: false`
+    let split = resolve_enabled_features_from_json(&json!({
+        "content": false,
+        "blog": false,
+        "site_sections": true,
+        "gallery": true
+    }));
+    assert!(!split.contains("blog"));
+    assert!(split.contains("site_sections"));
+    assert!(split.contains("gallery"));
+}
+
+#[tokio::test]
+async fn test_tenant_context_require_feature_returns_403_module_disabled() {
+    use axum::body::to_bytes;
+    use axum::response::IntoResponse;
+
+    let ctx = TenantContext::new(Uuid::new_v4())
+        .with_scopes(vec!["tenant:admin".to_string()])
+        .with_enabled_features(["site_sections", "crm"]);
+
+    assert!(ctx.has_feature("site_sections"));
+    assert!(!ctx.has_feature("blog"));
+    assert!(ctx.require_feature("site_sections").is_ok());
+    assert!(ctx.require_any_feature(&["blog", "site_sections"]).is_ok());
+
+    let err = ctx
+        .require_feature("blog")
+        .expect_err("blog should be disabled");
+    let resp = err.into_response();
+    assert_eq!(resp.status(), axum::http::StatusCode::FORBIDDEN);
+    let body_bytes = to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .expect("read body");
+    let body_json: serde_json::Value =
+        serde_json::from_slice(&body_bytes).expect("valid JSON response");
+    assert_eq!(body_json["success"], false);
+    assert_eq!(body_json["code"], "MODULE_DISABLED");
+
+    assert!(ctx.require_any_feature(&["blog", "gallery"]).is_err());
+}
+
+#[tokio::test]
+async fn test_jwt_validator_extracts_features_claim() {
+    let mut rng = OsRng;
+    let private_key = RsaPrivateKey::new(&mut rng, 2048).expect("rsa keygen");
+    let public_key = RsaPublicKey::from(&private_key);
+    let pem = private_key
+        .to_pkcs1_pem(LineEnding::LF)
+        .expect("pem encode");
+    let encoding_key = EncodingKey::from_rsa_pem(pem.as_bytes()).expect("encoding key");
+
+    let n = URL_SAFE_NO_PAD.encode(public_key.n().to_bytes_be());
+    let e = URL_SAFE_NO_PAD.encode(public_key.e().to_bytes_be());
+    let jwk = Jwk {
+        common: CommonParameters {
+            key_id: Some("k1".to_string()),
+            key_algorithm: Some(KeyAlgorithm::RS256),
+            ..Default::default()
+        },
+        algorithm: AlgorithmParameters::RSA(RSAKeyParameters {
+            n,
+            e,
+            ..Default::default()
+        }),
+    };
+    let validator = JwksJwtValidator::with_static_jwks(
+        JwksConfig::new("", "ikeda-identity"),
+        JwkSet { keys: vec![jwk] },
+    )
+    .expect("static jwks validator");
+
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("k1".to_string());
+    let now = Utc::now().timestamp();
+    let claims = json!({
+        "iss": "ikeda-identity",
+        "sub": Uuid::new_v4().to_string(),
+        "tenant_id": Uuid::new_v4().to_string(),
+        "roles": ["tenant:admin"],
+        "features": ["crm", "site_sections"],
+        "iat": now,
+        "exp": now + 300
+    });
+    let token = encode(&header, &claims, &encoding_key).expect("encode jwt");
+
+    let user = validator.validate_token(&token).await.expect("valid jwt");
+    let feats = user.enabled_features.expect("features must be populated");
+    assert!(feats.contains("crm"));
+    assert!(feats.contains("site_sections"));
+    assert!(!feats.contains("blog"));
+}
+
+#[tokio::test]
+async fn test_require_feature_layer_enforces_once_without_double_validation() {
+    use super::middleware::require_feature_layer;
+    use axum::{body::to_bytes, http::StatusCode, routing::get, Router};
+    use std::collections::HashSet;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tower::ServiceExt;
+
+    let tenant_disabled = Uuid::new_v4();
+    let tenant_enabled = Uuid::new_v4();
+
+    let mut mock = MockApiKeyValidator::new();
+    mock.keys.insert(
+        hash_api_key("key-disabled"),
+        AuthenticatedKey {
+            tenant_id: tenant_disabled,
+            scopes: vec!["crm:read".to_string()],
+            enabled_features: Some(HashSet::from(["catalog".to_string()])),
+        },
+    );
+    mock.keys.insert(
+        hash_api_key("key-enabled"),
+        AuthenticatedKey {
+            tenant_id: tenant_enabled,
+            scopes: vec!["crm:read".to_string()],
+            enabled_features: Some(HashSet::from(["crm".to_string()])),
+        },
+    );
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counting = Arc::new(CountingApiKeyValidator {
+        inner: mock,
+        calls: calls.clone(),
+    });
+    let state = TestAppState::new(counting);
+
+    async fn handler(ctx: TenantContext) -> String {
+        ctx.tenant_id.to_string()
+    }
+
+    let protected = Router::new()
+        .route("/v1/clients", get(handler))
+        .layer(require_feature_layer(&state, "crm"));
+
+    let app = Router::new()
+        .route("/health", get(|| async { "ok" }))
+        .merge(protected)
+        .with_state(state);
+
+    // 1. Exempt /health passes without auth
+    let health_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(health_resp.status(), StatusCode::OK);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    // 2. Disabled module returns 403 MODULE_DISABLED before reaching handler
+    let denied_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/clients")
+                .header(HEADER_API_KEY, "key-disabled")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(denied_resp.status(), StatusCode::FORBIDDEN);
+    let denied_body: serde_json::Value =
+        serde_json::from_slice(&to_bytes(denied_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(denied_body["code"], "MODULE_DISABLED");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // 3. Enabled module returns 200 and validates API key ONLY ONCE (reused via extensions)
+    let ok_resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/v1/clients")
+                .header(HEADER_API_KEY, "key-enabled")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    assert_eq!(calls.load(Ordering::SeqCst), 2); // +1 total, NOT +2!
+}
+
+#[tokio::test]
+async fn test_cached_api_key_validator_invalidate_tenant_is_isolated() {
+    use super::validator::CachedApiKeyValidator;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let tenant_a = Uuid::new_v4();
+    let tenant_b = Uuid::new_v4();
+    let mut mock = MockApiKeyValidator::new();
+    mock.add_key("key-a", tenant_a, vec!["crm:read".into()]);
+    mock.add_key("key-b", tenant_b, vec!["crm:read".into()]);
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let cached = CachedApiKeyValidator::with_ttl(
+        CountingApiKeyValidator {
+            inner: mock,
+            calls: calls.clone(),
+        },
+        Duration::from_secs(60),
+    );
+
+    let hash_a = hash_api_key("key-a");
+    let hash_b = hash_api_key("key-b");
+
+    // Populate both tenants in cache
+    assert!(cached.validate_key_hash(&hash_a).await.unwrap().is_some());
+    assert!(cached.validate_key_hash(&hash_b).await.unwrap().is_some());
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+    // Invalidate ONLY tenant_a
+    cached.invalidate_tenant(tenant_a).await;
+
+    // tenant_b still hits cache (no inner call)
+    assert!(cached.validate_key_hash(&hash_b).await.unwrap().is_some());
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+    // tenant_a misses cache and re-fetches from inner validator
+    assert!(cached.validate_key_hash(&hash_a).await.unwrap().is_some());
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
 }

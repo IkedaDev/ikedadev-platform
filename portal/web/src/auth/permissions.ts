@@ -21,12 +21,17 @@ export function resolveEffectiveFeatures(
   health?: BffHealth | null,
 ): EffectiveFeatures {
   const up = health?.upstreams;
+  const contentMounted = isModuleMounted(up?.content);
+  const legacyContent = typeof features.content === 'boolean' ? features.content : undefined;
+  const blogFlag = features.blog ?? legacyContent ?? true;
+  const siteSectionsFlag = features.site_sections ?? legacyContent ?? true;
   return {
     crm: features.crm !== false && isModuleMounted(up?.crm),
     catalog: features.catalog !== false && isModuleMounted(up?.catalog),
     events: features.events !== false && isModuleMounted(up?.events),
     bookings: features.bookings !== false && isModuleMounted(up?.bookings),
-    content: features.content !== false && isModuleMounted(up?.content),
+    blog: blogFlag !== false && contentMounted,
+    site_sections: siteSectionsFlag !== false && contentMounted,
     media: features.media !== false && isModuleMounted(up?.media),
     telemetry: features.telemetry !== false && isModuleMounted(up?.telemetry),
   };
@@ -43,6 +48,8 @@ export type Permission =
   | 'crm:write'
   | 'catalog:read'
   | 'catalog:write'
+  | 'catalog:webhooks:read'
+  | 'catalog:webhooks:write'
   | 'events:read'
   | 'events:write'
   | 'bookings:read'
@@ -52,6 +59,14 @@ export type Permission =
   | 'content:read'
   | 'content:write'
   | 'content:publish'
+  | 'content:blog:read'
+  | 'content:blog:write'
+  | 'content:blog:publish'
+  | 'content:sections:read'
+  | 'content:sections:write'
+  | 'content:sections:publish'
+  | 'content:webhooks:read'
+  | 'content:webhooks:write'
   | 'media:read'
   | 'media:write'
   | 'media:delete'
@@ -105,6 +120,12 @@ export function can(user: AuthUser | null | undefined, permission: Permission): 
     case 'catalog:write':
       return admin || hasAny(set, ['catalog:write']);
 
+    case 'catalog:webhooks:write':
+      return admin || hasAny(set, ['catalog:webhooks:write']);
+
+    case 'catalog:webhooks:read':
+      return admin || hasAny(set, ['catalog:webhooks:write', 'catalog:webhooks:read']);
+
     case 'events:write':
       return admin || hasAny(set, ['events:write']);
 
@@ -119,6 +140,61 @@ export function can(user: AuthUser | null | undefined, permission: Permission): 
 
     case 'content:publish':
       return admin || hasAny(set, ['content:publish']);
+
+    case 'content:blog:publish':
+      return admin || hasAny(set, ['content:publish', 'content:blog:publish']);
+
+    case 'content:blog:write':
+      return (
+        admin ||
+        hasAny(set, ['content:publish', 'content:blog:publish', 'content:write', 'content:blog:write'])
+      );
+
+    case 'content:blog:read':
+      return (
+        admin ||
+        hasAny(set, [
+          'content:publish',
+          'content:blog:publish',
+          'content:write',
+          'content:blog:write',
+          'content:read',
+          'content:blog:read',
+        ])
+      );
+
+    case 'content:sections:publish':
+      return admin || hasAny(set, ['content:publish', 'content:sections:publish']);
+
+    case 'content:sections:write':
+      return (
+        admin ||
+        hasAny(set, [
+          'content:publish',
+          'content:sections:publish',
+          'content:write',
+          'content:sections:write',
+        ])
+      );
+
+    case 'content:sections:read':
+      return (
+        admin ||
+        hasAny(set, [
+          'content:publish',
+          'content:sections:publish',
+          'content:write',
+          'content:sections:write',
+          'content:read',
+          'content:sections:read',
+        ])
+      );
+
+    case 'content:webhooks:write':
+      return admin || hasAny(set, ['content:publish', 'content:webhooks:write']);
+
+    case 'content:webhooks:read':
+      return admin || hasAny(set, ['content:publish', 'content:webhooks:write', 'content:webhooks:read']);
 
     case 'content:write':
       return admin || hasAny(set, ['content:publish', 'content:write']);
@@ -166,8 +242,9 @@ export function canAccessSection(
     case 'bookings':
       return effective.bookings && can(user, 'bookings:read');
     case 'content':
+      return effective.blog && can(user, 'content:blog:read');
     case 'site-sections':
-      return effective.content && can(user, 'content:read');
+      return effective.site_sections && can(user, 'content:sections:read');
     case 'media':
       return effective.media && can(user, 'media:read');
     case 'telemetry':

@@ -95,8 +95,9 @@ pub fn has_blog_read(ctx: &TenantContext) -> bool {
     has_blog_write(ctx) || ctx.has_scope("content:blog:read") || ctx.has_scope("content:read")
 }
 
-/// Enforces Blog read access (`content:blog:read` or legacy `content:read`).
+/// Enforces Blog read access (`blog` feature + `content:blog:read` or legacy `content:read`).
 pub fn require_blog_read(ctx: &TenantContext) -> Result<(), AppError> {
+    ctx.require_feature("blog")?;
     if has_blog_read(ctx) {
         Ok(())
     } else {
@@ -106,8 +107,9 @@ pub fn require_blog_read(ctx: &TenantContext) -> Result<(), AppError> {
     }
 }
 
-/// Enforces Blog write access (`content:blog:write` or legacy `content:write`).
+/// Enforces Blog write access (`blog` feature + `content:blog:write` or legacy `content:write`).
 pub fn require_blog_write(ctx: &TenantContext) -> Result<(), AppError> {
+    ctx.require_feature("blog")?;
     if has_blog_write(ctx) {
         Ok(())
     } else {
@@ -117,8 +119,9 @@ pub fn require_blog_write(ctx: &TenantContext) -> Result<(), AppError> {
     }
 }
 
-/// Enforces Blog publish/delete access (`content:blog:publish` or legacy `content:publish`).
+/// Enforces Blog publish/delete access (`blog` feature + `content:blog:publish` or legacy `content:publish`).
 pub fn require_blog_publish(ctx: &TenantContext) -> Result<(), AppError> {
+    ctx.require_feature("blog")?;
     if has_blog_publish(ctx) {
         Ok(())
     } else {
@@ -158,8 +161,9 @@ pub fn has_sections_read(ctx: &TenantContext) -> bool {
         || ctx.has_scope("content:read")
 }
 
-/// Enforces Site Sections read access (`content:sections:read` or legacy `content:read`).
+/// Enforces Site Sections read access (`site_sections` feature + `content:sections:read` or legacy `content:read`).
 pub fn require_sections_read(ctx: &TenantContext) -> Result<(), AppError> {
+    ctx.require_feature("site_sections")?;
     if has_sections_read(ctx) {
         Ok(())
     } else {
@@ -169,8 +173,9 @@ pub fn require_sections_read(ctx: &TenantContext) -> Result<(), AppError> {
     }
 }
 
-/// Enforces Site Sections write access (`content:sections:write` or legacy `content:write`).
+/// Enforces Site Sections write access (`site_sections` feature + `content:sections:write` or legacy `content:write`).
 pub fn require_sections_write(ctx: &TenantContext) -> Result<(), AppError> {
+    ctx.require_feature("site_sections")?;
     if has_sections_write(ctx) {
         Ok(())
     } else {
@@ -180,8 +185,9 @@ pub fn require_sections_write(ctx: &TenantContext) -> Result<(), AppError> {
     }
 }
 
-/// Enforces Site Sections publish/create/delete access (`content:sections:publish` or legacy `content:publish`).
+/// Enforces Site Sections publish/create/delete access (`site_sections` feature + `content:sections:publish` or legacy `content:publish`).
 pub fn require_sections_publish(ctx: &TenantContext) -> Result<(), AppError> {
+    ctx.require_feature("site_sections")?;
     if has_sections_publish(ctx) {
         Ok(())
     } else {
@@ -212,8 +218,9 @@ pub fn has_webhooks_read(ctx: &TenantContext) -> bool {
         || ctx.has_scope("content:read")
 }
 
-/// Enforces Deploy Hooks read access (`content:webhooks:read`, `content:webhooks:write`, or legacy `content:read`/`content:publish`).
+/// Enforces Deploy Hooks read access (`blog` or `site_sections` feature + `content:webhooks:read`, `content:webhooks:write`, or legacy `content:read`/`content:publish`).
 pub fn require_webhooks_read(ctx: &TenantContext) -> Result<(), AppError> {
+    ctx.require_any_feature(&["blog", "site_sections"])?;
     if has_webhooks_read(ctx) {
         Ok(())
     } else {
@@ -223,8 +230,9 @@ pub fn require_webhooks_read(ctx: &TenantContext) -> Result<(), AppError> {
     }
 }
 
-/// Enforces Deploy Hooks write/test/delete access (`content:webhooks:write` or legacy `content:publish`).
+/// Enforces Deploy Hooks write/test/delete access (`blog` or `site_sections` feature + `content:webhooks:write` or legacy `content:publish`).
 pub fn require_webhooks_write(ctx: &TenantContext) -> Result<(), AppError> {
+    ctx.require_any_feature(&["blog", "site_sections"])?;
     if has_webhooks_write(ctx) {
         Ok(())
     } else {

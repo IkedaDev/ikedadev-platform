@@ -15,7 +15,7 @@
 - **RS256 + Rotación sin downtime (`kid`):** Llave privada cargada desde `JWT_PRIVATE_KEY_PEM` o `JWT_PRIVATE_KEY_FILE` con `JWT_KEY_ID`, más soporte opcional de `JWT_PREVIOUS_PUBLIC_KEY_PEM` + `JWT_PREVIOUS_KEY_ID` en `GET /.well-known/jwks.json`. Las llaves efímeras (`JWT_DEV_EPHEMERAL_KEY=true`) están **prohibidas en producción** (`APP_ENV=production|prod`).
 - **Refresh Tokens con detección de robo:** Opacos de 32 bytes (`OsRng`), almacenados únicamente como SHA-256 hex en `refresh_tokens` (RLS). Cada refresh rota atómicamente (`SELECT ... FOR UPDATE`). Si se reusa un token ya revocado/reemplazado, se revoca inmediatamente toda su `family_id` y se devuelve `401`.
 - **Anti-enumeración y Rate Limiting:** Login aplica rate limiting por IP y email (`429` + `Retry-After`), ejecuta verificación Argon2 dummy cuando el email no existe y devuelve exactamente el mismo `401` genérico. Para emails presentes en múltiples tenants activos, `409 TENANT_SELECTION_REQUIRED` solo se retorna **después** de validar la contraseña.
-- **Preservación de `IdentityProviderPort`:** Toda operación de identidad pasa por `IdentityProviderPort` (`NativeIdentityProvider`) y emite JWTs estándar (`sub`, `tenant_id`, `scope`, `roles`, `iss=ikeda-identity`).
+- **Preservación de `IdentityProviderPort`:** Toda operación de identidad pasa por `IdentityProviderPort` (`NativeIdentityProvider`) y emite JWTs estándar (`sub`, `tenant_id`, `scope`, `roles`, `features`, `iss=ikeda-identity`). El claim `features` contiene las claves de módulos comerciales activos del tenant (ej. `blog`, `site_sections`, `crm`, `catalog`, `events`, `bookings`, `media`, `telemetry`).
 
 ## 3. Credenciales y Sesiones en `portal/bff`
 - **Cero `TENANT_API_KEY` estática en runtime del BFF:** las rutas de usuario reenvían exclusivamente `Authorization: Bearer <jwt>` extraído de la sesión (`ikeda_bff_session`, cookie `HttpOnly`, `SameSite=Lax`, `Secure` en HTTPS). `ServiceHttpClient` elimina cualquier `x-api-key` inyectado y jamás envía `X-Api-Key` y `Authorization` a la vez.
@@ -26,7 +26,14 @@
 
 ## 4. Controles Específicos de `content-api`, `media-api` y Calidad Rust
 - **Cero `.unwrap()`, `.expect()`, `todo!()` o `panic!()`** fuera de `#[cfg(test)]`.
-- **`content-api`:** Sanitización obligatoria con `ammonia::Builder::empty()`, anti-SSRF (`validate_webhook_target_url`) en Deploy Hooks, preview tokens HS256 (TTL 30 min).
+- **Enforcement global de módulos comerciales (`403 MODULE_DISABLED`):**
+  - Todos los 7 servicios de dominio (`crm`, `catalog`, `events`, `bookings`, `media`, `telemetry`, y `content` con `blog`/`site_sections`) montan `ikeda_core::tenant::require_feature_layer(&state, "<modulo>")` sobre `/v1/*` (sin doble validación: cachea `TenantContext` en `req.extensions()`), y `portal/bff` aplica `requireFeature("<modulo>")` por prefijo (`/api/clients*`, `/api/categories*`, `/api/items*`, `/api/catalog/*`, `/api/calendars*`, `/api/events*`, `/api/bookings*`, `/api/media*`, `/api/telemetry*`, y granulares en `/api/content/*`) preservando `upstreamCode: "MODULE_DISABLED"` en `UpstreamApiError`.
+  - Al cambiar `features` o `status` en `identity-api` (`PATCH /v1/tenants/{id}`), se invalida `api_key_validator.invalidate_tenant(id)` (inmediato en `ikeda-monolith`) y se agendan `tenant_webhooks` (RLS sobre `tenant_id` objetivo, solo `DEBOUNCED` `>= 70s` o `MANUAL` para superar el TTL de 60s de caché en despliegues distribuidos).
+- **`content-api` (1 API : N Módulos Comerciales y Defensa en 3 Capas):**
+  - Módulos comerciales independientes: `blog` (`/v1/articles/*`, `/v1/categories/*`, `/v1/tags/*`) y `site_sections` (`/v1/sections/*`), más Deploy Hooks (`/v1/webhooks/*`) que requieren `blog` o `site_sections` y validan que los eventos `article.*`/`section.*` correspondan a módulos activos.
+  - Enforcement en 3 capas: (1) UI oculta/bloquea rutas en `portal/web`, (2) BFF aplica `requireFeature` / `requireAnyFeature` (`403 MODULE_DISABLED`), (3) Rust aplica `ctx.require_feature("blog")` / `ctx.require_feature("site_sections")` / `ctx.require_any_feature(&["blog", "site_sections"])` devolviendo `403 Forbidden` con `code: "MODULE_DISABLED"` tanto para JWT como para `X-Api-Key` (vía `authenticate_api_key` que retorna `tenant_features JSONB`).
+  - Sub-scopes granulares: `content:blog:read|write|publish`, `content:sections:read|write|publish`, `content:webhooks:read|write` (con retrocompatibilidad para `content:read|write|publish`, siempre subordinados al módulo comercial activo).
+  - Sanitización obligatoria con `ammonia::Builder::empty()`, anti-SSRF (`validate_webhook_target_url`) en Deploy Hooks, preview tokens HS256 (TTL 30 min).
 - **`media-api`:** Whitelist MIME estricta (`image/webp`, `image/jpeg`, `image/png`, `image/avif`). **Prohibido SVG**, HTML o ejecutables. Keys generadas en backend, cuotas verificadas, contexto `branding` exclusivo de `tenant:admin` / `platform:admin`.
 
 ## 5. RBAC Estricto en Frontend (`portal/web`)

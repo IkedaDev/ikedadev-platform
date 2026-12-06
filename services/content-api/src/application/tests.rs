@@ -309,6 +309,10 @@ impl WebhookRepository for MockWebhookRepo {
             target_url: data.target_url,
             events: data.events,
             is_active: data.is_active,
+            trigger_mode: data.trigger_mode,
+            cooldown_seconds: data.cooldown_seconds,
+            pending_since: None,
+            pending_changes_count: 0,
             last_triggered_at: None,
             last_status_code: None,
             created_at: Utc::now(),
@@ -348,6 +352,26 @@ impl WebhookRepository for MockWebhookRepo {
         _status_code: i16,
     ) -> Result<(), AppError> {
         Ok(())
+    }
+    async fn mark_pending(
+        &self,
+        _tenant_id: Uuid,
+        _id: Uuid,
+    ) -> Result<Option<(bool, i32)>, AppError> {
+        Ok(Some((true, 300)))
+    }
+    async fn claim_pending_by_id(
+        &self,
+        _tenant_id: Uuid,
+        _id: Uuid,
+    ) -> Result<Option<(PublishWebhook, i32)>, AppError> {
+        Ok(None)
+    }
+    async fn claim_all_pending(
+        &self,
+        _tenant_id: Uuid,
+    ) -> Result<Vec<(PublishWebhook, i32)>, AppError> {
+        Ok(vec![])
     }
     async fn soft_delete(&self, _tenant_id: Uuid, _id: Uuid) -> Result<(), AppError> {
         Ok(())
@@ -404,6 +428,8 @@ async fn test_staff_cannot_publish_or_edit_published_or_create_webhooks() {
                 .to_string(),
             events: None,
             is_active: Some(true),
+            trigger_mode: None,
+            cooldown_seconds: None,
         },
     )
     .await;
@@ -419,7 +445,7 @@ async fn test_staff_cannot_publish_or_edit_published_or_create_webhooks() {
         &draft_repo,
         &scheduler,
         webhook_repo.clone(),
-        reqwest::Client::new(),
+        Arc::new(ikeda_core::webhooks::InMemoryWebhookScheduler::noop(None)),
         &staff_ctx,
         draft_id,
         UpdateArticleStatusCommand {
@@ -434,7 +460,7 @@ async fn test_staff_cannot_publish_or_edit_published_or_create_webhooks() {
     let edit_draft = update_article(
         &draft_repo,
         webhook_repo.clone(),
-        reqwest::Client::new(),
+        Arc::new(ikeda_core::webhooks::InMemoryWebhookScheduler::noop(None)),
         &staff_ctx,
         draft_id,
         UpdateArticleCommand {
@@ -456,7 +482,7 @@ async fn test_staff_cannot_publish_or_edit_published_or_create_webhooks() {
         let staff_edit = update_article(
             &locked_repo,
             webhook_repo.clone(),
-            reqwest::Client::new(),
+            Arc::new(ikeda_core::webhooks::InMemoryWebhookScheduler::noop(None)),
             &staff_ctx,
             locked_id,
             UpdateArticleCommand {
@@ -475,7 +501,7 @@ async fn test_staff_cannot_publish_or_edit_published_or_create_webhooks() {
         let admin_edit = update_article(
             &locked_repo,
             webhook_repo.clone(),
-            reqwest::Client::new(),
+            Arc::new(ikeda_core::webhooks::InMemoryWebhookScheduler::noop(None)),
             &admin_ctx,
             locked_id,
             UpdateArticleCommand {
@@ -912,7 +938,7 @@ async fn test_section_rbac_and_structure_lock() {
     let staff_edit_draft = update_section(
         &repo,
         webhook_repo.clone(),
-        reqwest::Client::new(),
+        Arc::new(ikeda_core::webhooks::InMemoryWebhookScheduler::noop(None)),
         &staff_ctx,
         draft_section.id,
         UpdateSectionCommand {
@@ -936,7 +962,7 @@ async fn test_section_rbac_and_structure_lock() {
     let staff_edit_pub = update_section(
         &pub_repo,
         webhook_repo.clone(),
-        reqwest::Client::new(),
+        Arc::new(ikeda_core::webhooks::InMemoryWebhookScheduler::noop(None)),
         &staff_ctx,
         published_locked.id,
         UpdateSectionCommand {
@@ -961,7 +987,7 @@ async fn test_section_rbac_and_structure_lock() {
     let admin_alter_locked = update_section(
         &pub_repo,
         webhook_repo.clone(),
-        reqwest::Client::new(),
+        Arc::new(ikeda_core::webhooks::InMemoryWebhookScheduler::noop(None)),
         &tenant_admin_ctx,
         published_locked.id,
         UpdateSectionCommand {
@@ -976,7 +1002,7 @@ async fn test_section_rbac_and_structure_lock() {
     let admin_del_locked = delete_section(
         &pub_repo,
         webhook_repo.clone(),
-        reqwest::Client::new(),
+        Arc::new(ikeda_core::webhooks::InMemoryWebhookScheduler::noop(None)),
         &tenant_admin_ctx,
         published_locked.id,
     )
@@ -987,7 +1013,7 @@ async fn test_section_rbac_and_structure_lock() {
     let admin_unpub_locked = update_section_status(
         &pub_repo,
         webhook_repo.clone(),
-        reqwest::Client::new(),
+        Arc::new(ikeda_core::webhooks::InMemoryWebhookScheduler::noop(None)),
         &tenant_admin_ctx,
         published_locked.id,
         UpdateSectionStatusCommand {
@@ -1002,7 +1028,7 @@ async fn test_section_rbac_and_structure_lock() {
     let admin_edit_content = update_section(
         &pub_repo,
         webhook_repo.clone(),
-        reqwest::Client::new(),
+        Arc::new(ikeda_core::webhooks::InMemoryWebhookScheduler::noop(None)),
         &tenant_admin_ctx,
         published_locked.id,
         UpdateSectionCommand {
@@ -1018,7 +1044,7 @@ async fn test_section_rbac_and_structure_lock() {
     let platform_unpub_locked = update_section_status(
         &pub_repo,
         webhook_repo.clone(),
-        reqwest::Client::new(),
+        Arc::new(ikeda_core::webhooks::InMemoryWebhookScheduler::noop(None)),
         &platform_admin_ctx,
         published_locked.id,
         UpdateSectionStatusCommand {
@@ -1033,7 +1059,7 @@ async fn test_section_rbac_and_structure_lock() {
     let admin_repub_locked = update_section_status(
         &pub_repo,
         webhook_repo.clone(),
-        reqwest::Client::new(),
+        Arc::new(ikeda_core::webhooks::InMemoryWebhookScheduler::noop(None)),
         &tenant_admin_ctx,
         published_locked.id,
         UpdateSectionStatusCommand {
@@ -1049,7 +1075,7 @@ async fn test_section_rbac_and_structure_lock() {
     let platform_alter = update_section(
         &pub_repo,
         webhook_repo,
-        reqwest::Client::new(),
+        Arc::new(ikeda_core::webhooks::InMemoryWebhookScheduler::noop(None)),
         &platform_admin_ctx,
         published_locked.id,
         UpdateSectionCommand {
@@ -1196,6 +1222,8 @@ async fn test_granular_content_scopes_isolation_and_backwards_compatibility() {
                 target_url: "https://api.vercel.com/v1/integrations/deploy/prj/tok".to_string(),
                 events: None,
                 is_active: None,
+                trigger_mode: None,
+                cooldown_seconds: None,
             },
         )
         .await,
@@ -1357,4 +1385,185 @@ async fn test_update_category_clears_description_on_null_or_blank() {
         .await
         .unwrap();
     assert_eq!(updated.description, None);
+}
+
+#[tokio::test]
+async fn test_module_feature_enforcement_blog_vs_site_sections_and_webhooks() {
+    use crate::application::use_cases::article_use_cases::{get_article, search_articles};
+    use crate::application::use_cases::section_use_cases::list_sections;
+    use crate::application::use_cases::taxonomy_use_cases::{list_categories, list_tags};
+    use crate::application::use_cases::webhook_use_cases::{
+        create_webhook, list_webhooks, update_webhook, CreateWebhookCommand, UpdateWebhookCommand,
+    };
+    use crate::domain::models::{ArticleStatus, ContentCategory, ContentTag, SectionStatus};
+    use crate::domain::ports::{
+        CreateCategoryData, CreateTagData, TaxonomyRepository, UpdateCategoryData,
+    };
+    use ikeda_core::criteria::Criteria;
+    use ikeda_core::tenant::AuthSource;
+
+    let tid = Uuid::new_v4();
+    let article = sample_article(tid, ArticleStatus::Published);
+    let article_id = article.id;
+    let article_repo = MockArticleRepo {
+        article: Mutex::new(article),
+    };
+    let section_repo = MockSectionRepo {
+        section: Mutex::new(sample_section(tid, SectionStatus::Published, false)),
+    };
+    let webhook_repo = MockWebhookRepo;
+
+    struct EmptyTaxonomyRepo;
+    #[async_trait]
+    impl TaxonomyRepository for EmptyTaxonomyRepo {
+        async fn create_category(
+            &self,
+            _data: CreateCategoryData,
+        ) -> Result<ContentCategory, AppError> {
+            unimplemented!()
+        }
+        async fn list_categories(
+            &self,
+            _tenant_id: Uuid,
+        ) -> Result<Vec<ContentCategory>, AppError> {
+            Ok(vec![])
+        }
+        async fn update_category(
+            &self,
+            _tenant_id: Uuid,
+            _id: Uuid,
+            _data: UpdateCategoryData,
+        ) -> Result<ContentCategory, AppError> {
+            unimplemented!()
+        }
+        async fn soft_delete_category(&self, _tenant_id: Uuid, _id: Uuid) -> Result<(), AppError> {
+            unimplemented!()
+        }
+        async fn create_tag(&self, _data: CreateTagData) -> Result<ContentTag, AppError> {
+            unimplemented!()
+        }
+        async fn list_tags(&self, _tenant_id: Uuid) -> Result<Vec<ContentTag>, AppError> {
+            Ok(vec![])
+        }
+        async fn soft_delete_tag(&self, _tenant_id: Uuid, _id: Uuid) -> Result<(), AppError> {
+            unimplemented!()
+        }
+    }
+    let taxonomy_repo = EmptyTaxonomyRepo;
+
+    // 1. Tenant with blog=false, site_sections=true (JWT tenant:admin AND X-Api-Key with legacy content:read)
+    let admin_sections_only_jwt = TenantContext::new(tid)
+        .with_auth_source(AuthSource::Jwt)
+        .with_scopes(vec!["tenant:admin".to_string()])
+        .with_enabled_features(["site_sections", "crm"]);
+
+    let api_key_sections_only = TenantContext::new(tid)
+        .with_auth_source(AuthSource::ApiKey)
+        .with_scopes(vec![
+            "content:read".to_string(),
+            "content:blog:read".to_string(),
+        ])
+        .with_enabled_features(["site_sections"]);
+
+    for ctx in [&admin_sections_only_jwt, &api_key_sections_only] {
+        assert!(matches!(
+            search_articles(&article_repo, ctx, &Criteria::default()).await,
+            Err(AppError::ModuleDisabled(_))
+        ));
+        assert!(matches!(
+            get_article(&article_repo, ctx, article_id).await,
+            Err(AppError::ModuleDisabled(_))
+        ));
+        assert!(matches!(
+            list_categories(&taxonomy_repo, ctx).await,
+            Err(AppError::ModuleDisabled(_))
+        ));
+        assert!(matches!(
+            list_tags(&taxonomy_repo, ctx).await,
+            Err(AppError::ModuleDisabled(_))
+        ));
+        // Site sections remains accessible
+        assert!(list_sections(&section_repo, ctx, None).await.is_ok());
+    }
+
+    // 2. Tenant with blog=true, site_sections=false
+    let admin_blog_only = TenantContext::new(tid)
+        .with_auth_source(AuthSource::Jwt)
+        .with_scopes(vec!["tenant:admin".to_string()])
+        .with_enabled_features(["blog"]);
+
+    assert!(get_article(&article_repo, &admin_blog_only, article_id)
+        .await
+        .is_ok());
+    assert!(matches!(
+        list_sections(&section_repo, &admin_blog_only, None).await,
+        Err(AppError::ModuleDisabled(_))
+    ));
+
+    // 3. Webhooks event enforcement
+    // 3a. blog=false, site_sections=true -> rejects article.*, allows section.* and defaults to section.*
+    let hook_article_err = create_webhook(
+        &webhook_repo,
+        &admin_sections_only_jwt,
+        CreateWebhookCommand {
+            name: "Hook".to_string(),
+            target_url: "https://api.cloudflare.com/deploy".to_string(),
+            events: Some(vec!["article.published".to_string()]),
+            is_active: Some(true),
+            trigger_mode: None,
+            cooldown_seconds: None,
+        },
+    )
+    .await;
+    assert!(matches!(hook_article_err, Err(AppError::ModuleDisabled(_))));
+
+    let hook_default_sections = create_webhook(
+        &webhook_repo,
+        &admin_sections_only_jwt,
+        CreateWebhookCommand {
+            name: "Hook Sections".to_string(),
+            target_url: "https://api.cloudflare.com/deploy".to_string(),
+            events: None,
+            is_active: Some(true),
+            trigger_mode: None,
+            cooldown_seconds: None,
+        },
+    )
+    .await
+    .expect("default events for site_sections-only tenant should succeed");
+    assert!(hook_default_sections
+        .events
+        .iter()
+        .all(|e| e.starts_with("section.")));
+
+    // 3b. blog=true, site_sections=false -> rejects section.* on update
+    let hook_section_err = update_webhook(
+        &webhook_repo,
+        &admin_blog_only,
+        Uuid::new_v4(),
+        UpdateWebhookCommand {
+            events: Some(vec!["section.published".to_string()]),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(matches!(hook_section_err, Err(AppError::ModuleDisabled(_))));
+
+    // 3c. Neither blog nor site_sections enabled -> webhooks blocked
+    let no_content_modules = TenantContext::new(tid)
+        .with_scopes(vec!["tenant:admin".to_string()])
+        .with_enabled_features(["crm"]);
+    assert!(matches!(
+        list_webhooks(&webhook_repo, &no_content_modules).await,
+        Err(AppError::ModuleDisabled(_))
+    ));
+
+    // 4. Non-destructive reactivation: toggling blog back on restores access to the same article
+    let reactivated_blog = TenantContext::new(tid)
+        .with_scopes(vec!["tenant:admin".to_string()])
+        .with_enabled_features(["blog", "site_sections"]);
+    let fetched = get_article(&article_repo, &reactivated_blog, article_id)
+        .await
+        .expect("article must remain intact after module reactivation");
+    assert_eq!(fetched.id, article_id);
 }

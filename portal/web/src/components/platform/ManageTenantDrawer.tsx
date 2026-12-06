@@ -13,15 +13,19 @@ import {
   UserPlus,
   Users,
   Wand2,
+  Webhook,
 } from 'lucide-react';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { BffApiError, bffClient } from '../../api/bffClient';
 import type {
+  ApiKeyScopeCatalog,
   ApiKeySummary,
   PlatformTenant,
-  TenantFeatures,
+  PublishWebhook,
   TenantUser,
 } from '../../types/api';
+import { ApiKeyScopeSelector, isScopeAllowedForFeatures } from '../identity/ApiKeyScopeSelector';
+import { DeployHooksPanel } from '../shared/DeployHooksPanel';
 import {
   Button,
   Checkbox,
@@ -34,7 +38,6 @@ import {
   useToast,
 } from '../../ui';
 import {
-  API_KEY_SCOPE_OPTIONS,
   CURRENCY_OPTIONS,
   LANGUAGE_OPTIONS,
   MODULE_OPTIONS,
@@ -43,10 +46,14 @@ import {
   getTenantBranding,
   getTenantFeatures,
   getTenantLocale,
+  type ExplicitTenantFeatures,
   type FeatureKey,
 } from './platformHelpers';
 
-type ManageTab = 'general' | 'modules' | 'users' | 'api-keys';
+type ManageTab = 'general' | 'modules' | 'users' | 'api-keys' | 'webhooks';
+
+const TENANT_WEBHOOK_EVENTS = ['tenant.features.updated', 'tenant.status.updated'] as const;
+const TENANT_WEBHOOK_MODES = ['DEBOUNCED', 'MANUAL'] as const;
 
 export interface ManageTenantDrawerProps {
   tenant: PlatformTenant;
@@ -151,7 +158,7 @@ export function ManageTenantDrawer({
 
   // Tab 2: Modules & Branding
   const initialBranding = getTenantBranding(initialTenant);
-  const [features, setFeatures] = useState<Required<TenantFeatures>>(() =>
+  const [features, setFeatures] = useState<ExplicitTenantFeatures>(() =>
     getTenantFeatures(initialTenant),
   );
   const [primaryColor, setPrimaryColor] = useState(initialBranding.primaryColor);
@@ -178,9 +185,34 @@ export function ManageTenantDrawer({
   const [keysLoaded, setKeysLoaded] = useState(false);
   const [showNewKeyForm, setShowNewKeyForm] = useState(false);
   const [newKeyName, setNewKeyName] = useState('');
-  const [newKeyScopes, setNewKeyScopes] = useState<string[]>(['crm:write', 'bookings:write']);
+  const [newKeyScopes, setNewKeyScopes] = useState<string[]>(() =>
+    ['crm:write', 'bookings:write'].filter((s) =>
+      isScopeAllowedForFeatures(s, getTenantFeatures(initialTenant)),
+    ),
+  );
+  const [scopeCatalog, setScopeCatalog] = useState<ApiKeyScopeCatalog | null>(null);
   const [creatingKey, setCreatingKey] = useState(false);
   const [busyKeyId, setBusyKeyId] = useState<string | null>(null);
+
+  // Tab 5: Tenant Lifecycle Deploy Hooks (Site Rebuild)
+  const [webhooks, setWebhooks] = useState<PublishWebhook[]>([]);
+  const [webhooksLoading, setWebhooksLoading] = useState(false);
+  const [webhooksLoaded, setWebhooksLoaded] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void bffClient
+      .listApiKeyScopes()
+      .then((catalog) => {
+        if (active) setScopeCatalog(catalog);
+      })
+      .catch(() => {
+        // Fallback catalog built into ApiKeyScopeSelector
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const loadUsers = useCallback(async () => {
     setUsersLoading(true);
@@ -212,6 +244,21 @@ export function ManageTenantDrawer({
     }
   }, [tenant.id, toast]);
 
+  const loadWebhooks = useCallback(async () => {
+    setWebhooksLoading(true);
+    try {
+      const list = await bffClient.listPlatformTenantWebhooks(tenant.id);
+      setWebhooks(list);
+      setWebhooksLoaded(true);
+    } catch (err) {
+      if (!(err instanceof BffApiError && err.notified)) {
+        toast.error(err instanceof Error ? err.message : 'No se pudieron cargar los Deploy Hooks.');
+      }
+    } finally {
+      setWebhooksLoading(false);
+    }
+  }, [tenant.id, toast]);
+
   useEffect(() => {
     if (tab === 'users' && !usersLoaded && !usersLoading) {
       void loadUsers();
@@ -219,7 +266,21 @@ export function ManageTenantDrawer({
     if (tab === 'api-keys' && !keysLoaded && !keysLoading) {
       void loadApiKeys();
     }
-  }, [tab, usersLoaded, usersLoading, loadUsers, keysLoaded, keysLoading, loadApiKeys]);
+    if (tab === 'webhooks' && !webhooksLoaded && !webhooksLoading) {
+      void loadWebhooks();
+    }
+  }, [
+    tab,
+    usersLoaded,
+    usersLoading,
+    loadUsers,
+    keysLoaded,
+    keysLoading,
+    loadApiKeys,
+    webhooksLoaded,
+    webhooksLoading,
+    loadWebhooks,
+  ]);
 
   const handleSaveGeneral = async (e: FormEvent) => {
     e.preventDefault();
@@ -515,6 +576,16 @@ export function ManageTenantDrawer({
         >
           <KeyRound size={14} />
           <span>API Keys</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'webhooks'}
+          className={`platform-tab-btn ${tab === 'webhooks' ? 'is-active' : ''}`}
+          onClick={() => setTab('webhooks')}
+        >
+          <Webhook size={14} />
+          <span>Deploy Hooks (Sitio)</span>
         </button>
       </div>
 
@@ -875,20 +946,13 @@ export function ManageTenantDrawer({
                 value={newKeyName}
                 onChange={(e) => setNewKeyName(e.target.value)}
               />
-              <div className="stack-xs">
-                <span className="field-label">Permisos (scopes)</span>
-                <div className="platform-toggle-grid">
-                  {API_KEY_SCOPE_OPTIONS.map((scope) => (
-                    <Checkbox
-                      key={scope.id}
-                      wrapperClassName="platform-toggle-card"
-                      checked={newKeyScopes.includes(scope.id)}
-                      onChange={() => toggleKeyScope(scope.id)}
-                      label={<span className="text-sm">{scope.label}</span>}
-                    />
-                  ))}
-                </div>
-              </div>
+              <ApiKeyScopeSelector
+                catalog={scopeCatalog}
+                selectedScopes={newKeyScopes}
+                onChange={setNewKeyScopes}
+                tenantFeatures={features}
+                disabled={creatingKey}
+              />
               <div className="row-end">
                 <Button type="submit" variant="primary" size="sm" isLoading={creatingKey}>
                   Generar llave
@@ -945,6 +1009,30 @@ export function ManageTenantDrawer({
             </div>
           )}
         </div>
+      )}
+
+      {/* TAB 5: Tenant Lifecycle Deploy Hooks (Site Rebuild) */}
+      {tab === 'webhooks' && (
+        <DeployHooksPanel
+          title="Deploy Hooks del Sitio (Plan y Estado)"
+          subtitle="Reconstruye automáticamente el sitio web (Astro / Cloudflare Pages / Vercel / Netlify) cuando cambian los módulos contratados o el estado del negocio."
+          scopeLabel="de configuración del negocio"
+          infoBanner="Cuando activas o desactivas módulos comerciales (por ejemplo Blog o Catálogo), el Deploy Hook se agendará con una espera mínima de 70 segundos (90 s por defecto) para asegurar que la caché de API Keys haya expirado antes de iniciar el build del sitio."
+          availableEvents={TENANT_WEBHOOK_EVENTS}
+          allowedTriggerModes={TENANT_WEBHOOK_MODES}
+          minCooldownSeconds={70}
+          defaultCooldownSeconds={90}
+          webhooks={webhooks}
+          loading={webhooksLoading}
+          canWrite={true}
+          onRefresh={() => void loadWebhooks()}
+          onCreate={(payload) => bffClient.createPlatformTenantWebhook(tenant.id, payload)}
+          onUpdate={(id, payload) => bffClient.updatePlatformTenantWebhook(tenant.id, id, payload)}
+          onDelete={(id) => bffClient.deletePlatformTenantWebhook(tenant.id, id)}
+          onTest={(id) => bffClient.testPlatformTenantWebhook(tenant.id, id)}
+          onFlushAll={() => bffClient.flushPlatformTenantWebhooks(tenant.id)}
+          onFlushOne={(id) => bffClient.flushPlatformTenantWebhook(tenant.id, id)}
+        />
       )}
     </div>
   );

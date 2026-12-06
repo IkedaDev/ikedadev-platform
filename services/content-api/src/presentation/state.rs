@@ -4,6 +4,7 @@ use crate::domain::ports::{
 };
 use axum::extract::FromRef;
 use ikeda_core::tenant::{ApiKeyValidator, JwtValidator};
+use ikeda_core::webhooks::{InMemoryWebhookScheduler, WebhookDelayScheduler};
 use std::sync::Arc;
 
 /// Shared application state for `content-api`.
@@ -14,6 +15,7 @@ pub struct AppState {
     pub taxonomy_repo: Arc<dyn TaxonomyRepository>,
     pub webhook_repo: Arc<dyn WebhookRepository>,
     pub scheduler: Arc<dyn SchedulerPort>,
+    pub webhook_scheduler: Arc<dyn WebhookDelayScheduler>,
     pub preview_tokens: PreviewTokenService,
     pub http_client: reqwest::Client,
     pub allow_http_urls: bool,
@@ -43,12 +45,22 @@ impl AppState {
             taxonomy_repo,
             webhook_repo,
             scheduler,
+            webhook_scheduler: Arc::new(InMemoryWebhookScheduler::noop(None)),
             preview_tokens,
             http_client,
             allow_http_urls: false,
             api_key_validator,
             jwt_validator: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_webhook_scheduler(
+        mut self,
+        webhook_scheduler: Arc<dyn WebhookDelayScheduler>,
+    ) -> Self {
+        self.webhook_scheduler = webhook_scheduler;
+        self
     }
 
     #[must_use]

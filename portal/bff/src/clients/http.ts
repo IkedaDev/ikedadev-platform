@@ -8,6 +8,7 @@ export interface RequestContext {
   actorId?: string;
   tenantId?: string;
   roles?: string[];
+  features?: string[];
   authMethod?: 'session' | 'bearer';
 }
 
@@ -15,13 +16,21 @@ export class UpstreamApiError extends Error {
   public readonly status: number;
   public readonly service: string;
   public readonly details?: unknown;
+  public readonly upstreamCode?: string;
 
-  constructor(service: string, status: number, message: string, details?: unknown) {
+  constructor(
+    service: string,
+    status: number,
+    message: string,
+    details?: unknown,
+    upstreamCode?: string,
+  ) {
     super(message);
     this.name = 'UpstreamApiError';
     this.service = service;
     this.status = status;
     this.details = details;
+    this.upstreamCode = upstreamCode;
   }
 }
 
@@ -154,7 +163,15 @@ export class ServiceHttpClient {
           ? (parsed as { message: string }).message
           : `${this.serviceName} responded with HTTP ${response.status}`;
 
-      throw new UpstreamApiError(this.serviceName, response.status, message, parsed);
+      const upstreamCode =
+        typeof parsed === 'object' &&
+        parsed !== null &&
+        'code' in parsed &&
+        typeof (parsed as { code: unknown }).code === 'string'
+          ? (parsed as { code: string }).code
+          : undefined;
+
+      throw new UpstreamApiError(this.serviceName, response.status, message, parsed, upstreamCode);
     }
 
     return parsed as T;

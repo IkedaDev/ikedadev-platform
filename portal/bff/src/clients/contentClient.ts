@@ -11,6 +11,7 @@ import type {
   PublishWebhook,
   SectionStatus,
   SiteSection,
+  WebhookFlushSummary,
   WebhookTestResult,
 } from '../types/platform.js';
 import { ServiceHttpClient, type RequestContext } from './http.js';
@@ -175,6 +176,18 @@ export const contentClient = {
     return http.requestData<WebhookTestResult>(
       'POST',
       `/v1/webhooks/${encodeURIComponent(id)}/test`,
+      { ctx },
+    );
+  },
+
+  flushAllWebhooks(ctx?: RequestContext): Promise<WebhookFlushSummary> {
+    return http.requestData<WebhookFlushSummary>('POST', '/v1/webhooks/flush', { ctx });
+  },
+
+  flushWebhook(id: string, ctx?: RequestContext): Promise<WebhookFlushSummary> {
+    return http.requestData<WebhookFlushSummary>(
+      'POST',
+      `/v1/webhooks/${encodeURIComponent(id)}/flush`,
       { ctx },
     );
   },

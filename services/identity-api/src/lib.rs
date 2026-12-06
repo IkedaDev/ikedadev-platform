@@ -9,12 +9,16 @@ use ikeda_core::tenant::{
     ApiKeyValidator, CachedApiKeyValidator, JwksConfig, JwksJwtValidator, JwtValidator,
     SqlxApiKeyValidator,
 };
+use ikeda_core::webhooks::{
+    build_webhook_callback_url, InMemoryWebhookScheduler, QStashWebhookScheduler,
+    QStashWebhookSchedulerConfig, WebhookDelayScheduler,
+};
 use ikeda_core::{RouterOptions, SharedAuth};
 use infrastructure::{
     Argon2PasswordHasher, DatabaseConfig, InMemoryAuthRateLimiter, JwtIssuerConfig, KeyRingConfig,
     NativeIdentityProvider, Rs256TokenIssuer, RsaKeyRing, SqlxApiKeyRepository,
     SqlxCredentialRepository, SqlxRefreshTokenRepository, SqlxTenantRepository,
-    SqlxTenantUserRepository,
+    SqlxTenantUserRepository, SqlxTenantWebhookRepository,
 };
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -29,6 +33,11 @@ pub struct Config {
     pub key_ring: KeyRingConfig,
     pub jwt_issuer: JwtIssuerConfig,
     pub trust_forwarded_for: bool,
+    pub qstash_token: Option<String>,
+    pub qstash_current_signing_key: Option<String>,
+    pub qstash_next_signing_key: Option<String>,
+    pub qstash_base_url: String,
+    pub public_base_url: Option<String>,
 }
 
 impl Config {
@@ -55,6 +64,20 @@ impl Config {
             key_ring: KeyRingConfig::from_env(),
             jwt_issuer: JwtIssuerConfig::from_env(),
             trust_forwarded_for,
+            qstash_token: std::env::var("QSTASH_TOKEN")
+                .ok()
+                .filter(|s| !s.trim().is_empty()),
+            qstash_current_signing_key: std::env::var("QSTASH_CURRENT_SIGNING_KEY")
+                .ok()
+                .filter(|s| !s.trim().is_empty()),
+            qstash_next_signing_key: std::env::var("QSTASH_NEXT_SIGNING_KEY")
+                .ok()
+                .filter(|s| !s.trim().is_empty()),
+            qstash_base_url: std::env::var("QSTASH_BASE_URL")
+                .unwrap_or_else(|_| "https://qstash.upstash.io/v2/publish".to_string()),
+            public_base_url: std::env::var("PUBLIC_BASE_URL")
+                .ok()
+                .filter(|s| !s.trim().is_empty()),
         }
     }
 }
@@ -79,6 +102,56 @@ pub fn build_with_pool(
     let api_key_repo = Arc::new(SqlxApiKeyRepository::new(pool.clone()));
     let cred_repo = Arc::new(SqlxCredentialRepository::new(pool.clone()));
     let refresh_repo = Arc::new(SqlxRefreshTokenRepository::new(pool.clone()));
+    let webhook_repo = Arc::new(SqlxTenantWebhookRepository::new(pool.clone()));
+
+    let webhook_scheduler: Arc<dyn WebhookDelayScheduler> = match (
+        cfg.qstash_token.clone(),
+        cfg.qstash_current_signing_key.clone(),
+        cfg.public_base_url.clone(),
+    ) {
+        (Some(token), Some(current_signing_key), Some(public_base_url)) => {
+            let callback_url = build_webhook_callback_url(
+                &public_base_url,
+                &opts.mount_prefix,
+                "/v1/internal/qstash/flush-webhooks",
+            );
+            tracing::info!(%callback_url, "Upstash QStash WebhookDelayScheduler enabled for identity-api.");
+            Arc::new(QStashWebhookScheduler::new(
+                reqwest::Client::new(),
+                QStashWebhookSchedulerConfig {
+                    base_url: cfg.qstash_base_url.clone(),
+                    token,
+                    current_signing_key,
+                    next_signing_key: cfg.qstash_next_signing_key.clone(),
+                    callback_url,
+                },
+            ))
+        }
+        _ => {
+            let repo_for_timer: Arc<dyn domain::repositories::TenantWebhookRepository> =
+                webhook_repo.clone();
+            Arc::new(InMemoryWebhookScheduler::new(
+                Arc::new(move |payload| {
+                    let repo = repo_for_timer.clone();
+                    Box::pin(async move {
+                        if let Err(err) =
+                            application::use_cases::tenant_webhook_use_cases::execute_scheduled_flush(
+                                repo.as_ref(),
+                                payload,
+                            )
+                            .await
+                        {
+                            tracing::warn!(
+                                error = %err,
+                                "InMemoryWebhookScheduler tenant lifecycle flush failed"
+                            );
+                        }
+                    })
+                }),
+                cfg.qstash_current_signing_key.clone(),
+            ))
+        }
+    };
 
     let key_ring = RsaKeyRing::from_config(&cfg.key_ring)?;
     let jwk_set = key_ring.jwk_set();
@@ -90,6 +163,7 @@ pub fn build_with_pool(
         cred_repo,
         refresh_repo,
         user_repo.clone(),
+        tenant_repo.clone(),
         hasher,
         token_issuer,
         rate_limiter,
@@ -122,6 +196,7 @@ pub fn build_with_pool(
         idp,
         api_key_validator.clone(),
     )
+    .with_webhooks(webhook_repo, webhook_scheduler)
     .with_jwt_validator(jwt_validator.clone())
     .with_trust_forwarded_for(cfg.trust_forwarded_for);
 

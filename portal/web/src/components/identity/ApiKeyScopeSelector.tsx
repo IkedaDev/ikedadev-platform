@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react';
 import type {
   ApiKeyScopeCatalog,
   ScopeApiGroup,
+  ScopeFeatureGroup,
   TenantFeatures,
 } from '../../types/api';
 import { Button, Checkbox, StatusBadge } from '../../ui';
@@ -47,11 +48,12 @@ const FALLBACK_SCOPE_GROUPS: ScopeApiGroup[] = [
   {
     api: 'content',
     label: 'Contenido',
-    feature_flag: 'content',
+    feature_flag: null,
     features: [
       {
         id: 'blog',
         label: 'Blog (Artículos, Revisiones y Taxonomías)',
+        feature_flag: 'blog',
         scopes: [
           {
             scope: 'content:blog:read',
@@ -79,6 +81,7 @@ const FALLBACK_SCOPE_GROUPS: ScopeApiGroup[] = [
       {
         id: 'sections',
         label: 'Mi Sitio Web (Secciones Dinámicas)',
+        feature_flag: 'site_sections',
         scopes: [
           {
             scope: 'content:sections:read',
@@ -106,6 +109,7 @@ const FALLBACK_SCOPE_GROUPS: ScopeApiGroup[] = [
       {
         id: 'webhooks',
         label: 'Deploy Hooks (Webhooks SSG)',
+        feature_flag: null,
         scopes: [
           {
             scope: 'content:webhooks:read',
@@ -338,13 +342,78 @@ function formatActionLabel(action: string): string {
   }
 }
 
-function isModuleInactive(
-  featureFlag: string | null | undefined,
+function isFeatureFlagEnabled(
+  flag: string | null | undefined,
   features: TenantFeatures | undefined,
 ): boolean {
-  if (!featureFlag || !features) return false;
-  const key = featureFlag as keyof TenantFeatures;
-  return features[key] === false;
+  if (!flag || !features) return true;
+  if (flag === 'blog') {
+    const legacy = typeof features.content === 'boolean' ? features.content : undefined;
+    return (features.blog ?? legacy ?? true) !== false;
+  }
+  if (flag === 'site_sections') {
+    const legacy = typeof features.content === 'boolean' ? features.content : undefined;
+    return (features.site_sections ?? legacy ?? true) !== false;
+  }
+  const key = flag as keyof TenantFeatures;
+  return features[key] !== false;
+}
+
+export function isScopeAllowedForFeatures(
+  scope: string,
+  features: TenantFeatures | undefined,
+): boolean {
+  if (!features) return true;
+  if (scope.startsWith('content:blog:')) return isFeatureFlagEnabled('blog', features);
+  if (scope.startsWith('content:sections:')) return isFeatureFlagEnabled('site_sections', features);
+  if (
+    scope.startsWith('content:webhooks:') ||
+    scope === 'content:read' ||
+    scope === 'content:write' ||
+    scope === 'content:publish'
+  ) {
+    return (
+      isFeatureFlagEnabled('blog', features) || isFeatureFlagEnabled('site_sections', features)
+    );
+  }
+  if (scope.startsWith('media:')) return isFeatureFlagEnabled('media', features);
+  if (scope.startsWith('crm:')) return isFeatureFlagEnabled('crm', features);
+  if (scope.startsWith('catalog:')) return isFeatureFlagEnabled('catalog', features);
+  if (scope.startsWith('events:')) return isFeatureFlagEnabled('events', features);
+  if (scope.startsWith('bookings:')) return isFeatureFlagEnabled('bookings', features);
+  if (scope.startsWith('telemetry:')) return isFeatureFlagEnabled('telemetry', features);
+  return true;
+}
+
+function isFeatureGroupInactive(
+  feature: ScopeFeatureGroup,
+  group: ScopeApiGroup,
+  features: TenantFeatures | undefined,
+): boolean {
+  if (!features) return false;
+  if (group.api === 'content' && feature.id === 'blog') {
+    return !isFeatureFlagEnabled('blog', features);
+  }
+  if (group.api === 'content' && feature.id === 'sections') {
+    return !isFeatureFlagEnabled('site_sections', features);
+  }
+  if (group.api === 'content' && feature.id === 'webhooks') {
+    return (
+      !isFeatureFlagEnabled('blog', features) && !isFeatureFlagEnabled('site_sections', features)
+    );
+  }
+  if (feature.feature_flag) {
+    return !isFeatureFlagEnabled(feature.feature_flag, features);
+  }
+  return !isFeatureFlagEnabled(group.feature_flag, features);
+}
+
+function isApiGroupCompletelyInactive(
+  group: ScopeApiGroup,
+  features: TenantFeatures | undefined,
+): boolean {
+  if (!features) return false;
+  return group.features.every((f) => isFeatureGroupInactive(f, group, features));
 }
 
 export interface ApiKeyScopeSelectorProps {
@@ -388,25 +457,30 @@ export function ApiKeyScopeSelector({
 
   const toggleApiGroupAll = (group: ScopeApiGroup) => {
     if (disabled) return;
-    const groupScopes = group.features.flatMap((f) => f.scopes.map((s) => s.scope));
-    const allSelected = groupScopes.every((s) => selectedSet.has(s));
+    const activeGroupScopes = group.features
+      .filter((f) => !isFeatureGroupInactive(f, group, tenantFeatures))
+      .flatMap((f) => f.scopes.map((s) => s.scope));
+    if (activeGroupScopes.length === 0) return;
+    const allSelected = activeGroupScopes.every((s) => selectedSet.has(s));
     if (allSelected) {
-      const removeSet = new Set(groupScopes);
+      const removeSet = new Set(activeGroupScopes);
       onChange(selectedScopes.filter((s) => !removeSet.has(s)));
     } else {
       const next = new Set(selectedScopes);
-      for (const s of groupScopes) next.add(s);
+      for (const s of activeGroupScopes) next.add(s);
       onChange(Array.from(next));
     }
   };
 
   const applyPreset = (scopes: string[]) => {
     if (disabled) return;
-    onChange([...scopes]);
+    const filtered = scopes.filter((s) => isScopeAllowedForFeatures(s, tenantFeatures));
+    if (filtered.length === 0) return;
+    onChange(filtered);
     const nextExpanded: Record<string, boolean> = { ...expandedApis };
     for (const group of groups) {
       const hasMatch = group.features.some((f) =>
-        f.scopes.some((s) => scopes.includes(s.scope)),
+        f.scopes.some((s) => filtered.includes(s.scope)),
       );
       if (hasMatch) {
         nextExpanded[group.api] = true;
@@ -431,17 +505,26 @@ export function ApiKeyScopeSelector({
         </div>
         <div className="scope-presets-row">
           {API_KEY_SCOPE_PRESETS.map((preset) => {
+            const availablePresetScopes = preset.scopes.filter((s) =>
+              isScopeAllowedForFeatures(s, tenantFeatures),
+            );
+            const presetUnavailable = availablePresetScopes.length === 0;
             const isActive =
-              preset.scopes.length === selectedScopes.length &&
-              preset.scopes.every((s) => selectedSet.has(s));
+              !presetUnavailable &&
+              availablePresetScopes.length === selectedScopes.length &&
+              availablePresetScopes.every((s) => selectedSet.has(s));
             return (
               <button
                 key={preset.id}
                 type="button"
                 className={`scope-preset-btn ${isActive ? 'is-active' : ''}`}
-                onClick={() => applyPreset(preset.scopes)}
-                disabled={disabled}
-                title={preset.description}
+                onClick={() => applyPreset(availablePresetScopes)}
+                disabled={disabled || presetUnavailable}
+                title={
+                  presetUnavailable
+                    ? 'Requiere módulos actualmente inactivos en este negocio'
+                    : preset.description
+                }
               >
                 {preset.label}
               </button>
@@ -466,11 +549,15 @@ export function ApiKeyScopeSelector({
         <div className="scope-groups-list">
           {groups.map((group) => {
             const allGroupScopes = group.features.flatMap((f) => f.scopes.map((s) => s.scope));
+            const activeGroupScopes = group.features
+              .filter((f) => !isFeatureGroupInactive(f, group, tenantFeatures))
+              .flatMap((f) => f.scopes.map((s) => s.scope));
             const selectedCount = allGroupScopes.filter((s) => selectedSet.has(s)).length;
             const allSelected =
-              allGroupScopes.length > 0 && selectedCount === allGroupScopes.length;
+              activeGroupScopes.length > 0 &&
+              activeGroupScopes.every((s) => selectedSet.has(s));
             const isExpanded = Boolean(expandedApis[group.api]);
-            const inactive = isModuleInactive(group.feature_flag, tenantFeatures);
+            const groupInactive = isApiGroupCompletelyInactive(group, tenantFeatures);
 
             return (
               <div
@@ -492,14 +579,14 @@ export function ApiKeyScopeSelector({
                       label={`${selectedCount}/${allGroupScopes.length}`}
                       tone={selectedCount > 0 ? 'blue' : 'gray'}
                     />
-                    {inactive && <StatusBadge label="Módulo inactivo" tone="amber" />}
+                    {groupInactive && <StatusBadge label="Módulo inactivo" tone="amber" />}
                   </button>
 
                   <button
                     type="button"
                     className="scope-select-all-btn"
                     onClick={() => toggleApiGroupAll(group)}
-                    disabled={disabled}
+                    disabled={disabled || activeGroupScopes.length === 0}
                   >
                     {allSelected ? 'Ninguno' : 'Seleccionar todos'}
                   </button>
@@ -507,37 +594,43 @@ export function ApiKeyScopeSelector({
 
                 {isExpanded && (
                   <div className="scope-api-body">
-                    {group.features.map((feature) => (
-                      <div key={feature.id} className="scope-feature-block">
-                        {group.features.length > 1 && (
-                          <div className="scope-feature-title">{feature.label}</div>
-                        )}
-                        <div className="scope-checkbox-grid">
-                          {feature.scopes.map((item) => {
-                            const checked = selectedSet.has(item.scope);
-                            return (
-                              <Checkbox
-                                key={item.scope}
-                                wrapperClassName={`scope-checkbox-item ${checked ? 'is-checked' : ''}`}
-                                checked={checked}
-                                onChange={() => toggleScope(item.scope)}
-                                disabled={disabled}
-                              >
-                                <div className="stack-xs min-w-0">
-                                  <div className="row-xs row-wrap">
-                                    <span className="text-sm font-semibold">
-                                      {formatActionLabel(item.action)}
-                                    </span>
-                                    <code className="scope-code-pill">{item.scope}</code>
+                    {group.features.map((feature) => {
+                      const featureInactive = isFeatureGroupInactive(feature, group, tenantFeatures);
+                      return (
+                        <div key={feature.id} className="scope-feature-block">
+                          {group.features.length > 1 && (
+                            <div className="row-xs row-wrap">
+                              <span className="scope-feature-title">{feature.label}</span>
+                              {featureInactive && <StatusBadge label="Módulo inactivo" tone="amber" />}
+                            </div>
+                          )}
+                          <div className="scope-checkbox-grid">
+                            {feature.scopes.map((item) => {
+                              const checked = selectedSet.has(item.scope);
+                              return (
+                                <Checkbox
+                                  key={item.scope}
+                                  wrapperClassName={`scope-checkbox-item ${checked ? 'is-checked' : ''}`}
+                                  checked={checked}
+                                  onChange={() => toggleScope(item.scope)}
+                                  disabled={disabled || featureInactive}
+                                >
+                                  <div className="stack-xs min-w-0">
+                                    <div className="row-xs row-wrap">
+                                      <span className="text-sm font-semibold">
+                                        {formatActionLabel(item.action)}
+                                      </span>
+                                      <code className="scope-code-pill">{item.scope}</code>
+                                    </div>
+                                    <span className="text-xs text-muted">{item.description}</span>
                                   </div>
-                                  <span className="text-xs text-muted">{item.description}</span>
-                                </div>
-                              </Checkbox>
-                            );
-                          })}
+                                </Checkbox>
+                              );
+                            })}
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>

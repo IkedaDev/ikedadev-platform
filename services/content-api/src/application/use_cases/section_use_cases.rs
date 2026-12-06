@@ -13,6 +13,7 @@ use crate::domain::section_services::{
 use chrono::Utc;
 use ikeda_core::error::AppError;
 use ikeda_core::tenant::TenantContext;
+use ikeda_core::webhooks::WebhookDelayScheduler;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use utoipa::ToSchema;
@@ -158,7 +159,7 @@ pub async fn get_section_by_key(
 pub async fn update_section(
     repo: &dyn SectionRepository,
     webhook_repo: Arc<dyn WebhookRepository>,
-    http_client: reqwest::Client,
+    webhook_scheduler: Arc<dyn WebhookDelayScheduler>,
     ctx: &TenantContext,
     id: Uuid,
     cmd: UpdateSectionCommand,
@@ -290,7 +291,7 @@ pub async fn update_section(
     if updated.status == SectionStatus::Published {
         dispatch_section_webhooks_async(
             webhook_repo,
-            http_client,
+            webhook_scheduler,
             ctx.tenant_id,
             WebhookEvent::SectionUpdated,
             updated.id,
@@ -304,7 +305,7 @@ pub async fn update_section(
 pub async fn update_section_status(
     repo: &dyn SectionRepository,
     webhook_repo: Arc<dyn WebhookRepository>,
-    http_client: reqwest::Client,
+    webhook_scheduler: Arc<dyn WebhookDelayScheduler>,
     ctx: &TenantContext,
     id: Uuid,
     cmd: UpdateSectionStatusCommand,
@@ -354,7 +355,7 @@ pub async fn update_section_status(
         (SectionStatus::Draft, SectionStatus::Published) => {
             dispatch_section_webhooks_async(
                 webhook_repo,
-                http_client,
+                webhook_scheduler,
                 ctx.tenant_id,
                 WebhookEvent::SectionPublished,
                 updated.id,
@@ -364,7 +365,7 @@ pub async fn update_section_status(
         (SectionStatus::Published, SectionStatus::Draft) => {
             dispatch_section_webhooks_async(
                 webhook_repo,
-                http_client,
+                webhook_scheduler,
                 ctx.tenant_id,
                 WebhookEvent::SectionUnpublished,
                 updated.id,
@@ -380,7 +381,7 @@ pub async fn update_section_status(
 pub async fn delete_section(
     repo: &dyn SectionRepository,
     webhook_repo: Arc<dyn WebhookRepository>,
-    http_client: reqwest::Client,
+    webhook_scheduler: Arc<dyn WebhookDelayScheduler>,
     ctx: &TenantContext,
     id: Uuid,
 ) -> Result<(), AppError> {
@@ -402,7 +403,7 @@ pub async fn delete_section(
     if existing.status == SectionStatus::Published {
         dispatch_section_webhooks_async(
             webhook_repo,
-            http_client,
+            webhook_scheduler,
             ctx.tenant_id,
             WebhookEvent::SectionUnpublished,
             existing.id,

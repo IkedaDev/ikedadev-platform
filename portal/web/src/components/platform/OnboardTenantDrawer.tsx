@@ -3,7 +3,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { BffApiError, bffClient } from '../../api/bffClient';
 import type { ApiKeyScopeCatalog, OnboardTenantResult, TenantFeatures } from '../../types/api';
 import { Button, Checkbox, Input, Select, useToast } from '../../ui';
-import { ApiKeyScopeSelector } from '../identity/ApiKeyScopeSelector';
+import { ApiKeyScopeSelector, isScopeAllowedForFeatures } from '../identity/ApiKeyScopeSelector';
 import {
   CURRENCY_OPTIONS,
   DEFAULT_BRAND_ACCENT,
@@ -14,6 +14,7 @@ import {
   TIMEZONE_OPTIONS,
   generateSecurePassword,
   slugifyBusinessName,
+  type ExplicitTenantFeatures,
   type FeatureKey,
 } from './platformHelpers';
 
@@ -39,7 +40,7 @@ export function OnboardTenantDrawer({
   const [language, setLanguage] = useState<'es' | 'en'>('es');
 
   // Block 2: Modules / Plan
-  const [features, setFeatures] = useState<Required<TenantFeatures>>({
+  const [features, setFeatures] = useState<ExplicitTenantFeatures>({
     ...PLAN_PRESETS[2].features,
   });
 
@@ -90,12 +91,18 @@ export function OnboardTenantDrawer({
   };
 
   const toggleFeature = (key: FeatureKey) => {
-    setFeatures((prev) => ({ ...prev, [key]: !prev[key] }));
+    setFeatures((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      setApiKeyScopes((curr) => curr.filter((s) => isScopeAllowedForFeatures(s, next)));
+      return next;
+    });
     markDirty();
   };
 
-  const applyPreset = (presetFeatures: Required<TenantFeatures>) => {
-    setFeatures({ ...presetFeatures });
+  const applyPreset = (presetFeatures: ExplicitTenantFeatures) => {
+    const next = { ...presetFeatures };
+    setFeatures(next);
+    setApiKeyScopes((curr) => curr.filter((s) => isScopeAllowedForFeatures(s, next)));
     markDirty();
   };
 
