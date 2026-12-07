@@ -1,0 +1,61 @@
+name: Publish Ikeda Monolith (Docker Hub)
+
+on:
+  push:
+    branches: [develop, main]
+    paths:
+      - "services/ikeda-monolith/**"
+      - "services/*-api/**"
+      - "crates/ikeda-core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".dockerignore"
+      - ".github/workflows/ikeda-monolith-dockerhub.yml"
+      - ".github/workflows/_dockerhub-publish.yml"
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: "Target stage / GitHub Environment"
+        required: true
+        default: "qa"
+        type: choice
+        options:
+          - qa
+          - prod
+      features:
+        description: "Cargo features (empty uses vars.MONOLITH_FEATURES or 'lite'; dev-auth is forbidden)"
+        required: false
+        default: ""
+        type: string
+      platforms:
+        description: "Target platforms ('default' uses vars.MONOLITH_PLATFORMS or 'linux/arm64')"
+        required: false
+        default: "default"
+        type: choice
+        options:
+          - "default"
+          - "linux/arm64"
+          - "linux/amd64"
+          - "linux/amd64,linux/arm64"
+
+concurrency:
+  group: dockerhub-ikeda-monolith-${{ inputs.stage || (github.ref_name == 'main' && 'prod' || 'qa') }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish ikeda-monolith to Docker Hub
+    uses: ./.github/workflows/_dockerhub-publish.yml
+    with:
+      component: ikeda-monolith
+      default_repo_name: ikeda-monolith
+      context: "."
+      dockerfile: services/ikeda-monolith/Dockerfile
+      stage: ${{ inputs.stage || (github.ref_name == 'main' && 'prod' || 'qa') }}
+      platforms: ${{ inputs.platforms || '' }}
+      features: ${{ inputs.features || '' }}
+      use_monolith_features: true
+    secrets: inherit

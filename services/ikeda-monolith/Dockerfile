@@ -1,7 +1,14 @@
+# syntax=docker/dockerfile:1.7
+
+# ==============================================================================
+# Pinned Rust + cargo-chef base image (override via --build-arg if upgrading)
+# ==============================================================================
+ARG CARGO_CHEF_IMAGE=lukemathwalker/cargo-chef:latest-rust-1.95-bookworm
+
 # ==============================================================================
 # Stage 1: Recipe Planner (cargo-chef)
 # ==============================================================================
-FROM lukemathwalker/cargo-chef:latest-rust-1-bookworm AS planner
+FROM ${CARGO_CHEF_IMAGE} AS planner
 WORKDIR /app
 COPY . .
 RUN cargo chef prepare --recipe-path recipe.json
@@ -12,25 +19,37 @@ RUN cargo chef prepare --recipe-path recipe.json
 #   docker build -f services/ikeda-monolith/Dockerfile --build-arg FEATURES="lite" .
 #   docker build -f services/ikeda-monolith/Dockerfile --build-arg FEATURES="identity,crm,events" .
 #   docker build -f services/ikeda-monolith/Dockerfile --build-arg FEATURES="full" .
+# Note: --no-default-features guarantees dev-auth stays disabled in all builds.
 # ==============================================================================
-FROM lukemathwalker/cargo-chef:latest-rust-1-bookworm AS builder
+FROM ${CARGO_CHEF_IMAGE} AS builder
 WORKDIR /app
 
 ARG FEATURES="lite"
 
-RUN apt-get update && apt-get install -y pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    pkg-config \
+    libssl-dev \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY --from=planner /app/recipe.json recipe.json
-RUN cargo chef cook --release --recipe-path recipe.json -p ikeda-monolith --no-default-features --features "${FEATURES}"
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    cargo chef cook --release --recipe-path recipe.json -p ikeda-monolith --no-default-features --features "${FEATURES}"
 
 COPY . .
-RUN cargo build --release -p ikeda-monolith --no-default-features --features "${FEATURES}"
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    cargo build --release -p ikeda-monolith --no-default-features --features "${FEATURES}"
 
 # ==============================================================================
 # Stage 3: Minimal Debian Bookworm Runtime Image (Non-Root, No dev-auth)
 # ==============================================================================
 FROM debian:bookworm-slim AS runtime
 WORKDIR /app
+
+LABEL org.opencontainers.image.title="ikeda-monolith" \
+      org.opencontainers.image.description="IkedaDev Modular Monolith (Rust/Axum, multi-tenant RLS)" \
+      org.opencontainers.image.source="https://github.com/ikedadev/ikedadev-platform"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \

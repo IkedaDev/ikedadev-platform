@@ -91,11 +91,31 @@ Para poder extraer uno o todos los servicios (ej. sacar `billing-api` o `events-
 | :--- | :---: | :--- |
 | `deploy/k8s/base/` | Parcial (solo plantilla) | Contiene `deployment.yaml`, `service.yaml`, `configmap.yaml`, `kustomization.yaml` únicamente como ejemplo genérico de `events-api` con tag `:latest`. **No incluye** manifiestos para `ikeda-monolith`, `portal-bff`, `postgres` ni `Ingress`. |
 | `deploy/argo/workflow-template.yaml` | **Argo Workflows** (no ArgoCD) | Es un `WorkflowTemplate` (`argoproj.io/v1alpha1`) de CI/CD para `events-api` (tests + Kaniko + Kustomize). **No existen** manifiestos `Application` ni `ApplicationSet` de **ArgoCD**. |
-| `.github/workflows/*.yml` | Parcial | Existen workflows para los 10 microservicios individuales (`*-api.yml`), `portal-bff.yml`, `ci.yml`, `sdk-ts.yml` y `platform-billing-cron.yml`, orientados a GCP Cloud Run (`vars.GCP_DEPLOY_ENABLED == 'true'`). **No existe** todavía `.github/workflows/ikeda-monolith.yml` para construir y publicar la imagen del monolito. |
+| `.github/workflows/*.yml` | Parcial (Docker Hub listo para monolito y BFF) | Existen workflows de publicación a **Docker Hub** (repos públicos, ARM64/AMD64 nativo) para `ikeda-monolith` (`.github/workflows/ikeda-monolith-dockerhub.yml`) y `portal-bff` (`.github/workflows/portal-bff-dockerhub.yml`) basados en el workflow reusable `.github/workflows/_dockerhub-publish.yml`, además de los workflows GCP Cloud Run (`*-api.yml`, `portal-bff.yml`), `ci.yml`, `sdk-ts.yml` y `platform-billing-cron.yml`. |
 
 ---
 
-### 2.2 Organización recomendada de Stages y GitOps
+### 2.2 Publicación de Imágenes a Docker Hub (Repos Públicos, Multi-Stage y Multi-Arch)
+
+Para alimentar K3s/ArgoCD sin depender de `imagePullSecret` ni pagar registry privado, las imágenes se publican en **repositorios públicos de Docker Hub** (`<DOCKER_USER>/ikeda-monolith` y `<DOCKER_USER>/portal-bff`) mediante `.github/workflows/_dockerhub-publish.yml`:
+
+- **Credenciales (reutilización de Organization Secrets):** Autentica vía `docker/login-action@v3` reutilizando directamente los **Organization Secrets** ya configurados en `IkedaDev`:
+  - Usuario / namespace: `${{ secrets.DOCKER_USER || vars.DOCKERHUB_USERNAME }}`
+  - Token (PAT Read & Write): `${{ secrets.DOCKER_TOKEN || secrets.DOCKERHUB_TOKEN }}`
+  *(No es necesario duplicar credenciales en el repositorio si la organización ya expone `DOCKER_USER` y `DOCKER_TOKEN` al repo).*
+- **Disparadores y Stages:** `push` a `develop` → Environment **`qa`** (`qa-<short-sha>` + `qa-latest`), `push` a `main` → Environment **`prod`** (`prod-<short-sha>` + `prod-latest`), o `workflow_dispatch` eligiendo `stage`, `features` y `platforms`.
+- **Gate desacoplado de GCP:** Requiere `vars.DOCKERHUB_PUBLISH_ENABLED == 'true'` (configurable en el GitHub Environment `qa`/`prod` o a nivel de repositorio, sin interferir con `vars.GCP_DEPLOY_ENABLED`).
+- **Compilación nativa sin QEMU lento:** Compila `linux/arm64` en runner nativo `ubuntu-24.04-arm` (ideal para Raspberry Pi 5 / K3s) y `linux/amd64` en `ubuntu-latest`. Si se solicitan ambas arquitecturas (`linux/amd64,linux/arm64`), cada runner publica por digest y el job `merge-manifest` ensambla el manifest list con `docker buildx imagetools create`.
+- **Seguridad y caché:** La caché GHA se aísla por `component` + `arch` + `features`, `dev-auth` se bloquea explícitamente en `prepare` y en `services/ikeda-monolith/Dockerfile` (`--no-default-features --features "${FEATURES}"`), y **jamás** se inyectan secretos en `ARG`, `ENV` ni `labels`.
+- **Checklist mínima en GitHub para activar `qa`:**
+  - Confirmar acceso del repositorio a los Organization Secrets `DOCKER_USER` y `DOCKER_TOKEN` de `IkedaDev` (fallback opcional: `vars.DOCKERHUB_USERNAME` y `secrets.DOCKERHUB_TOKEN`).
+  - En *Settings → Environments → `qa`* definir **Variable**: `DOCKERHUB_PUBLISH_ENABLED=true`.
+  - Opcionalmente en el Environment `qa`: `MONOLITH_FEATURES` (`lite` por defecto, o `full`), `MONOLITH_PLATFORMS` / `DOCKERHUB_PLATFORMS` (`linux/arm64` por defecto, `linux/amd64`, o `linux/amd64,linux/arm64`), `DOCKERHUB_MONOLITH_REPO` (`ikeda-monolith`) y `DOCKERHUB_BFF_REPO` (`portal-bff`).
+- **Cómo agregar un microservicio independiente mañana:** Crea `.github/workflows/<servicio>-api-dockerhub.yml` (~35 líneas) filtrando `paths: ["services/<servicio>-api/**", "crates/ikeda-core/**", "Cargo.toml", "Cargo.lock"]` e invocando `./.github/workflows/_dockerhub-publish.yml` con `component: <servicio>-api`, `default_repo_name: <servicio>-api`, `dockerfile: services/<servicio>-api/Dockerfile`, `use_monolith_features: false` y `secrets: inherit`.
+
+---
+
+### 2.3 Organización recomendada de Stages y GitOps
 
 Se recomienda mantener un árbol Kustomize (en este repo bajo `deploy/gitops/` o en un repositorio separado `ikedadev-gitops`) con aislamiento estricto por **namespace**, **ConfigMap**, **Secret** e **Ingress**:
 
@@ -130,7 +150,7 @@ deploy/gitops/
 
 ---
 
-### 2.3 Flujo GitOps con ArgoCD (`ApplicationSet` y Sync Policies)
+### 2.4 Flujo GitOps con ArgoCD (`ApplicationSet` y Sync Policies)
 
 Ejemplo de `ApplicationSet` preparado para iniciar con `qa` y habilitar `prod` agregando un elemento:
 
@@ -185,7 +205,7 @@ spec:
 
 ---
 
-### 2.4 Checklist de Arranque en Limpio para el Stage `qa`
+### 2.5 Checklist de Arranque en Limpio para el Stage `qa`
 
 1. **Imagen y Registry:** Publicar `ikeda-monolith:qa-<sha>` (compilada con `FEATURES="lite"` o `"full"`) y `portal-bff:qa-<sha>` en GHCR/Artifact Registry y crear `imagePullSecret` en `ikeda-qa` si el registry es privado.
 2. **Llaves criptográficas y secretos de QA:**

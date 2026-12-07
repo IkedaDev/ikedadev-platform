@@ -1,0 +1,50 @@
+name: Publish Portal BFF (Docker Hub)
+
+on:
+  push:
+    branches: [develop, main]
+    paths:
+      - "portal/bff/**"
+      - ".github/workflows/portal-bff-dockerhub.yml"
+      - ".github/workflows/_dockerhub-publish.yml"
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: "Target stage / GitHub Environment"
+        required: true
+        default: "qa"
+        type: choice
+        options:
+          - qa
+          - prod
+      platforms:
+        description: "Target platforms ('default' uses vars.DOCKERHUB_PLATFORMS or 'linux/arm64')"
+        required: false
+        default: "default"
+        type: choice
+        options:
+          - "default"
+          - "linux/arm64"
+          - "linux/amd64"
+          - "linux/amd64,linux/arm64"
+
+concurrency:
+  group: dockerhub-portal-bff-${{ inputs.stage || (github.ref_name == 'main' && 'prod' || 'qa') }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish portal-bff to Docker Hub
+    uses: ./.github/workflows/_dockerhub-publish.yml
+    with:
+      component: portal-bff
+      default_repo_name: portal-bff
+      context: portal/bff
+      dockerfile: portal/bff/Dockerfile
+      stage: ${{ inputs.stage || (github.ref_name == 'main' && 'prod' || 'qa') }}
+      platforms: ${{ inputs.platforms || '' }}
+      use_monolith_features: false
+    secrets: inherit

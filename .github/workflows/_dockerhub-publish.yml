@@ -1,0 +1,348 @@
+name: Reusable — Build & Push to Docker Hub (Native Multi-Arch)
+
+on:
+  workflow_call:
+    inputs:
+      component:
+        description: "Logical component name (e.g. ikeda-monolith, portal-bff, billing-api)"
+        required: true
+        type: string
+      default_repo_name:
+        description: "Default Docker Hub repository name under the Docker Hub namespace"
+        required: true
+        type: string
+      context:
+        description: "Docker build context directory"
+        required: false
+        default: "."
+        type: string
+      dockerfile:
+        description: "Path to Dockerfile relative to repository root"
+        required: true
+        type: string
+      stage:
+        description: "Target stage / GitHub Environment (qa or prod)"
+        required: true
+        type: string
+      platforms:
+        description: "Target platforms (default, linux/arm64, linux/amd64, or linux/amd64,linux/arm64)"
+        required: false
+        default: "default"
+        type: string
+      features:
+        description: "Optional Cargo features override (only used when use_monolith_features=true)"
+        required: false
+        default: ""
+        type: string
+      use_monolith_features:
+        description: "Pass FEATURES build-arg (for ikeda-monolith) and forbid dev-auth"
+        required: false
+        default: false
+        type: boolean
+    secrets:
+      DOCKER_USER:
+        description: "Organization/Repository Secret: Docker Hub username or namespace"
+        required: false
+      DOCKER_TOKEN:
+        description: "Organization/Repository Secret: Docker Hub Personal Access Token (Read & Write)"
+        required: false
+      DOCKERHUB_TOKEN:
+        description: "Fallback Secret: Docker Hub Personal Access Token (Read & Write)"
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Resolve Stage, Platforms & Docker Hub Config
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.stage }}
+    outputs:
+      enabled: ${{ steps.cfg.outputs.enabled }}
+      repo_name: ${{ steps.cfg.outputs.repo_name }}
+      immutable_tag: ${{ steps.cfg.outputs.immutable_tag }}
+      stage_tag: ${{ steps.cfg.outputs.stage_tag }}
+      build_arm64: ${{ steps.cfg.outputs.build_arm64 }}
+      build_amd64: ${{ steps.cfg.outputs.build_amd64 }}
+      is_multiarch: ${{ steps.cfg.outputs.is_multiarch }}
+      build_args: ${{ steps.cfg.outputs.build_args }}
+      cache_suffix: ${{ steps.cfg.outputs.cache_suffix }}
+    steps:
+      - name: Resolve and Validate Configuration
+        id: cfg
+        env:
+          PUBLISH_ENABLED: ${{ vars.DOCKERHUB_PUBLISH_ENABLED }}
+          DOCKER_USERNAME: ${{ secrets.DOCKER_USER || vars.DOCKERHUB_USERNAME }}
+          DOCKER_PASSWORD: ${{ secrets.DOCKER_TOKEN || secrets.DOCKERHUB_TOKEN }}
+          VAR_MONOLITH_REPO: ${{ vars.DOCKERHUB_MONOLITH_REPO }}
+          VAR_BFF_REPO: ${{ vars.DOCKERHUB_BFF_REPO }}
+          VAR_MONOLITH_FEATURES: ${{ vars.MONOLITH_FEATURES }}
+          VAR_MONOLITH_PLATFORMS: ${{ vars.MONOLITH_PLATFORMS }}
+          VAR_DOCKERHUB_PLATFORMS: ${{ vars.DOCKERHUB_PLATFORMS }}
+          INPUT_COMPONENT: ${{ inputs.component }}
+          INPUT_DEFAULT_REPO: ${{ inputs.default_repo_name }}
+          INPUT_STAGE: ${{ inputs.stage }}
+          INPUT_PLATFORMS: ${{ inputs.platforms }}
+          INPUT_FEATURES: ${{ inputs.features }}
+          USE_MONOLITH_FEATURES: ${{ inputs.use_monolith_features }}
+        run: |
+          set -euo pipefail
+
+          if [ "${PUBLISH_ENABLED}" != "true" ]; then
+            echo "DOCKERHUB_PUBLISH_ENABLED is not 'true' for stage '${INPUT_STAGE}'. Skipping Docker Hub publish."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ -z "${DOCKER_USERNAME}" ] || [ -z "${DOCKER_PASSWORD}" ]; then
+            echo "::error::Missing Docker Hub credentials while DOCKERHUB_PUBLISH_ENABLED=true. Configure Organization/Repository secrets DOCKER_USER and DOCKER_TOKEN (or fallback vars.DOCKERHUB_USERNAME / secrets.DOCKERHUB_TOKEN)."
+            exit 1
+          fi
+
+          case "${INPUT_STAGE}" in
+            qa|prod) ;;
+            *)
+              echo "::error::Invalid stage '${INPUT_STAGE}'. Expected 'qa' or 'prod'."
+              exit 1
+              ;;
+          esac
+
+          REPO_NAME="${INPUT_DEFAULT_REPO}"
+          if [ "${INPUT_COMPONENT}" = "ikeda-monolith" ] && [ -n "${VAR_MONOLITH_REPO}" ]; then
+            REPO_NAME="${VAR_MONOLITH_REPO}"
+          elif [ "${INPUT_COMPONENT}" = "portal-bff" ] && [ -n "${VAR_BFF_REPO}" ]; then
+            REPO_NAME="${VAR_BFF_REPO}"
+          fi
+          # Docker Hub requires lowercase repository names
+          REPO_NAME="$(printf '%s' "${REPO_NAME}" | tr '[:upper:]' '[:lower:]')"
+
+          SHORT_SHA="${GITHUB_SHA::7}"
+          IMMUTABLE_TAG="${INPUT_STAGE}-${SHORT_SHA}"
+          STAGE_TAG="${INPUT_STAGE}-latest"
+
+          # Resolve platforms: explicit input > stage/repo variable > default linux/arm64 (Raspberry Pi 5 / K3s)
+          PLATFORMS="${INPUT_PLATFORMS}"
+          if [ -z "${PLATFORMS}" ] || [ "${PLATFORMS}" = "default" ]; then
+            if [ "${INPUT_COMPONENT}" = "ikeda-monolith" ] && [ -n "${VAR_MONOLITH_PLATFORMS}" ]; then
+              PLATFORMS="${VAR_MONOLITH_PLATFORMS}"
+            elif [ -n "${VAR_DOCKERHUB_PLATFORMS}" ]; then
+              PLATFORMS="${VAR_DOCKERHUB_PLATFORMS}"
+            else
+              PLATFORMS="linux/arm64"
+            fi
+          fi
+
+          BUILD_ARM64="false"
+          BUILD_AMD64="false"
+          if printf '%s' "${PLATFORMS}" | grep -q "linux/arm64"; then
+            BUILD_ARM64="true"
+          fi
+          if printf '%s' "${PLATFORMS}" | grep -q "linux/amd64"; then
+            BUILD_AMD64="true"
+          fi
+          if [ "${BUILD_ARM64}" = "false" ] && [ "${BUILD_AMD64}" = "false" ]; then
+            echo "::error::Unsupported platforms '${PLATFORMS}'. Use linux/arm64, linux/amd64, or linux/amd64,linux/arm64."
+            exit 1
+          fi
+
+          IS_MULTIARCH="false"
+          if [ "${BUILD_ARM64}" = "true" ] && [ "${BUILD_AMD64}" = "true" ]; then
+            IS_MULTIARCH="true"
+          fi
+
+          BUILD_ARGS=""
+          CACHE_SUFFIX="default"
+          if [ "${USE_MONOLITH_FEATURES}" = "true" ]; then
+            FEATURES="${INPUT_FEATURES:-${VAR_MONOLITH_FEATURES:-lite}}"
+            # Strip whitespace and block dev-auth explicitly
+            FEATURES="$(printf '%s' "${FEATURES}" | tr -d '[:space:]')"
+            if printf '%s' "${FEATURES}" | grep -qi "dev-auth"; then
+              echo "::error::Forbidden feature 'dev-auth' detected in FEATURES='${FEATURES}'."
+              exit 1
+            fi
+            BUILD_ARGS="FEATURES=${FEATURES}"
+            CACHE_SUFFIX="$(printf '%s' "${FEATURES}" | tr ',' '-')"
+          fi
+
+          # Note: repo_name is exported without DOCKER_USER so GitHub Actions does not
+          # drop job outputs when DOCKER_USER comes from an Organization/Repository Secret.
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          echo "repo_name=${REPO_NAME}" >> "$GITHUB_OUTPUT"
+          echo "immutable_tag=${IMMUTABLE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "stage_tag=${STAGE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "build_arm64=${BUILD_ARM64}" >> "$GITHUB_OUTPUT"
+          echo "build_amd64=${BUILD_AMD64}" >> "$GITHUB_OUTPUT"
+          echo "is_multiarch=${IS_MULTIARCH}" >> "$GITHUB_OUTPUT"
+          echo "build_args=${BUILD_ARGS}" >> "$GITHUB_OUTPUT"
+          echo "cache_suffix=${CACHE_SUFFIX}" >> "$GITHUB_OUTPUT"
+
+          echo "Resolved Docker Hub target repo '${REPO_NAME}' (tags: ${IMMUTABLE_TAG}, ${STAGE_TAG}) | arm64=${BUILD_ARM64} amd64=${BUILD_AMD64} | args=${BUILD_ARGS:-none}"
+
+  build-arm64:
+    name: Build Native linux/arm64 (${{ inputs.component }})
+    needs: prepare
+    if: needs.prepare.outputs.enabled == 'true' && needs.prepare.outputs.build_arm64 == 'true'
+    runs-on: ubuntu-24.04-arm
+    environment: ${{ inputs.stage }}
+    outputs:
+      digest: ${{ steps.build-multi.outputs.digest }}
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Resolve Image Repository
+        env:
+          DOCKER_USERNAME: ${{ secrets.DOCKER_USER || vars.DOCKERHUB_USERNAME }}
+          REPO_NAME: ${{ needs.prepare.outputs.repo_name }}
+        run: |
+          set -euo pipefail
+          NS="$(printf '%s' "${DOCKER_USERNAME}" | tr '[:upper:]' '[:lower:]')"
+          echo "IMAGE_REPO=${NS}/${REPO_NAME}" >> "$GITHUB_ENV"
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_USER || vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKER_TOKEN || secrets.DOCKERHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build & Push linux/arm64 (Single-Arch)
+        if: needs.prepare.outputs.is_multiarch != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          platforms: linux/arm64
+          push: true
+          build-args: ${{ needs.prepare.outputs.build_args }}
+          tags: |
+            ${{ env.IMAGE_REPO }}:${{ needs.prepare.outputs.immutable_tag }}
+            ${{ env.IMAGE_REPO }}:${{ needs.prepare.outputs.stage_tag }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.immutable_tag }}
+          cache-from: type=gha,scope=${{ inputs.component }}-arm64-${{ needs.prepare.outputs.cache_suffix }}
+          cache-to: type=gha,mode=max,scope=${{ inputs.component }}-arm64-${{ needs.prepare.outputs.cache_suffix }}
+
+      - name: Build & Push linux/arm64 by Digest (Multi-Arch)
+        id: build-multi
+        if: needs.prepare.outputs.is_multiarch == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          platforms: linux/arm64
+          build-args: ${{ needs.prepare.outputs.build_args }}
+          outputs: type=image,name=${{ env.IMAGE_REPO }},push-by-digest=true,name-canonical=true,push=true
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.immutable_tag }}
+          cache-from: type=gha,scope=${{ inputs.component }}-arm64-${{ needs.prepare.outputs.cache_suffix }}
+          cache-to: type=gha,mode=max,scope=${{ inputs.component }}-arm64-${{ needs.prepare.outputs.cache_suffix }}
+
+  build-amd64:
+    name: Build Native linux/amd64 (${{ inputs.component }})
+    needs: prepare
+    if: needs.prepare.outputs.enabled == 'true' && needs.prepare.outputs.build_amd64 == 'true'
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.stage }}
+    outputs:
+      digest: ${{ steps.build-multi.outputs.digest }}
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Resolve Image Repository
+        env:
+          DOCKER_USERNAME: ${{ secrets.DOCKER_USER || vars.DOCKERHUB_USERNAME }}
+          REPO_NAME: ${{ needs.prepare.outputs.repo_name }}
+        run: |
+          set -euo pipefail
+          NS="$(printf '%s' "${DOCKER_USERNAME}" | tr '[:upper:]' '[:lower:]')"
+          echo "IMAGE_REPO=${NS}/${REPO_NAME}" >> "$GITHUB_ENV"
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_USER || vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKER_TOKEN || secrets.DOCKERHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build & Push linux/amd64 (Single-Arch)
+        if: needs.prepare.outputs.is_multiarch != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          platforms: linux/amd64
+          push: true
+          build-args: ${{ needs.prepare.outputs.build_args }}
+          tags: |
+            ${{ env.IMAGE_REPO }}:${{ needs.prepare.outputs.immutable_tag }}
+            ${{ env.IMAGE_REPO }}:${{ needs.prepare.outputs.stage_tag }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.immutable_tag }}
+          cache-from: type=gha,scope=${{ inputs.component }}-amd64-${{ needs.prepare.outputs.cache_suffix }}
+          cache-to: type=gha,mode=max,scope=${{ inputs.component }}-amd64-${{ needs.prepare.outputs.cache_suffix }}
+
+      - name: Build & Push linux/amd64 by Digest (Multi-Arch)
+        id: build-multi
+        if: needs.prepare.outputs.is_multiarch == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          platforms: linux/amd64
+          build-args: ${{ needs.prepare.outputs.build_args }}
+          outputs: type=image,name=${{ env.IMAGE_REPO }},push-by-digest=true,name-canonical=true,push=true
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.immutable_tag }}
+          cache-from: type=gha,scope=${{ inputs.component }}-amd64-${{ needs.prepare.outputs.cache_suffix }}
+          cache-to: type=gha,mode=max,scope=${{ inputs.component }}-amd64-${{ needs.prepare.outputs.cache_suffix }}
+
+  merge-manifest:
+    name: Create Multi-Arch Manifest (${{ inputs.component }})
+    needs: [prepare, build-arm64, build-amd64]
+    if: needs.prepare.outputs.enabled == 'true' && needs.prepare.outputs.is_multiarch == 'true'
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.stage }}
+    steps:
+      - name: Resolve Image Repository
+        env:
+          DOCKER_USERNAME: ${{ secrets.DOCKER_USER || vars.DOCKERHUB_USERNAME }}
+          REPO_NAME: ${{ needs.prepare.outputs.repo_name }}
+        run: |
+          set -euo pipefail
+          NS="$(printf '%s' "${DOCKER_USERNAME}" | tr '[:upper:]' '[:lower:]')"
+          echo "IMAGE_REPO=${NS}/${REPO_NAME}" >> "$GITHUB_ENV"
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_USER || vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKER_TOKEN || secrets.DOCKERHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Assemble and Push Multi-Arch Manifest List
+        env:
+          IMMUTABLE_TAG: ${{ needs.prepare.outputs.immutable_tag }}
+          STAGE_TAG: ${{ needs.prepare.outputs.stage_tag }}
+          ARM64_DIGEST: ${{ needs.build-arm64.outputs.digest }}
+          AMD64_DIGEST: ${{ needs.build-amd64.outputs.digest }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create \
+            -t "${IMAGE_REPO}:${IMMUTABLE_TAG}" \
+            -t "${IMAGE_REPO}:${STAGE_TAG}" \
+            "${IMAGE_REPO}@${ARM64_DIGEST}" \
+            "${IMAGE_REPO}@${AMD64_DIGEST}"
+          docker buildx imagetools inspect "${IMAGE_REPO}:${IMMUTABLE_TAG}"
