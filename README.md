@@ -40,6 +40,7 @@ ikedadev-platform/
 │   ├── init-databases.sh                # Crea las 9 DBs, aplica migraciones y siembra tenant/key local
 │   ├── test-api.sh / test-api.ps1       # Scripts de smoke test local
 ├── docs/
+│   ├── hosting-k3s-argocd.md            # Guía operativa de hosting en K3s con ArgoCD (multi-stage QA/Prod)
 │   ├── ikeda-api-contract.md            # Contrato oficial de APIs, DTOs y 29 scopes
 │   ├── monolith-lite-and-custom-builds.md # Guía de builds Lite/Full/Custom del monolito
 │   └── platform-documentation.html      # Documentación técnica interactiva de la plataforma
@@ -199,7 +200,9 @@ cd portal/web && npm install && npm run dev
 
 ### Documentación Técnica
 
-Abre [`docs/platform-documentation.html`](docs/platform-documentation.html) directamente en tu navegador para explorar la arquitectura, diagramas y contratos de la plataforma.
+- [`docs/hosting-k3s-argocd.md`](docs/hosting-k3s-argocd.md): Guía completa de hosting en **K3s con ArgoCD** (GitOps multi-stage empezando por `qa`, `ikeda-monolith` hoy vs. microservicios mañana, PostgreSQL RLS, Upstash QStash y catálogo completo de variables de entorno).
+- [`docs/monolith-lite-and-custom-builds.md`](docs/monolith-lite-and-custom-builds.md): Builds personalizados Lite/Full/Custom del monolito modular.
+- [`docs/platform-documentation.html`](docs/platform-documentation.html): Documentación técnica interactiva de la plataforma (abrir en navegador).
 
 ---
 
