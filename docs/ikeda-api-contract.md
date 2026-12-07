@@ -472,3 +472,28 @@ Servicio multi-moneda (`CLP`, `USD`, `ARS`, etc., unidad mínima `BIGINT` + `min
 | `POST /v1/invoices/{id}/checkout` | `billing:write` | `CreateCheckoutCommand` (`Idempotency-Key?`) | `201` `Api<PaymentTransaction>` |
 | `POST /v1/payments/{id}/refund` | `billing:refund` | `RefundPaymentCommand` (`Idempotency-Key?`) | `201` `Api<PaymentRefund>` |
 | `POST /v1/webhooks/gateways/{provider}` | Pública (HMAC `x-signature` + `x-request-id`) | Payload crudo del proveedor + query opcionales `?tenant_id=<uuid>&invoice_id=<uuid>`; verifica primero firma HMAC y deduplica `(provider, provider_event_id)` de forma idempotente, luego valida correspondencia estricta del identificador externo contra `invoices`/`platform_subscriptions` antes de mutar estado: soporta pagos únicos (`payment`), estado de suscripciones recurrentes (`subscription_preapproval`: `authorized` activa `AUTO_RECURRING` y reactiva si venía suspendida; `paused`/`cancelled` pasa a `PAST_DUE` o revierte a `INVOICE` de forma no destructiva) y cobros recurrentes autorizados (`subscription_authorized_payment`: `APPROVED` crea factura inmutable `PAID` + `payment_transaction` `APPROVED` en el tenant colector y extiende `current_period_end` desde `max(current_period_end, paid_at)`; `REJECTED`/`CANCELED` pasa a `PAST_DUE` con ventana de gracia) | `200` `Api<WebhookAckResponse>` |
+
+
+---
+
+### 4.10 `notifications-api` (`:8089` | `/notifications`)
+Servicio 100% agnóstico de notificaciones (v1: canal `EMAIL` detrás de `EmailProviderPort` con adaptadores intercambiables `RESEND`, `POSTMARK` y `SMTP` con `ALLOW_INSECURE_SMTP=false` por defecto), cifrado AES-256-GCM en reposo de credenciales (`credentials_encrypted` + `credentials_hint` redactado, jamás expuesto en respuestas ni logs), plantillas reutilizables con interpolación `{{variable}}` escapada contra XSS, idempotencia (`Idempotency-Key`) y aislamiento estricto PostgreSQL RLS (`ikeda_app` `NOBYPASSRLS`) en todas las tablas (`email_provider_configs`, `email_templates`, `email_deliveries`, `notification_idempotency_keys`).
+
+- **Rutas de Tenant (`/v1/email/*`, `/v1/templates/*`, `/v1/deliveries/*`):** protegidas por `require_feature_layer("notifications")` (`403 MODULE_DISABLED`) y scopes `notifications:read`, `notifications:send`, `notifications:config:write` (o `tenant:admin` / `platform:admin`).
+- **Rutas de Plataforma (`/v1/platform/email/*`, `/v1/platform/deliveries/*`):** exentas de `features.notifications`, restringidas estrictamente a `platform:admin` y aisladas por RLS sobre `ctx.tenant_id` (con fallback opcional a variables de entorno `PLATFORM_EMAIL_PROVIDER`, `PLATFORM_EMAIL_FROM`, `RESEND_API_KEY` / `POSTMARK_SERVER_TOKEN` / `SMTP_*`).
+- **Orquestación en `portal/bff`:** `NotificationsApiSubscriptionHook` conecta `SubscriptionNotificationHook` a `POST /v1/platform/email/send` de forma 100% no bloqueante con `Idempotency-Key` determinístico por suscripción/día para avisos de próximo vencimiento (`POST /api/platform/billing/notify-expiring`), mora (`PAST_DUE`) y suspensión (`SUSPENDED`).
+
+| Método y Ruta | Scope | Request / Headers | Response (`2xx`) |
+| :--- | :--- | :--- | :--- |
+| `GET /health` | Pública | — | `200` `Api<HealthStatus>` |
+| `GET /v1/email/config` | `notifications:read` | — | `200` `Api<EmailProviderConfigPublicView \| null>` |
+| `PUT /v1/email/config` | `notifications:config:write` / `tenant:admin` | `UpsertEmailProviderConfigCommand` (cifra credenciales AES-256-GCM; preserva secreto previo si no se reenvía para el mismo proveedor; rechaza `SMTP` `NONE` salvo `ALLOW_INSECURE_SMTP=true`) | `200` `Api<EmailProviderConfigPublicView>` |
+| `DELETE /v1/email/config` | `notifications:config:write` / `tenant:admin` | — | `204` vacío |
+| `POST /v1/email/send` | `notifications:send` | `SendEmailCommand` + `Idempotency-Key?` (`to`, `cc?`, `bcc?`, `reply_to?`, `subject`+`html`/`text` o `template_key`+`variables`, `metadata?`) | `201` `Api<EmailDelivery>` |
+| `POST /v1/email/test` | `notifications:config:write` / `tenant:admin` | `{ to }` | `201` `Api<EmailDelivery>` |
+| `GET /v1/templates` · `POST /v1/templates` | `notifications:read` / `notifications:config:write` | `CreateEmailTemplateCommand` | `200`/`201` `Api<EmailTemplate[]>` / `Api<EmailTemplate>` |
+| `PATCH /v1/templates/{id}` · `DELETE /v1/templates/{id}` | `notifications:config:write` | `UpdateEmailTemplateCommand` | `200`/`204` |
+| `POST /v1/deliveries/search` · `GET /v1/deliveries/{id}` | `notifications:read` | `Criteria` (`id`, `provider`, `status`, `from_email`, `to_emails`, `subject`, `template_key`, `idempotency_key`, `created_at`, `sent_at`, `metadata.<key>`) | `200` `Paginated<EmailDelivery>` / `Api<EmailDelivery>` |
+| `GET/PUT/DELETE /v1/platform/email/config` | `platform:admin` (RLS `ctx.tenant_id`, exento de `features.notifications`) | `UpsertEmailProviderConfigCommand` (secretos cifrados y redactados) | `200`/`204` `Api<EmailProviderConfigPublicView \| null>` |
+| `POST /v1/platform/email/send` · `POST /v1/platform/email/test` | `platform:admin` (RLS `ctx.tenant_id`) | `SendEmailCommand` (`target_tenant_id?`, `Idempotency-Key?`) / `{ to }` | `201` `Api<EmailDelivery>` |
+| `POST /v1/platform/deliveries/search` | `platform:admin` (RLS `ctx.tenant_id`) | `Criteria` (soporta `target_tenant_id`, `status`, `provider`, `created_at`, `metadata.<key>`) | `200` `Paginated<EmailDelivery>` |

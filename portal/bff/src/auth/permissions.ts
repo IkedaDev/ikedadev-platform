@@ -67,6 +67,18 @@ export function canReadBilling(roles: string[] | undefined): boolean {
   );
 }
 
+export function canManageNotificationsConfig(roles: string[] | undefined): boolean {
+  return isTenantAdmin(roles) || hasAnyRole(roles, ['notifications:config:write']);
+}
+
+export function canSendNotifications(roles: string[] | undefined): boolean {
+  return canManageNotificationsConfig(roles) || hasAnyRole(roles, ['notifications:send']);
+}
+
+export function canReadNotifications(roles: string[] | undefined): boolean {
+  return canSendNotifications(roles) || hasAnyRole(roles, ['notifications:read']);
+}
+
 export function canReadTelemetry(roles: string[] | undefined): boolean {
   return isTenantAdmin(roles) || hasAnyRole(roles, ['telemetry:read']);
 }

@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Clock,
   CreditCard,
+  Mail,
   PauseCircle,
   Receipt,
   RefreshCw,
@@ -86,6 +87,7 @@ export function PlatformBillingView() {
   const [tab, setTab] = useState<OverviewTab>('subscriptions');
   const [statusFilter, setStatusFilter] = useState<SubFilter>('ALL');
   const [search, setSearch] = useState('');
+  const [notifyingExpiring, setNotifyingExpiring] = useState(false);
 
   const loadOverview = useCallback(async () => {
     setLoading(true);
@@ -104,6 +106,31 @@ export function PlatformBillingView() {
       setLoading(false);
     }
   }, [toast]);
+
+  const handleNotifyExpiring = async () => {
+    if (notifyingExpiring) return;
+    setNotifyingExpiring(true);
+    try {
+      const res = await bffClient.notifyExpiringPlatformSubscriptions({ days_ahead: 7 });
+      if (res.matched === 0) {
+        toast.info('No hay suscripciones próximas a vencer en los próximos 7 días.');
+      } else {
+        toast.success(
+          `Se procesaron ${res.notified} aviso(s) de próximo vencimiento (idempotente por día).`,
+        );
+      }
+    } catch (err) {
+      if (!(err instanceof BffApiError && err.notified)) {
+        toast.error(
+          err instanceof Error
+            ? err.message
+            : 'No se pudieron enviar los avisos de próximo vencimiento.',
+        );
+      }
+    } finally {
+      setNotifyingExpiring(false);
+    }
+  };
 
   useEffect(() => {
     void loadOverview();
@@ -312,15 +339,26 @@ export function PlatformBillingView() {
             Estado de pago consolidado de todos los negocios e historial exclusivo de cobros SaaS.
           </p>
         </div>
-        <Button
-          type="button"
-          variant="secondary"
-          icon={<RefreshCw size={15} />}
-          isLoading={loading}
-          onClick={() => void loadOverview()}
-        >
-          Actualizar
-        </Button>
+        <div className="row-xs row-wrap">
+          <Button
+            type="button"
+            variant="primary"
+            icon={<Mail size={15} />}
+            isLoading={notifyingExpiring}
+            onClick={() => void handleNotifyExpiring()}
+          >
+            Avisar próximos vencimientos
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            icon={<RefreshCw size={15} />}
+            isLoading={loading}
+            onClick={() => void loadOverview()}
+          >
+            Actualizar
+          </Button>
+        </div>
       </div>
 
       <div className="kpi-grid">

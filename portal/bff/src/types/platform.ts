@@ -468,6 +468,7 @@ export interface TenantFeatureFlags {
   site_sections: boolean;
   media?: boolean;
   billing?: boolean;
+  notifications?: boolean;
   /** @deprecated Legacy unified flag kept optional for backwards-compatible reads only. */
   content?: boolean;
 }
@@ -1264,4 +1265,78 @@ export interface PaymentRefund {
   reason: string | null;
   status: RefundStatus;
   created_at: string;
+}
+
+
+// ============================================================================
+// Notifications API (notifications-api)
+// ============================================================================
+
+export type EmailProviderType = 'RESEND' | 'POSTMARK' | 'SMTP';
+export type SmtpTlsMode = 'STARTTLS' | 'TLS' | 'NONE';
+export type DeliveryStatus = 'PENDING' | 'SENT' | 'FAILED';
+
+export interface EmailProviderPublicSettings {
+  smtp_host?: string | null;
+  smtp_port?: number | null;
+  smtp_tls_mode?: SmtpTlsMode | null;
+  smtp_username?: string | null;
+  postmark_message_stream?: string | null;
+  api_base_url?: string | null;
+}
+
+export interface EmailProviderConfigPublicView {
+  id: string;
+  tenant_id: string;
+  scope: 'PLATFORM' | 'TENANT';
+  channel: 'EMAIL';
+  provider: EmailProviderType;
+  from_email: string;
+  from_name: string | null;
+  reply_to: string | null;
+  config_public: EmailProviderPublicSettings;
+  has_credentials: boolean;
+  credentials_hint: string | null;
+  is_active: boolean;
+  source: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EmailTemplate {
+  id: string;
+  tenant_id: string;
+  scope: 'PLATFORM' | 'TENANT';
+  key: string;
+  name: string;
+  subject: string;
+  html_body: string;
+  text_body: string | null;
+  is_active: boolean;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EmailDelivery {
+  id: string;
+  tenant_id: string;
+  scope: 'PLATFORM' | 'TENANT';
+  channel: 'EMAIL';
+  target_tenant_id: string | null;
+  provider: EmailProviderType;
+  from_email: string;
+  to_emails: string[];
+  cc_emails: string[];
+  bcc_emails: string[];
+  reply_to: string | null;
+  subject: string;
+  template_key: string | null;
+  status: DeliveryStatus;
+  provider_message_id: string | null;
+  error_message: string | null;
+  idempotency_key: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  sent_at: string | null;
 }

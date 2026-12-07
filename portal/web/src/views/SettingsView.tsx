@@ -85,6 +85,11 @@ const FEATURE_MODULES: Array<{
     description: 'Planes recurrentes, facturas multi-moneda, pagos y reembolsos.',
   },
   {
+    key: 'notifications',
+    label: 'Correo y Notificaciones',
+    description: 'Configuración de proveedor de correo (Resend, Postmark, SMTP) y envío de avisos.',
+  },
+  {
     key: 'telemetry',
     label: 'Actividad',
     description: 'Historial de acciones y cambios del equipo.',

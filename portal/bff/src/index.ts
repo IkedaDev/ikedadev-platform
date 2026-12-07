@@ -13,6 +13,7 @@ import { eventsClient } from './clients/eventsClient.js';
 import { UpstreamApiError } from './clients/http.js';
 import { identityClient } from './clients/identityClient.js';
 import { mediaClient } from './clients/mediaClient.js';
+import { notificationsClient } from './clients/notificationsClient.js';
 import { telemetryClient } from './clients/telemetryClient.js';
 import { config, parseAllowedOrigins, resolveCorsOrigin } from './config.js';
 import { requireAuth } from './middleware/auth.js';
@@ -29,6 +30,7 @@ import { eventsRoutes } from './routes/events.js';
 import { identityRoutes } from './routes/identity.js';
 import { internalBillingWebhookRoutes } from './routes/internalBillingWebhook.js';
 import { mediaRoutes } from './routes/media.js';
+import { notificationsRoutes, platformNotificationsRoutes } from './routes/notifications.js';
 import { myPlanRoutes, platformBillingRoutes } from './routes/platformBilling.js';
 import { platformTenantsRoutes } from './routes/platformTenants.js';
 import { publicBrandingRoutes, settingsRoutes } from './routes/settings.js';
@@ -53,20 +55,42 @@ app.use(
 
 // Public Health endpoint with upstream microservice checks
 app.get('/health', async (c) => {
-  const [events, crm, identity, catalog, bookings, telemetry, content, media, billing] =
-    await Promise.all([
-      eventsClient.health(),
-      crmClient.health(),
-      identityClient.health(),
-      catalogClient.health(),
-      bookingsClient.health(),
-      telemetryClient.health(),
-      contentClient.health(),
-      mediaClient.health(),
-      billingClient.health(),
-    ]);
+  const [
+    events,
+    crm,
+    identity,
+    catalog,
+    bookings,
+    telemetry,
+    content,
+    media,
+    billing,
+    notifications,
+  ] = await Promise.all([
+    eventsClient.health(),
+    crmClient.health(),
+    identityClient.health(),
+    catalogClient.health(),
+    bookingsClient.health(),
+    telemetryClient.health(),
+    contentClient.health(),
+    mediaClient.health(),
+    billingClient.health(),
+    notificationsClient.health(),
+  ]);
 
-  const services = { events, crm, identity, catalog, bookings, telemetry, content, media, billing };
+  const services = {
+    events,
+    crm,
+    identity,
+    catalog,
+    bookings,
+    telemetry,
+    content,
+    media,
+    billing,
+    notifications,
+  };
   // Identity must be healthy; any other module returning 404 is an uncompiled optional monolith feature
   const allMountedHealthy =
     identity.ok && Object.values(services).every((s) => s.ok || s.status === 404);
@@ -113,6 +137,8 @@ app.use('/api/telemetry', requireFeature('telemetry'));
 app.use('/api/telemetry/*', requireFeature('telemetry'));
 app.use('/api/billing', requireFeature('billing'));
 app.use('/api/billing/*', requireFeature('billing'));
+app.use('/api/notifications', requireFeature('notifications'));
+app.use('/api/notifications/*', requireFeature('notifications'));
 
 // BFF Orchestration & CRUD Routes
 app.route('/api/settings', settingsRoutes);
@@ -129,9 +155,11 @@ app.route('/api/identity', identityRoutes);
 app.route('/api/telemetry', telemetryRoutes);
 app.route('/api/content', contentRoutes);
 app.route('/api/media', mediaRoutes);
+app.route('/api/notifications', notificationsRoutes);
 app.route('/api/platform/tenants', platformTenantsRoutes);
 app.route('/api/platform/billing-gateways', platformBillingGatewaysRoutes);
 app.route('/api/platform/billing', platformBillingRoutes);
+app.route('/api/platform/notifications', platformNotificationsRoutes);
 app.route('/api/my-plan', myPlanRoutes);
 
 app.notFound((c) =>
@@ -205,6 +233,9 @@ serve(
     console.log(`   TELEMETRY_API_URL: ${config.TELEMETRY_API_URL}`);
     console.log(`   CONTENT_API_URL:   ${config.CONTENT_API_URL}`);
     console.log(`   MEDIA_API_URL:     ${config.MEDIA_API_URL}`);
-    console.log(`   BILLING_API_URL:   ${config.BILLING_API_URL}`);
+    console.log(`   BILLING_API_URL:       ${config.BILLING_API_URL}`);
+    console.log(
+      `   NOTIFICATIONS_API_URL: ${config.NOTIFICATIONS_API_URL ?? config.EMAIL_API_URL ?? '(disabled / no-op)'}`,
+    );
   },
 );

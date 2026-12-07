@@ -29,7 +29,8 @@ ikedadev-platform/
 │   ├── telemetry-api/                   # Eventos append-only (TRACKING/AUDIT), timeline de cliente y métricas
 │   ├── content-api/                     # Headless CMS multi-tenant (TipTap JSON/HTML, SSR+SSG, Deploy Hooks)
 │   ├── media-api/                       # Servicio transversal de medios multi-tenant (Cloudflare R2/BYOS, cuotas, RLS)
-│   └── billing-api/                     # Cobros multi-pasarela (Mercado Pago/Manual), suscripciones, multi-moneda y RLS
+│   ├── billing-api/                     # Cobros multi-pasarela (Mercado Pago/Manual), suscripciones, multi-moneda y RLS
+│   └── notifications-api/               # Notificaciones agnósticas (v1 Email: Resend/Postmark/SMTP), AES-256-GCM, idempotencia y RLS
 ├── deploy/
 │   ├── gcp/                             # Bootstrap Cloud Run, Kill Switch de costos y políticas Artifact Registry
 │   ├── observability/                   # Stack opcional local/K3s: Grafana Loki, Promtail y Grafana pre-aprovisionado
@@ -59,6 +60,7 @@ ikedadev-platform/
     ├── content-api.yml                  # Build OCI multi-stage (cargo-chef) y deploy a Cloud Run (content-api-*)
     ├── media-api.yml                    # Build OCI multi-stage (cargo-chef) y deploy a Cloud Run (media-api-*)
     ├── billing-api.yml                  # Build OCI multi-stage (cargo-chef) y deploy a Cloud Run (billing-api-*)
+    ├── notifications-api.yml            # Build OCI multi-stage (cargo-chef) y deploy a Cloud Run (notifications-api-*)
     └── portal-bff.yml                   # Build Node 22 Alpine desde portal/bff y deploy a Cloud Run (tenant-portal-bff-*)
 ```
 
@@ -77,8 +79,9 @@ ikedadev-platform/
 | **`content-api`** | `8086` | `content_db` | `http://localhost:8086/swagger-ui` | `http://localhost:8086/openapi.json` | `http://localhost:8086/health` |
 | **`media-api`** | `8087` | `media_db` | `http://localhost:8087/swagger-ui` | `http://localhost:8087/openapi.json` | `http://localhost:8087/health` |
 | **`billing-api`** | `8088` | `billing_db` | `http://localhost:8088/swagger-ui` | `http://localhost:8088/openapi.json` | `http://localhost:8088/health` |
+| **`notifications-api`** | `8089` | `notifications_db` | `http://localhost:8089/swagger-ui` | `http://localhost:8089/openapi.json` | `http://localhost:8089/health` |
 | **Monolito Lite (`ikeda-monolith`)** | `8080` | Multi-DB (`lite` / `full`) | `/identity/.well-known/jwks.json` | `/<mod>/swagger-ui` | `http://localhost:8080/health` · `/ready` |
-| **PostgreSQL 17** | `5432` | Multi-DB (`events_db`, `crm_db`, `identity_db`, `catalog_db`, `bookings_db`, `telemetry_db`, `content_db`, `media_db`, `billing_db`) | — | — | `pg_isready` |
+| **PostgreSQL 17** | `5432` | Multi-DB (`events_db`, `crm_db`, `identity_db`, `catalog_db`, `bookings_db`, `telemetry_db`, `content_db`, `media_db`, `billing_db`, `notifications_db`) | — | — | `pg_isready` |
 | **Grafana / Loki** *(opcional)* | `3000` / `3100` | Volumen `loki_data` | — | — | `http://localhost:3100/ready` |
 | **Portal SaaS BFF (`portal/bff`)** | `4000` | — (`SessionStore` + Auth Nativo) | — | — | `http://localhost:4000/health` |
 | **Portal SaaS Web (`portal/web`)** | `5173` | — | — | — | `http://localhost:5173` |

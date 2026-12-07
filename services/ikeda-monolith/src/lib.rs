@@ -64,6 +64,8 @@ pub fn compiled_modules() -> Vec<&'static str> {
         "telemetry",
         #[cfg(feature = "billing")]
         "billing",
+        #[cfg(feature = "notifications")]
+        "notifications",
     ]
 }
 
@@ -394,6 +396,26 @@ pub async fn build_from_env(lazy_pools: bool) -> Result<MonolithApp, AppError> {
         )?;
         pools.push(("billing", module.pool));
         router = router.nest("/billing", module.router);
+    }
+
+    #[cfg(feature = "notifications")]
+    {
+        let mut cfg = notifications_api::Config::from_env();
+        cfg.db_max_connections = max_conns;
+        let pool = make_pool(
+            &module_db_url("NOTIFICATIONS_DATABASE_URL", "notifications_db"),
+            max_conns,
+            lazy_pools,
+        )
+        .await?;
+        let module = notifications_api::build_with_pool(
+            pool,
+            &cfg,
+            shared_auth.clone(),
+            RouterOptions::nested("/notifications"),
+        )?;
+        pools.push(("notifications", module.pool));
+        router = router.nest("/notifications", module.router);
     }
 
     let readiness_state = ReadinessState {

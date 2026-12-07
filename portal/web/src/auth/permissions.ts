@@ -5,6 +5,7 @@ import type { AuthUser, BffHealth, MediaContext, TenantFeatures } from '../types
 export interface EffectiveFeatures extends TenantFeatures {
   media: boolean;
   billing: boolean;
+  notifications: boolean;
 }
 
 function isModuleMounted(upstream: { ok: boolean; status: number } | undefined): boolean {
@@ -36,6 +37,7 @@ export function resolveEffectiveFeatures(
     media: features.media !== false && isModuleMounted(up?.media),
     telemetry: features.telemetry !== false && isModuleMounted(up?.telemetry),
     billing: features.billing === true && isModuleMounted(up?.billing),
+    notifications: features.notifications === true && isModuleMounted(up?.notifications),
   };
 }
 
@@ -60,6 +62,9 @@ export type Permission =
   | 'billing:write'
   | 'billing:refund'
   | 'billing:gateways:write'
+  | 'notifications:read'
+  | 'notifications:send'
+  | 'notifications:config:write'
   | 'telemetry:read'
   | 'telemetry:write'
   | 'content:read'
@@ -151,6 +156,18 @@ export function can(user: AuthUser | null | undefined, permission: Permission): 
       return (
         admin ||
         hasAny(set, ['billing:write', 'billing:read', 'billing:refund', 'billing:gateways:write'])
+      );
+
+    case 'notifications:config:write':
+      return admin || hasAny(set, ['notifications:config:write']);
+
+    case 'notifications:send':
+      return admin || hasAny(set, ['notifications:config:write', 'notifications:send']);
+
+    case 'notifications:read':
+      return (
+        admin ||
+        hasAny(set, ['notifications:config:write', 'notifications:send', 'notifications:read'])
       );
 
     case 'telemetry:read':
@@ -264,6 +281,8 @@ export function canAccessSection(
       return effective.bookings && can(user, 'bookings:read');
     case 'billing':
       return effective.billing && can(user, 'billing:read');
+    case 'notifications':
+      return effective.notifications && can(user, 'notifications:read');
     case 'content':
       return effective.blog && can(user, 'content:blog:read');
     case 'site-sections':
@@ -282,6 +301,10 @@ export function canAccessSection(
       return can(user, 'platform:tenants:manage');
     case 'platform-billing':
       return can(user, 'platform:tenants:manage') && isModuleMounted(health?.upstreams?.billing);
+    case 'platform-notifications':
+      return (
+        can(user, 'platform:tenants:manage') && isModuleMounted(health?.upstreams?.notifications)
+      );
   }
 }
 

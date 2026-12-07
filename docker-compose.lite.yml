@@ -51,6 +51,7 @@ services:
       - ./services/media-api/migrations:/migrations/media:ro
       - ./services/telemetry-api/migrations:/migrations/telemetry:ro
       - ./services/billing-api/migrations:/migrations/billing:ro
+      - ./services/notifications-api/migrations:/migrations/notifications:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d identity_db"]
       interval: 5s
@@ -84,6 +85,7 @@ services:
       MEDIA_DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/media_db?sslmode=disable"
       TELEMETRY_DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/telemetry_db?sslmode=disable"
       BILLING_DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/billing_db?sslmode=disable"
+      NOTIFICATIONS_DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/notifications_db?sslmode=disable"
       JWT_ISSUER: "${JWT_ISSUER:-ikeda-identity}"
       JWT_KEY_ID: "${JWT_KEY_ID:-ikeda-key-1}"
       JWT_PRIVATE_KEY_PEM: "${JWT_PRIVATE_KEY_PEM:-}"
@@ -104,6 +106,8 @@ services:
       BILLING_OUTBOUND_WEBHOOK_URL: "${BILLING_OUTBOUND_WEBHOOK_URL:-}"
       BILLING_OUTBOUND_WEBHOOK_SECRET: "${BILLING_OUTBOUND_WEBHOOK_SECRET:-}"
       PLATFORM_COLLECTOR_TENANT_ID: "${PLATFORM_COLLECTOR_TENANT_ID:-}"
+      NOTIFICATIONS_ENCRYPTION_KEY: "${NOTIFICATIONS_ENCRYPTION_KEY:-dev-notifications-encryption-key-change-me}"
+      ALLOW_INSECURE_SMTP: "${ALLOW_INSECURE_SMTP:-false}"
       LOG_FORMAT: "${LOG_FORMAT:-json}"
       RUST_LOG: "info,ikeda_monolith=info,tower_http=info"
     ports:
@@ -133,8 +137,11 @@ services:
       MEDIA_API_URL: "http://ikeda-monolith:8080/media"
       TELEMETRY_API_URL: "http://ikeda-monolith:8080/telemetry"
       BILLING_API_URL: "http://ikeda-monolith:8080/billing"
+      NOTIFICATIONS_API_URL: "http://ikeda-monolith:8080/notifications"
       BILLING_OUTBOUND_WEBHOOK_SECRET: "${BILLING_OUTBOUND_WEBHOOK_SECRET:-}"
       PLATFORM_COLLECTOR_TENANT_ID: "${PLATFORM_COLLECTOR_TENANT_ID:-}"
+      NOTIFICATIONS_ENCRYPTION_KEY: "${NOTIFICATIONS_ENCRYPTION_KEY:-dev-notifications-encryption-key-change-me}"
+      ALLOW_INSECURE_SMTP: "${ALLOW_INSECURE_SMTP:-false}"
     ports:
       - "127.0.0.1:4000:4000"
 

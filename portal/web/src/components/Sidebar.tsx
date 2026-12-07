@@ -7,6 +7,7 @@ import {
   Globe,
   Image as ImageIcon,
   LayoutDashboard,
+  Mail,
   Package,
   Receipt,
   RefreshCw,
@@ -27,6 +28,7 @@ export type NavSection =
   | 'catalog'
   | 'bookings'
   | 'billing'
+  | 'notifications'
   | 'content'
   | 'site-sections'
   | 'media'
@@ -35,7 +37,8 @@ export type NavSection =
   | 'settings'
   | 'my-plan'
   | 'platform-tenants'
-  | 'platform-billing';
+  | 'platform-billing'
+  | 'platform-notifications';
 
 export interface NavItemConfig {
   id: NavSection;
@@ -61,6 +64,13 @@ export const NAV_ITEMS: NavItemConfig[] = [
     label: 'Cobros y Suscripciones',
     icon: CreditCard,
     featureKey: 'billing',
+    section: 'main',
+  },
+  {
+    id: 'notifications',
+    label: 'Notificaciones',
+    icon: Mail,
+    featureKey: 'notifications',
     section: 'main',
   },
   {
@@ -95,6 +105,12 @@ export const NAV_ITEMS: NavItemConfig[] = [
   { id: 'my-plan', label: 'Mi Plan', icon: CreditCard, section: 'admin' },
   { id: 'platform-tenants', label: 'Negocios', icon: Building2, section: 'platform' },
   { id: 'platform-billing', label: 'Facturación SaaS', icon: Receipt, section: 'platform' },
+  {
+    id: 'platform-notifications',
+    label: 'Notificaciones',
+    icon: Mail,
+    section: 'platform',
+  },
 ];
 
 export interface SidebarProps {

@@ -18,6 +18,7 @@ import { IdentityView } from './views/IdentityView';
 import { LoginView } from './views/LoginView';
 import { MediaView } from './views/MediaView';
 import { MyPlanView } from './views/MyPlanView';
+import { NotificationsView } from './views/NotificationsView';
 import { PlatformBillingView } from './views/PlatformBillingView';
 import { PlatformTenantsView } from './views/PlatformTenantsView';
 import { SettingsView } from './views/SettingsView';
@@ -343,6 +344,10 @@ export function App() {
       {section === 'billing' && canAccessSection(user, 'billing', settings.features, health) && (
         <BillingView user={user} />
       )}
+      {section === 'notifications' &&
+        canAccessSection(user, 'notifications', settings.features, health) && (
+          <NotificationsView user={user} mode="tenant" />
+        )}
       {section === 'content' && canAccessSection(user, 'content', settings.features, health) && (
         <ContentView user={user} />
       )}
@@ -377,6 +382,10 @@ export function App() {
       {section === 'platform-billing' &&
         canAccessSection(user, 'platform-billing', settings.features, health) && (
           <PlatformBillingView />
+        )}
+      {section === 'platform-notifications' &&
+        canAccessSection(user, 'platform-notifications', settings.features, health) && (
+          <NotificationsView user={user} mode="platform" />
         )}
     </AppLayout>
   );

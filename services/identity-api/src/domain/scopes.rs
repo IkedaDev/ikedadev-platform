@@ -398,6 +398,40 @@ const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
         action: "write",
         description: "Configurar credenciales y pasarelas de pago del negocio.",
     },
+    // 10. Notifications API
+    ScopeSpec {
+        scope: "notifications:read",
+        api: "notifications",
+        api_label: "Notificaciones y Correo",
+        api_feature_flag: Some("notifications"),
+        feature: "general",
+        feature_label: "Notificaciones y Correo",
+        feature_flag: Some("notifications"),
+        action: "read",
+        description: "Consultar configuración de correo, plantillas y bitácora de entregas.",
+    },
+    ScopeSpec {
+        scope: "notifications:send",
+        api: "notifications",
+        api_label: "Notificaciones y Correo",
+        api_feature_flag: Some("notifications"),
+        feature: "general",
+        feature_label: "Notificaciones y Correo",
+        feature_flag: Some("notifications"),
+        action: "write",
+        description: "Enviar correos electrónicos a destinatarios o clientes del negocio.",
+    },
+    ScopeSpec {
+        scope: "notifications:config:write",
+        api: "notifications",
+        api_label: "Notificaciones y Correo",
+        api_feature_flag: Some("notifications"),
+        feature: "config",
+        feature_label: "Proveedor de Correo y Plantillas",
+        feature_flag: Some("notifications"),
+        action: "write",
+        description: "Configurar proveedor de correo (Resend, Postmark, SMTP) y administrar plantillas.",
+    },
 ];
 
 /// Legacy broad content scopes still accepted in API Key creation for backwards compatibility.

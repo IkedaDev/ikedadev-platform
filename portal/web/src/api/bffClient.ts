@@ -27,12 +27,15 @@ import type {
   CustomFieldType,
   TagTone,
   DashboardSummary,
+  EmailDelivery,
+  EmailProviderConfig,
   EnrichedBooking,
   Invoice,
   MediaAsset,
   MediaContext,
   MediaQuotaUsage,
   MyPlanResponse,
+  NotifyExpiringPlatformResult,
   OnboardTenantPayload,
   OnboardTenantResult,
   PaginatedResponse,
@@ -55,9 +58,11 @@ import type {
   PublishWebhook,
   SectionFieldDefinition,
   SectionStatus,
+  SendEmailPayload,
   SiteSection,
   SubscriptionLifecycleEvent,
   SubscriptionPlan,
+  UpsertEmailProviderConfigPayload,
   TelemetryEvent,
   TelemetryEventKind,
   TelemetryMetricsSummary,
@@ -158,7 +163,7 @@ function notifyIfHandledStatus(error: BffApiError, silent?: boolean): void {
 }
 
 async function request<T>(
-  method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+  method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
   path: string,
   options?: {
     body?: unknown;
@@ -1789,4 +1794,104 @@ export const bffClient = {
     );
     return res.data;
   },
+
+  notifyExpiringPlatformSubscriptions: async (payload?: {
+    days_ahead?: number;
+    tenant_id?: string;
+  }) => {
+    const res = await request<{ success: boolean; data: NotifyExpiringPlatformResult }>(
+      'POST',
+      '/api/platform/billing/notify-expiring',
+      { body: payload ?? {} },
+    );
+    return res.data;
+  },
+
+  // Notifications API — Tenant
+  getEmailConfig: async () => {
+    const res = await request<{ success: boolean; data: EmailProviderConfig | null }>(
+      'GET',
+      '/api/notifications/config',
+    );
+    return res.data;
+  },
+
+  upsertEmailConfig: async (payload: UpsertEmailProviderConfigPayload) => {
+    const res = await request<{ success: boolean; data: EmailProviderConfig }>(
+      'PUT',
+      '/api/notifications/config',
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  deleteEmailConfig: () => request<void>('DELETE', '/api/notifications/config'),
+
+  sendTestEmail: async (to: string) => {
+    const res = await request<{ success: boolean; data: EmailDelivery }>(
+      'POST',
+      '/api/notifications/test',
+      { body: { to } },
+    );
+    return res.data;
+  },
+
+  sendEmail: async (payload: SendEmailPayload) => {
+    const res = await request<{ success: boolean; data: EmailDelivery }>(
+      'POST',
+      '/api/notifications/send',
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  searchEmailDeliveries: (criteria: Criteria) =>
+    request<PaginatedResponse<EmailDelivery>>('POST', '/api/notifications/deliveries/search', {
+      body: criteria,
+    }),
+
+  // Notifications API — Platform (platform:admin only)
+  getPlatformEmailConfig: async () => {
+    const res = await request<{ success: boolean; data: EmailProviderConfig | null }>(
+      'GET',
+      '/api/platform/notifications/config',
+    );
+    return res.data;
+  },
+
+  upsertPlatformEmailConfig: async (payload: UpsertEmailProviderConfigPayload) => {
+    const res = await request<{ success: boolean; data: EmailProviderConfig }>(
+      'PUT',
+      '/api/platform/notifications/config',
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  deletePlatformEmailConfig: () => request<void>('DELETE', '/api/platform/notifications/config'),
+
+  sendPlatformTestEmail: async (to: string) => {
+    const res = await request<{ success: boolean; data: EmailDelivery }>(
+      'POST',
+      '/api/platform/notifications/test',
+      { body: { to } },
+    );
+    return res.data;
+  },
+
+  sendPlatformEmail: async (payload: SendEmailPayload) => {
+    const res = await request<{ success: boolean; data: EmailDelivery }>(
+      'POST',
+      '/api/platform/notifications/send',
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  searchPlatformEmailDeliveries: (criteria: Criteria) =>
+    request<PaginatedResponse<EmailDelivery>>(
+      'POST',
+      '/api/platform/notifications/deliveries/search',
+      { body: criteria },
+    ),
 };

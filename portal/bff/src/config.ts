@@ -62,7 +62,13 @@ export const envSchema = z
     MEDIA_API_URL: z.string().url().default('http://localhost:8087'),
     BILLING_API_URL: z.string().url().default('http://localhost:8088'),
 
-    // Optional future email-api URL (when unset, SubscriptionNotificationHook runs as a safe no-op)
+    // Optional notifications-api URL (when unset, falls back to legacy EMAIL_API_URL or safe no-op)
+    NOTIFICATIONS_API_URL: z.preprocess(
+      (val) => (typeof val === 'string' && val.trim() === '' ? undefined : val),
+      z.string().url().optional(),
+    ),
+
+    // Legacy alias kept for backwards compatibility with NOTIFICATIONS_API_URL
     EMAIL_API_URL: z.preprocess(
       (val) => (typeof val === 'string' && val.trim() === '' ? undefined : val),
       z.string().url().optional(),

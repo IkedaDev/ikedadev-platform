@@ -35,6 +35,7 @@ services:
       - ./services/content-api/migrations:/migrations/content:ro
       - ./services/media-api/migrations:/migrations/media:ro
       - ./services/billing-api/migrations:/migrations/billing:ro
+      - ./services/notifications-api/migrations:/migrations/notifications:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d identity_db"]
       interval: 3s
@@ -293,6 +294,35 @@ services:
       RUST_LOG: "info,billing_api=debug,tower_http=info"
     ports:
       - "127.0.0.1:8088:8088"
+
+  # ============================================================================
+  # 11. Notifications API (Rust Axum Domain-Agnostic Notifications - Port 8089)
+  #     Profiles: notifications | apis | full
+  # ============================================================================
+  notifications-api:
+    container_name: ikedadev-notifications-api
+    profiles: ["notifications", "apis", "full"]
+    build:
+      context: .
+      dockerfile: services/notifications-api/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PORT: "8089"
+      HOST: "0.0.0.0"
+      APP_ENV: "${APP_ENV:-development}"
+      DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/notifications_db?sslmode=disable"
+      IDENTITY_DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/identity_db?sslmode=disable"
+      JWKS_URI: "${JWKS_URI:-http://identity-api:8082/.well-known/jwks.json}"
+      JWT_ISSUER: "${JWT_ISSUER:-ikeda-identity}"
+      NOTIFICATIONS_ENCRYPTION_KEY: "${NOTIFICATIONS_ENCRYPTION_KEY:-dev-notifications-encryption-key-change-me}"
+      ALLOW_INSECURE_SMTP: "${ALLOW_INSECURE_SMTP:-false}"
+      LOG_FORMAT: "${LOG_FORMAT:-json}"
+      RUST_LOG: "info,notifications_api=debug,tower_http=info"
+    ports:
+      - "127.0.0.1:8089:8089"
 
   # ============================================================================
   # 11. Local Observability Stack (Loki + Promtail + Grafana)

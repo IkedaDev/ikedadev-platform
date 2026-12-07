@@ -11,6 +11,7 @@ members = [
     "services/content-api",
     "services/media-api",
     "services/billing-api",
+    "services/notifications-api",
     "services/ikeda-monolith",
 ]
 
@@ -45,11 +46,15 @@ rrule = { version = "0.14", features = ["serde"] }
 sha2 = "0.10"
 hmac = "0.12"
 hex = "0.4"
+aes-gcm = "0.10"
 jsonwebtoken = "9"
 argon2 = "0.5"
 rsa = { version = "0.9", features = ["pem", "sha2"] }
 rand = "0.8"
 base64 = "0.22"
+
+# Email / SMTP Transport (Rustls-backed, zero OpenSSL dependency)
+lettre = { version = "0.11", default-features = false, features = ["tokio1", "tokio1-rustls-tls", "smtp-transport", "builder", "hostname"] }
 
 # Serialization & Data Formats
 serde = { version = "1.0", features = ["derive"] }

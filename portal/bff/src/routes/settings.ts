@@ -58,6 +58,7 @@ export const DEFAULT_TENANT_SETTINGS: TenantSettings = {
     site_sections: true,
     media: true,
     billing: false,
+    notifications: false,
   },
 };
 
@@ -110,6 +111,7 @@ const featuresPatchSchema = z.object({
   site_sections: z.boolean().optional(),
   media: z.boolean().optional(),
   billing: z.boolean().optional(),
+  notifications: z.boolean().optional(),
 });
 
 const patchSettingsSchema = z

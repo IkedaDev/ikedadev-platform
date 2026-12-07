@@ -97,11 +97,15 @@ export const identityClient = {
     return http.request<void>('DELETE', `/v1/tenants/${encodeURIComponent(tenantId)}`, { ctx });
   },
 
-  listTenantUsers(tenantId: string, ctx?: RequestContext): Promise<TenantUser[]> {
+  listTenantUsers(
+    tenantId: string,
+    ctx?: RequestContext,
+    apiKeyOverride?: string,
+  ): Promise<TenantUser[]> {
     return http.requestData<TenantUser[]>(
       'GET',
       `/v1/tenants/${encodeURIComponent(tenantId)}/users`,
-      { ctx },
+      { ctx, apiKeyOverride },
     );
   },
 
