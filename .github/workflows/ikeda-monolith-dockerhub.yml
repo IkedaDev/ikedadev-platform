@@ -39,7 +39,7 @@ on:
           - "linux/amd64,linux/arm64"
 
 concurrency:
-  group: dockerhub-ikeda-monolith-${{ inputs.stage || (github.ref_name == 'main' && 'prod' || 'qa') }}
+  group: dockerhub-ikeda-monolith-${{ github.event.inputs.stage || (github.ref_name == 'main' && 'prod' || 'qa') }}
   cancel-in-progress: false
 
 permissions:
@@ -54,8 +54,8 @@ jobs:
       default_repo_name: ikeda-monolith
       context: "."
       dockerfile: services/ikeda-monolith/Dockerfile
-      stage: ${{ inputs.stage || (github.ref_name == 'main' && 'prod' || 'qa') }}
-      platforms: ${{ inputs.platforms || '' }}
-      features: ${{ inputs.features || '' }}
+      stage: ${{ github.event.inputs.stage || (github.ref_name == 'main' && 'prod' || 'qa') }}
+      platforms: ${{ github.event.inputs.platforms || '' }}
+      features: ${{ github.event.inputs.features || '' }}
       use_monolith_features: true
     secrets: inherit

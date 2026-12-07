@@ -29,7 +29,7 @@ on:
           - "linux/amd64,linux/arm64"
 
 concurrency:
-  group: dockerhub-portal-bff-${{ inputs.stage || (github.ref_name == 'main' && 'prod' || 'qa') }}
+  group: dockerhub-portal-bff-${{ github.event.inputs.stage || (github.ref_name == 'main' && 'prod' || 'qa') }}
   cancel-in-progress: false
 
 permissions:
@@ -44,7 +44,7 @@ jobs:
       default_repo_name: portal-bff
       context: portal/bff
       dockerfile: portal/bff/Dockerfile
-      stage: ${{ inputs.stage || (github.ref_name == 'main' && 'prod' || 'qa') }}
-      platforms: ${{ inputs.platforms || '' }}
+      stage: ${{ github.event.inputs.stage || (github.ref_name == 'main' && 'prod' || 'qa') }}
+      platforms: ${{ github.event.inputs.platforms || '' }}
       use_monolith_features: false
     secrets: inherit
