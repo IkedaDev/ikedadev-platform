@@ -40,10 +40,12 @@ pub struct QStashScheduler {
 impl QStashScheduler {
     /// Creates a new QStashScheduler instance.
     pub fn new(config: QStashConfig) -> Self {
-        Self {
-            client: Client::new(),
-            config,
-        }
+        let client = Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .timeout(std::time::Duration::from_secs(15))
+            .build()
+            .unwrap_or_else(|_| Client::new());
+        Self { client, config }
     }
 }
 

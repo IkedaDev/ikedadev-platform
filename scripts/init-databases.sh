@@ -180,6 +180,39 @@ grant_app_privileges() {
                     current_setting('init.app_user')
                 );
             END IF;
+            IF EXISTS (
+                SELECT 1
+                FROM pg_proc p
+                JOIN pg_namespace n ON n.oid = p.pronamespace
+                WHERE n.nspname = 'public' AND p.proname = 'list_all_platform_subscriptions'
+            ) THEN
+                EXECUTE format(
+                    'GRANT EXECUTE ON FUNCTION public.list_all_platform_subscriptions() TO %I',
+                    current_setting('init.app_user')
+                );
+            END IF;
+            IF EXISTS (
+                SELECT 1
+                FROM pg_proc p
+                JOIN pg_namespace n ON n.oid = p.pronamespace
+                WHERE n.nspname = 'public' AND p.proname = 'ingest_unresolved_gateway_webhook_event'
+            ) THEN
+                EXECUTE format(
+                    'GRANT EXECUTE ON FUNCTION public.ingest_unresolved_gateway_webhook_event(UUID, VARCHAR, VARCHAR, VARCHAR, BOOLEAN, VARCHAR, JSONB, TEXT, TIMESTAMPTZ) TO %I',
+                    current_setting('init.app_user')
+                );
+            END IF;
+            IF EXISTS (
+                SELECT 1
+                FROM pg_proc p
+                JOIN pg_namespace n ON n.oid = p.pronamespace
+                WHERE n.nspname = 'public' AND p.proname = 'update_unresolved_gateway_webhook_status'
+            ) THEN
+                EXECUTE format(
+                    'GRANT EXECUTE ON FUNCTION public.update_unresolved_gateway_webhook_status(UUID, VARCHAR, TEXT) TO %I',
+                    current_setting('init.app_user')
+                );
+            END IF;
         END
         $$;
 EOSQL
@@ -236,7 +269,7 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "identity_db" \
         'Local Tenant Portal BFF Key',
         :'dev_api_key_prefix',
         :'dev_api_key_hash',
-        ARRAY['tenant:admin', 'platform:admin', 'events:write', 'crm:write', 'catalog:write', 'identity:write', 'bookings:write', 'telemetry:read', 'telemetry:write', 'content:read', 'content:write', 'content:publish', 'media:read', 'media:write', 'media:delete'],
+        ARRAY['tenant:admin', 'platform:admin', 'events:write', 'crm:write', 'catalog:write', 'identity:write', 'bookings:write', 'telemetry:read', 'telemetry:write', 'content:read', 'content:write', 'content:publish', 'media:read', 'media:write', 'media:delete', 'billing:read', 'billing:write', 'billing:refund', 'billing:gateways:write'],
         true
     )
     ON CONFLICT (key_hash) DO NOTHING;
@@ -247,7 +280,7 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "identity_db" \
         :'dev_tenant_id'::uuid,
         'admin@demo.ikedadev.com',
         'Admin Demo Tenant',
-        ARRAY['platform:admin', 'tenant:admin', 'events:write', 'crm:write', 'catalog:write', 'identity:write', 'bookings:write', 'telemetry:read', 'telemetry:write', 'content:read', 'content:write', 'content:publish', 'media:read', 'media:write', 'media:delete'],
+        ARRAY['platform:admin', 'tenant:admin', 'events:write', 'crm:write', 'catalog:write', 'identity:write', 'bookings:write', 'telemetry:read', 'telemetry:write', 'content:read', 'content:write', 'content:publish', 'media:read', 'media:write', 'media:delete', 'billing:read', 'billing:write', 'billing:refund', 'billing:gateways:write'],
         true,
         :'admin_hash',
         NOW(),

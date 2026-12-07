@@ -65,6 +65,11 @@ const ALLOWED_API_KEY_SCOPES = new Set<string>([
   // Telemetry
   'telemetry:read',
   'telemetry:write',
+  // Billing
+  'billing:read',
+  'billing:write',
+  'billing:refund',
+  'billing:gateways:write',
   // Identity
   'identity:read',
   'identity:write',

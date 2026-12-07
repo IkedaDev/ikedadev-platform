@@ -122,11 +122,28 @@ async fn test_billing_rls_multicurrency_mercadopago_webhook_subscriptions_and_pl
 
     let pool = match sqlx::PgPool::connect(&db_url).await {
         Ok(p) => p,
-        Err(_) => {
+        Err(err) => {
+            if std::env::var("REQUIRE_LIVE_DB_TESTS")
+                .ok()
+                .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1")
+            {
+                panic!("REQUIRE_LIVE_DB_TESTS is enabled but PostgreSQL billing_db is unreachable at {db_url}: {err}");
+            }
             eprintln!("PostgreSQL billing_db not reachable at {db_url}. Skipping live DB test.");
             return;
         }
     };
+
+    // Enforce P0 invariant: runtime DB role MUST NOT bypass RLS
+    let bypass_rls: bool =
+        sqlx::query_scalar("SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user")
+            .fetch_one(&pool)
+            .await
+            .expect("failed to query pg_roles for current_user");
+    assert!(
+        !bypass_rls,
+        "Runtime DB role MUST have NOBYPASSRLS (rolbypassrls = false) for valid RLS testing"
+    );
 
     // Start a local mock Mercado Pago HTTP server on an ephemeral port
     let last_invoice_ref: Arc<Mutex<(String, f64, String)>> =

@@ -494,4 +494,27 @@ export const billingClient = {
       { ctx },
     );
   },
+
+  processDuePlatformSubscriptions(
+    cmd: { grace_period_days?: number },
+    ctx?: RequestContext,
+  ): Promise<{
+    evaluated: number;
+    transitioned_to_past_due: number;
+    transitioned_to_suspended: number;
+    skipped_protected_tenants: number;
+    transitions: Array<{
+      subscription_id: string;
+      tenant_id: string;
+      plan_code: string;
+      previous_status: string;
+      new_status: string;
+      event: string;
+    }>;
+  }> {
+    return http.requestData('POST', '/v1/platform-subscriptions/process-due', {
+      body: cmd,
+      ctx,
+    });
+  },
 };

@@ -9,7 +9,7 @@ import {
   Trash2,
   Webhook,
 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { bffClient } from '../api/bffClient';
 import { usePermissions } from '../auth/permissions';
 import { ArticleEditorDrawer } from '../components/content/ArticleEditorDrawer';
@@ -129,26 +129,37 @@ export function ContentView({ user }: ContentViewProps) {
   }, [loadTaxonomy]);
 
   useEffect(() => {
-    if (tab === 'webhooks' && canReadWebhooks) {
+    if (canReadWebhooks) {
       void loadWebhooks();
     }
-  }, [tab, canReadWebhooks, loadWebhooks]);
+  }, [canReadWebhooks, loadWebhooks]);
+
+  const editorDirtyRef = useRef(false);
 
   const openArticleEditor = (article: Article | null) => {
+    editorDirtyRef.current = false;
     openDrawer({
       title: article ? `Editar: ${article.title}` : 'Nuevo artículo',
       subtitle: article
         ? `/${article.slug} · ${article.word_count} palabras · ${article.reading_time_minutes} min`
         : 'Crea un nuevo borrador con el editor visual TipTap',
       size: 'lg',
+      hasUnsavedChanges: () => editorDirtyRef.current,
       content: (
         <ArticleEditorDrawer
           article={article}
           categories={categories}
           tags={tags}
           authorName={user.name || user.email}
+          canWrite={canWrite}
           canPublish={canPublish}
-          onSaved={() => void loadArticles()}
+          onDirtyChange={(dirty) => {
+            editorDirtyRef.current = dirty;
+          }}
+          onSaved={() => {
+            editorDirtyRef.current = false;
+            void loadArticles();
+          }}
           onClose={() => closeDrawer(true)}
         />
       ),
@@ -333,10 +344,10 @@ export function ContentView({ user }: ContentViewProps) {
       </div>
 
       {/* Pending publish banner (visible across all tabs) */}
-      {tab !== 'webhooks' && canPublish && (
+      {tab !== 'webhooks' && canWriteWebhooks && (
         <PendingPublishBanner
           webhooks={webhooks}
-          canPublish={canPublish}
+          canPublish={canWriteWebhooks}
           onFlushAll={() => bffClient.flushContentWebhooks()}
           onFlushed={() => void loadWebhooks()}
           scopeLabel="de contenido"

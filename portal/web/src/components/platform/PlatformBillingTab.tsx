@@ -939,7 +939,15 @@ export function PlatformBillingTab({ tenant, onDirtyChange }: PlatformBillingTab
                             ? 'Pagada'
                             : inv.status === 'OPEN'
                               ? 'Abierta'
-                              : inv.status
+                              : inv.status === 'VOID'
+                                ? 'Anulada'
+                                : inv.status === 'DRAFT'
+                                  ? 'Borrador'
+                                  : inv.status === 'REFUNDED'
+                                    ? 'Reembolsada'
+                                    : inv.status === 'PARTIALLY_REFUNDED'
+                                      ? 'Reembolso parcial'
+                                      : inv.status
                         }
                         tone={
                           inv.status === 'PAID'

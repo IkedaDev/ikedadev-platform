@@ -64,7 +64,15 @@ impl WebhookEventRepository for SqlxWebhookEventRepository {
                     signature_valid, processing_status, payload, error_message, received_at
                 )
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-                ON CONFLICT (provider, provider_event_id) DO NOTHING
+                ON CONFLICT (provider, provider_event_id) DO UPDATE
+                    SET processing_status = EXCLUDED.processing_status,
+                        signature_valid = EXCLUDED.signature_valid,
+                        payload = EXCLUDED.payload,
+                        error_message = NULL,
+                        received_at = EXCLUDED.received_at,
+                        processed_at = NULL
+                    WHERE gateway_webhook_events.processing_status = 'FAILED'
+                      AND gateway_webhook_events.tenant_id = $2
                 RETURNING id
                 "#,
             )
@@ -86,16 +94,8 @@ impl WebhookEventRepository for SqlxWebhookEventRepository {
                 .map_err(|e| AppError::DatabaseError(format!("Commit failed: {e}")))?;
             id
         } else {
-            sqlx::query_scalar::<_, Uuid>(
-                r#"
-                INSERT INTO gateway_webhook_events (
-                    id, tenant_id, provider, provider_event_id, event_type,
-                    signature_valid, processing_status, payload, error_message, received_at
-                )
-                VALUES ($1, NULL, $2, $3, $4, $5, $6, $7, $8, $9)
-                ON CONFLICT (provider, provider_event_id) DO NOTHING
-                RETURNING id
-                "#,
+            sqlx::query_scalar::<_, Option<Uuid>>(
+                "SELECT public.ingest_unresolved_gateway_webhook_event($1, $2, $3, $4, $5, $6, $7, $8, $9)",
             )
             .bind(event.id)
             .bind(event.provider.as_str())
@@ -106,12 +106,16 @@ impl WebhookEventRepository for SqlxWebhookEventRepository {
             .bind(&event.payload)
             .bind(&event.error_message)
             .bind(event.received_at)
-            .fetch_optional(&self.pool)
+            .fetch_one(&self.pool)
             .await
             .map_err(|e| AppError::DatabaseError(format!("Failed to insert webhook event: {e}")))?
         };
 
-        Ok(inserted.map(|_| event.clone()))
+        Ok(inserted.map(|returned_id| {
+            let mut stored = event.clone();
+            stored.id = returned_id;
+            stored
+        }))
     }
 
     async fn mark_event_status(
@@ -138,17 +142,15 @@ impl WebhookEventRepository for SqlxWebhookEventRepository {
                 .await
                 .map_err(|e| AppError::DatabaseError(format!("Commit failed: {e}")))?;
         } else {
-            sqlx::query(
-                "UPDATE gateway_webhook_events SET processing_status = $2, error_message = $3, processed_at = NOW() WHERE id = $1",
-            )
-            .bind(event_id)
-            .bind(status.as_str())
-            .bind(error_message)
-            .execute(&self.pool)
-            .await
-            .map_err(|e| {
-                AppError::DatabaseError(format!("Failed to update webhook event status: {e}"))
-            })?;
+            sqlx::query("SELECT public.update_unresolved_gateway_webhook_status($1, $2, $3)")
+                .bind(event_id)
+                .bind(status.as_str())
+                .bind(error_message)
+                .execute(&self.pool)
+                .await
+                .map_err(|e| {
+                    AppError::DatabaseError(format!("Failed to update webhook event status: {e}"))
+                })?;
         }
         Ok(())
     }

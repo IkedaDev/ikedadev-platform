@@ -201,6 +201,11 @@ export async function refreshSessionTokens(session: BffSession): Promise<BffSess
         slug: switched.data.tenant_slug,
         name: switched.data.tenant_name,
       };
+    } else {
+      // Never silently drop back to homeTenantId while impersonating; subsequent UI
+      // mutations would execute against the wrong tenant. Invalidate session cleanly.
+      await activeStore.delete(session.id);
+      return null;
     }
   }
 
@@ -352,8 +357,17 @@ export async function forceRefreshSessionById(
   if (!sessionId) return null;
   const session = await activeStore.get(sessionId);
   if (!session || !session.refreshToken) return null;
+
+  let inflight = inflightRefreshes.get(sessionId);
+  if (!inflight) {
+    inflight = refreshSessionTokens(session).finally(() => {
+      inflightRefreshes.delete(sessionId);
+    });
+    inflightRefreshes.set(sessionId, inflight);
+  }
+
   try {
-    return await refreshSessionTokens(session);
+    return await inflight;
   } catch {
     return null;
   }

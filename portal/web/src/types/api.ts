@@ -684,12 +684,26 @@ export interface OnboardTenantPayload {
     name: string;
     scopes: string[];
   };
+  initialSubscription?: {
+    plan_code: string;
+    plan_name: string;
+    status?: 'TRIALING' | 'ACTIVE';
+    billing_interval?: 'WEEK' | 'MONTH' | 'QUARTER' | 'YEAR';
+    interval_count?: number;
+    amount: number;
+    currency?: string;
+    tax_rate_bps?: number;
+    tax_included?: boolean;
+    gateway_provider?: 'MERCADOPAGO' | 'MANUAL';
+    trial_days?: number;
+  };
 }
 
 export interface OnboardTenantResult {
   tenant: PlatformTenant;
   initialAdmin?: CreatedTenantUserResult;
   initialApiKey?: CreatedApiKey;
+  initialSubscription?: PlatformSubscription;
   warnings?: string[];
 }
 

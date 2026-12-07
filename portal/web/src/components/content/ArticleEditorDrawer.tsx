@@ -21,7 +21,9 @@ export interface ArticleEditorDrawerProps {
   categories: ContentCategory[];
   tags: ContentTag[];
   authorName: string;
+  canWrite: boolean;
   canPublish: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
   onSaved: () => void;
   onClose: () => void;
 }
@@ -38,13 +40,16 @@ export function ArticleEditorDrawer({
   categories,
   tags,
   authorName,
+  canWrite,
   canPublish,
+  onDirtyChange,
   onSaved,
   onClose,
 }: ArticleEditorDrawerProps) {
   const { toast } = useToast();
   const { openMediaPicker } = useMediaPicker();
-  const isLockedForStaff = Boolean(article && article.status !== 'DRAFT' && !canPublish);
+  const isLockedForStaff =
+    !canWrite || Boolean(article && article.status !== 'DRAFT' && !canPublish);
 
   const [title, setTitle] = useState(article?.title ?? '');
   const [slug, setSlug] = useState(article?.slug ?? '');
@@ -58,6 +63,28 @@ export function ArticleEditorDrawer({
     article?.content_json ?? { type: 'doc', content: [] },
   );
   const [contentHtml, setContentHtml] = useState(article?.content_html ?? '');
+
+  useEffect(() => {
+    if (!onDirtyChange || isLockedForStaff) return;
+    const isDirty =
+      title !== (article?.title ?? '') ||
+      slug !== (article?.slug ?? '') ||
+      excerpt !== (article?.excerpt ?? '') ||
+      categoryId !== (article?.category_id ?? '') ||
+      coverImageUrl !== (article?.cover_image_url ?? '') ||
+      contentHtml !== (article?.content_html ?? '');
+    onDirtyChange(isDirty);
+  }, [
+    onDirtyChange,
+    isLockedForStaff,
+    title,
+    slug,
+    excerpt,
+    categoryId,
+    coverImageUrl,
+    contentHtml,
+    article,
+  ]);
 
   // SEO & Scheduling
   const [seoOpen, setSeoOpen] = useState(false);
@@ -465,7 +492,7 @@ export function ArticleEditorDrawer({
       {/* Action bar */}
       <div className="row-between row-wrap gap-sm">
         <div className="row-xs">
-          {article && (
+          {article && canWrite && (
             <Button
               type="button"
               variant="ghost"

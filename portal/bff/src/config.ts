@@ -26,10 +26,23 @@ export const envSchema = z
     // Native Auth BFF Session cookie name
     SESSION_COOKIE_NAME: z.string().min(1).default('ikeda_bff_session'),
 
-    // Optional Platform Admin API Key (used ONLY in src/routes/settings.ts on verified sessions)
+    // Optional Platform Admin API Key (used ONLY in internal signed billing webhook sync & CLI seed)
     PLATFORM_ADMIN_API_KEY: z.preprocess(
       (val) => (typeof val === 'string' && val.trim() === '' ? undefined : val),
       z.string().min(1).optional(),
+    ),
+
+    // Optional HMAC-SHA256 secret shared with billing-api (`BILLING_OUTBOUND_WEBHOOK_SECRET`)
+    // for authenticating `POST /internal/webhooks/billing`
+    BILLING_OUTBOUND_WEBHOOK_SECRET: z.preprocess(
+      (val) => (typeof val === 'string' && val.trim() === '' ? undefined : val),
+      z.string().min(16).optional(),
+    ),
+
+    // Optional protected platform home/collector tenant UUID (never auto-suspended by webhook)
+    PLATFORM_COLLECTOR_TENANT_ID: z.preprocess(
+      (val) => (typeof val === 'string' && val.trim() === '' ? undefined : val),
+      z.string().uuid().optional(),
     ),
 
     // Optional GCP Cloud Run IAM auth (X-Serverless-Authorization via metadata server)

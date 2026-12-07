@@ -148,6 +148,22 @@ pub fn build_with_pool(
             None,
         )
     } else if cfg.allow_local_storage {
+        let is_prod = std::env::var("APP_ENV")
+            .ok()
+            .map(|v| {
+                let lower = v.trim().to_ascii_lowercase();
+                lower == "production" || lower == "prod"
+            })
+            .unwrap_or(false);
+        if cfg.local_media_signing_secret.len() < 32
+            || (is_prod
+                && cfg.local_media_signing_secret == "dev-local-media-hmac-secret-change-me")
+        {
+            return Err(AppError::InternalServerError(
+                "LOCAL_MEDIA_SIGNING_SECRET must be at least 32 characters and non-default in production"
+                    .to_string(),
+            ));
+        }
         let default_port = if opts.mount_prefix.is_empty() {
             "8087"
         } else {

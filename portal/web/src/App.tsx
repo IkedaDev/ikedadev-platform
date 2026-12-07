@@ -243,10 +243,12 @@ export function App() {
           throw new Error('No se pudo actualizar el contexto del negocio.');
         }
         settingsDirtyRef.current = false;
+        setPendingBookingClient(null);
         closeDrawer(true);
-        closeModal();
+        clearModals();
+        clearToasts();
+        tracker.reset();
         setUser(res.user);
-        await reloadSettings();
         if (res.user.impersonating_tenant) {
           setSection('dashboard');
           toast.success(`Operando en "${res.user.impersonating_tenant.name}".`);
@@ -262,7 +264,7 @@ export function App() {
         setSwitchingTenant(false);
       }
     },
-    [switchingTenant, closeDrawer, closeModal, reloadSettings, toast],
+    [switchingTenant, closeDrawer, clearModals, clearToasts, toast],
   );
 
   if (!authChecked) {

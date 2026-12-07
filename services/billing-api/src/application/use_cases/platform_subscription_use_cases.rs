@@ -6,7 +6,7 @@ use crate::domain::models::{
 };
 use crate::domain::repositories::PlatformSubscriptionRepository;
 use crate::domain::services::advance_billing_period;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use ikeda_core::error::{AppError, ValidationErrorDetail};
 use ikeda_core::money::{CurrencyCode, MAX_TAX_RATE_BPS};
 use ikeda_core::tenant::TenantContext;
@@ -93,9 +93,36 @@ fn default_json_obj() -> serde_json::Value {
     serde_json::json!({})
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct ProcessDuePlatformSubscriptionsCommand {
+    /// Grace period in days when moving expired ACTIVE/TRIALING subscriptions to PAST_DUE (default 3, max 30).
+    #[serde(default)]
+    pub grace_period_days: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PlatformSubscriptionDueTransition {
+    pub subscription_id: Uuid,
+    pub tenant_id: Uuid,
+    pub plan_code: String,
+    pub previous_status: PlatformSubscriptionStatus,
+    pub new_status: PlatformSubscriptionStatus,
+    pub event: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ProcessDuePlatformSubscriptionsResult {
+    pub evaluated: usize,
+    pub transitioned_to_past_due: usize,
+    pub transitioned_to_suspended: usize,
+    pub skipped_protected_tenants: usize,
+    pub transitions: Vec<PlatformSubscriptionDueTransition>,
+}
+
 pub struct PlatformSubscriptionUseCases {
     repo: Arc<dyn PlatformSubscriptionRepository>,
     webhook_uc: Arc<PlatformWebhookUseCases>,
+    platform_collector_tenant_id: Option<Uuid>,
 }
 
 impl PlatformSubscriptionUseCases {
@@ -104,7 +131,17 @@ impl PlatformSubscriptionUseCases {
         repo: Arc<dyn PlatformSubscriptionRepository>,
         webhook_uc: Arc<PlatformWebhookUseCases>,
     ) -> Self {
-        Self { repo, webhook_uc }
+        Self {
+            repo,
+            webhook_uc,
+            platform_collector_tenant_id: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_collector_tenant_id(mut self, collector_tenant_id: Option<Uuid>) -> Self {
+        self.platform_collector_tenant_id = collector_tenant_id;
+        self
     }
 
     /// Reads the authenticated tenant's own active SaaS subscription to IkedaDev Platform.
@@ -324,6 +361,118 @@ impl PlatformSubscriptionUseCases {
         }
 
         Ok(updated)
+    }
+
+    /// Evaluates all SaaS platform subscriptions across tenants (strictly `platform:admin`,
+    /// idempotent, non-destructive):
+    /// - Expired `ACTIVE` / `TRIALING` -> `PAST_DUE` (with `grace_period_days`, default 3)
+    ///   or directly `SUSPENDED` when `grace_period_days == 0`.
+    /// - `PAST_DUE` whose `grace_period_ends_at` (or `current_period_end`) has elapsed -> `SUSPENDED`.
+    /// - Never suspends the caller's own tenant or `PLATFORM_COLLECTOR_TENANT_ID`.
+    /// - Dispatches signed `platform.subscription.past_due` / `platform.subscription.suspended`
+    ///   webhooks (per-tenant hooks + global `BILLING_OUTBOUND_WEBHOOK_URL`).
+    pub async fn process_due(
+        &self,
+        ctx: &TenantContext,
+        cmd: ProcessDuePlatformSubscriptionsCommand,
+    ) -> Result<ProcessDuePlatformSubscriptionsResult, AppError> {
+        require_platform_admin(ctx)?;
+
+        let grace_days = cmd.grace_period_days.unwrap_or(3);
+        if !(0..=30).contains(&grace_days) {
+            return Err(AppError::validation(
+                "Invalid grace_period_days",
+                [ValidationErrorDetail::new(
+                    "grace_period_days",
+                    "must be between 0 and 30",
+                )],
+            ));
+        }
+
+        let now = Utc::now();
+        let all_subs = self.repo.list_all().await?;
+        let evaluated = all_subs.len();
+        let mut transitioned_to_past_due = 0usize;
+        let mut transitioned_to_suspended = 0usize;
+        let mut skipped_protected_tenants = 0usize;
+        let mut transitions = Vec::new();
+
+        for mut sub in all_subs {
+            // Anti-self-suspension guardrail: never degrade the platform home/collector tenant
+            if sub.tenant_id == ctx.tenant_id
+                || self
+                    .platform_collector_tenant_id
+                    .is_some_and(|cid| cid == sub.tenant_id)
+            {
+                skipped_protected_tenants += 1;
+                continue;
+            }
+
+            let previous_status = sub.status;
+            let next_target = match sub.status {
+                PlatformSubscriptionStatus::Active | PlatformSubscriptionStatus::Trialing
+                    if sub.current_period_end <= now =>
+                {
+                    if grace_days == 0 {
+                        sub.grace_period_ends_at = Some(now);
+                        Some((
+                            PlatformSubscriptionStatus::Suspended,
+                            "platform.subscription.suspended",
+                        ))
+                    } else {
+                        sub.grace_period_ends_at = Some(now + Duration::days(grace_days));
+                        Some((
+                            PlatformSubscriptionStatus::PastDue,
+                            "platform.subscription.past_due",
+                        ))
+                    }
+                }
+                PlatformSubscriptionStatus::PastDue
+                    if sub.grace_period_ends_at.unwrap_or(sub.current_period_end) <= now =>
+                {
+                    Some((
+                        PlatformSubscriptionStatus::Suspended,
+                        "platform.subscription.suspended",
+                    ))
+                }
+                _ => None,
+            };
+
+            let Some((next_status, event_name)) = next_target else {
+                continue;
+            };
+
+            sub.status = next_status;
+            sub.updated_at = now;
+            let updated = self.repo.update(sub.tenant_id, &sub).await?;
+
+            match updated.status {
+                PlatformSubscriptionStatus::PastDue => transitioned_to_past_due += 1,
+                PlatformSubscriptionStatus::Suspended => transitioned_to_suspended += 1,
+                _ => {}
+            }
+
+            self.webhook_uc
+                .dispatch_subscription_status_event(&updated, Some(previous_status), event_name)
+                .await;
+
+            transitions.push(PlatformSubscriptionDueTransition {
+                subscription_id: updated.id,
+                tenant_id: updated.tenant_id,
+                plan_code: updated.plan_code,
+                previous_status,
+                new_status: updated.status,
+                event: event_name.to_string(),
+            });
+        }
+
+        Ok(ProcessDuePlatformSubscriptionsResult {
+            evaluated,
+            transitioned_to_past_due,
+            transitioned_to_suspended,
+            skipped_protected_tenants,
+            transitions,
+        })
     }
 }
 

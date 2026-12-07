@@ -253,7 +253,8 @@ pub async fn restore_media(
     ctx: TenantContext,
     Path(id): Path<Uuid>,
 ) -> Result<ApiResponse<MediaAsset>, AppError> {
-    let asset = use_cases::restore_media(state.media_repo.as_ref(), &ctx, id).await?;
+    let asset =
+        use_cases::restore_media(state.media_repo.as_ref(), &ctx, id, state.default_quotas).await?;
     Ok(ApiResponse::ok(asset))
 }
 

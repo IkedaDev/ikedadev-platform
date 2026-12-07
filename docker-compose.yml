@@ -285,13 +285,17 @@ services:
       JWKS_URI: "${JWKS_URI:-http://identity-api:8082/.well-known/jwks.json}"
       JWT_ISSUER: "${JWT_ISSUER:-ikeda-identity}"
       ALLOW_INSECURE_HTTP_URLS: "${ALLOW_INSECURE_HTTP_URLS:-true}"
+      BILLING_PUBLIC_WEBHOOK_BASE_URL: "${BILLING_PUBLIC_WEBHOOK_BASE_URL:-}"
+      BILLING_OUTBOUND_WEBHOOK_URL: "${BILLING_OUTBOUND_WEBHOOK_URL:-}"
+      BILLING_OUTBOUND_WEBHOOK_SECRET: "${BILLING_OUTBOUND_WEBHOOK_SECRET:-}"
+      PLATFORM_COLLECTOR_TENANT_ID: "${PLATFORM_COLLECTOR_TENANT_ID:-}"
       LOG_FORMAT: "${LOG_FORMAT:-json}"
       RUST_LOG: "info,billing_api=debug,tower_http=info"
     ports:
       - "127.0.0.1:8088:8088"
 
   # ============================================================================
-  # 9. Local Observability Stack (Loki + Promtail + Grafana)
+  # 11. Local Observability Stack (Loki + Promtail + Grafana)
   #    Start with: docker compose --profile observability up -d
   # ============================================================================
   loki:

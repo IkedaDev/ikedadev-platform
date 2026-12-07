@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import { afterEach, describe, it } from 'node:test';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
@@ -33,6 +34,7 @@ import { itemsRoutes } from './routes/catalog.js';
 import { clientsRoutes } from './routes/clients.js';
 import { contentRoutes } from './routes/content.js';
 import { identityRoutes } from './routes/identity.js';
+import { createInternalBillingWebhookRoutes } from './routes/internalBillingWebhook.js';
 import { mediaRoutes } from './routes/media.js';
 import { myPlanRoutes, platformBillingRoutes } from './routes/platformBilling.js';
 import { platformTenantsRoutes } from './routes/platformTenants.js';
@@ -2795,5 +2797,360 @@ describe('Billing Routes, Platform Subscriptions, Suspension Webhooks & Notifica
     );
 
     assert.equal(fetchCalled, false);
+  });
+});
+
+
+describe('[BFF-25] Audit Hardening — Billing Scopes, Branding Media Delete & SaaS Invoice Strip', () => {
+  it('allows tenant:admin to delegate billing:* scopes to API keys and staff users', async () => {
+    const app = new Hono();
+    app.use('/api/*', async (c, next) => {
+      c.set('tenantId' as never, TENANT_A_ID as never);
+      c.set('roles' as never, ['tenant:admin'] as never);
+      c.set('authMethod' as never, 'session' as never);
+      c.set('authorization' as never, 'Bearer admin-jwt' as never);
+      await next();
+    });
+    app.route('/api/identity', identityRoutes);
+
+    const captured: { body: Record<string, unknown> | null } = { body: null };
+    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+      captured.body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : null;
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            id: '55555555-5555-4555-8555-555555555555',
+            name: 'Billing Key',
+            key_prefix: 'ik_live_1234',
+            scopes: ['billing:read', 'billing:write'],
+            is_active: true,
+            created_at: new Date().toISOString(),
+          },
+        }),
+        { status: 201, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const res = await app.request('/api/identity/api-keys', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Billing Key',
+        scopes: ['billing:read', 'billing:write', 'billing:refund', 'billing:gateways:write'],
+      }),
+    });
+
+    assert.equal(res.status, 201);
+    assert.deepEqual(captured.body?.scopes, [
+      'billing:read',
+      'billing:write',
+      'billing:refund',
+      'billing:gateways:write',
+    ]);
+  });
+
+  it('blocks non-admin with media:delete from deleting branding assets', async () => {
+    const app = new Hono();
+    app.use('/api/*', async (c, next) => {
+      c.set('tenantId' as never, TENANT_A_ID as never);
+      c.set('roles' as never, ['tenant:member', 'media:delete'] as never);
+      c.set('authMethod' as never, 'session' as never);
+      c.set('authorization' as never, 'Bearer staff-jwt' as never);
+      await next();
+    });
+    app.route('/api/media', mediaRoutes);
+
+    const ASSET_ID = '66666666-6666-4666-8666-666666666666';
+    let deleteCalled = false;
+    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+      if (init?.method === 'DELETE') {
+        deleteCalled = true;
+      }
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: { id: ASSET_ID, context: 'branding', file_name: 'logo.png' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const res = await app.request(`/api/media/${ASSET_ID}`, { method: 'DELETE' });
+    assert.equal(res.status, 403);
+    assert.equal(deleteCalled, false);
+  });
+
+  it('strips platform_subscription_id and platform_subscription_tenant_id on POST /api/billing/invoices', async () => {
+    const app = new Hono();
+    app.use('/api/*', async (c, next) => {
+      c.set('tenantId' as never, TENANT_A_ID as never);
+      c.set('roles' as never, ['tenant:admin', 'billing:write'] as never);
+      c.set('authMethod' as never, 'session' as never);
+      c.set('authorization' as never, 'Bearer admin-jwt' as never);
+      await next();
+    });
+    app.route('/api/billing', billingRoutes);
+
+    const captured: { body: Record<string, unknown> | null } = { body: null };
+    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+      captured.body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : null;
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: { id: '77777777-7777-4777-8777-777777777777', status: 'OPEN' },
+        }),
+        { status: 201, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const res = await app.request('/api/billing/invoices', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        platform_subscription_id: '88888888-8888-4888-8888-888888888888',
+        metadata: { platform_subscription_tenant_id: TENANT_B_ID, safe_key: 'ok' },
+        items: [{ description_snapshot: 'Test', quantity: 1, unit_price_snapshot: 0 }],
+      }),
+    });
+
+    assert.equal(res.status, 201);
+    assert.equal(captured.body?.platform_subscription_id, undefined);
+    assert.equal(
+      (captured.body?.metadata as Record<string, unknown>)?.platform_subscription_tenant_id,
+      undefined,
+    );
+    assert.equal((captured.body?.metadata as Record<string, unknown>)?.safe_key, 'ok');
+  });
+});
+
+
+describe('[BFF-26] Automated SaaS Billing — Signed Webhook Sync & Onboarding Initial Subscription', () => {
+  const WEBHOOK_SECRET = 'test-ikeda-outbound-webhook-secret-32-chars';
+
+  function signPayload(secret: string, timestamp: number, body: string): string {
+    const sig = createHmac('sha256', secret).update(`${timestamp}.${body}`).digest('hex');
+    return `t=${timestamp},v1=${sig}`;
+  }
+
+  it('rejects unsigned, tampered, or stale (>5m) requests on POST /internal/webhooks/billing', async () => {
+    let patched = false;
+    const app = new Hono();
+    app.route(
+      '/internal/webhooks',
+      createInternalBillingWebhookRoutes({
+        getSecret: () => WEBHOOK_SECRET,
+        getPlatformAdminApiKey: () => 'ik_live_platform_admin_test',
+        getProtectedTenantId: () => TENANT_A_ID,
+        patchTenantStatus: async () => {
+          patched = true;
+        },
+      }),
+    );
+
+    const body = JSON.stringify({
+      event: 'platform.subscription.suspended',
+      tenant_id: TENANT_B_ID,
+      subscription_id: '99999999-9999-4999-8999-999999999999',
+      status: 'SUSPENDED',
+    });
+
+    // Missing signature -> 401
+    const rMissing = await app.request('/internal/webhooks/billing', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+    });
+    assert.equal(rMissing.status, 401);
+
+    // Wrong secret -> 401
+    const nowSec = Math.floor(Date.now() / 1000);
+    const rTampered = await app.request('/internal/webhooks/billing', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Ikeda-Timestamp': String(nowSec),
+        'X-Ikeda-Signature': signPayload('wrong-secret-00000000000000', nowSec, body),
+      },
+      body,
+    });
+    assert.equal(rTampered.status, 401);
+
+    // Stale timestamp (> 5 min) -> 401
+    const oldSec = nowSec - 600;
+    const rStale = await app.request('/internal/webhooks/billing', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Ikeda-Timestamp': String(oldSec),
+        'X-Ikeda-Signature': signPayload(WEBHOOK_SECRET, oldSec, body),
+      },
+      body,
+    });
+    assert.equal(rStale.status, 401);
+    assert.equal(patched, false);
+  });
+
+  it('synchronizes tenants.status (SUSPENDED / ACTIVE) on valid HMAC and protects collector tenant', async () => {
+    const calls: Array<{ tenantId: string; status: string }> = [];
+    const app = new Hono();
+    app.route(
+      '/internal/webhooks',
+      createInternalBillingWebhookRoutes({
+        getSecret: () => WEBHOOK_SECRET,
+        getPlatformAdminApiKey: () => 'ik_live_platform_admin_test',
+        getProtectedTenantId: () => TENANT_A_ID,
+        patchTenantStatus: async (tenantId, status) => {
+          calls.push({ tenantId, status });
+        },
+      }),
+    );
+
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    // 1. Protected platform tenant is NEVER auto-suspended
+    const protectedBody = JSON.stringify({
+      event: 'platform.subscription.suspended',
+      tenant_id: TENANT_A_ID,
+      subscription_id: '99999999-9999-4999-8999-999999999999',
+      status: 'SUSPENDED',
+    });
+    const rProt = await app.request('/internal/webhooks/billing', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Ikeda-Timestamp': String(nowSec),
+        'X-Ikeda-Signature': signPayload(WEBHOOK_SECRET, nowSec, protectedBody),
+      },
+      body: protectedBody,
+    });
+    assert.equal(rProt.status, 200);
+    const protJson = (await rProt.json()) as { handled: boolean; reason: string };
+    assert.equal(protJson.handled, false);
+    assert.equal(protJson.reason, 'protected_platform_tenant');
+    assert.equal(calls.length, 0);
+
+    // 2. Customer tenant suspended -> identity-api PATCH status=SUSPENDED
+    const suspendBody = JSON.stringify({
+      event: 'platform.subscription.suspended',
+      tenant_id: TENANT_B_ID,
+      subscription_id: '99999999-9999-4999-8999-999999999999',
+      status: 'SUSPENDED',
+    });
+    const rSusp = await app.request('/internal/webhooks/billing', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Ikeda-Timestamp': String(nowSec),
+        'X-Ikeda-Signature': signPayload(WEBHOOK_SECRET, nowSec, suspendBody),
+      },
+      body: suspendBody,
+    });
+    assert.equal(rSusp.status, 200);
+
+    // 3. Customer tenant reactivated -> identity-api PATCH status=ACTIVE
+    const reactivateBody = JSON.stringify({
+      event: 'platform.subscription.reactivated',
+      tenant_id: TENANT_B_ID,
+      subscription_id: '99999999-9999-4999-8999-999999999999',
+      status: 'ACTIVE',
+    });
+    const rReact = await app.request('/internal/webhooks/billing', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Ikeda-Timestamp': String(nowSec),
+        'X-Ikeda-Signature': signPayload(WEBHOOK_SECRET, nowSec, reactivateBody),
+      },
+      body: reactivateBody,
+    });
+    assert.equal(rReact.status, 200);
+
+    assert.deepEqual(calls, [
+      { tenantId: TENANT_B_ID, status: 'SUSPENDED' },
+      { tenantId: TENANT_B_ID, status: 'ACTIVE' },
+    ]);
+  });
+
+  it('creates optional initialSubscription strictly scoped to new tenant.id during POST /api/platform/tenants/onboard', async () => {
+    const app = new Hono();
+    app.use('/api/*', async (c, next) => {
+      c.set('tenantId' as never, TENANT_A_ID as never);
+      c.set('roles' as never, ['platform:admin', 'tenant:admin'] as never);
+      c.set('authMethod' as never, 'session' as never);
+      c.set('authorization' as never, 'Bearer platform-jwt' as never);
+      await next();
+    });
+    app.route('/api/platform/tenants', platformTenantsRoutes);
+
+    const NEW_TENANT_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const capturedSub: { body: Record<string, unknown> | null } = { body: null };
+
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/v1/tenants')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              id: NEW_TENANT_ID,
+              slug: 'clinica-nueva',
+              name: 'Clínica Nueva',
+              status: 'ACTIVE',
+              config: {},
+              created_at: new Date().toISOString(),
+              updated_at: new Date().toISOString(),
+            },
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/v1/platform-subscriptions')) {
+        capturedSub.body = init?.body
+          ? (JSON.parse(String(init.body)) as Record<string, unknown>)
+          : null;
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+              tenant_id: NEW_TENANT_ID,
+              plan_code: 'IKEDA-PRO',
+              plan_name: 'Plan Pro',
+              status: 'TRIALING',
+              amount: 29990,
+              currency: 'CLP',
+            },
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ success: true, data: {} }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const res = await app.request('/api/platform/tenants/onboard', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Clínica Nueva',
+        slug: 'clinica-nueva',
+        initialSubscription: {
+          plan_code: 'IKEDA-PRO',
+          plan_name: 'Plan Pro',
+          status: 'TRIALING',
+          amount: 29990,
+          currency: 'CLP',
+          trial_days: 14,
+        },
+      }),
+    });
+
+    assert.equal(res.status, 201);
+    assert.equal(capturedSub.body?.target_tenant_id, NEW_TENANT_ID);
+    assert.equal(capturedSub.body?.plan_code, 'IKEDA-PRO');
+    assert.equal(capturedSub.body?.amount, 29990);
   });
 });

@@ -61,14 +61,20 @@ impl AppState {
             gateways.clone(),
             default_mp_base_url.clone(),
         ));
-        let platform_webhook_uc = Arc::new(PlatformWebhookUseCases::new(
-            platform_webhook_repo,
-            allow_insecure_http,
-        ));
-        let platform_sub_uc = Arc::new(PlatformSubscriptionUseCases::new(
-            platform_sub_repo.clone(),
-            platform_webhook_uc.clone(),
-        ));
+        let platform_webhook_uc = Arc::new(
+            PlatformWebhookUseCases::new(platform_webhook_repo, allow_insecure_http)
+                .with_global_outbound(
+                    outbound_webhook.url.clone(),
+                    outbound_webhook.secret.clone(),
+                ),
+        );
+        let platform_sub_uc = Arc::new(
+            PlatformSubscriptionUseCases::new(
+                platform_sub_repo.clone(),
+                platform_webhook_uc.clone(),
+            )
+            .with_collector_tenant_id(platform_collector_tenant_id),
+        );
         let invoice_uc = Arc::new(InvoiceUseCases::new(
             invoice_repo.clone(),
             idempotency_repo.clone(),

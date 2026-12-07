@@ -140,7 +140,6 @@ const invoiceItemInputSchema = z.object({
 const createInvoiceSchema = z.object({
   client_id: z.string().uuid().optional().nullable(),
   subscription_id: z.string().uuid().optional().nullable(),
-  platform_subscription_id: z.string().uuid().optional().nullable(),
   booking_id: z.string().uuid().optional().nullable(),
   currency: z
     .string()
@@ -151,7 +150,15 @@ const createInvoiceSchema = z.object({
   status: z.enum(['DRAFT', 'OPEN']).optional().default('OPEN'),
   due_at: z.string().datetime().optional().nullable(),
   notes: z.string().trim().max(2000).optional().nullable(),
-  metadata: z.record(z.string(), z.unknown()).optional().default({}),
+  metadata: z
+    .record(z.string(), z.unknown())
+    .optional()
+    .default({})
+    .transform((meta) => {
+      const sanitized = { ...meta };
+      delete sanitized.platform_subscription_tenant_id;
+      return sanitized;
+    }),
   items: z.array(invoiceItemInputSchema).min(1, 'Debes incluir al menos un ítem'),
 });
 

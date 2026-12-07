@@ -969,22 +969,36 @@ export function BookingsView({
     }
   }, [calendarAnchor, calendarPeriod, selectedCalendarId]);
 
+  const eventsEnabled = settings.features.events !== false;
+  const crmEnabled = settings.features.crm !== false;
+  const catalogEnabled = settings.features.catalog !== false;
+
   const loadBaseData = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [cals, clientsPage, itemsPage] = await Promise.all([
-        bffClient.listCalendars(),
-        bffClient.searchClients({ pagination: { page: 1, limit: 100 } }),
-        bffClient.searchItems({
-          filter: { and: [{ field: 'is_active', operator: 'eq', value: true }] },
-          pagination: { page: 1, limit: 100 },
-        }),
+      const [cals, clientsData, itemsData] = await Promise.all([
+        eventsEnabled ? bffClient.listCalendars().catch((): Calendar[] => []) : Promise.resolve([]),
+        crmEnabled
+          ? bffClient
+              .searchClients({ pagination: { page: 1, limit: 100 } })
+              .then((r) => r.data)
+              .catch((): Client[] => [])
+          : Promise.resolve([]),
+        catalogEnabled
+          ? bffClient
+              .searchItems({
+                filter: { and: [{ field: 'is_active', operator: 'eq', value: true }] },
+                pagination: { page: 1, limit: 100 },
+              })
+              .then((r) => r.data)
+              .catch((): CatalogItem[] => [])
+          : Promise.resolve([]),
       ]);
 
       setCalendars(cals);
-      setClients(clientsPage.data);
-      setCatalogItems(itemsPage.data);
+      setClients(clientsData);
+      setCatalogItems(itemsData);
 
       if (!initializedCalendarRef.current) {
         initializedCalendarRef.current = true;
@@ -1002,7 +1016,7 @@ export function BookingsView({
     } finally {
       setLoading(false);
     }
-  }, [user]);
+  }, [user, eventsEnabled, crmEnabled, catalogEnabled]);
 
   useEffect(() => {
     void loadBaseData();

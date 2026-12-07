@@ -281,6 +281,15 @@ impl PaymentUseCases {
             .await?
             .ok_or_else(|| AppError::NotFound("Invoice not found".to_string()))?;
 
+        if invoice.platform_subscription_id.is_some()
+            || invoice
+                .metadata
+                .as_object()
+                .is_some_and(|m| m.contains_key("platform_subscription_tenant_id"))
+        {
+            require_platform_admin(ctx)?;
+        }
+
         if invoice.status != InvoiceStatus::Open {
             return Err(AppError::Conflict(format!(
                 "Only OPEN invoices can initiate checkout (current status: {})",
@@ -675,10 +684,7 @@ impl PaymentUseCases {
             source_item_id: None,
             source_variant_id: None,
             applied_offer_id: cmd.applied_offer_id,
-            description_snapshot: format!(
-                "SuscripciÃ³n SaaS {} ({})",
-                sub.plan_name, sub.plan_code
-            ),
+            description_snapshot: format!("Suscripción SaaS {} ({})", sub.plan_name, sub.plan_code),
             sku_snapshot: Some(sub.plan_code.clone()),
             quantity: 1,
             unit_price_snapshot: sub.amount,
@@ -779,7 +785,7 @@ impl PaymentUseCases {
             })
         });
 
-        let session = adapter
+        let session = match adapter
             .create_checkout(
                 &creds,
                 CreateCheckoutRequest {
@@ -801,7 +807,25 @@ impl PaymentUseCases {
                     idempotency_key: idempotency_key.map(ToString::to_string),
                 },
             )
-            .await?;
+            .await
+        {
+            Ok(s) => s,
+            Err(err) => {
+                let _ = self
+                    .invoice_repo
+                    .update_status(
+                        ctx.tenant_id,
+                        created_invoice.id,
+                        InvoiceStatus::Void,
+                        0,
+                        0,
+                        None,
+                        Some(Utc::now()),
+                    )
+                    .await;
+                return Err(err);
+            }
+        };
 
         let tx_now = Utc::now();
         let tx_model = PaymentTransaction {
@@ -1105,7 +1129,7 @@ impl PaymentUseCases {
             source_item_id: None,
             source_variant_id: None,
             applied_offer_id: None,
-            description_snapshot: format!("RenovaciÃ³n SaaS {} ({})", sub.plan_name, sub.plan_code),
+            description_snapshot: format!("Renovación SaaS {} ({})", sub.plan_name, sub.plan_code),
             sku_snapshot: Some(sub.plan_code.clone()),
             quantity: 1,
             unit_price_snapshot: sub.amount,
@@ -1168,7 +1192,7 @@ impl PaymentUseCases {
             due_at: Some(sub.current_period_end),
             paid_at: None,
             voided_at: None,
-            notes: Some("RenovaciÃ³n autoservicio desde portal del negocio".to_string()),
+            notes: Some("Renovación autoservicio desde portal del negocio".to_string()),
             metadata: serde_json::json!({
                 "platform_subscription_tenant_id": ctx.tenant_id,
                 "platform_subscription_id": sub.id,
@@ -1204,7 +1228,7 @@ impl PaymentUseCases {
             )
         });
 
-        let session = adapter
+        let session = match adapter
             .create_checkout(
                 &creds,
                 CreateCheckoutRequest {
@@ -1226,7 +1250,25 @@ impl PaymentUseCases {
                     idempotency_key: idempotency_key.map(ToString::to_string),
                 },
             )
-            .await?;
+            .await
+        {
+            Ok(s) => s,
+            Err(err) => {
+                let _ = self
+                    .invoice_repo
+                    .update_status(
+                        collector_tenant_id,
+                        created_invoice.id,
+                        InvoiceStatus::Void,
+                        0,
+                        0,
+                        None,
+                        Some(Utc::now()),
+                    )
+                    .await;
+                return Err(err);
+            }
+        };
 
         // Defense in depth: self-service must never auto-approve without external webhook
         if session.status == PaymentTransactionStatus::Approved {
@@ -1909,12 +1951,37 @@ impl PaymentUseCases {
                 // `external_payment_id` is not known until we fetch GET /v1/payments/{id}.
                 // Fall back to `query_tenant_id` (from `notification_url`), verify HMAC FIRST,
                 // deduplicate, and then validate authoritative `external_reference` against tenant.
-                query_tenant_id.map(|tenant_id| ResolvedWebhookContext {
-                    tenant_id,
-                    invoice_id: query_invoice_id,
-                    subscription_id: None,
-                    platform_subscription_id: None,
-                })
+                if let Some(tenant_id) = query_tenant_id {
+                    return Some(ResolvedWebhookContext {
+                        tenant_id,
+                        invoice_id: query_invoice_id,
+                        subscription_id: None,
+                        platform_subscription_id: None,
+                    });
+                }
+
+                // Recurring SaaS notifications (`subscription_authorized_payment` /
+                // `subscription_preapproval`) may arrive on Mercado Pago's app-level webhook URL
+                // without `?tenant_id=` before any `payment_transactions` row exists.
+                let is_recurring_event = matches!(
+                    preliminary.event_type.as_str(),
+                    "subscription_authorized_payment"
+                        | "authorized_payment"
+                        | "subscription_preapproval"
+                        | "preapproval"
+                );
+                if is_recurring_event {
+                    return self.platform_collector_tenant_id.map(|collector_id| {
+                        ResolvedWebhookContext {
+                            tenant_id: collector_id,
+                            invoice_id: query_invoice_id,
+                            subscription_id: None,
+                            platform_subscription_id: None,
+                        }
+                    });
+                }
+
+                None
             });
 
         let Some(context) = resolved else {
@@ -1985,15 +2052,40 @@ impl PaymentUseCases {
         // Prefer default gateway first for deterministic fallback when no secret is configured
         active_gateways.sort_by_key(|g| !g.is_default);
 
-        // Enforce cryptographic signature verification whenever webhook_secret is configured
+        // Enforce cryptographic signature verification strictly:
+        // - If ANY active gateway for this provider has a `webhook_secret`, never allow fallback
+        //   to an active gateway without a `webhook_secret` (prevents SANDBOX secretless bypass).
+        // - In production (`APP_ENV=production|prod`), fail closed if no `webhook_secret` exists.
+        let is_prod = std::env::var("APP_ENV").ok().is_some_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "production" | "prod"
+            )
+        });
+        let candidate_list: Vec<GatewayCredentials> = active_gateways
+            .into_iter()
+            .map(|gw_cfg| {
+                GatewayCredentials::from_config_json(
+                    gw_cfg.environment,
+                    &gw_cfg.credentials_encrypted,
+                    self.default_mp_base_url.clone(),
+                )
+            })
+            .collect();
+        let any_secret_configured = candidate_list.iter().any(|c| c.webhook_secret.is_some());
+
         let mut verified_pair = None;
         let mut last_verify_err: Option<AppError> = None;
-        for gw_cfg in active_gateways {
-            let candidate_creds = GatewayCredentials::from_config_json(
-                gw_cfg.environment,
-                &gw_cfg.credentials_encrypted,
-                self.default_mp_base_url.clone(),
-            );
+        for candidate_creds in candidate_list {
+            if candidate_creds.webhook_secret.is_none() && (any_secret_configured || is_prod) {
+                last_verify_err.get_or_insert_with(|| {
+                    AppError::Unauthorized(
+                        "Webhook signature verification requires a configured webhook_secret"
+                            .to_string(),
+                    )
+                });
+                continue;
+            }
             match adapter.verify_and_parse_webhook_with_query(
                 candidate_creds.webhook_secret.as_deref(),
                 headers,
@@ -2035,13 +2127,14 @@ impl PaymentUseCases {
             processed_at: None,
         };
 
-        let Some(_) = self.webhook_repo.try_insert_event(&event).await? else {
+        let Some(stored_event) = self.webhook_repo.try_insert_event(&event).await? else {
             return Ok(WebhookAckResponse {
                 status: "already_processed".to_string(),
                 deduplicated: true,
                 provider_event_id: verified.provider_event_id,
             });
         };
+        let stored_event_id = stored_event.id;
 
         let processing_res = self
             .apply_verified_webhook(
@@ -2060,7 +2153,7 @@ impl PaymentUseCases {
                 self.webhook_repo
                     .mark_event_status(
                         Some(collector_tenant_id),
-                        event_id,
+                        stored_event_id,
                         WebhookProcessingStatus::Processed,
                         None,
                     )
@@ -2083,7 +2176,7 @@ impl PaymentUseCases {
                     .webhook_repo
                     .mark_event_status(
                         Some(collector_tenant_id),
-                        event_id,
+                        stored_event_id,
                         WebhookProcessingStatus::Failed,
                         Some(&err.to_string()),
                     )
@@ -2229,12 +2322,38 @@ impl PaymentUseCases {
                 .await?
         };
 
-        if provider_status.status == PaymentTransactionStatus::Approved
-            && invoice.status == InvoiceStatus::Open
-        {
-            let _ = self
-                .settle_paid_invoice(tenant_id, &invoice, provider_status.amount_minor)
-                .await?;
+        if provider_status.status == PaymentTransactionStatus::Approved {
+            if !provider_status
+                .currency
+                .as_str()
+                .eq_ignore_ascii_case(&invoice.currency)
+            {
+                return Err(AppError::Conflict(format!(
+                    "Provider payment currency '{}' does not match invoice currency '{}'",
+                    provider_status.currency.as_str(),
+                    invoice.currency
+                )));
+            }
+            if provider_status.amount_minor < invoice.total_amount {
+                return Err(AppError::Conflict(format!(
+                    "Provider payment amount ({}) is less than invoice total ({})",
+                    provider_status.amount_minor, invoice.total_amount
+                )));
+            }
+
+            if invoice.status == InvoiceStatus::Open {
+                let _ = self
+                    .settle_paid_invoice(tenant_id, &invoice, provider_status.amount_minor)
+                    .await?;
+            } else if invoice.status == InvoiceStatus::Void {
+                tracing::warn!(
+                    tenant_id = %tenant_id,
+                    invoice_id = %invoice.id,
+                    external_payment_id = %provider_status.external_payment_id,
+                    amount_minor = provider_status.amount_minor,
+                    "Received APPROVED gateway payment for an already VOID invoice; manual review or refund may be required"
+                );
+            }
         }
 
         Ok(Some(serde_json::json!({
@@ -2703,7 +2822,7 @@ impl PaymentUseCases {
                     due_at: Some(existing_sub.current_period_end),
                     paid_at: Some(now),
                     voided_at: None,
-                    notes: Some("Cobro recurrente automÃ¡tico aprobado".to_string()),
+                    notes: Some("Cobro recurrente automático aprobado".to_string()),
                     metadata: serde_json::json!({
                         "platform_subscription_tenant_id": existing_sub.tenant_id,
                         "platform_subscription_id": existing_sub.id,
@@ -2720,6 +2839,15 @@ impl PaymentUseCases {
                     .invoice_repo
                     .create(collector_tenant_id, &invoice_model)
                     .await?;
+
+                // Supersede any stale OPEN SaaS invoices for this subscription so MyPlanView
+                // does not offer a duplicate "Pagar ahora" button after recurring auto-charge.
+                self.void_other_open_platform_invoices(
+                    collector_tenant_id,
+                    existing_sub.id,
+                    Some(created_inv.id),
+                )
+                .await?;
 
                 let tx_model = PaymentTransaction {
                     id: Uuid::new_v4(),
@@ -4669,5 +4797,311 @@ mod tests {
                 .unwrap();
         assert_eq!(first_reloaded.status, InvoiceStatus::Void);
         assert!(first_reloaded.voided_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn rejects_non_platform_admin_checkout_on_platform_subscription_invoice() {
+        let repos = MemRepos::default();
+        let uc = build_uc(&repos);
+        let tenant_id = Uuid::new_v4();
+        let now = Utc::now();
+        let invoice_id = Uuid::new_v4();
+
+        let saas_invoice = Invoice {
+            id: invoice_id,
+            tenant_id,
+            invoice_number: "INV-SAAS-001".to_string(),
+            client_id: None,
+            subscription_id: None,
+            platform_subscription_id: Some(Uuid::new_v4()),
+            booking_id: None,
+            status: InvoiceStatus::Open,
+            currency: "CLP".to_string(),
+            minor_unit_decimals: 0,
+            subtotal: 0,
+            discount_total: 0,
+            tax_total: 0,
+            total_amount: 0,
+            amount_paid: 0,
+            amount_refunded: 0,
+            due_at: Some(now + Duration::days(7)),
+            paid_at: None,
+            voided_at: None,
+            notes: None,
+            metadata: serde_json::json!({ "platform_subscription_tenant_id": tenant_id }),
+            items: vec![],
+            created_at: now,
+            updated_at: now,
+            deleted_at: None,
+        };
+        InvoiceRepository::create(&repos, tenant_id, &saas_invoice)
+            .await
+            .unwrap();
+
+        let tenant_admin = TenantContext::new(tenant_id).with_scopes(vec![
+            "tenant:admin".to_string(),
+            "billing:write".to_string(),
+        ]);
+        let err = uc
+            .create_checkout(
+                &tenant_admin,
+                invoice_id,
+                CreateCheckoutCommand {
+                    provider: Some(GatewayProvider::Manual),
+                    environment: None,
+                    payer_email: None,
+                    notification_url: None,
+                    success_url: None,
+                    failure_url: None,
+                    pending_url: None,
+                    payment_method_type: None,
+                },
+                None,
+            )
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err, AppError::Forbidden(_)));
+    }
+
+    #[tokio::test]
+    async fn rejects_secretless_sandbox_fallback_when_production_has_webhook_secret() {
+        let repos = MemRepos::default();
+        let uc = build_uc(&repos);
+        let tenant_id = Uuid::new_v4();
+        let now = Utc::now();
+
+        // Active PRODUCTION gateway WITH webhook_secret
+        GatewayConfigRepository::create(
+            &repos,
+            tenant_id,
+            &PaymentGatewayConfig {
+                id: Uuid::new_v4(),
+                tenant_id,
+                provider: GatewayProvider::MercadoPago,
+                display_name: "MP Prod".to_string(),
+                environment: GatewayEnvironment::Production,
+                supported_currencies: vec!["CLP".to_string()],
+                credentials_encrypted: serde_json::json!({
+                    "access_token": "tok_prod",
+                    "webhook_secret": "whsec_prod_secret"
+                }),
+                webhook_secret_hash: None,
+                is_active: true,
+                is_default: true,
+                metadata: serde_json::json!({}),
+                created_at: now,
+                updated_at: now,
+                deleted_at: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        // Active SANDBOX gateway WITHOUT webhook_secret
+        GatewayConfigRepository::create(
+            &repos,
+            tenant_id,
+            &PaymentGatewayConfig {
+                id: Uuid::new_v4(),
+                tenant_id,
+                provider: GatewayProvider::MercadoPago,
+                display_name: "MP Sandbox".to_string(),
+                environment: GatewayEnvironment::Sandbox,
+                supported_currencies: vec!["CLP".to_string()],
+                credentials_encrypted: serde_json::json!({
+                    "access_token": "tok_sandbox"
+                }),
+                webhook_secret_hash: None,
+                is_active: true,
+                is_default: false,
+                metadata: serde_json::json!({}),
+                created_at: now,
+                updated_at: now,
+                deleted_at: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let forged_headers = HeaderMap::new();
+        let body = serde_json::to_vec(&serde_json::json!({
+            "event_id": "forged-evt-1",
+            "event_type": "payment",
+            "payment_id": "99999"
+        }))
+        .unwrap();
+
+        let err = uc
+            .process_gateway_webhook(
+                GatewayProvider::MercadoPago,
+                &forged_headers,
+                &body,
+                Some(tenant_id),
+                None,
+            )
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err, AppError::Unauthorized(_)));
+    }
+
+    #[tokio::test]
+    async fn process_due_platform_subscriptions_enforces_rbac_protects_collector_and_transitions_idempotently(
+    ) {
+        use crate::application::use_cases::platform_subscription_use_cases::{
+            PlatformSubscriptionUseCases, ProcessDuePlatformSubscriptionsCommand,
+        };
+
+        let repos = MemRepos::default();
+        let collector_tenant = Uuid::new_v4();
+        let expired_active_tenant = Uuid::new_v4();
+        let expired_grace_tenant = Uuid::new_v4();
+        let healthy_tenant = Uuid::new_v4();
+        let now = Utc::now();
+
+        let make_sub =
+            |tenant_id: Uuid,
+             status: PlatformSubscriptionStatus,
+             period_end: DateTime<Utc>,
+             grace_end: Option<DateTime<Utc>>| PlatformSubscription {
+                id: Uuid::new_v4(),
+                tenant_id,
+                plan_code: "IKEDA-PRO".to_string(),
+                plan_name: "Plan Pro".to_string(),
+                status,
+                billing_interval: BillingInterval::Month,
+                interval_count: 1,
+                amount: 29_990,
+                currency: "CLP".to_string(),
+                minor_unit_decimals: 0,
+                tax_rate_bps: 0,
+                tax_included: true,
+                gateway_provider: GatewayProvider::MercadoPago,
+                billing_mode: PlatformBillingMode::Invoice,
+                external_subscription_id: None,
+                external_subscription_status: None,
+                current_period_start: now - Duration::days(40),
+                current_period_end: period_end,
+                grace_period_ends_at: grace_end,
+                entitlements_snapshot: serde_json::json!({}),
+                metadata: serde_json::json!({}),
+                created_at: now - Duration::days(40),
+                updated_at: now - Duration::days(1),
+            };
+
+        let sub_collector = make_sub(
+            collector_tenant,
+            PlatformSubscriptionStatus::Active,
+            now - Duration::days(5),
+            None,
+        );
+        let sub_expired_active = make_sub(
+            expired_active_tenant,
+            PlatformSubscriptionStatus::Active,
+            now - Duration::days(1),
+            None,
+        );
+        let sub_expired_grace = make_sub(
+            expired_grace_tenant,
+            PlatformSubscriptionStatus::PastDue,
+            now - Duration::days(6),
+            Some(now - Duration::hours(2)),
+        );
+        let sub_healthy = make_sub(
+            healthy_tenant,
+            PlatformSubscriptionStatus::Active,
+            now + Duration::days(15),
+            None,
+        );
+
+        for s in [
+            &sub_collector,
+            &sub_expired_active,
+            &sub_expired_grace,
+            &sub_healthy,
+        ] {
+            PlatformSubscriptionRepository::create(&repos, s.tenant_id, s)
+                .await
+                .unwrap();
+        }
+
+        let webhook_uc = Arc::new(PlatformWebhookUseCases::new(Arc::new(repos.clone()), true));
+        let sub_uc = PlatformSubscriptionUseCases::new(Arc::new(repos.clone()), webhook_uc)
+            .with_collector_tenant_id(Some(collector_tenant));
+
+        // 1. Non-platform:admin is rejected with 403
+        let tenant_admin =
+            TenantContext::new(expired_active_tenant).with_scopes(vec!["tenant:admin".to_string()]);
+        let err = sub_uc
+            .process_due(
+                &tenant_admin,
+                ProcessDuePlatformSubscriptionsCommand::default(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::Forbidden(_)));
+
+        // 2. platform:admin evaluates all: collector skipped, ACTIVE->PAST_DUE, PAST_DUE->SUSPENDED, healthy untouched
+        let platform_admin =
+            TenantContext::new(collector_tenant).with_scopes(vec!["platform:admin".to_string()]);
+        let res = sub_uc
+            .process_due(
+                &platform_admin,
+                ProcessDuePlatformSubscriptionsCommand {
+                    grace_period_days: Some(3),
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(res.evaluated, 4);
+        assert_eq!(res.skipped_protected_tenants, 1);
+        assert_eq!(res.transitioned_to_past_due, 1);
+        assert_eq!(res.transitioned_to_suspended, 1);
+        assert_eq!(res.transitions.len(), 2);
+
+        let reloaded_active = PlatformSubscriptionRepository::find_by_id(
+            &repos,
+            expired_active_tenant,
+            sub_expired_active.id,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(reloaded_active.status, PlatformSubscriptionStatus::PastDue);
+        assert!(reloaded_active.grace_period_ends_at.is_some());
+
+        let reloaded_grace = PlatformSubscriptionRepository::find_by_id(
+            &repos,
+            expired_grace_tenant,
+            sub_expired_grace.id,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(reloaded_grace.status, PlatformSubscriptionStatus::Suspended);
+
+        let reloaded_collector =
+            PlatformSubscriptionRepository::find_by_id(&repos, collector_tenant, sub_collector.id)
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            reloaded_collector.status,
+            PlatformSubscriptionStatus::Active
+        );
+
+        // 3. Second immediate run is 100% idempotent (0 transitions)
+        let second = sub_uc
+            .process_due(
+                &platform_admin,
+                ProcessDuePlatformSubscriptionsCommand::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(second.transitioned_to_past_due, 0);
+        assert_eq!(second.transitioned_to_suspended, 0);
+        assert!(second.transitions.is_empty());
     }
 }

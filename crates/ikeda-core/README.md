@@ -22,11 +22,19 @@
   - `InternalServerError(String)` y `DatabaseError(String)` -> `500 Internal Server Error` (ocultando detalles sensibles al cliente y registrando trazas vía `tracing::error!`).
 - Implementa `IntoResponse` retornando la misma estructura de `ApiResponse`.
 
-### 3. `tenant` (`TenantContext` y Extractor Axum)
-- Representa el contexto de ejecución multi-inquilino (`tenant_id: Uuid`, `user_id: Option<Uuid>`, `scopes: Vec<String>`, `auth_source: AuthSource`).
+### 3. `tenant` (`TenantContext`, `JwksJwtValidator`, `CachedApiKeyValidator` y Feature Guard)
+- `TenantContext` representa el contexto de ejecución multi-inquilino (`tenant_id: Uuid`, `user_id: Option<Uuid>`, `scopes: Vec<String>`, `auth_source: AuthSource`, `enabled_features: Option<HashSet<String>>`).
 - Extractor `FromRequestParts` de Axum:
-  - Lee cabeceras de desarrollo / gateway: `X-Tenant-Id`, `X-User-Id`, `X-Scopes`, `X-Api-Key`.
-  - Estructurado para interceptar tokens JWT Bearer vía JWKS en fases posteriores.
+  - Valida `Authorization: Bearer <jwt>` (RS256 vía `JwksJwtValidator` con rotación de llaves `kid` y claim `features`).
+  - Valida `X-Api-Key` (SHA-256 vía `SqlxApiKeyValidator` + `CachedApiKeyValidator` con TTL 60s e `invalidate_tenant(tenant_id)`).
+  - Rechaza envío simultáneo de `Authorization` y `X-Api-Key` (`400 Bad Request`).
+  - Soporta cabeceras de desarrollo (`X-Tenant-Id`, `X-User-Id`, `X-Scopes`) únicamente cuando se compila con la feature opcional `dev-auth` (desactivada por defecto en producción).
+- Middleware `require_feature_layer` / `require_any_feature_layer`: valida módulos comerciales una sola vez por request (cacheando `TenantContext` en `req.extensions()`) y devuelve `403 MODULE_DISABLED` si el módulo está desactivado (fail-closed para `Jwt` y `ApiKey`).
+
+### 4. `money`, `webhooks` y `runtime`
+- `money`: validación ISO 4217 (`CurrencyCode`) y aritmética monetaria entera segura (`i64`/`i128` sin floats) compartida por `billing-api`, `catalog-api` y `bookings-api`.
+- `webhooks`: protección anti-SSRF (`validate_webhook_target_url` + `build_ssrf_safe_client` con pinning DNS), verificación QStash HS256 y `deliver_webhook`.
+- `runtime`: `SharedAuth`, `RouterOptions` (compatibilidad con `ikeda-monolith`) y `shutdown_signal()`.
 
 ### 4. `criteria` (Criteria Pattern Dinámico)
 - Estructuras serializables (`serde` + `utoipa`) para consultas complejas:

@@ -168,14 +168,16 @@ impl TenantContext {
 
     /// Checks whether a commercial feature/module is enabled for the current tenant.
     ///
-    /// When `enabled_features` is `None` (isolated unit tests / legacy dev headers without
-    /// feature claims), returns `true` to avoid breaking isolated tests. When populated (`Some`),
-    /// strictly checks membership in the resolved tenant feature set.
+    /// When `enabled_features` is `Some`, strictly checks membership in the resolved tenant feature set.
+    /// When `enabled_features` is `None`:
+    /// - Fails **closed** (`false`) for `AuthSource::Jwt` (all `identity-api` JWTs carry `features`).
+    /// - Allows (`true`) for `AuthSource::DevHeaders` and isolated legacy 2-column `ApiKey` test DBs
+    ///   (production `identity_db` `authenticate_api_key` always populates `Some(enabled_features)`).
     #[must_use]
     pub fn has_feature(&self, feature: &str) -> bool {
         match &self.enabled_features {
             Some(features) => features.contains(feature),
-            None => true,
+            None => !matches!(self.auth_source, AuthSource::Jwt),
         }
     }
 

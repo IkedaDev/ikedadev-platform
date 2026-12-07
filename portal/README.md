@@ -1,6 +1,6 @@
 # IkedaDev SaaS Portal (`portal/bff` + `portal/web`)
 
-Portal administrativo multi-tenant promovido como aplicación de primera clase dentro de `ikedadev-platform`. Integra de punta a punta los **8 microservicios en Rust** (`events-api`, `crm-api`, `identity-api`, `catalog-api`, `bookings-api`, `telemetry-api`, `content-api` y `media-api`) — o su versión **Monolito Modular Lite (`ikeda-monolith`)** — con **Auth Nativo** (Argon2id + RS256 JWKS + Refresh Tokens con rotación en `identity-api`), **Design System Kropy** con personalización dinámica por tenant (`tenants.config`), editor visual **TipTap** para Blog/CMS, Biblioteca de Medios transversal (`media-api`), trazabilidad `X-Request-Id` y telemetría/auditoría en tiempo real.
+Portal administrativo multi-tenant promovido como aplicación de primera clase dentro de `ikedadev-platform`. Integra de punta a punta los **9 microservicios en Rust** (`events-api`, `crm-api`, `identity-api`, `catalog-api`, `bookings-api`, `telemetry-api`, `content-api`, `media-api` y `billing-api`) — o su versión **Monolito Modular Lite (`ikeda-monolith`)** — con **Auth Nativo** (Argon2id + RS256 JWKS + Refresh Tokens con rotación en `identity-api`), **Design System Kropy** con personalización dinámica por tenant (`tenants.config`), editor visual **TipTap** para Blog/CMS, Biblioteca de Medios transversal (`media-api`), facturación multi-moneda (`billing-api`), trazabilidad `X-Request-Id` y telemetría/auditoría en tiempo real.
 
 ---
 
@@ -82,7 +82,7 @@ La autenticación es 100% nativa en `services/identity-api` (sin Keycloak):
 
 ### Nota sobre `PLATFORM_ADMIN_API_KEY` (Opcional)
 
-El BFF **no utiliza ninguna `TENANT_API_KEY` estática** para tráfico de negocio: todas las llamadas a los 6 microservicios reenvían estrictamente el JWT RS256 del usuario autenticado (`Authorization: Bearer <access_token>`).
+El BFF **no utiliza ninguna `TENANT_API_KEY` estática** para tráfico de negocio: todas las llamadas a los 9 microservicios reenvían estrictamente el JWT RS256 del usuario autenticado (`Authorization: Bearer <access_token>`).
 
 La variable de entorno opcional **`PLATFORM_ADMIN_API_KEY`** se utiliza **exclusivamente** en `portal/bff/src/routes/settings.ts` (lectura/actualización de `tenants.config` en `identity-api` y resolución pública de `GET /api/branding/:slug`), en caso de que un usuario `tenant:admin` no posea el rol `platform:admin` en su JWT. El BFF impone siempre el `tenantId` extraído de la sesión autenticada, por lo que ningún tenant puede leer o modificar la configuración de otro.
 
@@ -90,7 +90,7 @@ La variable de entorno opcional **`PLATFORM_ADMIN_API_KEY`** se utiliza **exclus
 
 ## Librería de Componentes UI (`portal/web/src/ui/`)
 
-Todas las vistas del portal (`DashboardView`, `ClientsView`, `CatalogView`, `BookingsView`, `TelemetryView`, `IdentityView`, `SettingsView` y `LoginView`) están construidas sobre un sistema de componentes reutilizables en `portal/web/src/ui/` y `portal/web/src/components/` con estilos puros en `src/styles/tokens.css` y `src/styles/ui.css`:
+Todas las vistas del portal (`DashboardView`, `ClientsView`, `CatalogView`, `BookingsView`, `ContentView`, `SiteSectionsView`, `MediaView`, `BillingView`, `MyPlanView`, `PlatformTenantsView`, `PlatformBillingView`, `TelemetryView`, `IdentityView`, `SettingsView` y `LoginView`) están construidas sobre un sistema de componentes reutilizables en `portal/web/src/ui/` y `portal/web/src/components/` con estilos puros en `src/styles/tokens.css` y `src/styles/ui.css`:
 
 - **`DataTable<T>`:** tabla genérica con búsqueda integrada, ordenamiento, paginación unificada, filas `<Skeleton />` durante carga, `<EmptyState />` cuando no hay resultados y transformación automática a tarjetas apiladas en pantallas `<768px`.
 - **`DrawerProvider` (`useDrawer()`):** panel lateral deslizante (`sm` | `md` | `lg`) con backdrop difuminado, cabecera/pie fijos, cierre con `Escape`/clic exterior y advertencia de cambios sin guardar.
@@ -103,7 +103,7 @@ Todas las vistas del portal (`DashboardView`, `ClientsView`, `CatalogView`, `Boo
 
 ## Observabilidad, Auditoría y Telemetría
 
-- **Correlación `X-Request-Id` de extremo a extremo:** El BFF reutiliza el `X-Request-Id` entrante o genera un UUID nuevo, lo reenvía en todas las llamadas hacia los 6 microservicios Rust y lo devuelve en la respuesta HTTP para correlacionar trazas en logs y eventos.
+- **Correlación `X-Request-Id` de extremo a extremo:** El BFF reutiliza el `X-Request-Id` entrante o genera un UUID nuevo, lo reenvía en todas las llamadas hacia los 9 microservicios Rust y lo devuelve en la respuesta HTTP para correlacionar trazas en logs y eventos.
 - **Auditoría asíncrona (`AUDIT` fire-and-forget):** Al crear o actualizar clientes (`client.created`, `client.updated`), ítems del catálogo (`catalog.created`, `catalog.updated`), reservas (`booking.created`, `booking.updated`, `booking.cancelled`) o ajustes del negocio, el BFF registra eventos `AUDIT` en `telemetry-api` (`TELEMETRY_API_URL`) de forma asíncrona sin bloquear la operación principal.
 - **Endpoints BFF `/api/telemetry/*`:**
   - `POST /api/telemetry/track`: recibe lotes de eventos `TRACKING` desde el frontend y los envía a `POST /v1/events/batch`.
@@ -121,10 +121,10 @@ Todas las vistas del portal (`DashboardView`, `ClientsView`, `CatalogView`, `Boo
 Desde la raíz del monorepo (`ikedadev-platform/`):
 
 ```bash
-# Opción A — Modo Lite (Monolito Modular < 1 GB RAM: Postgres 16 + ikeda-monolith + portal-bff)
+# Opción A — Modo Lite (Monolito Modular < 1 GB RAM: Postgres 17 + ikeda-monolith + portal-bff)
 docker compose -f docker-compose.lite.yml up -d --build
 
-# Opción B — Stack Microservicios completo: PostgreSQL 17 + 8 microservicios Rust
+# Opción B — Stack Microservicios completo: PostgreSQL 17 + 9 microservicios Rust
 docker compose --profile full up -d --build
 
 # Opcional: sumar observabilidad local (Loki :3100 + Promtail + Grafana :3000)
@@ -133,7 +133,7 @@ docker compose --profile full --profile observability up -d --build
 
 Verifica los endpoints:
 - JWKS Nativo (Microservicios): `http://localhost:8082/.well-known/jwks.json` (o `http://localhost:8080/identity/.well-known/jwks.json` en modo Lite)
-- Microservicios Rust: `http://localhost:8080/health` .. `8087/health` (o `http://localhost:8080/ready` en modo Lite)
+- Microservicios Rust: `http://localhost:8080/health` .. `8088/health` (o `http://localhost:8080/ready` en modo Lite)
 
 ### 2. Configurar e instalar `portal/bff` y `portal/web`
 

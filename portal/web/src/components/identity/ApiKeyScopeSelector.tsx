@@ -299,6 +299,47 @@ const FALLBACK_SCOPE_GROUPS: ScopeApiGroup[] = [
     ],
   },
   {
+    api: 'billing',
+    label: 'Cobros y Suscripciones',
+    feature_flag: 'billing',
+    features: [
+      {
+        id: 'general',
+        label: 'Facturas, Planes y Pasarelas',
+        scopes: [
+          {
+            scope: 'billing:read',
+            api: 'billing',
+            feature: 'general',
+            action: 'read',
+            description: 'Consultar facturas, planes, suscripciones y estado de pasarelas.',
+          },
+          {
+            scope: 'billing:write',
+            api: 'billing',
+            feature: 'general',
+            action: 'write',
+            description: 'Emitir facturas, iniciar cobros, gestionar planes y suscripciones.',
+          },
+          {
+            scope: 'billing:refund',
+            api: 'billing',
+            feature: 'general',
+            action: 'refund',
+            description: 'Procesar reembolsos totales o parciales sobre cobros pagados.',
+          },
+          {
+            scope: 'billing:gateways:write',
+            api: 'billing',
+            feature: 'general',
+            action: 'write',
+            description: 'Configurar credenciales y webhooks de pasarelas de pago.',
+          },
+        ],
+      },
+    ],
+  },
+  {
     api: 'identity',
     label: 'Identidad',
     feature_flag: null,

@@ -16,11 +16,11 @@
 | `telemetry-api` | `8085` | `/telemetry` | `full` (`telemetry`) | `256 KiB` (`512 KiB` `/v1/events/batch`) |
 | `content-api` | `8086` | `/content` | `lite` (`content`) | `1 MiB` |
 | `media-api` | `8087` | `/media` | `lite` (`media`) | `256 KiB` (PUT local: `max_file + 64 KiB`) |
-| `billing-api` | `8088` | `/billing` | `full` (`billing`) o `lite,billing` | `512 KiB` |
+| `billing-api` | `8088` | `/billing` | `lite` (`billing`) | `512 KiB` |
 
-- **Monolito (`ikeda-monolith`):** `default = ["lite"]` (7 módulos sin `telemetry` ni `billing`); `full = ["lite", "telemetry", "billing"]` (también combinable como `FEATURES="lite,billing"`). Expone `GET /health` (`ApiResponse<{status,service,version,modules}>`) y `GET /ready` (`200|503`, `{success, data: {status:"ready"|"degraded", service, modules, databases}}`).
+- **Monolito (`ikeda-monolith`):** `default = ["lite"]` (8 módulos incluyendo `billing`, sin `telemetry`); `full = ["lite", "telemetry"]` (todos los 9 módulos). Expone `GET /health` (`ApiResponse<{status,service,version,modules}>`) y `GET /ready` (`200|503`, `{success, data: {status:"ready"|"degraded", service, modules, databases}}`).
 - **Rutas públicas por servicio:** `GET /health` (`ApiResponse<{status,service,version}>`), `GET /openapi.json`, `GET /swagger-ui`. En monolito se prefijan (ej. `/crm/v1/clients`).
-- **Enforcement global de módulos comerciales (`403 MODULE_DISABLED`):** Todos los endpoints protegidos `/v1/*` de los 7 servicios de dominio (`crm`, `catalog`, `events`, `bookings`, `media`, `telemetry`, y `content` dividido en `blog` / `site_sections`) verifican mediante `ikeda-core` (`require_feature_layer`) que el módulo comercial esté activo en `tenants.config.features` (tanto para JWT como para `X-Api-Key`). Si el módulo está desactivado, devuelven `403 Forbidden` con `{ "success": false, "code": "MODULE_DISABLED", "message": "..." }`.
+- **Enforcement global de módulos comerciales (`403 MODULE_DISABLED`):** Todos los endpoints protegidos `/v1/*` de los 8 servicios de dominio (`crm`, `catalog`, `events`, `bookings`, `media`, `billing`, `telemetry`, y `content` dividido en `blog` / `site_sections`) verifican mediante `ikeda-core` (`require_feature_layer`) que el módulo comercial esté activo en `tenants.config.features` (tanto para JWT como para `X-Api-Key`). Si el módulo está desactivado, devuelven `403 Forbidden` con `{ "success": false, "code": "MODULE_DISABLED", "message": "..." }`.
   - **Guía para consumidores SSG/SSR (Astro, Next.js, BFFs externos):** Ante `403` con `code: "MODULE_DISABLED"`, el consumidor **debe omitir silenciosamente la sección/módulo del sitio** (en lugar de abortar el build), de modo que el Deploy Hook disparado al desactivar un módulo reconstruya el sitio limpiamente sin esa funcionalidad.
 
 ---
@@ -52,7 +52,7 @@
   - `429`: header `Retry-After: <secs>`, `data: { retry_after_secs }`.
 
 ### 2.3 Catálogo Completo de Scopes (`GET /v1/api-keys/scopes`)
-El catálogo oficial en `services/identity-api/src/domain/scopes.rs` define **23 scopes granulares** (más 3 legacy de compatibilidad). Wildcard `*` y roles `platform:admin`/`tenant:admin` están **prohibidos** en API Keys (`403`).
+El catálogo oficial en `services/identity-api/src/domain/scopes.rs` define **29 scopes granulares** (más 3 legacy de compatibilidad). Wildcard `*` y roles `platform:admin`/`tenant:admin` están **prohibidos** en API Keys (`403`).
 
 | API | Feature | Scope | Permiso Efectivo |
 | :--- | :--- | :--- | :--- |
@@ -79,6 +79,10 @@ El catálogo oficial en `services/identity-api/src/domain/scopes.rs` define **23
 | `bookings` | `general` | `bookings:write` | Crear, actualizar, transicionar estado y eliminar reservas. |
 | `telemetry` | `general` | `telemetry:read` | Buscar eventos, consultar timeline de cliente y métricas. |
 | `telemetry` | `general` | `telemetry:write` | Ingestar eventos `TRACKING`/`AUDIT` (individual y batch). |
+| `billing` | `general` | `billing:read` | Consultar facturas, planes, suscripciones y estado de pasarelas. |
+| `billing` | `general` | `billing:write` | Emitir facturas de clientes, iniciar cobros, gestionar planes y suscripciones. |
+| `billing` | `general` | `billing:refund` | Procesar reembolsos totales o parciales sobre cobros pagados. |
+| `billing` | `general` | `billing:gateways:write` | Configurar credenciales y webhooks de pasarelas de pago. |
 | `identity` | `general` | `identity:read` | Leer usuarios, API Keys y catálogo de scopes del tenant. |
 | `identity` | `general` | `identity:write` | Crear/revocar API Keys y crear/eliminar usuarios del tenant (sin escalar admin). |
 
@@ -141,7 +145,7 @@ Solo **3 endpoints** implementan `ETag` (SHA-256 truncado a 24 hex entre comilla
 
 ---
 
-## 4. Referencia de Endpoints (Los 8 Servicios)
+## 4. Referencia de Endpoints (Los 9 Servicios)
 
 ### 4.1 `identity-api` (`:8082` | `/identity`)
 > **Nota:** No existen `/v1/tenants/me` ni `/v1/tenants/by-slug/{slug}/branding` en `identity-api`. El propio tenant se consulta con `GET /v1/tenants/{id}` (permitido si `ctx.tenant_id == id` o `platform:admin`).
@@ -455,6 +459,7 @@ Servicio multi-moneda (`CLP`, `USD`, `ARS`, etc., unidad mínima `BIGINT` + `min
 | `GET /v1/platform-subscriptions/tenant/{tenant_id}` | `platform:admin` | — | `200` `Api<PlatformSubscription>` |
 | `GET /v1/platform-subscriptions/gateways` | `platform:admin` | — | `200` `Api<PlatformCheckoutGatewayOption[]>` (pasarelas dinámicas activas y registradas en `PaymentGatewayRegistry` con `supports_auto_recurring` + `MANUAL`) |
 | `POST /v1/platform-subscriptions` · `PATCH /v1/platform-subscriptions/{id}` | `platform:admin` | `CreatePlatformSubscriptionCommand` / `UpdatePlatformSubscriptionCommand` (dispara webhooks firmados `platform.subscription.*` al cambiar estado) | `201`/`200` `Api<PlatformSubscription>` |
+| `POST /v1/platform-subscriptions/process-due` | `platform:admin` | `ProcessDuePlatformSubscriptionsCommand` (`{ grace_period_days?: 3 }` `0..=30`); idempotente y no destructivo: pasa `ACTIVE`/`TRIALING` vencidos -> `PAST_DUE` (o `SUSPENDED` si `grace_period_days == 0`) y `PAST_DUE` con gracia vencida -> `SUSPENDED`, omitiendo siempre el tenant colector/llamante y disparando webhooks firmados (`X-Ikeda-Signature`) hacia `platform_billing_webhooks` y `BILLING_OUTBOUND_WEBHOOK_URL` | `200` `Api<ProcessDuePlatformSubscriptionsResult>` |
 | `POST /v1/platform-subscriptions/{id}/checkout` | `platform:admin` | `CreatePlatformSubscriptionCheckoutCommand` (`target_tenant_id?`, `provider?`, `environment?`, `payer_email?`, `payment_method_type?`, `discount_amount_snapshot?`, `applied_offer_id?`, `Idempotency-Key?`); genera `Invoice` inmutable + `PaymentTransaction` (`checkout_url` en pasarelas externas o liquidación inmediata en `MANUAL` que activa/extiende `current_period_end` sin perder días vigentes, limpia `grace_period_ends_at` y dispara `platform.subscription.reactivated` con `site_action: "activate"` si venía suspendida/en mora) | `201` `Api<PlatformSubscriptionCheckoutResult>` |
 | `POST /v1/platform-subscriptions/{id}/recurring` | `platform:admin` | `SetupPlatformRecurringCommand` (`target_tenant_id?`, `provider?`, `environment?`, `payer_email?`, `back_url?`, `Idempotency-Key?` con replay y `409` ante payload distinto); inicia la suscripción recurrente en la pasarela online compatible (`supports_auto_recurring=true`) y devuelve `checkout_url` de autorización | `201` `Api<PlatformRecurringSetupResult>` |
 | `DELETE /v1/platform-subscriptions/{id}/recurring` | `platform:admin` | Query opcional `?target_tenant_id=<uuid>`; cancela el débito automático en la pasarela y retorna la suscripción a `billing_mode: INVOICE` sin perder los días pagados | `200` `Api<PlatformSubscription>` |

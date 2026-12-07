@@ -15,21 +15,47 @@ fn is_blocked_ipv4(ip: Ipv4Addr) -> bool {
         || ip.is_multicast()
         || ip.is_documentation()
         || (octets[0] == 100 && (octets[1] & 0b1100_0000) == 64) // 100.64.0.0/10 CGNAT
+        || (octets[0] == 198 && (octets[1] & 0xfe) == 18) // 198.18.0.0/15 Benchmarking
+        || octets[0] >= 240 // 240.0.0.0/4 Reserved Class E
         || octets[0] == 0 // 0.0.0.0/8
 }
 
-/// Checks if an IPv6 address is loopback, unique-local, link-local, or mapped to a blocked IPv4.
+/// Checks if an IPv6 address is loopback, unique-local, link-local, NAT64, or mapped to a blocked IPv4.
 #[must_use]
 fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
     if let Some(v4) = ip.to_ipv4_mapped() {
         return is_blocked_ipv4(v4);
     }
-    let seg0 = ip.segments()[0];
+    let segs = ip.segments();
+    // NAT64 Well-Known Prefix 64:ff9b::/96 (RFC 6052)
+    if segs[0] == 0x0064
+        && segs[1] == 0xff9b
+        && segs[2] == 0
+        && segs[3] == 0
+        && segs[4] == 0
+        && segs[5] == 0
+    {
+        let embedded_v4 = Ipv4Addr::new(
+            (segs[6] >> 8) as u8,
+            (segs[6] & 0xff) as u8,
+            (segs[7] >> 8) as u8,
+            (segs[7] & 0xff) as u8,
+        );
+        return is_blocked_ipv4(embedded_v4);
+    }
+    // Deprecated IPv4-compatible IPv6 (::/96)
+    if segs[0] == 0 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0 && segs[4] == 0 && segs[5] == 0
+    {
+        return true;
+    }
+    let seg0 = segs[0];
     ip.is_loopback() // ::1
         || ip.is_unspecified() // ::
         || ip.is_multicast()
         || (seg0 & 0xfe00) == 0xfc00 // fc00::/7 Unique Local (ULA)
         || (seg0 & 0xffc0) == 0xfe80 // fe80::/10 Link-Local
+        || (seg0 & 0xffc0) == 0xfec0 // fec0::/10 Deprecated Site-Local
+        || (seg0 == 0x2001 && segs[1] == 0x0db8) // 2001:db8::/32 Documentation
 }
 
 /// Checks if an IP address is blocked by SSRF policy.

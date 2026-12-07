@@ -15,7 +15,9 @@ use crate::application::use_cases::{
     },
     plan_use_cases::{CreatePlanCommand, UpdatePlanCommand},
     platform_subscription_use_cases::{
-        CreatePlatformSubscriptionCommand, UpdatePlatformSubscriptionCommand,
+        CreatePlatformSubscriptionCommand, PlatformSubscriptionDueTransition,
+        ProcessDuePlatformSubscriptionsCommand, ProcessDuePlatformSubscriptionsResult,
+        UpdatePlatformSubscriptionCommand,
     },
     platform_webhook_use_cases::{
         CreatePlatformBillingWebhookCommand, UpdatePlatformBillingWebhookCommand,
@@ -78,6 +80,7 @@ use utoipa_swagger_ui::{Config as SwaggerConfig, SwaggerUi};
         platform_subscriptions::get_platform_subscription_by_tenant,
         platform_subscriptions::list_platform_checkout_gateways,
         platform_subscriptions::create_platform_subscription,
+        platform_subscriptions::process_due_platform_subscriptions,
         platform_subscriptions::update_platform_subscription,
         platform_subscriptions::checkout_platform_subscription,
         platform_subscriptions::setup_platform_recurring,
@@ -108,6 +111,10 @@ use utoipa_swagger_ui::{Config as SwaggerConfig, SwaggerUi};
             ApiResponse<Vec<SubscriptionLifecycleEvent>>,
             ApiResponse<PlatformSubscription>,
             ApiResponse<Vec<PlatformSubscription>>,
+            ApiResponse<ProcessDuePlatformSubscriptionsResult>,
+            ProcessDuePlatformSubscriptionsCommand,
+            ProcessDuePlatformSubscriptionsResult,
+            PlatformSubscriptionDueTransition,
             ApiResponse<Vec<Invoice>>,
             ApiResponse<Vec<PlatformCheckoutGatewayOption>>,
             ApiResponse<PlatformSubscriptionCheckoutResult>,
@@ -311,6 +318,10 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
             "/v1/platform-subscriptions",
             get(platform_subscriptions::list_all_platform_subscriptions)
                 .post(platform_subscriptions::create_platform_subscription),
+        )
+        .route(
+            "/v1/platform-subscriptions/process-due",
+            post(platform_subscriptions::process_due_platform_subscriptions),
         )
         .route(
             "/v1/platform-subscriptions/invoices",

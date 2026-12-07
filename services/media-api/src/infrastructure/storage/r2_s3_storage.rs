@@ -30,10 +30,12 @@ pub struct R2S3ObjectStorage {
 
 impl R2S3ObjectStorage {
     pub fn new(config: R2Config) -> Self {
-        Self {
-            config,
-            http: reqwest::Client::new(),
-        }
+        let http = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .timeout(std::time::Duration::from_secs(15))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self { config, http }
     }
 
     fn endpoint(&self) -> String {

@@ -10,8 +10,8 @@ Esta guía documenta cómo compilar, ejecutar y entregar versiones personalizada
 
 | Feature / Perfil | Módulos incluidos | Prefijos HTTP | Bases PostgreSQL requeridas |
 | :--- | :--- | :--- | :--- |
-| **`lite`** *(default)* | `identity`, `crm`, `events`, `catalog`, `bookings`, `content`, `media` | `/identity`, `/crm`, `/events`, `/catalog`, `/bookings`, `/content`, `/media` | `identity_db`, `crm_db`, `events_db`, `catalog_db`, `bookings_db`, `content_db`, `media_db` |
-| **`full`** | `lite` + `telemetry` | Todos los anteriores + `/telemetry` | Las 7 de `lite` + `telemetry_db` |
+| **`lite`** *(default)* | `identity`, `crm`, `events`, `catalog`, `bookings`, `content`, `media`, `billing` | `/identity`, `/crm`, `/events`, `/catalog`, `/bookings`, `/content`, `/media`, `/billing` | `identity_db`, `crm_db`, `events_db`, `catalog_db`, `bookings_db`, `content_db`, `media_db`, `billing_db` |
+| **`full`** | `lite` + `telemetry` | Todos los anteriores + `/telemetry` | Las 8 de `lite` + `telemetry_db` |
 | **`identity`** *(obligatorio para Auth Nativo)* | Tenants, API Keys, Usuarios, Auth Nativo RS256/JWKS | `/identity` | `identity_db` |
 | **`crm`** | Clientes y búsqueda `Criteria` | `/crm` | `crm_db` |
 | **`events`** | Calendarios, recurrencias y disponibilidad | `/events` | `events_db` |
@@ -19,6 +19,7 @@ Esta guía documenta cómo compilar, ejecutar y entregar versiones personalizada
 | **`bookings`** | Reservas con snapshots e idempotencia *(para flujo completo en BFF requiere `events` + `catalog` + `crm`)* | `/bookings` | `bookings_db` |
 | **`content`** | Headless CMS (artículos TipTap, revisiones, taxonomías, webhooks SSG) | `/content` | `content_db` |
 | **`media`** | Biblioteca de medios transversal (R2 / local dev HMAC) | `/media` | `media_db` |
+| **`billing`** | Facturación multi-moneda, suscripciones de clientes y SaaS, Mercado Pago | `/billing` | `billing_db` |
 | **`telemetry`** *(opcional)* | Eventos `TRACKING`/`AUDIT`, timeline y métricas | `/telemetry` | `telemetry_db` |
 
 > **Regla de oro:** Incluye siempre `identity` en cualquier build monolito que use Auth Nativo. Si un módulo no se compila, su prefijo responde `404 Not Found`.
@@ -46,10 +47,10 @@ Esta guía documenta cómo compilar, ejecutar y entregar versiones personalizada
 
 ### Linux / macOS / Git Bash
 ```bash
-# 1. Perfil Lite por defecto (7 módulos; sin telemetry)
+# 1. Perfil Lite por defecto (8 módulos incluyendo billing; sin telemetry)
 docker compose -f docker-compose.lite.yml up -d --build
 
-# 2. Perfil Full (8 módulos incluyendo telemetry)
+# 2. Perfil Full (9 módulos incluyendo telemetry)
 docker compose -f docker-compose.lite.yml down -v
 IKEDA_FEATURES="full" docker compose -f docker-compose.lite.yml up -d --build
 

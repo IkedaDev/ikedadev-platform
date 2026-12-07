@@ -1,4 +1,13 @@
-import { ChevronDown, ChevronRight, Eye, EyeOff, KeyRound, Sparkles, Wand2 } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronRight,
+  CreditCard,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Sparkles,
+  Wand2,
+} from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { BffApiError, bffClient } from '../../api/bffClient';
 import type { ApiKeyScopeCatalog, OnboardTenantResult, TenantFeatures } from '../../types/api';
@@ -61,6 +70,17 @@ export function OnboardTenantDrawer({
   const [apiKeyName, setApiKeyName] = useState('Integración Principal');
   const [apiKeyScopes, setApiKeyScopes] = useState<string[]>(['content:sections:read']);
   const [scopeCatalog, setScopeCatalog] = useState<ApiKeyScopeCatalog | null>(null);
+
+  // Block 6: Optional Initial SaaS Subscription (collapsible)
+  const [subOpen, setSubOpen] = useState(false);
+  const [createSub, setCreateSub] = useState(false);
+  const [subPlanCode, setSubPlanCode] = useState('IKEDA-PRO');
+  const [subPlanName, setSubPlanName] = useState('Plan Profesional');
+  const [subAmount, setSubAmount] = useState('29990');
+  const [subStatus, setSubStatus] = useState<'TRIALING' | 'ACTIVE'>('TRIALING');
+  const [subInterval, setSubInterval] = useState<'WEEK' | 'MONTH' | 'QUARTER' | 'YEAR'>('MONTH');
+  const [subTrialDays, setSubTrialDays] = useState('14');
+  const [subGateway, setSubGateway] = useState<'MERCADOPAGO' | 'MANUAL'>('MERCADOPAGO');
 
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -143,6 +163,28 @@ export function OnboardTenantDrawer({
       }
     }
 
+    let parsedSubAmount = 0;
+    let parsedTrialDays: number | undefined;
+    if (createSub) {
+      if (!subPlanCode.trim() || !subPlanName.trim()) {
+        setFormError('Completa el código y nombre del plan SaaS inicial.');
+        return;
+      }
+      parsedSubAmount = Number.parseInt(subAmount, 10);
+      if (!Number.isFinite(parsedSubAmount) || parsedSubAmount < 0) {
+        setFormError('El monto del plan SaaS debe ser un entero mayor o igual a 0.');
+        return;
+      }
+      if (subStatus === 'TRIALING') {
+        const td = Number.parseInt(subTrialDays, 10);
+        if (!Number.isFinite(td) || td < 1 || td > 90) {
+          setFormError('Los días de prueba deben estar entre 1 y 90.');
+          return;
+        }
+        parsedTrialDays = td;
+      }
+    }
+
     setSaving(true);
     try {
       const suppliedPassword = createAdmin ? adminPassword.trim() || undefined : undefined;
@@ -168,6 +210,21 @@ export function OnboardTenantDrawer({
           ? {
               name: apiKeyName.trim(),
               scopes: apiKeyScopes,
+            }
+          : undefined,
+        initialSubscription: createSub
+          ? {
+              plan_code: subPlanCode.trim(),
+              plan_name: subPlanName.trim(),
+              status: subStatus,
+              billing_interval: subInterval,
+              interval_count: 1,
+              amount: parsedSubAmount,
+              currency,
+              tax_rate_bps: 0,
+              tax_included: true,
+              gateway_provider: subGateway,
+              ...(parsedTrialDays ? { trial_days: parsedTrialDays } : {}),
             }
           : undefined,
       });
@@ -488,6 +545,132 @@ export function OnboardTenantDrawer({
                   disabled={saving}
                 />
               </>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Block 6: Optional Initial SaaS Subscription (Collapsible) */}
+      <section className="platform-form-section platform-collapsible">
+        <button
+          type="button"
+          className="platform-collapsible-trigger"
+          onClick={() => setSubOpen((prev) => !prev)}
+          aria-expanded={subOpen}
+        >
+          <span className="row-xs">
+            {subOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+            <CreditCard size={15} />
+            <span className="platform-section-title">6. Plan SaaS inicial (opcional)</span>
+          </span>
+          <span className="text-xs text-muted">{createSub ? 'Activado' : 'Opcional'}</span>
+        </button>
+
+        {subOpen && (
+          <div className="stack-sm">
+            <Checkbox
+              wrapperClassName="platform-section-checkbox"
+              checked={createSub}
+              onChange={(e) => {
+                setCreateSub(e.target.checked);
+                markDirty();
+              }}
+              label={<span className="text-sm">Asignar suscripción SaaS junto con el alta</span>}
+            />
+
+            {createSub && (
+              <div className="stack-sm">
+                <div className="form-grid-2">
+                  <Input
+                    label="Código de plan"
+                    required
+                    placeholder="IKEDA-PRO"
+                    value={subPlanCode}
+                    onChange={(e) => {
+                      setSubPlanCode(e.target.value);
+                      markDirty();
+                    }}
+                  />
+                  <Input
+                    label="Nombre del plan"
+                    required
+                    placeholder="Plan Profesional"
+                    value={subPlanName}
+                    onChange={(e) => {
+                      setSubPlanName(e.target.value);
+                      markDirty();
+                    }}
+                  />
+                </div>
+
+                <div className="form-grid-2">
+                  <Input
+                    label={`Monto (${currency}, unidad mínima entera)`}
+                    type="number"
+                    min={0}
+                    step={1}
+                    required
+                    value={subAmount}
+                    onChange={(e) => {
+                      setSubAmount(e.target.value);
+                      markDirty();
+                    }}
+                  />
+                  <Select
+                    label="Ciclo de cobro"
+                    value={subInterval}
+                    onChange={(e) => {
+                      setSubInterval(e.target.value as 'WEEK' | 'MONTH' | 'QUARTER' | 'YEAR');
+                      markDirty();
+                    }}
+                  >
+                    <option value="MONTH">Mensual</option>
+                    <option value="QUARTER">Trimestral</option>
+                    <option value="YEAR">Anual</option>
+                    <option value="WEEK">Semanal</option>
+                  </Select>
+                </div>
+
+                <div className="form-grid-2">
+                  <Select
+                    label="Estado inicial"
+                    value={subStatus}
+                    onChange={(e) => {
+                      setSubStatus(e.target.value as 'TRIALING' | 'ACTIVE');
+                      markDirty();
+                    }}
+                  >
+                    <option value="TRIALING">En prueba</option>
+                    <option value="ACTIVE">Activa</option>
+                  </Select>
+                  <Select
+                    label="Pasarela preferida"
+                    value={subGateway}
+                    onChange={(e) => {
+                      setSubGateway(e.target.value as 'MERCADOPAGO' | 'MANUAL');
+                      markDirty();
+                    }}
+                  >
+                    <option value="MERCADOPAGO">Mercado Pago</option>
+                    <option value="MANUAL">Manual / Transferencia</option>
+                  </Select>
+                </div>
+
+                {subStatus === 'TRIALING' && (
+                  <Input
+                    label="Días de prueba (1–90)"
+                    type="number"
+                    min={1}
+                    max={90}
+                    step={1}
+                    value={subTrialDays}
+                    onChange={(e) => {
+                      setSubTrialDays(e.target.value);
+                      markDirty();
+                    }}
+                  />
+                )}
+              </div>
             )}
           </div>
         )}

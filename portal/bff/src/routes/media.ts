@@ -212,6 +212,15 @@ mediaRoutes.delete('/:id', async (c) => {
     );
   }
   const permanent = c.req.query('permanent') === 'true';
+  if (!isTenantAdmin(ctx.roles)) {
+    const existing = await mediaClient.getById(id, ctx);
+    if (existing.context === 'branding') {
+      return forbiddenResponse(
+        c,
+        'Solo administradores pueden eliminar archivos de identidad visual (branding).',
+      );
+    }
+  }
   await mediaClient.delete(id, permanent, ctx);
 
   if (permanent) {
@@ -240,6 +249,15 @@ mediaRoutes.post('/:id/restore', async (c) => {
       { success: false, code: 'VALIDATION_ERROR', message: 'ID de archivo inválido' },
       422,
     );
+  }
+  if (!isTenantAdmin(ctx.roles)) {
+    const existing = await mediaClient.getById(id, ctx).catch(() => null);
+    if (existing?.context === 'branding') {
+      return forbiddenResponse(
+        c,
+        'Solo administradores pueden restaurar archivos de identidad visual (branding).',
+      );
+    }
   }
   const data = await mediaClient.restore(id, ctx);
   return c.json({ success: true, data });

@@ -54,6 +54,7 @@ export function MediaView({ user }: MediaViewProps) {
   const [editingAltId, setEditingAltId] = useState<string | null>(null);
   const [altDraft, setAltDraft] = useState('');
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
+  const [busyRowAction, setBusyRowAction] = useState<'soft' | 'purge' | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -165,6 +166,7 @@ export function MediaView({ user }: MediaViewProps) {
     if (!ok) return;
 
     setBusyRowId(asset.id);
+    setBusyRowAction(permanent ? 'purge' : 'soft');
     try {
       await bffClient.deleteMediaAsset(asset.id, permanent);
       toast.success(permanent ? 'Archivo purgado definitivamente' : 'Archivo ocultado de la galería');
@@ -173,6 +175,7 @@ export function MediaView({ user }: MediaViewProps) {
       // handled
     } finally {
       setBusyRowId(null);
+      setBusyRowAction(null);
     }
   };
 
@@ -350,14 +353,14 @@ export function MediaView({ user }: MediaViewProps) {
                     >
                       Copiar URL
                     </Button>
-                    {canDelete && (
+                    {canDelete && (asset.context !== 'branding' || isTenantAdmin) && (
                       <div className="row-xs">
                         <Button
                           size="sm"
                           variant="ghost"
                           icon={<Trash2 size={13} />}
                           disabled={isBusy}
-                          isLoading={isBusy}
+                          isLoading={isBusy && busyRowAction === 'soft'}
                           onClick={() => handleDelete(asset, false)}
                           title="Ocultar (Soft Delete)"
                           aria-label={`Ocultar ${asset.file_name}`}
@@ -366,6 +369,7 @@ export function MediaView({ user }: MediaViewProps) {
                           size="sm"
                           variant="ghost"
                           disabled={isBusy}
+                          isLoading={isBusy && busyRowAction === 'purge'}
                           onClick={() => handleDelete(asset, true)}
                           title="Purgar definitivamente de almacenamiento"
                         >

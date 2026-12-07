@@ -1,4 +1,6 @@
-use crate::application::rbac::{require_billing_read, require_billing_write};
+use crate::application::rbac::{
+    require_billing_read, require_billing_write, require_platform_admin,
+};
 use crate::domain::models::{Invoice, InvoiceItem, InvoiceStatus};
 use crate::domain::repositories::{IdempotencyRepository, InvoiceRepository};
 use crate::domain::services::{
@@ -72,6 +74,15 @@ impl InvoiceUseCases {
         idempotency_key: Option<&str>,
     ) -> Result<Invoice, AppError> {
         require_billing_write(ctx)?;
+
+        let touches_platform_subscription = cmd.platform_subscription_id.is_some()
+            || cmd
+                .metadata
+                .as_object()
+                .is_some_and(|m| m.contains_key("platform_subscription_tenant_id"));
+        if touches_platform_subscription {
+            require_platform_admin(ctx)?;
+        }
 
         if !matches!(cmd.status, InvoiceStatus::Draft | InvoiceStatus::Open) {
             return Err(AppError::BadRequest(

@@ -56,4 +56,9 @@ cd portal/bff && npx tsc --noEmit && npm test
 cd portal/web && npx tsc --noEmit && npm run build
 ```
 
+7. **Typecheck, Tests y Build del SDK TypeScript (`packages/sdk`)**
+```bash
+cd packages/sdk && npm run typecheck && npm test && npm run build
+```
+
 > **Criterio de éxito:** Todos los pasos deben finalizar con exit code `0` y sin warnings.

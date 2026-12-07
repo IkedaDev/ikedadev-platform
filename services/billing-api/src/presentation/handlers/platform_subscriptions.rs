@@ -5,7 +5,8 @@ use crate::application::use_cases::payment_use_cases::{
     SetupPlatformRecurringCommand,
 };
 use crate::application::use_cases::platform_subscription_use_cases::{
-    CreatePlatformSubscriptionCommand, UpdatePlatformSubscriptionCommand,
+    CreatePlatformSubscriptionCommand, ProcessDuePlatformSubscriptionsCommand,
+    ProcessDuePlatformSubscriptionsResult, UpdatePlatformSubscriptionCommand,
 };
 use crate::domain::models::{Invoice, PlatformSubscription};
 use crate::presentation::state::AppState;
@@ -71,6 +72,26 @@ pub async fn get_platform_subscription_by_tenant(
 ) -> Result<ApiResponse<PlatformSubscription>, AppError> {
     let sub = state.platform_sub_uc.get_by_tenant(&ctx, tenant_id).await?;
     Ok(ApiResponse::ok(sub))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/platform-subscriptions/process-due",
+    tag = "Platform Subscriptions",
+    request_body = Option<ProcessDuePlatformSubscriptionsCommand>,
+    responses(
+        (status = 200, description = "Evaluated expired SaaS platform subscriptions (ACTIVE/TRIALING -> PAST_DUE, PAST_DUE -> SUSPENDED)", body = ApiResponse<ProcessDuePlatformSubscriptionsResult>),
+        (status = 403, description = "Forbidden: requires platform:admin")
+    )
+)]
+pub async fn process_due_platform_subscriptions(
+    State(state): State<AppState>,
+    ctx: TenantContext,
+    payload: Option<Json<ProcessDuePlatformSubscriptionsCommand>>,
+) -> Result<ApiResponse<ProcessDuePlatformSubscriptionsResult>, AppError> {
+    let cmd = payload.map(|j| j.0).unwrap_or_default();
+    let result = state.platform_sub_uc.process_due(&ctx, cmd).await?;
+    Ok(ApiResponse::ok(result))
 }
 
 #[utoipa::path(

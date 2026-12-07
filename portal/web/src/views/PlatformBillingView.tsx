@@ -137,7 +137,7 @@ export function PlatformBillingView() {
         ),
       });
     },
-    [openDrawer, loadOverview],
+    [openDrawer],
   );
 
   const filteredItems = useMemo(() => {

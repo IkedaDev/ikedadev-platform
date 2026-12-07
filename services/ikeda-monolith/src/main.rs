@@ -23,10 +23,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "IkedaDev Modular Monolith initialized."
     );
 
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
+    let cors = match std::env::var("CORS_ALLOWED_ORIGINS")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+    {
+        Some(raw) if raw.trim() != "*" => {
+            let origins: Vec<axum::http::HeaderValue> = raw
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .filter_map(|s| s.parse().ok())
+                .collect();
+            CorsLayer::new()
+                .allow_origin(origins)
+                .allow_methods(Any)
+                .allow_headers(Any)
+        }
+        _ => CorsLayer::new()
+            .allow_origin(Any)
+            .allow_methods(Any)
+            .allow_headers(Any),
+    };
 
     let app = monolith
         .router

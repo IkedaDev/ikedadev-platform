@@ -2,14 +2,14 @@
 
 ## 1. Modos de Despliegue (Microservicios vs Monolito Lite)
 - **Microservicios independientes (`docker-compose.yml`, Cloud Run, K3s):**
-  - Workflows por servicio en `.github/workflows/`: los 8 microservicios Rust (`<servicio>-api.yml`) + `portal-bff.yml`, además de `ci.yml` como quality gate en PR/push a `main` y `develop`.
-  - `identity-api` emite JWTs RS256 (`JWT_ISSUER=ikeda-identity`) usando `JWT_PRIVATE_KEY_PEM` (Secret Manager) + `JWT_KEY_ID` y publica `/.well-known/jwks.json`. Los otros 7 servicios apuntan `JWKS_URI` a `identity-api`. No existe Keycloak en la infraestructura.
+  - Workflows por servicio en `.github/workflows/`: los 9 microservicios Rust (`<servicio>-api.yml`) + `portal-bff.yml`, además de `ci.yml` como quality gate en PR/push a `main` y `develop`.
+  - `identity-api` emite JWTs RS256 (`JWT_ISSUER=ikeda-identity`) usando `JWT_PRIVATE_KEY_PEM` (Secret Manager) + `JWT_KEY_ID` y publica `/.well-known/jwks.json`. Los otros 8 servicios apuntan `JWKS_URI` a `identity-api`. No existe Keycloak en la infraestructura.
 - **Monolito Modular Lite (`docker-compose.lite.yml`, hardware mínimo < 1 GB RAM):**
   - Compilación parametrizada desde un único `services/ikeda-monolith/Dockerfile` (multi-stage `cargo-chef`, non-root `appuser` UID `10001`, sin `dev-auth`) mediante `ARG FEATURES`:
     - `docker build -f services/ikeda-monolith/Dockerfile --build-arg FEATURES="lite" .`
     - `docker build -f services/ikeda-monolith/Dockerfile --build-arg FEATURES="identity,crm,events" .`
     - `docker build -f services/ikeda-monolith/Dockerfile --build-arg FEATURES="full" .`
-  - `docker-compose.lite.yml` levanta `postgres:16-alpine` (`shared_buffers=128MB`, `max_connections=40`, `ikeda_app` `NOBYPASSRLS`), `ikeda-monolith` (`MONOLITH_DB_MAX_CONNECTIONS=4`) y `portal-bff` apuntando a `http://ikeda-monolith:8080/<modulo>`, más perfiles opcionales `--profile web` y `--profile tunnel` (`cloudflared`).
+  - `docker-compose.lite.yml` levanta `postgres:17-alpine` (`shared_buffers=128MB`, `max_connections=40`, `ikeda_app` `NOBYPASSRLS`), `ikeda-monolith` (`MONOLITH_DB_MAX_CONNECTIONS=4`) y `portal-bff` apuntando a `http://ikeda-monolith:8080/<modulo>`, más perfiles opcionales `--profile web` y `--profile tunnel` (`cloudflared`).
 
 ## 2. Convenciones de Cloud Run y GitHub Actions
 - **Gate obligatorio:** Todo job de deploy requiere `vars.GCP_DEPLOY_ENABLED == 'true'`.
@@ -21,7 +21,7 @@
 
 ## 3. IAM Privado y Topes de Costo (GCP + Neon)
 - **Red y Auth entre servicios:**
-  - Los 8 servicios Rust despliegan con `--no-allow-unauthenticated` y SA `platform-api-runtime`.
+  - Los 9 servicios Rust despliegan con `--no-allow-unauthenticated` y SA `platform-api-runtime`.
   - Solo `tenant-portal-bff` despliega con `--allow-unauthenticated`, SA `bff-invoker` (`roles/run.invoker`) y `GCP_IAM_AUTH=true` (`X-Serverless-Authorization`).
 - **Topes de costo estrictos (capa gratuita Tier 1):**
   - Región bloqueada a `us-central1`.
@@ -36,4 +36,4 @@
 
 ## 5. SDK TypeScript Oficial (`packages/sdk/`)
 - `packages/sdk/` aloja el paquete `@ikedadev/sdk` (cero dependencias de runtime, aislado del Cargo Workspace) con su propio pipeline `.github/workflows/sdk-ts.yml` (GitHub Packages) y excluido de `ci.yml` vía `paths-ignore`.
-- **Sincronización de contratos:** Cada vez que cambie un DTO público o ruta en `content-api`, `catalog-api`, `identity-api` o `ikeda-core` (`ApiResponse`, `Criteria`, `AppError`), debe revisarse y actualizarse `packages/sdk/` en el mismo PR para evitar deriva de contratos.
+- **Sincronización de contratos:** Cada vez que cambie un DTO público o ruta en `content-api`, `catalog-api`, `identity-api`, `events-api` o `ikeda-core` (`ApiResponse`, `Criteria`, `AppError`), debe revisarse y actualizarse `packages/sdk/` en el mismo PR para evitar deriva de contratos.

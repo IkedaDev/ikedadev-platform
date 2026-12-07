@@ -310,7 +310,7 @@ export function PaymentGatewaysPanel({
           Las credenciales (<code>access_token</code> y <code>webhook_secret</code>) se almacenan de
           forma segura y <strong>nunca se vuelven a mostrar</strong> en respuestas de API. Para
           Mercado Pago, configura la URL de notificaciones en tu panel de desarrollador apuntando a{' '}
-          <code>POST /v1/webhooks/gateways/mercadopago</code>.
+          <code>POST /v1/webhooks/gateways/mercadopago?tenant_id=&lt;tu_tenant_id&gt;</code>.
         </div>
       </div>
 

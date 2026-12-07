@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { hasFeature } from '../auth/permissions.js';
 import { catalogClient } from '../clients/catalogClient.js';
 import { crmClient } from '../clients/crmClient.js';
 import { getAuthRequestContext } from '../middleware/auth.js';
@@ -13,31 +14,41 @@ dashboardRoutes.get('/', async (c) => {
   const now = new Date();
   const in30Days = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
 
+  const crmEnabled = hasFeature(ctx.features, 'crm');
+  const catalogEnabled = hasFeature(ctx.features, 'catalog');
+  const bookingsEnabled = hasFeature(ctx.features, 'bookings');
+
   const [clientsRes, catalogRes, bookingsRes] = await Promise.allSettled([
-    crmClient.searchClients(
-      {
-        filter: { and: [{ field: 'is_active', operator: 'eq', value: true }] },
-        orderBy: [{ field: 'created_at', direction: 'desc' }],
-        pagination: { page: 1, limit: 5 },
-      },
-      ctx,
-    ),
-    catalogClient.searchItems(
-      {
-        filter: { and: [{ field: 'is_active', operator: 'eq', value: true }] },
-        orderBy: [{ field: 'created_at', direction: 'desc' }],
-        pagination: { page: 1, limit: 5 },
-      },
-      ctx,
-    ),
-    listEnrichedBookings(
-      {
-        start: now.toISOString(),
-        end: in30Days.toISOString(),
-        limit: 50,
-      },
-      ctx,
-    ),
+    crmEnabled
+      ? crmClient.searchClients(
+          {
+            filter: { and: [{ field: 'is_active', operator: 'eq', value: true }] },
+            orderBy: [{ field: 'created_at', direction: 'desc' }],
+            pagination: { page: 1, limit: 5 },
+          },
+          ctx,
+        )
+      : Promise.reject(new Error('crm disabled')),
+    catalogEnabled
+      ? catalogClient.searchItems(
+          {
+            filter: { and: [{ field: 'is_active', operator: 'eq', value: true }] },
+            orderBy: [{ field: 'created_at', direction: 'desc' }],
+            pagination: { page: 1, limit: 5 },
+          },
+          ctx,
+        )
+      : Promise.reject(new Error('catalog disabled')),
+    bookingsEnabled
+      ? listEnrichedBookings(
+          {
+            start: now.toISOString(),
+            end: in30Days.toISOString(),
+            limit: 50,
+          },
+          ctx,
+        )
+      : Promise.reject(new Error('bookings disabled')),
   ]);
 
   const clientsPage = clientsRes.status === 'fulfilled' ? clientsRes.value : null;

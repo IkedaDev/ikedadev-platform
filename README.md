@@ -10,9 +10,9 @@ Monorepo modular en **Rust (Cargo Workspace)** diseñado bajo **Clean Architectu
 ikedadev-platform/
 ├── Cargo.toml                           # Workspace root con dependencias unificadas
 ├── docker-compose.yml                   # Entorno local por perfiles (postgres, apis, full, observability)
-├── docker-compose.lite.yml              # Modo Lite (< 1 GB RAM): Postgres 16 + ikeda-monolith + portal-bff
+├── docker-compose.lite.yml              # Modo Lite (< 1 GB RAM): Postgres 17 + ikeda-monolith + portal-bff
 ├── crates/
-│   └── ikeda-core/                      # Librería compartida por los 6 microservicios
+│   └── ikeda-core/                      # Librería compartida por los 9 microservicios
 │       ├── response/                    # ApiResponse<T>, PaginatedApiResponse<T>, PaginationMeta
 │       ├── error/                       # AppError mapeado a HTTP con enmascaramiento seguro en 500
 │       ├── tenant/                      # TenantContext, Extractor Axum (JWT JWKS + CachedApiKeyValidator)
@@ -36,10 +36,14 @@ ikedadev-platform/
 │   ├── k8s/base/                        # Manifiestos Kustomize genéricos (Deployment, Service, ConfigMap)
 │   └── argo/workflow-template.yaml      # Plantilla declarativa para Argo Workflows
 ├── scripts/
-│   ├── init-databases.sh                # Crea las 6 DBs, aplica migraciones y siembra tenant/key local
+│   ├── init-databases.sh                # Crea las 9 DBs, aplica migraciones y siembra tenant/key local
 │   ├── test-api.sh / test-api.ps1       # Scripts de smoke test local
 ├── docs/
+│   ├── ikeda-api-contract.md            # Contrato oficial de APIs, DTOs y 29 scopes
+│   ├── monolith-lite-and-custom-builds.md # Guía de builds Lite/Full/Custom del monolito
 │   └── platform-documentation.html      # Documentación técnica interactiva de la plataforma
+├── packages/
+│   └── sdk/                             # SDK TypeScript oficial (@ikedadev/sdk, 0 deps de runtime)
 ├── portal/                              # Portal SaaS multi-tenant (BFF Hono + Web React/Vite + Design System Kropy)
 │   ├── README.md                        # Guía completa de arquitectura, branding, telemetría y despliegue
 │   ├── bff/                             # Backend-for-Frontend con sesiones HttpOnly, /api/settings, X-Request-Id y AUDIT
@@ -73,6 +77,11 @@ ikedadev-platform/
 | **`content-api`** | `8086` | `content_db` | `http://localhost:8086/swagger-ui` | `http://localhost:8086/openapi.json` | `http://localhost:8086/health` |
 | **`media-api`** | `8087` | `media_db` | `http://localhost:8087/swagger-ui` | `http://localhost:8087/openapi.json` | `http://localhost:8087/health` |
 | **`billing-api`** | `8088` | `billing_db` | `http://localhost:8088/swagger-ui` | `http://localhost:8088/openapi.json` | `http://localhost:8088/health` |
+| **Monolito Lite (`ikeda-monolith`)** | `8080` | Multi-DB (`lite` / `full`) | `/identity/.well-known/jwks.json` | `/<mod>/swagger-ui` | `http://localhost:8080/health` · `/ready` |
+| **PostgreSQL 17** | `5432` | Multi-DB (`events_db`, `crm_db`, `identity_db`, `catalog_db`, `bookings_db`, `telemetry_db`, `content_db`, `media_db`, `billing_db`) | — | — | `pg_isready` |
+| **Grafana / Loki** *(opcional)* | `3000` / `3100` | Volumen `loki_data` | — | — | `http://localhost:3100/ready` |
+| **Portal SaaS BFF (`portal/bff`)** | `4000` | — (`SessionStore` + Auth Nativo) | — | — | `http://localhost:4000/health` |
+| **Portal SaaS Web (`portal/web`)** | `5173` | — | — | — | `http://localhost:5173` |
 
 > **Secciones Dinámicas del Sitio Web (`site_sections`) en `content-api`:** Módulo schema-driven separado del Blog (`/v1/sections`, `/v1/sections/by-key/{key}`) con RLS, sanitización `ammonia` en campos `richtext`, soporte `repeater`, bloqueo de estructura (`is_structure_locked` por `platform:admin`), `ETag`/`Cache-Control` para **Astro SSR** y eventos `section.*` en Deploy Hooks para **Astro SSG**.
 
@@ -84,12 +93,6 @@ const res = await fetch(`${import.meta.env.CONTENT_API_URL}/v1/sections?status=P
 const { data: sections } = await res.json();
 const hero = sections.find((s: { section_key: string }) => s.section_key === 'hero')?.content;
 ```
-| **`media-api`** | `8087` | `media_db` | `http://localhost:8087/swagger-ui` | `http://localhost:8087/openapi.json` | `http://localhost:8087/health` |
-| **Monolito Lite (`ikeda-monolith`)** | `8080` | Multi-DB (`lite` / `full`) | `/identity/.well-known/jwks.json` | `/<mod>/swagger-ui` | `http://localhost:8080/health` · `/ready` |
-| **PostgreSQL 17 / 16** | `5432` | Multi-DB (`events_db`, `crm_db`, `identity_db`, `catalog_db`, `bookings_db`, `telemetry_db`, `content_db`, `media_db`) | — | — | `pg_isready` |
-| **Grafana / Loki** *(opcional)* | `3000` / `3100` | Volumen `loki_data` | — | — | `http://localhost:3100/ready` |
-| **Portal SaaS BFF (`portal/bff`)** | `4000` | — (`SessionStore` + Auth Nativo) | — | — | `http://localhost:4000/health` |
-| **Portal SaaS Web (`portal/web`)** | `5173` | — | — | — | `http://localhost:5173` |
 
 ---
 
@@ -105,7 +108,7 @@ const hero = sections.find((s: { section_key: string }) => s.section_key === 'he
 
 ## 🔒 Aislamiento Multi-Tenant y Seguridad
 
-Todas las tablas de negocio en los 6 servicios aplican **RLS estricto** basado en la variable de sesión transaccional `app.current_tenant`:
+Todas las tablas de negocio en los 9 servicios aplican **RLS estricto** basado en la variable de sesión transaccional `app.current_tenant`:
 
 ```sql
 ALTER TABLE <tabla> ENABLE ROW LEVEL SECURITY;
@@ -118,7 +121,7 @@ CREATE POLICY tenant_isolation_<tabla> ON <tabla>
 ```
 
 - Cada repositorio SQLx abre una transacción mediante `begin_tenant_tx(pool, tenant_id)` ejecutando `SELECT set_config('app.current_tenant', $1, true);` (local a la transacción, seguro con connection poolers como PgBouncer/Neon).
-- `events-api`, `crm-api`, `catalog-api`, `bookings-api` y `telemetry-api` validan `X-Api-Key` contra `IDENTITY_DATABASE_URL` mediante la función `SECURITY DEFINER` `authenticate_api_key($1)` envuelta en `CachedApiKeyValidator` (con fallback a `DATABASE_URL` solo para pruebas locales aisladas).
+- `events-api`, `crm-api`, `catalog-api`, `bookings-api`, `telemetry-api`, `content-api`, `media-api` y `billing-api` validan `X-Api-Key` contra `IDENTITY_DATABASE_URL` mediante la función `SECURITY DEFINER` `authenticate_api_key($1)` envuelta en `CachedApiKeyValidator` (con fallback a `DATABASE_URL` solo para pruebas locales aisladas).
 - El traductor de `Criteria` a SQLx (`ikeda-core` con feature `sqlx`) valida todos los campos contra una whitelist por entidad, escapa wildcards `ILIKE` (`ESCAPE '\'`), limita la profundidad de anidamiento y usa parámetros vinculados (`push_bind`).
 - El feature flag `dev-auth` está **deshabilitado por defecto** en todos los `Cargo.toml` y `Dockerfile`.
 
@@ -139,6 +142,7 @@ La plataforma desacopla el **servicio técnico (API)** del **módulo comercial (
 | **`events-api`** | `events` | Calendarios, Eventos y Disponibilidad | `events:read`, `events:write` | `tenant:admin` / `platform:admin` |
 | **`bookings-api`** | `bookings` | Reservas | `bookings:read`, `bookings:write` | `tenant:admin` / `platform:admin` |
 | **`telemetry-api`** | `telemetry` | Tracking, Auditoría y Métricas | `telemetry:read`, `telemetry:write` | `tenant:admin` / `platform:admin` |
+| **`billing-api`** | `billing` | Facturas, Planes, Suscripciones y Pasarelas | `billing:read`, `billing:write`, `billing:refund`, `billing:gateways:write` | `tenant:admin` / `platform:admin` |
 | **`identity-api`** | — | Usuarios y API Keys del Tenant | `identity:read`, `identity:write` | Nunca permite escalar a `tenant:admin`, `platform:admin` ni `*` |
 
 ---
@@ -157,10 +161,10 @@ docker compose -f docker-compose.lite.yml up -d --build
 # Opcionalmente con módulos custom o Full (en PowerShell usar $env:IKEDA_FEATURES="full"):
 IKEDA_FEATURES="full" docker compose -f docker-compose.lite.yml up -d --build
 
-# 3. PostgreSQL + los 8 microservicios Rust compilados en contenedor
+# 3. PostgreSQL + los 9 microservicios Rust compilados en contenedor
 docker compose --profile apis up -d
 
-# 4. Stack completo (PostgreSQL + los 8 microservicios Rust)
+# 4. Stack completo (PostgreSQL + los 9 microservicios Rust)
 docker compose --profile full up -d
 
 # 5. Stack completo + observabilidad local opcional (Loki :3100 + Promtail + Grafana :3000)

@@ -120,8 +120,15 @@ pub fn build_with_pool(
                 format!("{base}/v1/internal/qstash/publish")
             };
             tracing::info!(%callback_url, "Upstash QStash SchedulerPort enabled.");
+            let qstash_http = reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(5))
+                .timeout(std::time::Duration::from_secs(15))
+                .build()
+                .map_err(|e| {
+                    AppError::InternalServerError(format!("QStash HTTP client init failed: {e}"))
+                })?;
             Arc::new(infrastructure::QStashScheduler::new(
-                reqwest::Client::new(),
+                qstash_http,
                 infrastructure::QStashConfig {
                     base_url: cfg.qstash_base_url.clone(),
                     token,
@@ -156,8 +163,17 @@ pub fn build_with_pool(
                 "/v1/internal/qstash/flush-webhooks",
             );
             tracing::info!(%callback_url, "Upstash QStash WebhookDelayScheduler enabled for content-api.");
+            let webhook_qstash_http = reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(5))
+                .timeout(std::time::Duration::from_secs(15))
+                .build()
+                .map_err(|e| {
+                    AppError::InternalServerError(format!(
+                        "QStash webhook HTTP client init failed: {e}"
+                    ))
+                })?;
             Arc::new(QStashWebhookScheduler::new(
-                reqwest::Client::new(),
+                webhook_qstash_http,
                 QStashWebhookSchedulerConfig {
                     base_url: cfg.qstash_base_url.clone(),
                     token,

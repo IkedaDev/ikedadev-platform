@@ -1,8 +1,8 @@
 /**
  * Canonical IkedaDev Platform service identifiers.
  *
- * v0.1 implements modules for `content`, `catalog`, and `identity`.
- * Remaining service names are reserved in the routing map for v0.2+.
+ * Implements modules for `content`, `catalog`, `identity`, and `events`.
+ * Remaining service names are reserved in the routing map.
  */
 export type IkedaServiceName =
   | 'identity'
@@ -12,6 +12,7 @@ export type IkedaServiceName =
   | 'events'
   | 'bookings'
   | 'media'
+  | 'billing'
   | 'telemetry';
 
 /**
@@ -25,6 +26,7 @@ export const MONOLITH_SERVICE_PREFIXES: Readonly<Record<IkedaServiceName, string
   events: '/events',
   bookings: '/bookings',
   media: '/media',
+  billing: '/billing',
   telemetry: '/telemetry',
 };
 

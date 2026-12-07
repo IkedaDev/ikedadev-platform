@@ -171,6 +171,17 @@ authRoutes.get('/me', async (c) => {
 
 // POST /auth/logout — Revokes refresh token in identity-api and destroys BFF session
 authRoutes.post('/logout', async (c) => {
+  const origin = c.req.header('Origin');
+  if (origin && !ALLOWED_ORIGINS.includes(origin)) {
+    return c.json(
+      {
+        success: false,
+        code: 'FORBIDDEN_ORIGIN',
+        message: 'Origen no permitido para cerrar sesión.',
+      },
+      403,
+    );
+  }
   const sessionId = getCookie(c, config.SESSION_COOKIE_NAME);
   const removed = await deleteSession(sessionId);
   deleteCookie(c, config.SESSION_COOKIE_NAME, { path: '/', secure: IS_HTTPS });
@@ -186,6 +197,17 @@ authRoutes.post('/logout', async (c) => {
 
 // POST /auth/change-password — Changes password for authenticated session user
 authRoutes.post('/change-password', async (c) => {
+  const origin = c.req.header('Origin');
+  if (origin && !ALLOWED_ORIGINS.includes(origin)) {
+    return c.json(
+      {
+        success: false,
+        code: 'FORBIDDEN_ORIGIN',
+        message: 'Origen no permitido para cambiar contraseña.',
+      },
+      403,
+    );
+  }
   const headerAuth = c.req.header('Authorization');
   const sessionId = getCookie(c, config.SESSION_COOKIE_NAME);
   let authorization: string | undefined;

@@ -258,11 +258,12 @@ pub async fn delete_media(
     }
 }
 
-/// Restores a soft-deleted media asset (`media:delete` required).
+/// Restores a soft-deleted media asset (`media:delete` required) after verifying tenant quota.
 pub async fn restore_media(
     repo: &dyn MediaRepository,
     ctx: &TenantContext,
     id: Uuid,
+    default_limits: TenantQuotaLimits,
 ) -> Result<MediaAsset, AppError> {
     require_media_delete(ctx)?;
     let existing = repo
@@ -273,6 +274,10 @@ pub async fn restore_media(
         return Err(AppError::Forbidden(
             "Only tenant:admin or platform:admin may restore 'branding' media assets".to_string(),
         ));
+    }
+    if existing.deleted_at.is_some() {
+        let (used_bytes, _count, limits) = repo.get_usage(ctx.tenant_id, default_limits).await?;
+        enforce_quota_limits(existing.size_bytes, used_bytes, limits)?;
     }
     repo.restore(ctx.tenant_id, id).await
 }

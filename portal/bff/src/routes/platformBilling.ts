@@ -173,6 +173,29 @@ platformBillingRoutes.get('/overview', async (c) => {
   });
 });
 
+const processDuePlatformSchema = z.object({
+  grace_period_days: z.coerce.number().int().min(0).max(30).optional(),
+});
+
+// POST /api/platform/billing/process-due (platform:admin only)
+platformBillingRoutes.post('/process-due', async (c) => {
+  const ctx = getCtx(c);
+  const rawBody = await c.req.json().catch(() => ({}));
+  const parsed = processDuePlatformSchema.safeParse(rawBody ?? {});
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'grace_period_days debe ser un entero entre 0 y 30.',
+      },
+      422,
+    );
+  }
+  const result = await billingClient.processDuePlatformSubscriptions(parsed.data, ctx);
+  return c.json({ success: true, data: result });
+});
+
 // =============================================================================
 // Tenant Admin Self-Service "Mi Plan" Routes (tenant:admin / platform:admin,
 // strictly scoped to session ctx.tenantId, exempt from commercial features.billing)

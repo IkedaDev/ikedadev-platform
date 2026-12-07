@@ -185,8 +185,6 @@ En **GitHub → Settings → Environments**, crea dos entornos: **`qa`** (rama `
 
 | Variable (`vars.*`) | Descripción |
 | :--- | :--- |
-| `JWKS_URI` | `https://auth-qa.ikedadev.com/realms/ikeda/protocol/openid-connect/certs` |
-| `JWT_ISSUER` | `https://auth-qa.ikedadev.com/realms/ikeda` |
 | `JWT_ISSUER` | `ikeda-identity` |
 | `JWT_KEY_ID` | `ikeda-key-1` |
 | `JWKS_URI` | `https://identity-api-qa-<hash>.a.run.app/.well-known/jwks.json` |
@@ -199,6 +197,11 @@ En **GitHub → Settings → Environments**, crea dos entornos: **`qa`** (rama `
 | `CATALOG_API_URL` | URL privada `https://catalog-api-qa-xxxx-uc.a.run.app` |
 | `BOOKINGS_API_URL` | URL privada `https://bookings-api-qa-xxxx-uc.a.run.app` |
 | `TELEMETRY_API_URL` | URL privada `https://telemetry-api-qa-xxxx-uc.a.run.app` |
+| `CONTENT_API_URL` | URL privada `https://content-api-qa-xxxx-uc.a.run.app` |
+| `MEDIA_API_URL` | URL privada `https://media-api-qa-xxxx-uc.a.run.app` |
+| `BILLING_API_URL` | URL privada `https://billing-api-qa-xxxx-uc.a.run.app` |
+| `BILLING_PUBLIC_WEBHOOK_BASE_URL` | URL pública base para webhooks de pasarelas (ej. `https://bff-qa.ikedadev.com/billing`) |
+| `PLATFORM_COLLECTOR_TENANT_ID` | UUID del tenant recaudador SaaS de plataforma (opcional) |
 
 ### Environment Secrets (`secrets.*` dentro de `qa` y `prod`)
 
@@ -210,9 +213,15 @@ En **GitHub → Settings → Environments**, crea dos entornos: **`qa`** (rama `
 | `CATALOG_DATABASE_URL` | `postgres://ikeda_app:<pass>@<neon-pooler>/catalog_db?sslmode=require` |
 | `BOOKINGS_DATABASE_URL` | `postgres://ikeda_app:<pass>@<neon-pooler>/bookings_db?sslmode=require` |
 | `TELEMETRY_DATABASE_URL` | `postgres://ikeda_app:<pass>@<neon-pooler>/telemetry_db?sslmode=require` |
+| `CONTENT_DATABASE_URL` | `postgres://ikeda_app:<pass>@<neon-pooler>/content_db?sslmode=require` |
+| `MEDIA_DATABASE_URL` | `postgres://ikeda_app:<pass>@<neon-pooler>/media_db?sslmode=require` |
+| `BILLING_DATABASE_URL` | `postgres://ikeda_app:<pass>@<neon-pooler>/billing_db?sslmode=require` |
 | `IDENTITY_READER_DATABASE_URL` | `postgres://api_key_reader:<pass>@<neon-pooler>/identity_db?sslmode=require` |
 | `JWT_PRIVATE_KEY_PEM` | Llave privada RSA 2048-bit en formato PKCS#8 PEM para firmar JWTs RS256 en `identity-api` |
 | `JWT_PREVIOUS_PUBLIC_KEY_PEM` | (Opcional) Llave pública anterior para rotación sin downtime en `/.well-known/jwks.json` |
+| `PREVIEW_TOKEN_SECRET` | Secreto >= 32 bytes para firmar preview tokens HS256 en `content-api` |
+| `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` | Credenciales Cloudflare R2 para `media-api` |
+| `BILLING_OUTBOUND_WEBHOOK_SECRET` | (Opcional) Secreto HMAC para webhooks salientes de `billing-api` |
 | `PLATFORM_ADMIN_API_KEY` | *(Opcional)* API key de plataforma usada exclusivamente por `/api/settings` y `/api/branding/:slug` en `portal/bff` para leer/actualizar `tenants.config` del tenant autenticado en `identity-api` (sin exponer `TENANT_API_KEY` estática) |
 | `QSTASH_TOKEN` | Token de Upstash QStash (opcional) |
 
@@ -230,7 +239,7 @@ En **GitHub → Settings → Environments**, crea dos entornos: **`qa`** (rama `
    - **Environment variable:** `VITE_BFF_URL=https://platform-bff-qa.ikedadev.com` (o tu dominio público de BFF en prod).
    - Incluye el **Design System Kropy**, branding dinámico por tenant (`tenants.config`) y feature toggles desde `SettingsView`.
 2. **Subdominios con guiones (SSL Universal gratuito con Proxy Naranja):**
-   - Usa subdominios de un solo nivel (ej. `portal-qa.ikedadev.com`, `platform-bff-qa.ikedadev.com`, `auth-qa.ikedadev.com`) en lugar de sub-subdominios (`qa.bff.ikedadev.com`), para cubrirlos con el certificado Universal SSL gratuito de Cloudflare sin pagar Advanced Certificate Manager.
+   - Usa subdominios de un solo nivel (ej. `portal-qa.ikedadev.com`, `platform-bff-qa.ikedadev.com`) en lugar de sub-subdominios (`qa.bff.ikedadev.com`), para cubrirlos con el certificado Universal SSL gratuito de Cloudflare sin pagar Advanced Certificate Manager.
    - El workflow [`.github/workflows/portal-bff.yml`](../../.github/workflows/portal-bff.yml) construye desde `portal/bff` pero mantiene el nombre del servicio Cloud Run **`tenant-portal-bff-qa`** / **`tenant-portal-bff-prod`** para preservar los mapeos DNS existentes (ej. `platform-bff-qa.ikedadev.com`) y los bindings IAM (`bff-invoker`).
 3. **Regla WAF Rate Limiting (Capa Gratuita):**
    - Ve a **Security → WAF → Rate limiting rules → Create rule**.
@@ -255,7 +264,7 @@ ID_TOKEN="$(gcloud auth print-identity-token --audiences="${BOOKINGS_URL}")"
 curl -i -H "X-Serverless-Authorization: Bearer ${ID_TOKEN}" "${BOOKINGS_URL}/health"
 curl -i -H "X-Serverless-Authorization: Bearer ${ID_TOKEN}" "${BOOKINGS_URL}/v1/bookings/00000000-0000-0000-0000-000000000000"
 
-# 4. Verificar health agregado desde el BFF público (debe mostrar ok: true en los 6 servicios Rust)
+# 4. Verificar health agregado desde el BFF público (debe mostrar ok: true en los 9 servicios Rust)
 curl -s https://bff-qa.ikedadev.com/health | jq .
 ```
 

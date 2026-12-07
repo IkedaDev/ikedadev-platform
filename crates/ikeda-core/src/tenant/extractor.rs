@@ -129,6 +129,12 @@ where
                     ))
                 })?;
 
+                if tenant_id.is_nil() {
+                    return Err(AppError::BadRequest(
+                        "Header 'X-Tenant-Id' cannot be a nil UUID".to_string(),
+                    ));
+                }
+
                 let user_id = if let Some(user_header) = parts.headers.get(HEADER_USER_ID) {
                     let user_str = user_header.to_str().map_err(|_| {
                         AppError::BadRequest(

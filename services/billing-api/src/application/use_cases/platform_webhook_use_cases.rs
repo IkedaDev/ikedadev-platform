@@ -52,6 +52,8 @@ const fn default_true() -> bool {
 pub struct PlatformWebhookUseCases {
     repo: Arc<dyn PlatformBillingWebhookRepository>,
     allow_insecure_http: bool,
+    global_outbound_url: Option<String>,
+    global_outbound_secret: Option<String>,
 }
 
 impl PlatformWebhookUseCases {
@@ -60,14 +62,29 @@ impl PlatformWebhookUseCases {
         Self {
             repo,
             allow_insecure_http,
+            global_outbound_url: None,
+            global_outbound_secret: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_global_outbound(mut self, url: Option<String>, secret: Option<String>) -> Self {
+        self.global_outbound_url = url.filter(|s| !s.trim().is_empty());
+        self.global_outbound_secret = secret.filter(|s| !s.trim().is_empty());
+        self
+    }
+
+    fn is_allowed_dev_http(&self, raw_url: &str) -> bool {
+        self.allow_insecure_http
+            && (raw_url.starts_with("http://127.0.0.1")
+                || raw_url.starts_with("http://localhost")
+                || raw_url.starts_with("http://portal-bff")
+                || raw_url.starts_with("http://host.docker.internal"))
     }
 
     fn validate_url(&self, raw_url: &str) -> Result<String, AppError> {
         let trimmed = raw_url.trim();
-        if self.allow_insecure_http
-            && (trimmed.starts_with("http://127.0.0.1") || trimmed.starts_with("http://localhost"))
-        {
+        if self.is_allowed_dev_http(trimmed) {
             return Ok(trimmed.to_string());
         }
         validate_webhook_target_url(trimmed)
@@ -80,10 +97,7 @@ impl PlatformWebhookUseCases {
         event_name: &str,
         payload: &serde_json::Value,
     ) -> WebhookDeliveryResult {
-        if self.allow_insecure_http
-            && (target_url.starts_with("http://127.0.0.1")
-                || target_url.starts_with("http://localhost"))
-        {
+        if self.is_allowed_dev_http(target_url) {
             let raw_body = match serde_json::to_vec(payload) {
                 Ok(b) => b,
                 Err(err) => {
@@ -341,11 +355,11 @@ impl PlatformWebhookUseCases {
                     error = %err,
                     "Failed to query platform_billing_webhooks for event dispatch"
                 );
-                return;
+                Vec::new()
             }
         };
 
-        if hooks.is_empty() {
+        if hooks.is_empty() && self.global_outbound_url.is_none() {
             return;
         }
 
@@ -393,6 +407,26 @@ impl PlatformWebhookUseCases {
                     result.error.as_deref(),
                 )
                 .await;
+        }
+
+        if let Some(ref global_url) = self.global_outbound_url {
+            let result = self
+                .deliver_payload(
+                    global_url,
+                    self.global_outbound_secret.as_deref(),
+                    event_name,
+                    &payload,
+                )
+                .await;
+            if !result.ok {
+                tracing::warn!(
+                    tenant_id = %sub.tenant_id,
+                    event = event_name,
+                    status_code = result.status_code,
+                    error = ?result.error,
+                    "Global BILLING_OUTBOUND_WEBHOOK_URL delivery failed"
+                );
+            }
         }
     }
 }

@@ -320,6 +320,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         } catch {
           setSettings(mergeSettings());
         }
+      } else {
+        setSettings(mergeSettings());
       }
     } finally {
       setIsLoading(false);

@@ -36,6 +36,7 @@ export interface TenantFeaturesConfig {
   blog?: boolean;
   site_sections?: boolean;
   media?: boolean;
+  billing?: boolean;
   /** @deprecated Legacy unified flag kept optional for backwards compatibility. */
   content?: boolean;
   [key: string]: unknown;

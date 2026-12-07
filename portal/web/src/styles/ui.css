@@ -784,12 +784,12 @@ textarea {
 }
 
 .btn-danger {
-  background-color: var(--color-danger);
+  background-color: var(--color-danger-btn-bg, var(--color-danger));
   color: #ffffff;
 }
 
 .btn-danger:hover:not(:disabled) {
-  background-color: var(--color-danger-hover);
+  background-color: var(--color-danger-btn-hover, var(--color-danger-hover));
 }
 
 .btn-spinner {
@@ -5093,7 +5093,7 @@ textarea {
 }
 
 .kropy-checkbox-icon {
-  color: #ffffff;
+  color: var(--color-primary-contrast);
   opacity: 0;
   transform: scale(0.7);
   transition: opacity 120ms ease, transform 120ms ease;
@@ -5352,4 +5352,46 @@ textarea {
     flex-wrap: wrap;
     white-space: normal;
   }
+}
+
+/* ==========================================================================
+   Audit Utility & Component Completeness Classes
+   ========================================================================== */
+
+.flex-1 {
+  flex: 1 1 0%;
+  min-width: 0;
+}
+
+.gap-md {
+  gap: 16px;
+}
+
+.alert-banner-success {
+  background-color: var(--color-success-soft);
+  border-color: color-mix(in srgb, var(--color-success) 32%, transparent);
+  color: var(--color-text);
+}
+
+.code-block {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.8125rem;
+  background-color: var(--color-bg-subtle);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  overflow-x: auto;
+  word-break: break-all;
+}
+
+.platform-collapsible {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-bg-subtle);
+  padding: 12px;
+}
+
+.searchable-select {
+  position: relative;
+  width: 100%;
 }

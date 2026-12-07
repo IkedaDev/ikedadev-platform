@@ -1,6 +1,11 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { canWriteCrm, forbiddenResponse, isTenantAdmin } from '../auth/permissions.js';
+import {
+  canWriteCrm,
+  forbiddenResponse,
+  hasFeature,
+  isTenantAdmin,
+} from '../auth/permissions.js';
 import { bookingsClient } from '../clients/bookingsClient.js';
 import { crmClient } from '../clients/crmClient.js';
 import { eventsClient } from '../clients/eventsClient.js';
@@ -305,6 +310,14 @@ clientsRoutes.get('/:id/bookings', async (c) => {
     );
   }
 
+  if (!hasFeature(ctx.features, 'bookings')) {
+    return c.json({
+      success: true,
+      data: [],
+      summary: { total: 0, upcoming: 0, completed: 0, no_show: 0, cancelled: 0 },
+    });
+  }
+
   const [page, calendars] = await Promise.all([
     bookingsClient.searchBookings(
       {
@@ -316,7 +329,9 @@ clientsRoutes.get('/:id/bookings', async (c) => {
       },
       ctx,
     ),
-    eventsClient.listCalendars(ctx).catch((): Calendar[] => []),
+    hasFeature(ctx.features, 'events')
+      ? eventsClient.listCalendars(ctx).catch((): Calendar[] => [])
+      : Promise.resolve([] as Calendar[]),
   ]);
 
   const calendarMap = new Map(calendars.map((cal) => [cal.id, cal.name]));

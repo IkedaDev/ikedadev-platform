@@ -438,6 +438,7 @@ export interface PlatformTenantOnboardingResult {
   tenant: Tenant;
   initialAdmin?: CreatedTenantUser;
   initialApiKey?: CreatedApiKey;
+  initialSubscription?: PlatformSubscription;
   warnings?: string[];
 }
 

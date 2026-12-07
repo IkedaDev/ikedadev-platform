@@ -20,6 +20,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import { BffApiError, bffClient } from '../api/bffClient';
 import { usePermissions } from '../auth/permissions';
 import { PaymentGatewaysPanel } from '../components/billing/PaymentGatewaysPanel';
+import { useTheme } from '../context/ThemeProvider';
 import type {
   AuthUser,
   BillingInterval,
@@ -137,6 +138,8 @@ export function BillingView({ user }: BillingViewProps) {
   const { openDrawer, closeDrawer } = useDrawer();
   const { confirm } = useModal();
   const { toast } = useToast();
+  const { settings } = useTheme();
+  const crmEnabled = settings.features.crm !== false;
 
   const [tab, setTab] = useState<BillingTab>('invoices');
   const [invoices, setInvoices] = useState<Invoice[]>([]);
@@ -159,10 +162,12 @@ export function BillingView({ user }: BillingViewProps) {
         bffClient.listBillingPlans(),
         bffClient.listBillingSubscriptions({ status: subStatusFilter || undefined, limit: 50 }),
         bffClient.listExpiringSubscriptions(7).catch(() => []),
-        bffClient
-          .searchClients({ pagination: { page: 1, limit: 100 } })
-          .then((r) => r.data)
-          .catch(() => []),
+        crmEnabled
+          ? bffClient
+              .searchClients({ pagination: { page: 1, limit: 100 } })
+              .then((r) => r.data)
+              .catch(() => [])
+          : Promise.resolve([] as Client[]),
       ]);
       setInvoices(invRes.data);
       setPlans(planList);
@@ -176,7 +181,7 @@ export function BillingView({ user }: BillingViewProps) {
     } finally {
       setLoading(false);
     }
-  }, [invoiceStatusFilter, subStatusFilter, toast]);
+  }, [crmEnabled, invoiceStatusFilter, subStatusFilter, toast]);
 
   useEffect(() => {
     void loadAll();
@@ -261,7 +266,7 @@ export function BillingView({ user }: BillingViewProps) {
   const handleVoidInvoice = async (invoice: Invoice) => {
     const ok = await confirm({
       title: `Anular factura ${invoice.invoice_number}`,
-      message: 'La factura pasará a estado VOID y ya no podrá cobrarse. ¿Deseas continuar?',
+      message: 'La factura pasará a estado Anulada y ya no podrá cobrarse. ¿Deseas continuar?',
       variant: 'danger',
       confirmLabel: 'Anular factura',
       cancelLabel: 'Cancelar',
@@ -383,7 +388,7 @@ export function BillingView({ user }: BillingViewProps) {
     const ok = await confirm({
       title: `Cancelar suscripción ${sub.subscription_code}`,
       message:
-        'La suscripción pasará a estado CANCELED sin eliminar el historial de cobros del cliente. ¿Deseas continuar?',
+        'La suscripción pasará a estado Cancelada sin eliminar el historial de cobros del cliente. ¿Deseas continuar?',
       variant: 'danger',
       confirmLabel: 'Cancelar suscripción',
       cancelLabel: 'Volver',
@@ -705,7 +710,7 @@ export function BillingView({ user }: BillingViewProps) {
       </div>
 
       {/* KPIs */}
-      <div className="stats-grid">
+      <div className="kpi-grid">
         <StatCard
           label="Facturas abiertas"
           value={String(stats.openInvoices)}
@@ -838,12 +843,12 @@ export function BillingView({ user }: BillingViewProps) {
               onChange={(e) => setSubStatusFilter(e.target.value)}
             >
               <option value="">Todos los estados</option>
-              <option value="TRIALING">Prueba (TRIALING)</option>
-              <option value="ACTIVE">Activa (ACTIVE)</option>
-              <option value="PAST_DUE">En mora (PAST_DUE)</option>
-              <option value="PAUSED">Pausada (PAUSED)</option>
-              <option value="CANCELED">Cancelada (CANCELED)</option>
-              <option value="EXPIRED">Expirada (EXPIRED)</option>
+              <option value="TRIALING">En prueba</option>
+              <option value="ACTIVE">Activa</option>
+              <option value="PAST_DUE">En mora</option>
+              <option value="PAUSED">Pausada</option>
+              <option value="CANCELED">Cancelada</option>
+              <option value="EXPIRED">Expirada</option>
             </Select>
           </div>
 

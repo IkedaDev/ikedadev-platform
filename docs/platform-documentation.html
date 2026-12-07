@@ -1066,7 +1066,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO service_a
           </tr>
           <tr>
             <td><strong>Base de Datos</strong></td>
-            <td>6 bases de datos lógicas desacopladas en Neon con índices parciales (<code>WHERE deleted_at IS NULL</code>) e índices GIN en <code>metadata</code> y <code>properties</code>.</td>
+            <td>9 bases de datos lógicas desacopladas en Neon con índices parciales (<code>WHERE deleted_at IS NULL</code>) e índices GIN en <code>metadata</code> y <code>properties</code>.</td>
             <td>Separar instancias físicas por servicio, habilitar Neon Read Replicas para <code>/search</code> y particionamiento por <code>tenant_id</code> / fecha en <code>events</code>.</td>
           </tr>
           <tr>

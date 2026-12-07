@@ -1,10 +1,13 @@
 import { Hono } from 'hono';
+import { getCookie } from 'hono/cookie';
 import { z } from 'zod';
 import { forbiddenResponse, isPlatformAdmin } from '../auth/permissions.js';
+import { forceRefreshSessionById } from '../auth/sessionStore.js';
 import { billingClient } from '../clients/billingClient.js';
 import { UpstreamApiError } from '../clients/http.js';
 import { identityClient } from '../clients/identityClient.js';
 import { telemetryClient } from '../clients/telemetryClient.js';
+import { config } from '../config.js';
 import { getAuthRequestContext as getCtx } from '../middleware/auth.js';
 import { dispatchSubscriptionNotification } from '../notifications/subscriptionNotifications.js';
 import type {
@@ -108,6 +111,27 @@ const onboardTenantSchema = createTenantSchema.extend({
     .object({
       name: z.string().trim().min(1, 'El nombre de la API Key es obligatorio').max(100),
       scopes: z.array(z.string().trim().min(1)).default([]),
+    })
+    .optional(),
+  initialSubscription: z
+    .object({
+      plan_code: z.string().trim().min(2, 'El código de plan es obligatorio').max(64),
+      plan_name: z.string().trim().min(2, 'El nombre del plan es obligatorio').max(120),
+      status: z.enum(['TRIALING', 'ACTIVE']).optional().default('TRIALING'),
+      billing_interval: z.enum(['WEEK', 'MONTH', 'QUARTER', 'YEAR']).optional().default('MONTH'),
+      interval_count: z.coerce.number().int().min(1).max(24).optional().default(1),
+      amount: z.coerce.number().int().min(0, 'El monto debe ser >= 0'),
+      currency: z
+        .string()
+        .trim()
+        .length(3, 'Moneda ISO 4217 de 3 letras')
+        .transform((v) => v.toUpperCase())
+        .optional()
+        .default('CLP'),
+      tax_rate_bps: z.coerce.number().int().min(0).max(10000).optional().default(0),
+      tax_included: z.boolean().optional().default(true),
+      gateway_provider: z.enum(['MERCADOPAGO', 'MANUAL']).optional().default('MERCADOPAGO'),
+      trial_days: z.coerce.number().int().min(1).max(90).optional(),
     })
     .optional(),
 });
@@ -451,6 +475,44 @@ platformTenantsRoutes.post('/onboard', async (c) => {
     }
   }
 
+  // Step 4: Optional initial SaaS platform subscription in billing-api (strictly scoped to new tenant.id)
+  if (input.initialSubscription) {
+    try {
+      const sub = input.initialSubscription;
+      const now = new Date();
+      let currentPeriodEnd: string | undefined;
+      if (sub.status === 'TRIALING' && sub.trial_days) {
+        currentPeriodEnd = new Date(now.getTime() + sub.trial_days * 24 * 60 * 60 * 1000).toISOString();
+      }
+      result.initialSubscription = await billingClient.createPlatformSubscription(
+        {
+          target_tenant_id: tenant.id,
+          plan_code: sub.plan_code,
+          plan_name: sub.plan_name,
+          status: sub.status,
+          billing_interval: sub.billing_interval,
+          interval_count: sub.interval_count,
+          amount: sub.amount,
+          currency: sub.currency,
+          tax_rate_bps: sub.tax_rate_bps,
+          tax_included: sub.tax_included,
+          gateway_provider: sub.gateway_provider,
+          current_period_start: now.toISOString(),
+          ...(currentPeriodEnd ? { current_period_end: currentPeriodEnd } : {}),
+          entitlements_snapshot: tenantConfig.features,
+          metadata: {
+            onboarded_with_subscription: true,
+          },
+        },
+        ctx,
+      );
+    } catch (err) {
+      warnings.push(
+        `El negocio se creó correctamente, pero falló la creación de la suscripción SaaS inicial (${input.initialSubscription.plan_code}): ${formatStepError(err)}`,
+      );
+    }
+  }
+
   if (warnings.length > 0) {
     result.warnings = warnings;
   }
@@ -561,6 +623,14 @@ platformTenantsRoutes.patch('/:id', async (c) => {
   const updated = await identityClient.patchTenant(id, cmd, { ctx });
   const normalized = mergeTenantConfigWithDefaults(updated.config);
   cacheTenantBranding(updated.slug, normalized.branding);
+
+  if (
+    patch.features !== undefined &&
+    ctx.authMethod === 'session' &&
+    ctx.tenantId?.toLowerCase() === id.toLowerCase()
+  ) {
+    await forceRefreshSessionById(getCookie(c, config.SESSION_COOKIE_NAME));
+  }
 
   const previousStatus = currentTenant?.status;
   if (patch.status && patch.status !== previousStatus) {

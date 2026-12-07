@@ -27,6 +27,7 @@ import { contentRoutes } from './routes/content.js';
 import { dashboardRoutes } from './routes/dashboard.js';
 import { eventsRoutes } from './routes/events.js';
 import { identityRoutes } from './routes/identity.js';
+import { internalBillingWebhookRoutes } from './routes/internalBillingWebhook.js';
 import { mediaRoutes } from './routes/media.js';
 import { myPlanRoutes, platformBillingRoutes } from './routes/platformBilling.js';
 import { platformTenantsRoutes } from './routes/platformTenants.js';
@@ -83,6 +84,10 @@ app.route('/auth', authRoutes);
 
 // Public white-label tenant branding lookup (mounted outside requireAuth)
 app.route('/api/branding', publicBrandingRoutes);
+
+// Internal HMAC-SHA256 signed billing lifecycle webhook receiver (outside browser requireAuth;
+// authenticated strictly by `X-Ikeda-Signature` + `X-Ikeda-Timestamp`)
+app.route('/internal/webhooks', internalBillingWebhookRoutes);
 
 // Protect all other `/api/*` endpoints with native session/JWT authentication
 app.use('/api/*', requireAuth);

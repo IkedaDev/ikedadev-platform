@@ -604,6 +604,19 @@ pub async fn handle_qstash_scheduled_publish(
         return Ok(existing);
     }
 
+    if existing
+        .scheduled_for
+        .is_some_and(|sf| (sf - payload.scheduled_for).num_seconds().abs() > 5)
+    {
+        tracing::info!(
+            article_id = %existing.id,
+            expected_scheduled_for = ?existing.scheduled_for,
+            callback_scheduled_for = %payload.scheduled_for,
+            "Ignoring stale QStash scheduled-publish callback because article was rescheduled"
+        );
+        return Ok(existing);
+    }
+
     let published = repo
         .update_status(
             payload.tenant_id,

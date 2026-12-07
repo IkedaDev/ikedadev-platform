@@ -87,6 +87,9 @@ jobs:
           TELEMETRY_API_URL: ${{ vars.TELEMETRY_API_URL }}
           CONTENT_API_URL: ${{ vars.CONTENT_API_URL }}
           MEDIA_API_URL: ${{ vars.MEDIA_API_URL }}
+          BILLING_API_URL: ${{ vars.BILLING_API_URL }}
+          BILLING_OUTBOUND_WEBHOOK_SECRET: ${{ secrets.BILLING_OUTBOUND_WEBHOOK_SECRET }}
+          PLATFORM_COLLECTOR_TENANT_ID: ${{ vars.PLATFORM_COLLECTOR_TENANT_ID }}
         run: |
           ENV_VARS="^|^GCP_IAM_AUTH=true"
           [ -n "${BFF_PUBLIC_URL}" ] && ENV_VARS="${ENV_VARS}|BFF_PUBLIC_URL=${BFF_PUBLIC_URL}"
@@ -101,6 +104,9 @@ jobs:
           [ -n "${TELEMETRY_API_URL}" ] && ENV_VARS="${ENV_VARS}|TELEMETRY_API_URL=${TELEMETRY_API_URL}"
           [ -n "${CONTENT_API_URL}" ] && ENV_VARS="${ENV_VARS}|CONTENT_API_URL=${CONTENT_API_URL}"
           [ -n "${MEDIA_API_URL}" ] && ENV_VARS="${ENV_VARS}|MEDIA_API_URL=${MEDIA_API_URL}"
+          [ -n "${BILLING_API_URL}" ] && ENV_VARS="${ENV_VARS}|BILLING_API_URL=${BILLING_API_URL}"
+          [ -n "${BILLING_OUTBOUND_WEBHOOK_SECRET}" ] && ENV_VARS="${ENV_VARS}|BILLING_OUTBOUND_WEBHOOK_SECRET=${BILLING_OUTBOUND_WEBHOOK_SECRET}"
+          [ -n "${PLATFORM_COLLECTOR_TENANT_ID}" ] && ENV_VARS="${ENV_VARS}|PLATFORM_COLLECTOR_TENANT_ID=${PLATFORM_COLLECTOR_TENANT_ID}"
 
           gcloud run deploy "${{ steps.meta.outputs.cloud_run_service }}" \
             --image="${{ steps.meta.outputs.image_uri }}" \
