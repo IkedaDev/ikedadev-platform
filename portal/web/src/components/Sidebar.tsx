@@ -2,11 +2,13 @@ import {
   Activity,
   Building2,
   CalendarClock,
+  CreditCard,
   FileText,
   Globe,
   Image as ImageIcon,
   LayoutDashboard,
   Package,
+  Receipt,
   RefreshCw,
   Settings,
   ShieldCheck,
@@ -24,13 +26,16 @@ export type NavSection =
   | 'clients'
   | 'catalog'
   | 'bookings'
+  | 'billing'
   | 'content'
   | 'site-sections'
   | 'media'
   | 'telemetry'
   | 'identity'
   | 'settings'
-  | 'platform-tenants';
+  | 'my-plan'
+  | 'platform-tenants'
+  | 'platform-billing';
 
 export interface NavItemConfig {
   id: NavSection;
@@ -49,6 +54,13 @@ export const NAV_ITEMS: NavItemConfig[] = [
     label: 'Agenda y Reservas',
     icon: CalendarClock,
     featureKey: 'bookings',
+    section: 'main',
+  },
+  {
+    id: 'billing',
+    label: 'Cobros y Suscripciones',
+    icon: CreditCard,
+    featureKey: 'billing',
     section: 'main',
   },
   {
@@ -80,7 +92,9 @@ export const NAV_ITEMS: NavItemConfig[] = [
   },
   { id: 'identity', label: 'Equipo y Accesos', icon: ShieldCheck, section: 'admin' },
   { id: 'settings', label: 'Ajustes', icon: Settings, section: 'admin' },
+  { id: 'my-plan', label: 'Mi Plan', icon: CreditCard, section: 'admin' },
   { id: 'platform-tenants', label: 'Negocios', icon: Building2, section: 'platform' },
+  { id: 'platform-billing', label: 'Facturación SaaS', icon: Receipt, section: 'platform' },
 ];
 
 export interface SidebarProps {

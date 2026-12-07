@@ -279,7 +279,7 @@ impl CatalogItem {
             ));
         }
 
-        if self.currency.len() != 3 || !self.currency.chars().all(|c| c.is_ascii_uppercase()) {
+        if ikeda_core::money::CurrencyCode::parse_strict(&self.currency).is_err() {
             return Err(AppError::BadRequest(format!(
                 "Catalog item 'currency' must be a 3-letter uppercase ISO 4217 code (got '{}')",
                 self.currency

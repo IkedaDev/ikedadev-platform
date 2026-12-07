@@ -353,6 +353,51 @@ const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
         action: "write",
         description: "Gestionar usuarios y API Keys del tenant (nunca privilegios de administrador).",
     },
+    // 9. Billing API
+    ScopeSpec {
+        scope: "billing:read",
+        api: "billing",
+        api_label: "Cobros y Suscripciones",
+        api_feature_flag: Some("billing"),
+        feature: "general",
+        feature_label: "Cobros y Suscripciones",
+        feature_flag: Some("billing"),
+        action: "read",
+        description: "Ver facturas, planes, suscripciones y pasarelas configuradas.",
+    },
+    ScopeSpec {
+        scope: "billing:write",
+        api: "billing",
+        api_label: "Cobros y Suscripciones",
+        api_feature_flag: Some("billing"),
+        feature: "general",
+        feature_label: "Cobros y Suscripciones",
+        feature_flag: Some("billing"),
+        action: "write",
+        description: "Crear planes, suscripciones, facturas, enlaces de pago y evaluar vencimientos.",
+    },
+    ScopeSpec {
+        scope: "billing:refund",
+        api: "billing",
+        api_label: "Cobros y Suscripciones",
+        api_feature_flag: Some("billing"),
+        feature: "refunds",
+        feature_label: "Reembolsos",
+        feature_flag: Some("billing"),
+        action: "write",
+        description: "Emitir reembolsos totales o parciales sobre pagos aprobados.",
+    },
+    ScopeSpec {
+        scope: "billing:gateways:write",
+        api: "billing",
+        api_label: "Cobros y Suscripciones",
+        api_feature_flag: Some("billing"),
+        feature: "gateways",
+        feature_label: "Pasarelas de Pago",
+        feature_flag: Some("billing"),
+        action: "write",
+        description: "Configurar credenciales y pasarelas de pago del negocio.",
+    },
 ];
 
 /// Legacy broad content scopes still accepted in API Key creation for backwards compatibility.
@@ -415,6 +460,8 @@ pub fn required_any_feature_for_scope(scope: &str) -> Option<&'static [&'static 
         Some(&["bookings"])
     } else if scope.starts_with("telemetry:") {
         Some(&["telemetry"])
+    } else if scope.starts_with("billing:") {
+        Some(&["billing"])
     } else {
         None
     }

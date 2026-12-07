@@ -379,6 +379,7 @@
       <a class="nav-link" href="#telemetry-api">telemetry-api <span class="badge b-blue">:8085</span></a>
       <a class="nav-link" href="#content-api">content-api <span class="badge b-green">:8086</span></a>
       <a class="nav-link" href="#media-api">media-api <span class="badge b-purple">:8087</span></a>
+      <a class="nav-link" href="#billing-api">billing-api <span class="badge b-green">:8088</span></a>
     </nav>
 
     <nav class="nav-group">
@@ -661,6 +662,7 @@
           <tr><td><code>content-api</code></td><td><code>site_sections</code></td><td>Mi Sitio Web (<code>site_sections</code>)</td><td><code>content:sections:read</code>, <code>content:sections:write</code>, <code>content:sections:publish</code></td><td><code>content:read</code>, <code>content:write</code>, <code>content:publish</code> (si <code>site_sections: true</code>)</td></tr>
           <tr><td><code>content-api</code></td><td><code>blog</code> / <code>site_sections</code></td><td>Deploy Hooks (Webhooks SSG)</td><td><code>content:webhooks:read</code>, <code>content:webhooks:write</code></td><td><code>content:read</code>, <code>content:publish</code> (eventos filtrados por módulo activo)</td></tr>
           <tr><td><code>media-api</code></td><td><code>media</code></td><td>Biblioteca de Medios</td><td><code>media:read</code>, <code>media:write</code>, <code>media:delete</code></td><td><code>branding</code> restringido a <code>tenant:admin</code>/<code>platform:admin</code></td></tr>
+          <tr><td><code>billing-api</code></td><td><code>billing</code></td><td>Cobros y Suscripciones</td><td><code>billing:read</code>, <code>billing:write</code>, <code>billing:refund</code>, <code>billing:gateways:write</code></td><td><code>platform_subscriptions</code> mutables solo por <code>platform:admin</code></td></tr>
           <tr><td><code>crm-api</code></td><td><code>crm</code></td><td>Clientes</td><td><code>crm:read</code>, <code>crm:write</code></td><td><code>tenant:admin</code> / <code>platform:admin</code></td></tr>
           <tr><td><code>catalog-api</code></td><td><code>catalog</code></td><td>Categorías, Ítems, Variantes y Deploy Hooks</td><td><code>catalog:read</code>, <code>catalog:write</code>, <code>catalog:webhooks:read</code>, <code>catalog:webhooks:write</code></td><td><code>tenant:admin</code> / <code>platform:admin</code></td></tr>
           <tr><td><code>events-api</code></td><td><code>events</code></td><td>Calendarios, Eventos y Disponibilidad</td><td><code>events:read</code>, <code>events:write</code></td><td><code>tenant:admin</code> / <code>platform:admin</code></td></tr>
@@ -827,6 +829,26 @@ export const sectionsByKey = Object.fromEntries(data.map((s) =&gt; [s.section_ke
           <tr><td><code>POST /v1/media/presign</code> · <code>POST /v1/media/confirm</code></td><td>Valida MIME/extensión, cuota del tenant y genera Presigned PUT URL segura (<code>tenants/{tenant_id}/{context}/{uuid}.{ext}</code>).</td></tr>
           <tr><td><code>GET /v1/media</code> · <code>POST /v1/media/search</code> · <code>GET /v1/media/quota</code></td><td>Galería paginada, búsqueda <code>Criteria</code> (incluyendo <code>metadata.*</code>) y consumo de cuota.</td></tr>
           <tr><td><code>PATCH /v1/media/{id}</code> · <code>DELETE /v1/media/{id}</code> · <code>POST /v1/media/{id}/restore</code></td><td>Edición de metadatos, Soft Delete con período de gracia, restauración y purga física (<code>?permanent=true</code>).</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- Billing API -->
+    <section id="billing-api">
+      <h2>6c-quater. Microservicio: <code>services/billing-api</code> <span class="badge b-green">Puerto 8088</span></h2>
+      <p>
+        Microservicio financiero multi-tenant, multi-moneda (<code>ikeda_core::money</code> en unidad mínima <code>BIGINT</code> + <code>minor_unit_decimals</code>) y multi-pasarela (<code>PaymentGatewayPort</code> con adaptadores <strong>Mercado Pago</strong> y <strong>Manual</strong>, extensible a Transbank, Khipu, PayPal y Stripe) sobre <code>billing_db</code> con <code>ENABLE</code> + <code>FORCE ROW LEVEL SECURITY</code>. Soporta cobros únicos/facturas con snapshots inmutables listos para descuentos/ofertas, suscripciones de clientes finales con periodo de gracia, y suscripciones SaaS de tenants (<code>platform_subscriptions</code>, separadas y protegidas por <code>platform:admin</code>).
+      </p>
+      <table>
+        <thead>
+          <tr><th>Método y Ruta</th><th>Funcionalidad Principal</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>POST/GET/PATCH/DELETE /v1/gateways</code></td><td>Configuración multi-pasarela por tenant (<code>credentials_encrypted</code> y <code>webhook_secret_hash</code> jamás expuestos en responses).</td></tr>
+          <tr><td><code>POST/GET/PATCH/DELETE /v1/plans</code> · <code>/v1/subscriptions/*</code></td><td>Planes recurrentes, suscripciones de clientes finales con <code>Idempotency-Key</code>, pausa/reanudación/cancelación y <code>POST /v1/subscriptions/process-due</code> (<code>PAST_DUE</code> → <code>EXPIRED</code>).</td></tr>
+          <tr><td><code>GET /v1/platform-subscription</code> · <code>POST/PATCH /v1/platform-subscriptions</code></td><td>Suscripciones SaaS de tenants hacia la plataforma (mutaciones restringidas a <code>platform:admin</code>).</td></tr>
+          <tr><td><code>POST /v1/invoices</code> · <code>/v1/invoices/{id}/checkout</code> · <code>/v1/payments/{id}/refund</code></td><td>Facturas multi-moneda con snapshots, generación de checkout en Mercado Pago/Manual y reembolsos totales o parciales.</td></tr>
+          <tr><td><code>POST /v1/webhooks/gateways/{provider}</code></td><td>Recepción pública con verificación criptográfica HMAC-SHA256 (<code>x-signature</code>) y deduplicación atómica por <code>(provider, provider_event_id)</code>.</td></tr>
         </tbody>
       </table>
     </section>
@@ -1091,6 +1113,7 @@ docker compose --profile full --profile observability up -d --build</code></pre>
           <tr><td><code>telemetry-api.yml</code></td><td>Push con filtro <code>paths:</code> de <code>telemetry-api</code> + <code>ikeda-core</code></td><td>Build &amp; Push independiente con <code>scope=telemetry-api</code>, <code>LOG_FORMAT=json</code> y despliegue privado en Cloud Run.</td></tr>
           <tr><td><code>content-api.yml</code></td><td>Push con filtro <code>paths:</code> de <code>content-api</code> + <code>ikeda-core</code></td><td>Build &amp; Push independiente con <code>scope=content-api</code>, <code>LOG_FORMAT=json</code>, QStash opcional y despliegue privado en Cloud Run.</td></tr>
           <tr><td><code>media-api.yml</code></td><td>Push con filtro <code>paths:</code> de <code>media-api</code> + <code>ikeda-core</code></td><td>Build &amp; Push independiente con <code>scope=media-api</code>, <code>LOG_FORMAT=json</code>, Cloudflare R2 y despliegue privado en Cloud Run.</td></tr>
+          <tr><td><code>billing-api.yml</code></td><td>Push con filtro <code>paths:</code> de <code>billing-api</code> + <code>ikeda-core</code></td><td>Build &amp; Push independiente con <code>scope=billing-api</code>, <code>LOG_FORMAT=json</code>, tags <code>qa-&lt;sha&gt;</code>/<code>prod-&lt;sha&gt;</code> y despliegue privado en Cloud Run.</td></tr>
           <tr><td><code>portal-bff.yml</code></td><td>Push con filtro <code>paths:</code> de <code>portal/bff/**</code></td><td>Build Node 22 Alpine desde <code>portal/bff</code> y despliegue en Cloud Run manteniendo <code>tenant-portal-bff-qa</code> / <code>tenant-portal-bff-prod</code> (con <code>PLATFORM_ADMIN_API_KEY</code> opcional, <code>TELEMETRY_API_URL</code>, <code>CONTENT_API_URL</code> y <code>MEDIA_API_URL</code>).</td></tr>
         </tbody>
       </table>

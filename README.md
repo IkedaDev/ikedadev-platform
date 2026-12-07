@@ -17,6 +17,7 @@ ikedadev-platform/
 │       ├── error/                       # AppError mapeado a HTTP con enmascaramiento seguro en 500
 │       ├── tenant/                      # TenantContext, Extractor Axum (JWT JWKS + CachedApiKeyValidator)
 │       ├── criteria/                    # Criteria Pattern (AND/OR recursivo) + sqlx_builder (feature `sqlx`)
+│       ├── money.rs                     # Multi-moneda ISO 4217 (CurrencyCode) y aritmética entera i128 (impuestos/descuentos)
 │       └── observability/               # init_tracing (JSON/pretty), http_trace_layer y request_id_layer (X-Request-Id)
 ├── services/
 │   ├── events-api/                      # Calendarios, eventos, recurrencia RFC 5545 y disponibilidad
@@ -27,7 +28,8 @@ ikedadev-platform/
 │   ├── bookings-api/                    # Reservas multi-servicio con snapshots congelados, estados e idempotencia
 │   ├── telemetry-api/                   # Eventos append-only (TRACKING/AUDIT), timeline de cliente y métricas
 │   ├── content-api/                     # Headless CMS multi-tenant (TipTap JSON/HTML, SSR+SSG, Deploy Hooks)
-│   └── media-api/                       # Servicio transversal de medios multi-tenant (Cloudflare R2/BYOS, cuotas, RLS)
+│   ├── media-api/                       # Servicio transversal de medios multi-tenant (Cloudflare R2/BYOS, cuotas, RLS)
+│   └── billing-api/                     # Cobros multi-pasarela (Mercado Pago/Manual), suscripciones, multi-moneda y RLS
 ├── deploy/
 │   ├── gcp/                             # Bootstrap Cloud Run, Kill Switch de costos y políticas Artifact Registry
 │   ├── observability/                   # Stack opcional local/K3s: Grafana Loki, Promtail y Grafana pre-aprovisionado
@@ -52,6 +54,7 @@ ikedadev-platform/
     ├── telemetry-api.yml                # Build OCI multi-stage (cargo-chef) y push a ghcr.io / Artifact Registry
     ├── content-api.yml                  # Build OCI multi-stage (cargo-chef) y deploy a Cloud Run (content-api-*)
     ├── media-api.yml                    # Build OCI multi-stage (cargo-chef) y deploy a Cloud Run (media-api-*)
+    ├── billing-api.yml                  # Build OCI multi-stage (cargo-chef) y deploy a Cloud Run (billing-api-*)
     └── portal-bff.yml                   # Build Node 22 Alpine desde portal/bff y deploy a Cloud Run (tenant-portal-bff-*)
 ```
 
@@ -68,6 +71,8 @@ ikedadev-platform/
 | **`bookings-api`** | `8084` | `bookings_db` | `http://localhost:8084/swagger-ui` | `http://localhost:8084/openapi.json` | `http://localhost:8084/health` |
 | **`telemetry-api`** | `8085` | `telemetry_db` | `http://localhost:8085/swagger-ui` | `http://localhost:8085/openapi.json` | `http://localhost:8085/health` |
 | **`content-api`** | `8086` | `content_db` | `http://localhost:8086/swagger-ui` | `http://localhost:8086/openapi.json` | `http://localhost:8086/health` |
+| **`media-api`** | `8087` | `media_db` | `http://localhost:8087/swagger-ui` | `http://localhost:8087/openapi.json` | `http://localhost:8087/health` |
+| **`billing-api`** | `8088` | `billing_db` | `http://localhost:8088/swagger-ui` | `http://localhost:8088/openapi.json` | `http://localhost:8088/health` |
 
 > **Secciones Dinámicas del Sitio Web (`site_sections`) en `content-api`:** Módulo schema-driven separado del Blog (`/v1/sections`, `/v1/sections/by-key/{key}`) con RLS, sanitización `ammonia` en campos `richtext`, soporte `repeater`, bloqueo de estructura (`is_structure_locked` por `platform:admin`), `ETag`/`Cache-Control` para **Astro SSR** y eventos `section.*` en Deploy Hooks para **Astro SSG**.
 
@@ -94,7 +99,7 @@ const hero = sections.find((s: { section_key: string }) => s.section_key === 'he
 - **Observabilidad y Telemetría:** módulo compartido `ikeda_core::observability` (logs JSON/pretty vía `tracing`, correlación `X-Request-Id`, latencia y `tenant_id` sin registrar credenciales sensibles), microservicio `telemetry-api` (`:8085`) para eventos `TRACKING`/`AUDIT` y perfil opcional `observability` en Docker Compose (**Loki + Promtail + Grafana** en `deploy/observability/`).
 - **Identidad y Autenticación Nativa:** `identity-api` (`NativeIdentityProvider` detrás de `IdentityProviderPort`) gestiona hashing **Argon2id** en `spawn_blocking`, emisión **JWT RS256** con rotación de `kid` (`GET /.well-known/jwks.json`) y claim `features: Vec<String>` con los módulos comerciales activos del tenant, **Refresh Tokens** opacos con rotación y detección de robo por `family_id` (RLS), rate limiting anti-fuerza bruta, y API Keys M2M (SHA-256) centralizadas en `identity_db` con caché (`CachedApiKeyValidator`, incluyendo `tenant_features` desde `authenticate_api_key`).
 - **Aislamiento Multi-Tenant:** PostgreSQL **Row-Level Security (RLS)** habilitado y forzado (`ENABLE` + `FORCE ROW LEVEL SECURITY`) en todas las tablas de negocio.
-- **Portal SaaS (`portal/`):** BFF en TypeScript + Hono (`portal/bff`, `@hono/node-server`, `zod`, endpoints `/api/settings` y `/api/branding/:slug`, secreto opcional `PLATFORM_ADMIN_API_KEY` en GCP) y SPA en React 19 + Vite (`portal/web`, desplegable en Cloudflare Pages) con **Design System Kropy**, branding dinámico por tenant y feature toggles desde `SettingsView`.
+- **Portal SaaS (`portal/`):** BFF en TypeScript + Hono (`portal/bff`, `@hono/node-server`, `zod`, endpoints `/api/settings`, `/api/branding/:slug`, `/api/billing/*`, `/api/platform/tenants/:id/subscription*` y `/api/platform/tenants/:id/billing-webhooks*`, secreto opcional `PLATFORM_ADMIN_API_KEY` en GCP y puerto desacoplado `SubscriptionNotificationHook` listo para una futura `email-api`) y SPA en React 19 + Vite (`portal/web`, desplegable en Cloudflare Pages) con **Design System Kropy**, branding dinámico por tenant, vista de **Cobros y Suscripciones (`BillingView`)** y panel `platform:admin` para suscripciones SaaS y webhooks firmados de suspensión no destructiva.
 
 ---
 

@@ -8,6 +8,7 @@ import type { NavSection } from './components/Sidebar';
 import { useTheme } from './context/ThemeProvider';
 import type { AuthUser, BffHealth, Client } from './types/api';
 import { Skeleton, useDrawer, useModal, useToast } from './ui';
+import { BillingView } from './views/BillingView';
 import { BookingsView } from './views/BookingsView';
 import { CatalogView } from './views/CatalogView';
 import { ClientsView } from './views/ClientsView';
@@ -16,6 +17,8 @@ import { DashboardView } from './views/DashboardView';
 import { IdentityView } from './views/IdentityView';
 import { LoginView } from './views/LoginView';
 import { MediaView } from './views/MediaView';
+import { MyPlanView } from './views/MyPlanView';
+import { PlatformBillingView } from './views/PlatformBillingView';
 import { PlatformTenantsView } from './views/PlatformTenantsView';
 import { SettingsView } from './views/SettingsView';
 import { SiteSectionsView } from './views/SiteSectionsView';
@@ -335,6 +338,9 @@ export function App() {
           onConsumeInitialBookingClient={() => setPendingBookingClient(null)}
         />
       )}
+      {section === 'billing' && canAccessSection(user, 'billing', settings.features, health) && (
+        <BillingView user={user} />
+      )}
       {section === 'content' && canAccessSection(user, 'content', settings.features, health) && (
         <ContentView user={user} />
       )}
@@ -353,6 +359,9 @@ export function App() {
       {section === 'settings' && canAccessSection(user, 'settings', settings.features, health) && (
         <SettingsView user={user} onDirtyChange={handleSettingsDirtyChange} />
       )}
+      {section === 'my-plan' && canAccessSection(user, 'my-plan', settings.features, health) && (
+        <MyPlanView user={user} />
+      )}
       {section === 'platform-tenants' &&
         canAccessSection(user, 'platform-tenants', settings.features, health) && (
           <PlatformTenantsView
@@ -362,6 +371,10 @@ export function App() {
               void handleSwitchTenant(tenant.id);
             }}
           />
+        )}
+      {section === 'platform-billing' &&
+        canAccessSection(user, 'platform-billing', settings.features, health) && (
+          <PlatformBillingView />
         )}
     </AppLayout>
   );

@@ -10,6 +10,7 @@ members = [
     "services/telemetry-api",
     "services/content-api",
     "services/media-api",
+    "services/billing-api",
     "services/ikeda-monolith",
 ]
 
@@ -42,6 +43,7 @@ rrule = { version = "0.14", features = ["serde"] }
 
 # Cryptography & Hashing
 sha2 = "0.10"
+hmac = "0.12"
 hex = "0.4"
 jsonwebtoken = "9"
 argon2 = "0.5"

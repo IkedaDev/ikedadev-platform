@@ -80,6 +80,11 @@ const FEATURE_MODULES: Array<{
     description: 'Gestión de citas y control de horarios disponibles.',
   },
   {
+    key: 'billing',
+    label: 'Cobros y Suscripciones',
+    description: 'Planes recurrentes, facturas multi-moneda, pagos y reembolsos.',
+  },
+  {
     key: 'telemetry',
     label: 'Actividad',
     description: 'Historial de acciones y cambios del equipo.',

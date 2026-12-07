@@ -193,6 +193,21 @@ async fn test_monolith_lite_health_ready_and_mounted_prefixes() {
         assert_eq!(res.status(), StatusCode::OK);
     }
 
+    #[cfg(feature = "billing")]
+    {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/billing/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
     // 4. When compiled with lite only (without telemetry), /telemetry/health must return 404
     #[cfg(not(feature = "telemetry"))]
     {

@@ -2,6 +2,7 @@ import {
   ArrowRightLeft,
   Building2,
   CheckCircle2,
+  CreditCard,
   PauseCircle,
   PlayCircle,
   Plus,
@@ -11,6 +12,8 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { BffApiError, bffClient } from '../api/bffClient';
+import { isPlatformAdminRoles } from '../auth/permissions';
+import { PaymentGatewaysPanel } from '../components/billing/PaymentGatewaysPanel';
 import { ManageTenantDrawer } from '../components/platform/ManageTenantDrawer';
 import { OnboardTenantDrawer } from '../components/platform/OnboardTenantDrawer';
 import { OnboardingCredentialsModal } from '../components/platform/OnboardingCredentialsModal';
@@ -61,6 +64,8 @@ export function PlatformTenantsView({
   const { openModal, closeModal, confirm } = useModal();
   const { toast } = useToast();
   const drawerDirtyRef = useRef(false);
+  const isPlatformHomeContext =
+    isPlatformAdminRoles(user.roles) && !user.impersonating_tenant;
 
   const [tenants, setTenants] = useState<PlatformTenant[]>([]);
   const [summary, setSummary] = useState<PlatformTenantsSummary>(EMPTY_SUMMARY);
@@ -106,6 +111,27 @@ export function PlatformTenantsView({
   useEffect(() => {
     void loadTenants();
   }, [loadTenants]);
+
+  const openPlatformGatewaysDrawer = useCallback(() => {
+    if (!isPlatformHomeContext) return;
+    drawerDirtyRef.current = false;
+    openDrawer({
+      title: 'Pasarelas de Plataforma',
+      subtitle:
+        'Configura las credenciales del colector SaaS (ej. Mercado Pago) para cobrar suscripciones a los negocios.',
+      size: 'lg',
+      hasUnsavedChanges: () => drawerDirtyRef.current,
+      content: (
+        <PaymentGatewaysPanel
+          mode="platform"
+          canManage
+          onDirtyChange={(dirty) => {
+            drawerDirtyRef.current = dirty;
+          }}
+        />
+      ),
+    });
+  }, [isPlatformHomeContext, openDrawer]);
 
   const openOnboardDrawer = useCallback(() => {
     drawerDirtyRef.current = false;
@@ -420,9 +446,20 @@ export function PlatformTenantsView({
             Administra el alta, módulos, branding, usuarios y llaves de todos los tenants.
           </p>
         </div>
-        <Button variant="primary" icon={<Plus size={16} />} onClick={openOnboardDrawer}>
-          Nuevo negocio
-        </Button>
+        <div className="row-xs row-wrap">
+          {isPlatformHomeContext && (
+            <Button
+              variant="secondary"
+              icon={<CreditCard size={15} />}
+              onClick={openPlatformGatewaysDrawer}
+            >
+              Pasarelas de Plataforma
+            </Button>
+          )}
+          <Button variant="primary" icon={<Plus size={16} />} onClick={openOnboardDrawer}>
+            Nuevo negocio
+          </Button>
+        </div>
       </div>
 
       {/* Global KPI Cards */}

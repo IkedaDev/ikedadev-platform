@@ -62,6 +62,8 @@ pub fn compiled_modules() -> Vec<&'static str> {
         "media",
         #[cfg(feature = "telemetry")]
         "telemetry",
+        #[cfg(feature = "billing")]
+        "billing",
     ]
 }
 
@@ -372,6 +374,26 @@ pub async fn build_from_env(lazy_pools: bool) -> Result<MonolithApp, AppError> {
         );
         pools.push(("telemetry", module.pool));
         router = router.nest("/telemetry", module.router);
+    }
+
+    #[cfg(feature = "billing")]
+    {
+        let mut cfg = billing_api::Config::from_env();
+        cfg.db_max_connections = max_conns;
+        let pool = make_pool(
+            &module_db_url("BILLING_DATABASE_URL", "billing_db"),
+            max_conns,
+            lazy_pools,
+        )
+        .await?;
+        let module = billing_api::build_with_pool(
+            pool,
+            &cfg,
+            shared_auth.clone(),
+            RouterOptions::nested("/billing"),
+        )?;
+        pools.push(("billing", module.pool));
+        router = router.nest("/billing", module.router);
     }
 
     let readiness_state = ReadinessState {

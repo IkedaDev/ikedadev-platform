@@ -42,6 +42,7 @@ export const KROPY_DEFAULT_SETTINGS: TenantSettings = {
     blog: true,
     site_sections: true,
     media: true,
+    billing: false,
   },
 };
 
@@ -203,6 +204,7 @@ function mergeSettings(raw?: Partial<TenantSettings>): TenantSettings {
         legacyContent ??
         KROPY_DEFAULT_SETTINGS.features.site_sections,
       media: rawFeatures?.media ?? KROPY_DEFAULT_SETTINGS.features.media,
+      billing: rawFeatures?.billing ?? KROPY_DEFAULT_SETTINGS.features.billing,
     },
   };
 }

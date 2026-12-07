@@ -14,6 +14,7 @@ export const MODULE_OPTIONS: ModuleOption[] = [
   { key: 'catalog', label: 'Catálogo', shortLabel: 'Catálogo', description: 'Servicios, productos y bundles' },
   { key: 'events', label: 'Agenda', shortLabel: 'Agenda', description: 'Calendarios y disponibilidad' },
   { key: 'bookings', label: 'Reservas', shortLabel: 'Reservas', description: 'Gestión de citas y estados' },
+  { key: 'billing', label: 'Cobros y Suscripciones', shortLabel: 'Cobros', description: 'Planes recurrentes, facturas y pagos' },
   { key: 'blog', label: 'Blog', shortLabel: 'Blog', description: 'Artículos, revisiones y taxonomías' },
   { key: 'site_sections', label: 'Mi Sitio Web', shortLabel: 'Sitio Web', description: 'Secciones dinámicas y variables estáticas' },
   { key: 'media', label: 'Biblioteca de Medios', shortLabel: 'Medios', description: 'Imágenes y activos digitales' },
@@ -39,6 +40,7 @@ export const PLAN_PRESETS: PlanPreset[] = [
       catalog: true,
       events: true,
       bookings: true,
+      billing: false,
       blog: false,
       site_sections: false,
       media: false,
@@ -54,6 +56,7 @@ export const PLAN_PRESETS: PlanPreset[] = [
       catalog: false,
       events: false,
       bookings: false,
+      billing: false,
       blog: true,
       site_sections: true,
       media: true,
@@ -69,6 +72,7 @@ export const PLAN_PRESETS: PlanPreset[] = [
       catalog: true,
       events: true,
       bookings: true,
+      billing: true,
       blog: true,
       site_sections: true,
       media: true,
@@ -79,6 +83,7 @@ export const PLAN_PRESETS: PlanPreset[] = [
 
 export const CURRENCY_OPTIONS = [
   { value: 'CLP', label: 'CLP — Peso chileno' },
+  { value: 'USD', label: 'USD — Dólar estadounidense' },
   { value: 'ARS', label: 'ARS — Peso argentino' },
 ];
 
@@ -96,6 +101,9 @@ export const API_KEY_SCOPE_OPTIONS: Array<{ id: string; label: string }> = [
   { id: 'catalog:write', label: 'Catálogo (escritura)' },
   { id: 'events:write', label: 'Agenda (escritura)' },
   { id: 'bookings:write', label: 'Reservas (escritura)' },
+  { id: 'billing:read', label: 'Cobros (lectura)' },
+  { id: 'billing:write', label: 'Cobros (escritura)' },
+  { id: 'billing:refund', label: 'Cobros (reembolsos)' },
   { id: 'content:read', label: 'Contenido (lectura)' },
   { id: 'content:write', label: 'Contenido (escritura)' },
   { id: 'content:publish', label: 'Contenido (publicar)' },
@@ -182,6 +190,7 @@ export function getTenantFeatures(tenant: PlatformTenant): ExplicitTenantFeature
     site_sections: typeof f?.site_sections === 'boolean' ? f.site_sections : (legacyContent ?? true),
     media: f?.media !== false,
     telemetry: f?.telemetry !== false,
+    billing: f?.billing === true,
   };
 }
 

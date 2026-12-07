@@ -4,6 +4,7 @@ import type { AuthUser, BffHealth, MediaContext, TenantFeatures } from '../types
 
 export interface EffectiveFeatures extends TenantFeatures {
   media: boolean;
+  billing: boolean;
 }
 
 function isModuleMounted(upstream: { ok: boolean; status: number } | undefined): boolean {
@@ -34,6 +35,7 @@ export function resolveEffectiveFeatures(
     site_sections: siteSectionsFlag !== false && contentMounted,
     media: features.media !== false && isModuleMounted(up?.media),
     telemetry: features.telemetry !== false && isModuleMounted(up?.telemetry),
+    billing: features.billing === true && isModuleMounted(up?.billing),
   };
 }
 
@@ -54,6 +56,10 @@ export type Permission =
   | 'events:write'
   | 'bookings:read'
   | 'bookings:write'
+  | 'billing:read'
+  | 'billing:write'
+  | 'billing:refund'
+  | 'billing:gateways:write'
   | 'telemetry:read'
   | 'telemetry:write'
   | 'content:read'
@@ -131,6 +137,21 @@ export function can(user: AuthUser | null | undefined, permission: Permission): 
 
     case 'bookings:write':
       return admin || hasAny(set, ['bookings:write']);
+
+    case 'billing:gateways:write':
+      return admin || hasAny(set, ['billing:gateways:write']);
+
+    case 'billing:refund':
+      return admin || hasAny(set, ['billing:refund', 'billing:write']);
+
+    case 'billing:write':
+      return admin || hasAny(set, ['billing:write']);
+
+    case 'billing:read':
+      return (
+        admin ||
+        hasAny(set, ['billing:write', 'billing:read', 'billing:refund', 'billing:gateways:write'])
+      );
 
     case 'telemetry:read':
       return admin || hasAny(set, ['telemetry:read']);
@@ -241,6 +262,8 @@ export function canAccessSection(
       return effective.catalog && can(user, 'catalog:read');
     case 'bookings':
       return effective.bookings && can(user, 'bookings:read');
+    case 'billing':
+      return effective.billing && can(user, 'billing:read');
     case 'content':
       return effective.blog && can(user, 'content:blog:read');
     case 'site-sections':
@@ -253,8 +276,12 @@ export function canAccessSection(
       return can(user, 'identity:read');
     case 'settings':
       return can(user, 'settings:read');
+    case 'my-plan':
+      return can(user, 'admin:tenant') && isModuleMounted(health?.upstreams?.billing);
     case 'platform-tenants':
       return can(user, 'platform:tenants:manage');
+    case 'platform-billing':
+      return can(user, 'platform:tenants:manage') && isModuleMounted(health?.upstreams?.billing);
   }
 }
 

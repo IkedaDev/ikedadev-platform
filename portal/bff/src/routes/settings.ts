@@ -57,6 +57,7 @@ export const DEFAULT_TENANT_SETTINGS: TenantSettings = {
     blog: true,
     site_sections: true,
     media: true,
+    billing: false,
   },
 };
 
@@ -108,6 +109,7 @@ const featuresPatchSchema = z.object({
   blog: z.boolean().optional(),
   site_sections: z.boolean().optional(),
   media: z.boolean().optional(),
+  billing: z.boolean().optional(),
 });
 
 const patchSettingsSchema = z
@@ -231,6 +233,10 @@ export function mergeTenantConfigWithDefaults(rawConfig: unknown): TenantSetting
       typeof rawFeatures.media === 'boolean'
         ? rawFeatures.media
         : (DEFAULT_TENANT_SETTINGS.features.media ?? true),
+    billing:
+      typeof rawFeatures.billing === 'boolean'
+        ? rawFeatures.billing
+        : (DEFAULT_TENANT_SETTINGS.features.billing ?? false),
   };
 
   return { branding, locale, features };

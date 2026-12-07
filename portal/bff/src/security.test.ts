@@ -27,14 +27,20 @@ import {
   resolveCorsOrigin,
 } from './config.js';
 import { authRoutes } from './routes/auth.js';
+import { billingRoutes } from './routes/billing.js';
 import { bookingsRoutes } from './routes/bookings.js';
 import { itemsRoutes } from './routes/catalog.js';
 import { clientsRoutes } from './routes/clients.js';
 import { contentRoutes } from './routes/content.js';
 import { identityRoutes } from './routes/identity.js';
 import { mediaRoutes } from './routes/media.js';
+import { myPlanRoutes, platformBillingRoutes } from './routes/platformBilling.js';
 import { platformTenantsRoutes } from './routes/platformTenants.js';
 import { requireAuth } from './middleware/auth.js';
+import {
+  resetSubscriptionNotificationHook,
+  setSubscriptionNotificationHook,
+} from './notifications/subscriptionNotifications.js';
 import {
   cacheTenantBranding,
   clearSlugBrandingCacheForTest,
@@ -2496,5 +2502,298 @@ describe('Global Commercial Feature Guards & Tenant Lifecycle Webhooks (BFF)', (
       },
     );
     assert.equal(badCooldownRes.status, 422);
+  });
+});
+
+describe('Billing Routes, Platform Subscriptions, Suspension Webhooks & Notification Hook', () => {
+  afterEach(() => {
+    resetSubscriptionNotificationHook();
+  });
+
+  const mountBilling = (roles: string[], features?: string[]) => {
+    const app = new Hono();
+    app.use('/api/billing*', async (c, next) => {
+      c.set('tenantId' as never, TENANT_A_ID as never);
+      c.set('roles' as never, roles as never);
+      c.set('features' as never, features as never);
+      c.set('authorization' as never, 'Bearer jwt-billing' as never);
+      c.set('authMethod' as never, 'bearer' as never);
+      await next();
+    });
+    app.use('/api/billing', requireFeature('billing'));
+    app.use('/api/billing/*', requireFeature('billing'));
+    app.route('/api/billing', billingRoutes);
+    return app;
+  };
+
+  const mountPlatform = (roles: string[]) => {
+    const app = new Hono();
+    app.use('/api/platform/tenants/*', async (c, next) => {
+      c.set('tenantId' as never, TENANT_A_ID as never);
+      c.set('roles' as never, roles as never);
+      c.set('authorization' as never, 'Bearer jwt-platform' as never);
+      c.set('authMethod' as never, 'bearer' as never);
+      await next();
+    });
+    app.route('/api/platform/tenants', platformTenantsRoutes);
+    return app;
+  };
+
+  it('blocks /api/billing/* with 403 MODULE_DISABLED when billing feature is disabled', async () => {
+    const app = mountBilling(['tenant:admin'], ['crm', 'catalog']);
+    const res = await app.request('/api/billing/plans');
+    assert.equal(res.status, 403);
+    const body = (await res.json()) as { code: string };
+    assert.equal(body.code, 'MODULE_DISABLED');
+  });
+
+  it('rejects non-platform:admin (tenant:admin & staff) with 403 on platform subscription and suspension webhook routes', async () => {
+    for (const roles of [['tenant:admin'], ['tenant:member', 'billing:write']]) {
+      const app = mountPlatform(roles);
+
+      const getSub = await app.request(`/api/platform/tenants/${TENANT_B_ID}/subscription`);
+      assert.equal(getSub.status, 403);
+
+      const listHooks = await app.request(`/api/platform/tenants/${TENANT_B_ID}/billing-webhooks`);
+      assert.equal(listHooks.status, 403);
+
+      const testHook = await app.request(
+        `/api/platform/tenants/${TENANT_B_ID}/billing-webhooks/${TENANT_A_ID}/test`,
+        { method: 'POST' },
+      );
+      assert.equal(testHook.status, 403);
+    }
+  });
+
+  it('returns 422 on invalid UUIDs in billing and platform billing routes', async () => {
+    const billingApp = mountBilling(['tenant:admin'], ['billing']);
+    const badInvoice = await billingApp.request('/api/billing/invoices/not-a-uuid/checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider: 'MANUAL' }),
+    });
+    assert.equal(badInvoice.status, 422);
+
+    const badRefund = await billingApp.request('/api/billing/payments/not-a-uuid/refund', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(badRefund.status, 422);
+
+    const platformApp = mountPlatform(['platform:admin']);
+    const badSub = await platformApp.request('/api/platform/tenants/not-a-uuid/subscription');
+    assert.equal(badSub.status, 422);
+
+    const badWebhook = await platformApp.request(
+      `/api/platform/tenants/${TENANT_B_ID}/billing-webhooks/not-a-uuid/test`,
+      { method: 'POST' },
+    );
+    assert.equal(badWebhook.status, 422);
+  });
+
+  it('keeps SubscriptionNotificationHook strictly non-blocking when an adapter throws', async () => {
+    let hookInvoked = 0;
+    setSubscriptionNotificationHook({
+      name: 'failing-email-adapter',
+      async notify() {
+        hookInvoked += 1;
+        throw new Error('SMTP/email-api temporarily unavailable');
+      },
+    });
+
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            id: TENANT_A_ID,
+            tenant_id: TENANT_B_ID,
+            plan_code: 'IKEDA-PRO',
+            plan_name: 'Plan Pro',
+            status: 'SUSPENDED',
+            billing_interval: 'MONTH',
+            interval_count: 1,
+            amount: 49990,
+            currency: 'CLP',
+            minor_unit_decimals: 0,
+            tax_rate_bps: 0,
+            tax_included: true,
+            gateway_provider: 'MANUAL',
+            external_subscription_id: null,
+            current_period_start: new Date().toISOString(),
+            current_period_end: new Date().toISOString(),
+            grace_period_ends_at: null,
+            entitlements_snapshot: {},
+            metadata: {},
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )) as typeof fetch;
+
+    const platformApp = mountPlatform(['platform:admin']);
+    const res = await platformApp.request(
+      `/api/platform/tenants/${TENANT_B_ID}/subscription/${TENANT_A_ID}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'SUSPENDED' }),
+      },
+    );
+    assert.equal(res.status, 200);
+    assert.equal(hookInvoked, 1);
+  });
+
+  it('enforces platform:admin on /api/platform/billing/overview and tenant:admin + non-MANUAL on /api/my-plan', async () => {
+    let fetchCalled = false;
+    globalThis.fetch = (async () => {
+      fetchCalled = true;
+      return new Response(JSON.stringify({ success: true, data: {} }), { status: 200 });
+    }) as typeof fetch;
+
+    const mountWithRoles = (roles: string[]) => {
+      const app = new Hono();
+      app.use('*', async (c, next) => {
+        c.set('tenantId' as never, TENANT_A_ID as never);
+        c.set('roles' as never, roles as never);
+        c.set('authMethod' as never, 'session' as never);
+        c.set('authorization' as never, 'Bearer phase1-test-jwt' as never);
+        await next();
+      });
+      app.route('/api/platform/billing', platformBillingRoutes);
+      app.route('/api/my-plan', myPlanRoutes);
+      return app;
+    };
+
+    const tenantAdminApp = mountWithRoles(['tenant:admin']);
+    const staffApp = mountWithRoles(['tenant:member']);
+
+    // tenant:admin and staff cannot access global platform billing overview
+    assert.equal((await tenantAdminApp.request('/api/platform/billing/overview')).status, 403);
+    assert.equal((await staffApp.request('/api/platform/billing/overview')).status, 403);
+
+    // staff cannot access /api/my-plan or initiate checkout
+    assert.equal((await staffApp.request('/api/my-plan')).status, 403);
+    assert.equal(
+      (
+        await staffApp.request('/api/my-plan/checkout', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ provider: 'MERCADOPAGO' }),
+        })
+      ).status,
+      403,
+    );
+
+    // tenant:admin cannot use MANUAL in self-service /api/my-plan/checkout (422)
+    assert.equal(
+      (
+        await tenantAdminApp.request('/api/my-plan/checkout', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ provider: 'MANUAL' }),
+        })
+      ).status,
+      422,
+    );
+
+    assert.equal(fetchCalled, false);
+  });
+
+  it('enforces RBAC and online-only validation on Phase 2 auto-recurring endpoints', async () => {
+    let fetchCalled = false;
+    globalThis.fetch = (async () => {
+      fetchCalled = true;
+      return new Response(JSON.stringify({ success: true, data: {} }), { status: 200 });
+    }) as typeof fetch;
+
+    const mountAll = (roles: string[]) => {
+      const app = new Hono();
+      app.use('*', async (c, next) => {
+        c.set('tenantId' as never, TENANT_A_ID as never);
+        c.set('roles' as never, roles as never);
+        c.set('authMethod' as never, 'session' as never);
+        c.set('authorization' as never, 'Bearer phase2-test-jwt' as never);
+        await next();
+      });
+      app.route('/api/my-plan', myPlanRoutes);
+      app.route('/api/platform/tenants', platformTenantsRoutes);
+      return app;
+    };
+
+    const staffApp = mountAll(['tenant:member']);
+    const tenantAdminApp = mountAll(['tenant:admin']);
+    const platformAdminApp = mountAll(['platform:admin']);
+
+    // staff cannot setup or cancel self-service auto-recurring (403)
+    assert.equal(
+      (
+        await staffApp.request('/api/my-plan/recurring', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ provider: 'MERCADOPAGO' }),
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (await staffApp.request('/api/my-plan/recurring', { method: 'DELETE' })).status,
+      403,
+    );
+
+    // tenant:admin cannot pass MANUAL to /api/my-plan/recurring (422)
+    assert.equal(
+      (
+        await tenantAdminApp.request('/api/my-plan/recurring', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ provider: 'MANUAL' }),
+        })
+      ).status,
+      422,
+    );
+
+    // tenant:admin and staff cannot manage platform tenant auto-recurring (403)
+    assert.equal(
+      (
+        await tenantAdminApp.request(
+          `/api/platform/tenants/${TENANT_B_ID}/subscription/${TENANT_A_ID}/recurring`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ provider: 'MERCADOPAGO' }),
+          },
+        )
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await tenantAdminApp.request(
+          `/api/platform/tenants/${TENANT_B_ID}/subscription/${TENANT_A_ID}/recurring`,
+          { method: 'DELETE' },
+        )
+      ).status,
+      403,
+    );
+
+    // platform:admin cannot pass MANUAL to platform recurring setup (422)
+    assert.equal(
+      (
+        await platformAdminApp.request(
+          `/api/platform/tenants/${TENANT_B_ID}/subscription/${TENANT_A_ID}/recurring`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ provider: 'MANUAL' }),
+          },
+        )
+      ).status,
+      422,
+    );
+
+    assert.equal(fetchCalled, false);
   });
 });

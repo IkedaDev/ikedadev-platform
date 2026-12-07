@@ -197,6 +197,34 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
+name = "billing-api"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "chrono",
+ "dotenvy",
+ "hex",
+ "hmac",
+ "http",
+ "ikeda-core",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "tower",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "utoipa",
+ "utoipa-swagger-ui",
+ "uuid",
+]
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1291,6 +1319,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "hex",
+ "hmac",
  "http",
  "jsonwebtoken",
  "rand 0.8.8",
@@ -1316,6 +1345,7 @@ name = "ikeda-monolith"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "billing-api",
  "bookings-api",
  "catalog-api",
  "content-api",

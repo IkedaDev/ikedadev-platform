@@ -1,0 +1,222 @@
+use crate::application::rbac::{require_billing_read, require_billing_write};
+use crate::domain::models::{Invoice, InvoiceItem, InvoiceStatus};
+use crate::domain::repositories::{IdempotencyRepository, InvoiceRepository};
+use crate::domain::services::{
+    calculate_invoice_totals, generate_invoice_number, hash_request_payload, InvoiceItemInput,
+};
+use chrono::{DateTime, Duration, Utc};
+use ikeda_core::criteria::Criteria;
+use ikeda_core::error::AppError;
+use ikeda_core::tenant::TenantContext;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CreateInvoiceCommand {
+    #[serde(default)]
+    pub client_id: Option<Uuid>,
+    #[serde(default)]
+    pub subscription_id: Option<Uuid>,
+    #[serde(default)]
+    pub platform_subscription_id: Option<Uuid>,
+    #[serde(default)]
+    pub booking_id: Option<Uuid>,
+    #[serde(default = "default_currency")]
+    pub currency: String,
+    #[serde(default = "default_open_status")]
+    pub status: InvoiceStatus,
+    #[serde(default)]
+    pub due_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    #[serde(default = "default_json_obj")]
+    pub metadata: serde_json::Value,
+    pub items: Vec<InvoiceItemInput>,
+}
+
+fn default_currency() -> String {
+    "CLP".to_string()
+}
+
+const fn default_open_status() -> InvoiceStatus {
+    InvoiceStatus::Open
+}
+
+fn default_json_obj() -> serde_json::Value {
+    serde_json::json!({})
+}
+
+pub struct InvoiceUseCases {
+    invoice_repo: Arc<dyn InvoiceRepository>,
+    idempotency_repo: Arc<dyn IdempotencyRepository>,
+}
+
+impl InvoiceUseCases {
+    #[must_use]
+    pub fn new(
+        invoice_repo: Arc<dyn InvoiceRepository>,
+        idempotency_repo: Arc<dyn IdempotencyRepository>,
+    ) -> Self {
+        Self {
+            invoice_repo,
+            idempotency_repo,
+        }
+    }
+
+    pub async fn create(
+        &self,
+        ctx: &TenantContext,
+        cmd: CreateInvoiceCommand,
+        idempotency_key: Option<&str>,
+    ) -> Result<Invoice, AppError> {
+        require_billing_write(ctx)?;
+
+        if !matches!(cmd.status, InvoiceStatus::Draft | InvoiceStatus::Open) {
+            return Err(AppError::BadRequest(
+                "New invoices can only be created with status DRAFT or OPEN".to_string(),
+            ));
+        }
+
+        let req_hash = if idempotency_key.is_some() {
+            Some(hash_request_payload(&cmd)?)
+        } else {
+            None
+        };
+
+        if let (Some(key), Some(ref hash)) = (idempotency_key, &req_hash) {
+            if let Some(existing) = self.idempotency_repo.find(ctx.tenant_id, key).await? {
+                if existing.request_hash != *hash {
+                    return Err(AppError::Conflict(
+                        "Idempotency-Key already used with a different request payload".to_string(),
+                    ));
+                }
+                let cached: Invoice =
+                    serde_json::from_value(existing.response_body).map_err(|e| {
+                        AppError::InternalServerError(format!(
+                            "Failed to decode cached idempotent invoice: {e}"
+                        ))
+                    })?;
+                return Ok(cached);
+            }
+        }
+
+        let totals = calculate_invoice_totals(&cmd.currency, &cmd.items)?;
+        let now = Utc::now();
+        let invoice_id = Uuid::new_v4();
+
+        let items: Vec<InvoiceItem> = cmd
+            .items
+            .into_iter()
+            .zip(totals.line_breakdowns)
+            .map(|(input, breakdown)| InvoiceItem {
+                id: Uuid::new_v4(),
+                tenant_id: ctx.tenant_id,
+                invoice_id,
+                source_item_id: input.source_item_id,
+                source_variant_id: input.source_variant_id,
+                applied_offer_id: input.applied_offer_id,
+                description_snapshot: input.description_snapshot.trim().to_string(),
+                sku_snapshot: input.sku_snapshot,
+                quantity: input.quantity,
+                unit_price_snapshot: input.unit_price_snapshot,
+                discount_amount_snapshot: input.discount_amount_snapshot,
+                tax_rate_bps: input.tax_rate_bps,
+                tax_included: input.tax_included,
+                line_subtotal: breakdown.net_amount,
+                line_tax: breakdown.tax_amount,
+                line_total: breakdown.gross_amount,
+                metadata: input.metadata.unwrap_or_else(|| serde_json::json!({})),
+                created_at: now,
+            })
+            .collect();
+
+        let invoice = Invoice {
+            id: invoice_id,
+            tenant_id: ctx.tenant_id,
+            invoice_number: generate_invoice_number(now, invoice_id),
+            client_id: cmd.client_id,
+            subscription_id: cmd.subscription_id,
+            platform_subscription_id: cmd.platform_subscription_id,
+            booking_id: cmd.booking_id,
+            status: cmd.status,
+            currency: totals.currency.into_inner(),
+            minor_unit_decimals: totals.minor_unit_decimals,
+            subtotal: totals.subtotal,
+            discount_total: totals.discount_total,
+            tax_total: totals.tax_total,
+            total_amount: totals.total_amount,
+            amount_paid: 0,
+            amount_refunded: 0,
+            due_at: cmd.due_at,
+            paid_at: None,
+            voided_at: None,
+            notes: cmd.notes,
+            metadata: cmd.metadata,
+            items,
+            created_at: now,
+            updated_at: now,
+            deleted_at: None,
+        };
+
+        let created = self.invoice_repo.create(ctx.tenant_id, &invoice).await?;
+
+        if let (Some(key), Some(ref hash)) = (idempotency_key, &req_hash) {
+            let body = serde_json::to_value(&created).map_err(|e| {
+                AppError::InternalServerError(format!("Failed to serialize invoice: {e}"))
+            })?;
+            self.idempotency_repo
+                .save(
+                    ctx.tenant_id,
+                    key,
+                    hash,
+                    201,
+                    &body,
+                    Utc::now() + Duration::hours(24),
+                )
+                .await?;
+        }
+
+        Ok(created)
+    }
+
+    pub async fn get_by_id(&self, ctx: &TenantContext, id: Uuid) -> Result<Invoice, AppError> {
+        require_billing_read(ctx)?;
+        self.invoice_repo
+            .find_by_id(ctx.tenant_id, id)
+            .await?
+            .ok_or_else(|| AppError::NotFound("Invoice not found".to_string()))
+    }
+
+    pub async fn search(
+        &self,
+        ctx: &TenantContext,
+        criteria: Criteria,
+    ) -> Result<(Vec<Invoice>, u64), AppError> {
+        require_billing_read(ctx)?;
+        self.invoice_repo.search(ctx.tenant_id, &criteria).await
+    }
+
+    pub async fn void_invoice(&self, ctx: &TenantContext, id: Uuid) -> Result<Invoice, AppError> {
+        require_billing_write(ctx)?;
+        let invoice = self
+            .invoice_repo
+            .find_by_id(ctx.tenant_id, id)
+            .await?
+            .ok_or_else(|| AppError::NotFound("Invoice not found".to_string()))?;
+
+        let next = invoice.status.transition_to(InvoiceStatus::Void)?;
+        self.invoice_repo
+            .update_status(
+                ctx.tenant_id,
+                invoice.id,
+                next,
+                invoice.amount_paid,
+                invoice.amount_refunded,
+                invoice.paid_at,
+                Some(Utc::now()),
+            )
+            .await
+    }
+}

@@ -8,7 +8,10 @@ pub mod scheduler;
 pub mod ssrf;
 pub mod types;
 
-pub use dispatcher::{deliver_webhook, deliver_webhook_with_timeout, DEFAULT_WEBHOOK_TIMEOUT};
+pub use dispatcher::{
+    compute_ikeda_webhook_signature, deliver_signed_webhook, deliver_signed_webhook_with_timeout,
+    deliver_webhook, deliver_webhook_with_timeout, DEFAULT_WEBHOOK_TIMEOUT,
+};
 pub use qstash::{
     publish_qstash_delayed, verify_upstash_signature, verify_upstash_signature_with_key,
 };

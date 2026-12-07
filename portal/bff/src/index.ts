@@ -4,6 +4,7 @@ import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { requireFeature } from './auth/permissions.js';
+import { billingClient } from './clients/billingClient.js';
 import { bookingsClient } from './clients/bookingsClient.js';
 import { catalogClient } from './clients/catalogClient.js';
 import { contentClient } from './clients/contentClient.js';
@@ -17,6 +18,7 @@ import { config, parseAllowedOrigins, resolveCorsOrigin } from './config.js';
 import { requireAuth } from './middleware/auth.js';
 import { requestIdMiddleware } from './middleware/requestId.js';
 import { authRoutes } from './routes/auth.js';
+import { billingRoutes, platformBillingGatewaysRoutes } from './routes/billing.js';
 import { bookingsRoutes } from './routes/bookings.js';
 import { calendarsRoutes } from './routes/calendars.js';
 import { catalogWebhooksRoutes, categoriesRoutes, itemsRoutes } from './routes/catalog.js';
@@ -26,6 +28,7 @@ import { dashboardRoutes } from './routes/dashboard.js';
 import { eventsRoutes } from './routes/events.js';
 import { identityRoutes } from './routes/identity.js';
 import { mediaRoutes } from './routes/media.js';
+import { myPlanRoutes, platformBillingRoutes } from './routes/platformBilling.js';
 import { platformTenantsRoutes } from './routes/platformTenants.js';
 import { publicBrandingRoutes, settingsRoutes } from './routes/settings.js';
 import { telemetryRoutes } from './routes/telemetry.js';
@@ -49,7 +52,7 @@ app.use(
 
 // Public Health endpoint with upstream microservice checks
 app.get('/health', async (c) => {
-  const [events, crm, identity, catalog, bookings, telemetry, content, media] =
+  const [events, crm, identity, catalog, bookings, telemetry, content, media, billing] =
     await Promise.all([
       eventsClient.health(),
       crmClient.health(),
@@ -59,9 +62,10 @@ app.get('/health', async (c) => {
       telemetryClient.health(),
       contentClient.health(),
       mediaClient.health(),
+      billingClient.health(),
     ]);
 
-  const services = { events, crm, identity, catalog, bookings, telemetry, content, media };
+  const services = { events, crm, identity, catalog, bookings, telemetry, content, media, billing };
   // Identity must be healthy; any other module returning 404 is an uncompiled optional monolith feature
   const allMountedHealthy =
     identity.ok && Object.values(services).every((s) => s.ok || s.status === 404);
@@ -102,10 +106,13 @@ app.use('/api/media', requireFeature('media'));
 app.use('/api/media/*', requireFeature('media'));
 app.use('/api/telemetry', requireFeature('telemetry'));
 app.use('/api/telemetry/*', requireFeature('telemetry'));
+app.use('/api/billing', requireFeature('billing'));
+app.use('/api/billing/*', requireFeature('billing'));
 
 // BFF Orchestration & CRUD Routes
 app.route('/api/settings', settingsRoutes);
 app.route('/api/dashboard', dashboardRoutes);
+app.route('/api/billing', billingRoutes);
 app.route('/api/bookings', bookingsRoutes);
 app.route('/api/clients', clientsRoutes);
 app.route('/api/categories', categoriesRoutes);
@@ -118,6 +125,9 @@ app.route('/api/telemetry', telemetryRoutes);
 app.route('/api/content', contentRoutes);
 app.route('/api/media', mediaRoutes);
 app.route('/api/platform/tenants', platformTenantsRoutes);
+app.route('/api/platform/billing-gateways', platformBillingGatewaysRoutes);
+app.route('/api/platform/billing', platformBillingRoutes);
+app.route('/api/my-plan', myPlanRoutes);
 
 app.notFound((c) =>
   c.json(
@@ -190,5 +200,6 @@ serve(
     console.log(`   TELEMETRY_API_URL: ${config.TELEMETRY_API_URL}`);
     console.log(`   CONTENT_API_URL:   ${config.CONTENT_API_URL}`);
     console.log(`   MEDIA_API_URL:     ${config.MEDIA_API_URL}`);
+    console.log(`   BILLING_API_URL:   ${config.BILLING_API_URL}`);
   },
 );

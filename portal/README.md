@@ -24,7 +24,8 @@ Portal BFF (portal/bff — Hono + Zod + Node 22 :4000)
         ├──► bookings-api  (:8084)  Reservas multi-servicio (snapshots + estados + idempotencia)
         ├──► telemetry-api (:8085)  Eventos append-only (`TRACKING` / `AUDIT`), timeline y métricas (RLS)
         ├──► content-api   (:8086)  Headless CMS (Blog TipTap + Secciones Dinámicas `site_sections`, SSR+SSG, Deploy Hooks, RLS)
-        └──► media-api     (:8087)  Biblioteca de Medios transversal (Cloudflare R2/BYOS, cuotas, RLS)
+        ├──► media-api     (:8087)  Biblioteca de Medios transversal (Cloudflare R2/BYOS, cuotas, RLS)
+        └──► billing-api   (:8088)  Cobros multi-moneda, planes, suscripciones, plataforma SaaS y webhooks firmados de suspensión (RLS)
 ```
 
 ---
@@ -44,7 +45,7 @@ Cada tenant almacena su configuración en la columna JSONB `tenants.config` de `
 
 - **Branding:** `displayName`, `logoUrl`, `primaryColor` (`#RRGGBB`), `accentColor`, `themeMode` (`light` | `dark` | `system`).
 - **Regionalización:** `currency` (`CLP`, `USD`, `EUR`, `MXN`, `ARS`, `COP`, `PEN`), `timezone` y `language` (`es`, `en`).
-- **Feature Toggles de Módulos Comerciales (`features`):** `crm`, `catalog`, `events`, `bookings`, `telemetry`, `blog`, `site_sections`, `media` (editables únicamente por `platform:admin`, con fallback retrocompatible desde el flag legacy `content`). Bajo el patrón **1 API técnica : N módulos comerciales**, **Blog** (`features.blog`) y **Mi Sitio Web** (`features.site_sections`) operan como módulos independientes sobre `content-api` (ambos con acceso a su propio panel de **Deploy Hooks** filtrado por eventos activos). Desactivar un módulo oculta su navegación en `portal/web`, bloquea el acceso en el BFF (`requireFeature` → `403 MODULE_DISABLED`) y en Rust (`ctx.require_feature` → `403 MODULE_DISABLED`) sin borrar datos en DB. Al guardar cambios de `features` desde `PATCH /api/settings`, el BFF refresca inmediatamente el JWT de la sesión activa.
+- **Feature Toggles de Módulos Comerciales (`features`):** `crm`, `catalog`, `events`, `bookings`, `billing`, `telemetry`, `blog`, `site_sections`, `media` (editables únicamente por `platform:admin`, con fallback retrocompatible desde el flag legacy `content`). Bajo el patrón **1 API técnica : N módulos comerciales**, **Blog** (`features.blog`) y **Mi Sitio Web** (`features.site_sections`) operan como módulos independientes sobre `content-api` (ambos con acceso a su propio panel de **Deploy Hooks** filtrado por eventos activos). Desactivar un módulo oculta su navegación en `portal/web`, bloquea el acceso en el BFF (`requireFeature` → `403 MODULE_DISABLED`) y en Rust (`ctx.require_feature` → `403 MODULE_DISABLED`) sin borrar datos en DB. Al guardar cambios de `features` desde `PATCH /api/settings`, el BFF refresca inmediatamente el JWT de la sesión activa.
 
 ### Endpoints de Configuración y Branding en `portal/bff`
 
@@ -53,6 +54,18 @@ Cada tenant almacena su configuración en la columna JSONB `tenants.config` de `
 | `GET /api/settings` | Sesión autenticada | Devuelve la configuración efectiva del tenant autenticado (fusionada con defaults de Kropy), metadatos del tenant y `canEditSettings`. |
 | `PATCH /api/settings` | `tenant:admin` / `platform:admin` | Actualiza `tenants.config` del tenant de la sesión en `identity-api` y registra un evento `AUDIT`. |
 | `GET /api/branding/:slug` | Pública (pre-login) | Devuelve el branding público seguro (`displayName`, `logoUrl`, `primaryColor`, `accentColor`, `themeMode`) para personalizar `LoginView` cuando se accede con `?tenant=<slug>` o subdominio. |
+
+### Cobros, Suscripciones y Webhook de Suspensión (`billing-api` + `SubscriptionNotificationHook`)
+
+- **Rutas del negocio (`/api/billing/*`, protegidas por `requireFeature('billing')`):**
+  - `GET/POST /api/billing/plans`, `PATCH/DELETE /api/billing/plans/:id`: planes recurrentes multi-moneda (`CLP`, `USD`, `ARS`, etc.).
+  - `GET/POST /api/billing/subscriptions`, `GET /api/billing/subscriptions/expiring-soon`, `POST /api/billing/subscriptions/:id/pause|resume|cancel`, `POST /api/billing/subscriptions/process-due`: suscripciones de clientes y evaluación de vencimientos.
+  - `GET/POST /api/billing/invoices`, `POST /api/billing/invoices/:id/void`, `POST /api/billing/invoices/:id/checkout` (`Idempotency-Key`, Mercado Pago o registro manual), `POST /api/billing/payments/:id/refund` (`billing:refund`).
+- **Rutas exclusivas de plataforma (`platform:admin` only — `403 Forbidden` para `tenant:admin` y `staff`):**
+  - `GET/POST /api/platform/tenants/:id/subscription` y `PATCH /api/platform/tenants/:id/subscription/:subId`: gestión de suscripción SaaS del negocio (`TRIALING`, `ACTIVE`, `PAST_DUE`, `SUSPENDED`, `CANCELED`) y ventana de gracia.
+  - `GET/POST /api/platform/tenants/:id/billing-webhooks`, `PATCH/DELETE .../billing-webhooks/:webhookId`, `POST .../billing-webhooks/:webhookId/test`: webhooks firmados con HMAC-SHA256 (`X-Ikeda-Signature`, `X-Ikeda-Timestamp`, `X-Ikeda-Event`) completamente separados de los Deploy Hooks de contenido/catálogo para pausar o reactivar la web del tenant de forma no destructiva (`site_action: "suspend" | "warn" | "activate"`).
+- **Puerta abierta hacia futura `email-api` (`portal/bff/src/notifications/subscriptionNotifications.ts`):**
+  - El puerto `SubscriptionNotificationHook` recibe de forma asíncrona y **no bloqueante** eventos de `expiring_soon`, `PAST_DUE`, `SUSPENDED`, `EXPIRED`, `CANCELED` y `reactivated`. Cuando `EMAIL_API_URL` no está configurada, opera como *no-op* seguro; al existir `email-api`, basta enchufar su adaptador sin modificar rutas ni acoplar `billing-api`.
 
 ---
 

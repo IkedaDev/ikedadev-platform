@@ -34,6 +34,7 @@ services:
       - ./services/telemetry-api/migrations:/migrations/telemetry:ro
       - ./services/content-api/migrations:/migrations/content:ro
       - ./services/media-api/migrations:/migrations/media:ro
+      - ./services/billing-api/migrations:/migrations/billing:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d identity_db"]
       interval: 3s
@@ -261,6 +262,33 @@ services:
       RUST_LOG: "info,media_api=debug,tower_http=info"
     ports:
       - "127.0.0.1:8087:8087"
+
+  # ============================================================================
+  # 10. Billing API (Rust Axum Multi-Gateway Billing Microservice - Port 8088)
+  #     Profiles: billing | apis | full
+  # ============================================================================
+  billing-api:
+    container_name: ikedadev-billing-api
+    profiles: ["billing", "apis", "full"]
+    build:
+      context: .
+      dockerfile: services/billing-api/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PORT: "8088"
+      HOST: "0.0.0.0"
+      DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/billing_db?sslmode=disable"
+      IDENTITY_DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/identity_db?sslmode=disable"
+      JWKS_URI: "${JWKS_URI:-http://identity-api:8082/.well-known/jwks.json}"
+      JWT_ISSUER: "${JWT_ISSUER:-ikeda-identity}"
+      ALLOW_INSECURE_HTTP_URLS: "${ALLOW_INSECURE_HTTP_URLS:-true}"
+      LOG_FORMAT: "${LOG_FORMAT:-json}"
+      RUST_LOG: "info,billing_api=debug,tower_http=info"
+    ports:
+      - "127.0.0.1:8088:8088"
 
   # ============================================================================
   # 9. Local Observability Stack (Loki + Promtail + Grafana)

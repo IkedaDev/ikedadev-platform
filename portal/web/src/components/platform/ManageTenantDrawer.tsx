@@ -1,6 +1,7 @@
 import {
   Check,
   Copy,
+  CreditCard,
   Eye,
   EyeOff,
   KeyRound,
@@ -26,6 +27,7 @@ import type {
 } from '../../types/api';
 import { ApiKeyScopeSelector, isScopeAllowedForFeatures } from '../identity/ApiKeyScopeSelector';
 import { DeployHooksPanel } from '../shared/DeployHooksPanel';
+import { PlatformBillingTab } from './PlatformBillingTab';
 import {
   Button,
   Checkbox,
@@ -50,7 +52,7 @@ import {
   type FeatureKey,
 } from './platformHelpers';
 
-type ManageTab = 'general' | 'modules' | 'users' | 'api-keys' | 'webhooks';
+type ManageTab = 'general' | 'modules' | 'users' | 'api-keys' | 'webhooks' | 'billing';
 
 const TENANT_WEBHOOK_EVENTS = ['tenant.features.updated', 'tenant.status.updated'] as const;
 const TENANT_WEBHOOK_MODES = ['DEBOUNCED', 'MANUAL'] as const;
@@ -587,6 +589,16 @@ export function ManageTenantDrawer({
           <Webhook size={14} />
           <span>Deploy Hooks (Sitio)</span>
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'billing'}
+          className={`platform-tab-btn ${tab === 'billing' ? 'is-active' : ''}`}
+          onClick={() => setTab('billing')}
+        >
+          <CreditCard size={14} />
+          <span>Suscripción y Cobro</span>
+        </button>
       </div>
 
       {/* TAB 1: General & Status */}
@@ -1033,6 +1045,11 @@ export function ManageTenantDrawer({
           onFlushAll={() => bffClient.flushPlatformTenantWebhooks(tenant.id)}
           onFlushOne={(id) => bffClient.flushPlatformTenantWebhook(tenant.id, id)}
         />
+      )}
+
+      {/* TAB 6: Platform SaaS Subscription & Suspension Billing Webhooks (platform:admin only) */}
+      {tab === 'billing' && (
+        <PlatformBillingTab tenant={tenant} onDirtyChange={onDirtyChange} />
       )}
     </div>
   );

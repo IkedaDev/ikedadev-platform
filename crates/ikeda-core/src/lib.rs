@@ -6,6 +6,7 @@
 
 pub mod criteria;
 pub mod error;
+pub mod money;
 pub mod observability;
 pub mod prelude;
 pub mod response;
@@ -18,6 +19,10 @@ pub use criteria::{
     Pagination,
 };
 pub use error::{AppError, ValidationErrorDetail};
+pub use money::{
+    calculate_line_monetary_breakdown, calculate_tax_on_amount, ensure_consistent_currency,
+    minor_unit_decimals_for, CurrencyCode, MonetaryBreakdown,
+};
 pub use observability::{http_trace_layer, init_tracing, request_id_layer, REQUEST_ID_HEADER};
 pub use response::{ApiResponse, PaginatedApiResponse, PaginationMeta};
 pub use runtime::{shutdown_signal, RouterOptions, SharedAuth};

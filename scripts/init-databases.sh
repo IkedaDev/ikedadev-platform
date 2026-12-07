@@ -20,10 +20,10 @@ resolve_databases_from_features() {
         feat="$(printf '%s' "$feat" | tr -d '[:space:]')"
         case "$feat" in
             full)
-                dbs="$dbs events_db crm_db identity_db catalog_db bookings_db content_db media_db telemetry_db"
+                dbs="$dbs events_db crm_db identity_db catalog_db bookings_db content_db media_db billing_db telemetry_db"
                 ;;
             lite)
-                dbs="$dbs events_db crm_db identity_db catalog_db bookings_db content_db media_db"
+                dbs="$dbs events_db crm_db identity_db catalog_db bookings_db content_db media_db billing_db"
                 ;;
             identity)  dbs="$dbs identity_db" ;;
             crm)       dbs="$dbs crm_db" ;;
@@ -33,6 +33,7 @@ resolve_databases_from_features() {
             content)   dbs="$dbs content_db" ;;
             media)     dbs="$dbs media_db" ;;
             telemetry) dbs="$dbs telemetry_db" ;;
+            billing)   dbs="$dbs billing_db" ;;
         esac
     done
     IFS="$old_ifs"
@@ -46,7 +47,7 @@ if [ -n "${IKEDA_DATABASES:-}" ]; then
 elif [ -n "${IKEDA_FEATURES:-}" ]; then
     TARGET_DATABASES="$(resolve_databases_from_features "$IKEDA_FEATURES")"
 else
-    TARGET_DATABASES="events_db crm_db identity_db catalog_db bookings_db telemetry_db content_db media_db"
+    TARGET_DATABASES="events_db crm_db identity_db catalog_db bookings_db telemetry_db content_db media_db billing_db"
 fi
 
 echo ">>> [init-databases] Ensuring target service databases exist: $TARGET_DATABASES"
@@ -168,6 +169,17 @@ grant_app_privileges() {
                     current_setting('init.app_user')
                 );
             END IF;
+            IF EXISTS (
+                SELECT 1
+                FROM pg_proc p
+                JOIN pg_namespace n ON n.oid = p.pronamespace
+                WHERE n.nspname = 'public' AND p.proname = 'resolve_billing_webhook_context'
+            ) THEN
+                EXECUTE format(
+                    'GRANT EXECUTE ON FUNCTION public.resolve_billing_webhook_context(UUID, VARCHAR, VARCHAR) TO %I',
+                    current_setting('init.app_user')
+                );
+            END IF;
         END
         $$;
 EOSQL
@@ -183,6 +195,7 @@ for db_name in $TARGET_DATABASES; do
         telemetry_db) apply_migrations "telemetry_db" "/migrations/telemetry" ;;
         content_db)   apply_migrations "content_db"   "/migrations/content" ;;
         media_db)     apply_migrations "media_db"     "/migrations/media" ;;
+        billing_db)   apply_migrations "billing_db"   "/migrations/billing" ;;
     esac
     grant_app_privileges "$db_name"
 done

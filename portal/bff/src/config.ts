@@ -47,6 +47,13 @@ export const envSchema = z
     TELEMETRY_API_URL: z.string().url().default('http://localhost:8085'),
     CONTENT_API_URL: z.string().url().default('http://localhost:8086'),
     MEDIA_API_URL: z.string().url().default('http://localhost:8087'),
+    BILLING_API_URL: z.string().url().default('http://localhost:8088'),
+
+    // Optional future email-api URL (when unset, SubscriptionNotificationHook runs as a safe no-op)
+    EMAIL_API_URL: z.preprocess(
+      (val) => (typeof val === 'string' && val.trim() === '' ? undefined : val),
+      z.string().url().optional(),
+    ),
   })
   .superRefine((data, ctx) => {
     const rawOrigins = data.CORS_ORIGIN.split(',')

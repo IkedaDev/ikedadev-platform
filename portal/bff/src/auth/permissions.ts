@@ -48,6 +48,25 @@ export function canWriteBookings(roles: string[] | undefined): boolean {
   return isTenantAdmin(roles) || hasAnyRole(roles, ['bookings:write']);
 }
 
+export function canManageBillingGateways(roles: string[] | undefined): boolean {
+  return isTenantAdmin(roles) || hasAnyRole(roles, ['billing:gateways:write']);
+}
+
+export function canRefundBilling(roles: string[] | undefined): boolean {
+  return isTenantAdmin(roles) || hasAnyRole(roles, ['billing:refund', 'billing:write']);
+}
+
+export function canWriteBilling(roles: string[] | undefined): boolean {
+  return isTenantAdmin(roles) || hasAnyRole(roles, ['billing:write']);
+}
+
+export function canReadBilling(roles: string[] | undefined): boolean {
+  return (
+    isTenantAdmin(roles) ||
+    hasAnyRole(roles, ['billing:write', 'billing:read', 'billing:refund', 'billing:gateways:write'])
+  );
+}
+
 export function canReadTelemetry(roles: string[] | undefined): boolean {
   return isTenantAdmin(roles) || hasAnyRole(roles, ['telemetry:read']);
 }

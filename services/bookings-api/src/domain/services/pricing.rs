@@ -54,19 +54,10 @@ pub struct CalculatedBookingTotals {
     pub total_duration_minutes: i32,
 }
 
-/// Validates an ISO 4217 currency code (3 uppercase ASCII letters).
+/// Validates an ISO 4217 currency code (3 uppercase ASCII letters) via `ikeda_core::money`.
 pub fn validate_currency(raw: &str) -> Result<String, AppError> {
-    let trimmed = raw.trim();
-    if trimmed.len() != 3 || !trimmed.chars().all(|c| c.is_ascii_uppercase()) {
-        return Err(AppError::validation(
-            "Invalid currency code",
-            [ValidationErrorDetail::new(
-                "currency",
-                "Currency must be a 3-letter uppercase ISO 4217 code (e.g. CLP, USD, EUR)",
-            )],
-        ));
-    }
-    Ok(trimmed.to_string())
+    ikeda_core::money::CurrencyCode::parse_strict(raw)
+        .map(ikeda_core::money::CurrencyCode::into_inner)
 }
 
 /// Validates that `ends_at` is strictly greater than `starts_at`.
