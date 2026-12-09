@@ -41,7 +41,7 @@ Documentación operativa y de arquitectura para hospedar **`ikedadev-platform`**
 ```mermaid
 flowchart LR
     User["Navegador / Admin"] -->|HTTPS| CF["Cloudflare Pages<br/>(portal/web SPA)"]
-    User -->|HTTPS + Cookie HttpOnly| IngBFF["Ingress / Traefik<br/>bff-qa.dominio.com"]
+    User -->|HTTPS + Cookie HttpOnly| IngBFF["Ingress / Traefik<br/>platform-bff-qa.dominio.com"]
     QStash["Upstash QStash /<br/>Mercado Pago"] -->|HTTPS Callbacks| IngAPI["Ingress / Traefik<br/>api-qa.dominio.com<br/>(rutas públicas/webhook)"]
 
     subgraph K3s ["Cluster K3s — Namespace: ikeda-qa"]
@@ -59,7 +59,7 @@ Componentes concretos a desplegar en `ikeda-qa`:
 2. **`ikeda-monolith` (Deployment):** Imagen compilada con `--build-arg FEATURES="lite"` (o `"full"` si QA valida `telemetry-api`). Puerto `8080`, `Service` `ClusterIP` interno `http://ikeda-monolith:8080`.
 3. **`portal-bff` (Deployment):** Imagen construida desde `portal/bff/Dockerfile` (Node 22 Alpine, UID `node`). Apunta sus 10 variables `*_API_URL` a `http://ikeda-monolith:8080/<modulo>`.
    - **Importante (`replicas: 1`):** `portal/bff/src/auth/sessionStore.ts` utiliza actualmente `MemorySessionStore` (`MAX_SESSIONS = 10_000`). Mientras no se conecte un `SessionStore` distribuido (Redis/Upstash), **`portal-bff` debe mantenerse en `replicas: 1`** (o usar sticky sessions a nivel Ingress) para evitar cierres de sesión inesperados.
-4. **`portal/web` (SPA React 19 + Vite):** **No existe `Dockerfile` para `portal/web` en el repositorio.** Su diseño oficial (`README.md`, `portal/README.md`) es compilar estáticamente (`VITE_BFF_URL=https://bff-qa.<dominio> npm run build`) y alojar en **Cloudflare Pages** (con preview/branch `qa`). Si se desea 100% self-hosted en K3s, se requiere añadir un `Dockerfile` multi-stage (`node:22-alpine` → `nginx:alpine` o `caddy:alpine` con fallback SPA `try_files $uri /index.html`).
+4. **`portal/web` (SPA React 19 + Vite):** **No existe `Dockerfile` para `portal/web` en el repositorio.** Su diseño oficial (`README.md`, `portal/README.md`) es compilar estáticamente (`VITE_BFF_URL=https://platform-bff-qa.<dominio> npm run build`) y alojar en **Cloudflare Pages** (con preview/branch `qa`). Si se desea 100% self-hosted en K3s, se requiere añadir un `Dockerfile` multi-stage (`node:22-alpine` → `nginx:alpine` o `caddy:alpine` con fallback SPA `try_files $uri /index.html`).
 5. **`platform-billing-due` (CronJob K8s opcional):** Reemplaza en K3s al workflow `.github/workflows/platform-billing-cron.yml` (que hoy está orientado a GCP Cloud Run + WIF). Ejecuta `POST http://ikeda-monolith:8080/billing/v1/platform-subscriptions/process-due` a las `06:00 UTC` con header `X-Api-Key: <PLATFORM_ADMIN_API_KEY>` y body `{"grace_period_days": 3}`.
 6. **Observabilidad opcional (`deploy/observability/`):** Loki + Promtail + Grafana. En K3s **nunca** montar `/var/run/docker.sock` (como hace el `docker-compose.yml` local); Promtail debe leer `/var/log/containers/*.log` usando `LOG_FORMAT=json` (emitido por defecto por `ikeda_core::observability`).
 
@@ -134,12 +134,12 @@ deploy/gitops/
     ├── qa/                          # Namespace: ikeda-qa
     │   ├── kustomization.yaml       # Tags inmutables qa-<short-sha>
     │   ├── configmap-patch.yaml     # APP_ENV=qa (o production con llaves reales), URLs qa
-    │   ├── ingress.yaml             # bff-qa.<dom>, api-qa.<dom> (TLS cert-manager / Cloudflare)
+    │   ├── ingress.yaml             # platform-bff-qa.<dom>, api-qa.<dom> (TLS cert-manager / Cloudflare)
     │   └── sealed-secrets.yaml      # SealedSecrets / ExternalSecrets propios de QA
     └── prod/                        # Namespace: ikeda-prod
         ├── kustomization.yaml       # Tags inmutables prod-<short-sha>
         ├── configmap-patch.yaml     # APP_ENV=production, URLs prod
-        ├── ingress.yaml             # bff.<dom>, api.<dom>
+        ├── ingress.yaml             # platform-bff.<dom>, api.<dom>
         └── sealed-secrets.yaml      # Secretos 100% independientes de QA
 ```
 
@@ -218,14 +218,14 @@ spec:
    - Crear las 9 DBs (`lite`) o 10 DBs (`full`), crear rol `ikeda_app` (`NOBYPASSRLS`), ejecutar todas las migraciones SQL y otorgar `GRANT` + `GRANT EXECUTE` sobre las 8 funciones `SECURITY DEFINER`.
    - Crear el tenant inicial de QA y usuario `platform:admin` (sin dejar contraseñas demo `Admin123!` expuestas a Internet).
 4. **DNS, TLS e Ingress:**
-   - `portal-qa.<dominio>` (Cloudflare Pages) compilado con `VITE_BFF_URL=https://bff-qa.<dominio>`.
-   - `bff-qa.<dominio>` → Service `portal-bff`.
+   - `portal-qa.<dominio>` (Cloudflare Pages) compilado con `VITE_BFF_URL=https://platform-bff-qa.<dominio>`.
+   - `platform-bff-qa.<dominio>` → Service `portal-bff`.
    - `api-qa.<dominio>` → Service `ikeda-monolith` (exponiendo solo rutas públicas/callbacks necesarios).
 5. **Smoke Tests post-sync en `qa`:**
    - `curl -sf https://api-qa.<dominio>/health` (o port-forward interno) → `200 OK` + lista `modules` esperada.
    - `curl -sf http://ikeda-monolith:8080/ready` (desde dentro del clúster) → `200 OK` con `databases.<mod>: true` en todos los módulos.
    - `curl -sf https://api-qa.<dominio>/identity/.well-known/jwks.json` → devuelve JWK con `kid` configurado.
-   - `curl -sf https://bff-qa.<dominio>/health` → `status: "healthy"`, `identity.ok: true`.
+   - `curl -sf https://platform-bff-qa.<dominio>/health` → `status: "healthy"`, `identity.ok: true`.
    - Login en `https://portal-qa.<dominio>` → cookie `ikeda_bff_session` con flags `HttpOnly`, `Secure`, `SameSite=Lax`.
    - Verificación RLS: conectarse como `ikeda_app` y confirmar `SELECT * FROM clients;` devuelve `0` filas sin `app.current_tenant`.
 
@@ -451,7 +451,7 @@ La plataforma centraliza la publicación y verificación de firma en `crates/ike
 | :--- | :---: | :--- | :---: | :--- |
 | `MERCADOPAGO_API_BASE_URL` | No | `https://api.mercadopago.com` *(interno del adapter)* | ConfigMap | Override de URL base de la API de Mercado Pago (útil para mocks/sandbox). |
 | `BILLING_PUBLIC_WEBHOOK_BASE_URL` | **Sí** *(si usas Mercado Pago)* | *(vacío)* | ConfigMap | URL pública base de `billing-api` para construir `notification_url` de Mercado Pago (en monolito: `https://api-qa.<dom>/billing`). |
-| `BILLING_OUTBOUND_WEBHOOK_URL` | Recomendada *(SaaS)* | *(vacío)* | ConfigMap | URL donde `billing-api` envía webhooks firmados HMAC-SHA256 de eventos de suscripción SaaS (ej. `https://bff-qa.<dom>/internal/webhooks/billing`). |
+| `BILLING_OUTBOUND_WEBHOOK_URL` | Recomendada *(SaaS)* | *(vacío)* | ConfigMap | URL donde `billing-api` envía webhooks firmados HMAC-SHA256 de eventos de suscripción SaaS (ej. `https://platform-bff-qa.<dom>/internal/webhooks/billing`). |
 | `BILLING_OUTBOUND_WEBHOOK_SECRET` | **Sí** *(si usas outbound)* | *(vacío)* | **Secret** | Secreto HMAC-SHA256 compartido con `portal/bff` (`>= 16` chars exigido por `portal/bff`). |
 | `PLATFORM_COLLECTOR_TENANT_ID` | Recomendada *(SaaS)* | *(vacío)* | ConfigMap | UUID del tenant colector/plataforma (protegido contra auto-suspensión). |
 | `ALLOW_INSECURE_HTTP_URLS` | No (`false` en Prod) | `false` | ConfigMap | Permite `http://` en webhooks outbound (compartida con `content-api` y `catalog-api` en el monolito). |
@@ -498,7 +498,7 @@ La plataforma centraliza la publicación y verificación de firma en `crates/ike
 | Variable | Requerida en K3s | Default en código (`config.ts`) | Tipo K8s | Descripción |
 | :--- | :---: | :--- | :---: | :--- |
 | `PORT` | Recomendada | `4000` *(OJO: `portal/bff/Dockerfile` fija `ENV PORT=8080`)* | ConfigMap | Puerto HTTP del BFF. Fijar explícitamente (ej. `4000` o `8080`) para alinear con el `Service` K8s. |
-| `BFF_PUBLIC_URL` | **Sí** | `http://localhost:4000` | ConfigMap | URL pública HTTPS del BFF (ej. `https://bff-qa.<dom>`). Si comienza con `https://`, activa automáticamente `Secure` en la cookie de sesión. |
+| `BFF_PUBLIC_URL` | **Sí** | `http://localhost:4000` | ConfigMap | URL pública HTTPS del BFF (ej. `https://platform-bff-qa.<dom>`). Si comienza con `https://`, activa automáticamente `Secure` en la cookie de sesión. |
 | `WEB_APP_URL` | **Sí** | `http://localhost:5173` | ConfigMap | URL pública de `portal/web` (ej. `https://portal-qa.<dom>`). |
 | `CORS_ORIGIN` | **Sí** | `http://localhost:5173` | ConfigMap | Lista CSV de orígenes permitidos. **Prohibido `*`** (el proceso aborta con `exit(1)` en validación Zod). |
 | `SESSION_COOKIE_NAME` | No | `ikeda_bff_session` | ConfigMap | Nombre de la cookie `HttpOnly` de sesión BFF. |
@@ -526,7 +526,7 @@ La plataforma centraliza la publicación y verificación de firma en `crates/ike
 
 | Variable | Momento | Default en código | Descripción |
 | :--- | :---: | :--- | :--- |
-| `VITE_BFF_URL` | **Build-time** (`npm run build`) | `http://localhost:4000` | Única variable de entorno del frontend (`portal/web/src/api/bffClient.ts`). Se incrusta en el bundle estático; en Cloudflare Pages configurar por branch (`qa` → `https://bff-qa.<dom>`, `main` → `https://bff.<dom>`). |
+| `VITE_BFF_URL` | **Build-time** (`npm run build`) | `http://localhost:4000` | Única variable de entorno del frontend (`portal/web/src/api/bffClient.ts`). Se incrusta en el bundle estático; en Cloudflare Pages configurar por branch (`qa` → `https://platform-bff-qa.<dom>`, `main` → `https://platform-bff.<dom>`). |
 | `import.meta.env.DEV` | **Automática (Vite)** | `false` en `vite build` | Usada en `src/utils/url.ts` (permitir `http://` local) y `src/views/LoginView.tsx` (atalaya/hints dev). Siempre `false` en builds de producción/QA. |
 
 ---
@@ -557,7 +557,7 @@ La plataforma centraliza la publicación y verificación de firma en `crates/ike
 7. **Cookies y CORS entre `portal/web` y `portal/bff`:**
    - `CORS_ORIGIN` en `portal/bff` no acepta `*` (aborta al iniciar).
    - `BFF_PUBLIC_URL` debe usar `https://` para habilitar el flag `Secure` en `ikeda_bff_session`.
-   - Al usar `SameSite=Lax`, alojar `portal-qa.midominio.com` y `bff-qa.midominio.com` bajo el mismo dominio registrable evita bloqueos de cookies third-party en navegadores modernos.
+   - Al usar `SameSite=Lax`, alojar `portal-qa.midominio.com` y `platform-bff-qa.midominio.com` bajo el mismo dominio registrable evita bloqueos de cookies third-party en navegadores modernos.
 8. **Efecto compartido de `ALLOW_INSECURE_HTTP_URLS` en `ikeda-monolith`:** Si configuras `BILLING_OUTBOUND_WEBHOOK_URL=http://portal-bff:4000/internal/webhooks/billing` (HTTP interno) y activas `ALLOW_INSECURE_HTTP_URLS=true`, también relajarás la exigencia de HTTPS en `content-api` y `catalog-api`. En `prod`, apunta `BILLING_OUTBOUND_WEBHOOK_URL` al endpoint HTTPS del BFF (o mantén `ALLOW_INSECURE_HTTP_URLS=false`).
 9. **Agotamiento de conexiones PostgreSQL:** En `full` (10 módulos) con `MONOLITH_DB_MAX_CONNECTIONS=4`, cada réplica puede consumir hasta 40 conexiones. Si escalas `ikeda-monolith` a 2–3 réplicas sin subir `max_connections` (o sin PgBouncer), aparecerán errores de `too many clients`.
 10. **Feature `dev-auth`:** Verificar que ningún `Dockerfile` ni workflow de CI compile con `--features ikeda-core/dev-auth`.

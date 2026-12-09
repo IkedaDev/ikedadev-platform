@@ -188,7 +188,7 @@ En **GitHub → Settings → Environments**, crea dos entornos: **`qa`** (rama `
 | `JWT_ISSUER` | `ikeda-identity` |
 | `JWT_KEY_ID` | `ikeda-key-1` |
 | `JWKS_URI` | `https://identity-api-qa-<hash>.a.run.app/.well-known/jwks.json` |
-| `BFF_PUBLIC_URL` | `https://bff-qa.ikedadev.com` |
+| `BFF_PUBLIC_URL` | `https://platform-bff-qa.ikedadev.com` |
 | `WEB_APP_URL` | `https://portal-qa.ikedadev.com` |
 | `CORS_ORIGIN` | `https://portal-qa.ikedadev.com` |
 | `IDENTITY_API_URL` | URL privada `https://identity-api-qa-xxxx-uc.a.run.app` |
@@ -200,7 +200,7 @@ En **GitHub → Settings → Environments**, crea dos entornos: **`qa`** (rama `
 | `CONTENT_API_URL` | URL privada `https://content-api-qa-xxxx-uc.a.run.app` |
 | `MEDIA_API_URL` | URL privada `https://media-api-qa-xxxx-uc.a.run.app` |
 | `BILLING_API_URL` | URL privada `https://billing-api-qa-xxxx-uc.a.run.app` |
-| `BILLING_PUBLIC_WEBHOOK_BASE_URL` | URL pública base para webhooks de pasarelas (ej. `https://bff-qa.ikedadev.com/billing`) |
+| `BILLING_PUBLIC_WEBHOOK_BASE_URL` | URL pública base para webhooks de pasarelas (ej. `https://platform-bff-qa.ikedadev.com/billing`) |
 | `PLATFORM_COLLECTOR_TENANT_ID` | UUID del tenant recaudador SaaS de plataforma (opcional) |
 
 ### Environment Secrets (`secrets.*` dentro de `qa` y `prod`)
@@ -243,7 +243,7 @@ En **GitHub → Settings → Environments**, crea dos entornos: **`qa`** (rama `
    - El workflow [`.github/workflows/portal-bff.yml`](../../.github/workflows/portal-bff.yml) construye desde `portal/bff` pero mantiene el nombre del servicio Cloud Run **`tenant-portal-bff-qa`** / **`tenant-portal-bff-prod`** para preservar los mapeos DNS existentes (ej. `platform-bff-qa.ikedadev.com`) y los bindings IAM (`bff-invoker`).
 3. **Regla WAF Rate Limiting (Capa Gratuita):**
    - Ve a **Security → WAF → Rate limiting rules → Create rule**.
-   - **Expression:** `(http.host eq "bff-qa.ikedadev.com")`
+   - **Expression:** `(http.host eq "platform-bff-qa.ikedadev.com")`
    - **Requests:** `60` requests per `10 seconds` por IP.
    - **Action:** `Block` durante `10 seconds`.
 
@@ -265,7 +265,7 @@ curl -i -H "X-Serverless-Authorization: Bearer ${ID_TOKEN}" "${BOOKINGS_URL}/hea
 curl -i -H "X-Serverless-Authorization: Bearer ${ID_TOKEN}" "${BOOKINGS_URL}/v1/bookings/00000000-0000-0000-0000-000000000000"
 
 # 4. Verificar health agregado desde el BFF público (debe mostrar ok: true en los 9 servicios Rust)
-curl -s https://bff-qa.ikedadev.com/health | jq .
+curl -s https://platform-bff-qa.ikedadev.com/health | jq .
 ```
 
 Finalmente, abre `https://portal-qa.ikedadev.com`, inicia sesión con Auth Nativo (`identity-api`) y valida el ciclo completo: crear cliente → crear servicio → consultar disponibilidad → agendar reserva → cambiar estado (Completar / Cancelar).
