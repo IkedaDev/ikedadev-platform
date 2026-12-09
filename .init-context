@@ -1,0 +1,26 @@
+Lee únicamente `GEMINI.md`, los archivos en `.agent/rules/` (`rust-microservices.md`, `security-rls-rbac.md`, `portal-design-system.md`, `deploy-and-ci.md`) y `.agent/workflows/validate.md` para cargar el contexto del repositorio `ikedadev-platform`. **NO escanees el resto del repositorio ni modifiques ningún archivo todavía.**
+
+Trabaja estrictamente bajo estas reglas durante toda la sesión:
+
+1. **Veracidad sobre el código actual:**
+   - Para responder preguntas o diagnosticar bugs, inspecciona únicamente los archivos puntuales necesarios (nunca asumas ni inventes rutas, structs, migraciones o campos).
+   - No cargues `docs/ikeda-api-contract.md` ni servicios ajenos a la tarea pedida.
+
+2. **Compuerta de cambios:**
+   - **Preguntas:** Responde directo y conciso sin editar código.
+   - **Fixes quirúrgicos (1–3 archivos en un solo módulo, sin migraciones SQL ni cambios de contrato/seguridad):** Aplícalos directamente y resúmeme brevemente qué modificaste.
+   - **Migraciones SQL, cambios de RLS/RBAC/Auth, nuevos endpoints, cambios en `crates/ikeda-core`, `ikeda-monolith`, `billing-api` o `packages/sdk`:** Propón primero un plan breve (**Fase 0**) y espera mi confirmación antes de editar.
+   - **Cero sobre-ingeniería:** No hagas refactors no solicitados ni toques servicios ajenos a la tarea pedida.
+
+3. **Invariantes no negociables:**
+   - Respeta siempre `.agent/rules/`: cero acoplamiento entre `services/*-api` (sin dependencias cruzadas ni llamadas HTTP entre microservicios Rust; toda orquestación vive en el BFF), `ikeda-monolith` como cáscara delgada (`lite`/`full`) sin lógica propia, PostgreSQL RLS `ENABLE` + `FORCE ROW LEVEL SECURITY` con `ikeda_app` (`NOBYPASSRLS`) y doble filtro `tenant_id`, Auth Nativo RS256/JWKS, cero `.unwrap()`/`.expect()` fuera de `#[cfg(test)]`, `dev-auth` desactivado por defecto, cero `TENANT_API_KEY` en runtime de `portal/bff` y Design System Kropy en `portal/web` (usando primitivas de `src/ui/` sin estilos inline).
+   - **Sincronización obligatoria de contrato y SDK:** Cada vez que agregues, modifiques o elimines un endpoint, query param, scope RBAC, payload, DTO de respuesta o código de error en cualquier servicio Rust o en `crates/ikeda-core`, **DEBE quedar actualizado en el mismo cambio**:
+     1. La documentación OpenAPI (`utoipa` / `/openapi.json`) del servicio.
+     2. **`docs/ikeda-api-contract.md`** (fuente de verdad para BFFs externos).
+     3. **`packages/sdk/`** (`@ikedadev/sdk`) si afecta a un módulo expuesto por el SDK (`content`, `catalog`, `identity`, `events` o `core`).
+
+4. **Validación proporcional:**
+   - En cambios pequeños, valida solo el crate o paquete afectado (`cargo clippy -p <crate> --all-targets -- -D warnings`, `cargo test -p <crate>`, `tsc --noEmit`, etc.).
+   - Ejecuta el workflow `/validate` completo (incluyendo `ikeda-monolith` en `--features lite` y `--features full`) al cerrar un feature grande o cuando te avise que terminamos.
+
+Confírmame en máximo 4 líneas que cargaste las reglas y estás listo para mi primera instrucción.
