@@ -125,6 +125,60 @@ export const collections = {
 };
 ```
 
+### Site Suspension Guard for Astro SSG (Deploy Hook Integration)
+
+Register your Cloudflare Pages Deploy Hook in `identity-api` `tenant_webhooks` (`tenant.status.updated`, `DEBOUNCED >= 70s`). During static builds, `getAstroSiteStatus` runs a single memoized check per build and distinguishes `401` (`SUSPENDED`) from transient network/`5xx` errors (`ERROR`, never treated as suspended):
+
+```astro
+---
+// src/layouts/Layout.astro
+import { getAstroSiteStatus } from '@ikedadev/sdk/astro';
+import { ikeda } from '../lib/ikeda';
+
+const siteStatus = await getAstroSiteStatus(ikeda, {
+  tenantId: import.meta.env.IKEDA_TENANT_ID,
+});
+---
+{siteStatus.suspended ? (
+  <main><h1>Sitio temporalmente suspendido</h1></main>
+) : (
+  <slot />
+)}
+```
+
+```ts
+// src/pages/blog/[slug].astro — skip generating dynamic pages when suspended
+import { getAstroSiteStatus } from '@ikedadev/sdk/astro';
+import { ikeda } from '../../lib/ikeda';
+
+export async function getStaticPaths() {
+  const siteStatus = await getAstroSiteStatus(ikeda, {
+    tenantId: import.meta.env.IKEDA_TENANT_ID,
+  });
+  if (siteStatus.suspended) return [];
+
+  const { data: articles } = await ikeda.content.listArticles({ limit: 100 });
+  return articles.map((article) => ({ params: { slug: article.slug }, props: { article } }));
+}
+```
+
+```astro
+---
+// src/pages/404.astro — show suspension notice instead of generic 404 when suspended
+import { getAstroSiteStatus } from '@ikedadev/sdk/astro';
+import { ikeda } from '../lib/ikeda';
+
+const siteStatus = await getAstroSiteStatus(ikeda, {
+  tenantId: import.meta.env.IKEDA_TENANT_ID,
+});
+---
+{siteStatus.suspended ? (
+  <main><h1>Sitio temporalmente suspendido</h1></main>
+) : (
+  <main><h1>Página no encontrada</h1></main>
+)}
+```
+
 ---
 
 ## Error Taxonomy

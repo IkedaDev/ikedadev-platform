@@ -25,3 +25,9 @@ export {
   type CatalogLoaderOptions,
   type SectionsLoaderOptions,
 } from './loaders.js';
+
+export {
+  clearAstroSiteStatusCache,
+  getAstroSiteStatus,
+  type AstroSiteStatusOptions,
+} from './site-status.js';
