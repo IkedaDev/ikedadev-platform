@@ -58,4 +58,5 @@ jobs:
       platforms: ${{ github.event.inputs.platforms || '' }}
       features: ${{ github.event.inputs.features || '' }}
       use_monolith_features: true
+      infra_manifest_path: tenants/ikedadev/${{ inputs.stage || (github.ref_name == 'main' && 'prod' || 'qa') }}/ikeda-monolith/deployment.yaml
     secrets: inherit

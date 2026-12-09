@@ -47,4 +47,5 @@ jobs:
       stage: ${{ github.event.inputs.stage || (github.ref_name == 'main' && 'prod' || 'qa') }}
       platforms: ${{ github.event.inputs.platforms || '' }}
       use_monolith_features: false
+      infra_manifest_path: tenants/ikedadev/${{ inputs.stage || (github.ref_name == 'main' && 'prod' || 'qa') }}/portal-bff/deployment.yaml
     secrets: inherit

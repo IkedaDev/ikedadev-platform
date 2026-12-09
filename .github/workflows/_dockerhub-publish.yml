@@ -39,6 +39,16 @@ on:
         required: false
         default: false
         type: boolean
+      infra_repo:
+        description: "Target GitOps infrastructure repository (owner/repo)"
+        required: false
+        default: "IkedaDev/ikedadev-infra"
+        type: string
+      infra_manifest_path:
+        description: "Relative path to Kubernetes manifest in infra_repo to bump image tag (empty skips GitOps update)"
+        required: false
+        default: ""
+        type: string
     secrets:
       DOCKER_USER:
         description: "Organization/Repository Secret: Docker Hub username or namespace"
@@ -48,6 +58,9 @@ on:
         required: false
       DOCKERHUB_TOKEN:
         description: "Fallback Secret: Docker Hub Personal Access Token (Read & Write)"
+        required: false
+      INFRA_REPO_TOKEN:
+        description: "Organization/Repository Secret: GitHub token with write access to infra_repo for GitOps bumps"
         required: false
 
 permissions:
@@ -346,3 +359,105 @@ jobs:
             "${IMAGE_REPO}@${ARM64_DIGEST}" \
             "${IMAGE_REPO}@${AMD64_DIGEST}"
           docker buildx imagetools inspect "${IMAGE_REPO}:${IMMUTABLE_TAG}"
+
+  update-infra:
+    name: GitOps — Update Infra Manifest (${{ inputs.component }})
+    needs: [prepare, build-arm64, build-amd64, merge-manifest]
+    if: >-
+      always() &&
+      needs.prepare.result == 'success' &&
+      needs.prepare.outputs.enabled == 'true' &&
+      inputs.infra_manifest_path != '' &&
+      (needs.build-arm64.result == 'success' || needs.build-arm64.result == 'skipped') &&
+      (needs.build-amd64.result == 'success' || needs.build-amd64.result == 'skipped') &&
+      (needs.merge-manifest.result == 'success' || needs.merge-manifest.result == 'skipped') &&
+      (needs.build-arm64.result == 'success' || needs.build-amd64.result == 'success') &&
+      (needs.prepare.outputs.is_multiarch != 'true' || needs.merge-manifest.result == 'success')
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.stage }}
+    steps:
+      - name: Validate GitOps Secret & Resolve Image Repository
+        env:
+          INFRA_REPO_TOKEN: ${{ secrets.INFRA_REPO_TOKEN }}
+          INFRA_REPO: ${{ inputs.infra_repo }}
+          DOCKER_USERNAME: ${{ secrets.DOCKER_USER || vars.DOCKERHUB_USERNAME }}
+          REPO_NAME: ${{ needs.prepare.outputs.repo_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "${INFRA_REPO_TOKEN}" ]; then
+            echo "::error::Missing secrets.INFRA_REPO_TOKEN required to update GitOps repository '${INFRA_REPO}'."
+            exit 1
+          fi
+          NS="$(printf '%s' "${DOCKER_USERNAME}" | tr '[:upper:]' '[:lower:]')"
+          echo "IMAGE_REPO=${NS}/${REPO_NAME}" >> "$GITHUB_ENV"
+
+      - name: Checkout Infra Repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.infra_repo }}
+          ref: main
+          token: ${{ secrets.INFRA_REPO_TOKEN }}
+          fetch-depth: 0
+
+      - name: Bump Image Tag and Push to Infra Repository
+        env:
+          INFRA_REPO: ${{ inputs.infra_repo }}
+          MANIFEST_PATH: ${{ inputs.infra_manifest_path }}
+          REPO_NAME: ${{ needs.prepare.outputs.repo_name }}
+          STAGE: ${{ inputs.stage }}
+          IMMUTABLE_TAG: ${{ needs.prepare.outputs.immutable_tag }}
+        run: |
+          set -euo pipefail
+
+          if [ ! -f "${MANIFEST_PATH}" ]; then
+            echo "::warning::Manifest '${MANIFEST_PATH}' does not exist in '${INFRA_REPO}' (branch main). Skipping GitOps update."
+            exit 0
+          fi
+
+          python3 - <<'PY'
+          import os, re, sys
+
+          path = os.environ["MANIFEST_PATH"]
+          image_repo = os.environ["IMAGE_REPO"]
+          new_tag = os.environ["IMMUTABLE_TAG"]
+
+          with open(path, "r", encoding="utf-8") as fh:
+              content = fh.read()
+
+          pattern = re.compile(rf"({re.escape(image_repo)}:)([^\s\"']+)")
+          updated, count = pattern.subn(rf"\g<1>{new_tag}", content)
+
+          if count == 0:
+              print(
+                  f"::error::No image reference matching '{image_repo}:<tag>' found in '{path}'.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          with open(path, "w", encoding="utf-8") as fh:
+              fh.write(updated)
+
+          print(f"Updated {count} image reference(s) in '{path}' -> {image_repo}:{new_tag}")
+          PY
+
+          if git diff --quiet -- "${MANIFEST_PATH}"; then
+            echo "Manifest '${MANIFEST_PATH}' already points to '${IMAGE_REPO}:${IMMUTABLE_TAG}'. Skipping commit."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "${MANIFEST_PATH}"
+          git commit -m "chore(gitops): bump ${REPO_NAME} (${STAGE}) to ${IMMUTABLE_TAG}"
+
+          for attempt in 1 2 3; do
+            if git push origin HEAD:main; then
+              echo "Pushed GitOps update to '${INFRA_REPO}' on attempt ${attempt}."
+              exit 0
+            fi
+            echo "Push attempt ${attempt} failed (concurrent update); rebasing onto origin/main..."
+            git pull --rebase origin main
+          done
+
+          echo "::error::Failed to push GitOps update to '${INFRA_REPO}' after 3 attempts."
+          exit 1
