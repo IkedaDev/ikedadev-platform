@@ -1,7 +1,8 @@
 use super::state::AppState;
 use crate::application::use_cases::{
-    CreateClientCommand, CreateClientUseCase, DeleteClientUseCase, GetClientUseCase,
-    SearchClientsUseCase, UpdateClientCommand, UpdateClientUseCase,
+    BulkImportClientsCommand, BulkImportClientsUseCase, BulkImportResult, CreateClientCommand,
+    CreateClientUseCase, DeleteClientUseCase, GetClientUseCase, SearchClientsUseCase,
+    UpdateClientCommand, UpdateClientUseCase,
 };
 use crate::domain::models::Client;
 use axum::{
@@ -175,4 +176,31 @@ pub async fn search_clients(
     let use_case = SearchClientsUseCase::new(state.client_repo.clone());
     let page = use_case.execute(tenant.tenant_id, criteria).await?;
     Ok(Json(page))
+}
+
+/// Bulk-imports up to 200 clients in a single JSON request with partial-success reporting.
+#[utoipa::path(
+    post,
+    path = "/v1/clients/bulk",
+    tag = "Clients",
+    request_body = BulkImportClientsCommand,
+    responses(
+        (status = 200, description = "Bulk import processed (partial success)", body = ApiResponse<BulkImportResult>),
+        (status = 422, description = "Invalid batch size (must be 1..=200 items)", body = ApiResponse<serde_json::Value>),
+        (status = 403, description = "Missing scope crm:write or module disabled", body = ApiResponse<serde_json::Value>),
+        (status = 401, description = "Unauthorized tenant context", body = ApiResponse<serde_json::Value>)
+    )
+)]
+pub async fn bulk_import_clients(
+    State(state): State<AppState>,
+    tenant: TenantContext,
+    Json(cmd): Json<BulkImportClientsCommand>,
+) -> Result<impl IntoResponse, AppError> {
+    tenant.require_feature("crm")?;
+    require_crm_write(&tenant)?;
+    let use_case = BulkImportClientsUseCase::new(state.client_repo.clone())
+        .with_custom_field_repo(state.custom_field_repo.clone())
+        .with_tag_repo(state.tag_repo.clone());
+    let summary = use_case.execute(tenant.tenant_id, cmd).await?;
+    Ok(Json(ApiResponse::ok(summary)))
 }

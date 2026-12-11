@@ -327,8 +327,14 @@ export const billingClient = {
     );
   },
 
-  listAllPlatformSubscriptions(ctx?: RequestContext): Promise<PlatformSubscription[]> {
-    return http.requestData<PlatformSubscription[]>('GET', '/v1/platform-subscriptions', { ctx });
+  listAllPlatformSubscriptions(
+    ctx?: RequestContext,
+    apiKeyOverride?: string,
+  ): Promise<PlatformSubscription[]> {
+    return http.requestData<PlatformSubscription[]>('GET', '/v1/platform-subscriptions', {
+      ctx,
+      apiKeyOverride,
+    });
   },
 
   listPlatformSubscriptionInvoices(

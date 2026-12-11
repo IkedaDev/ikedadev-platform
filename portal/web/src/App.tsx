@@ -1,13 +1,19 @@
+import { AlertTriangle, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BffApiError, bffClient, registerUnauthorizedHandler } from './api/bffClient';
 import { tracker } from './api/tracker';
-import { can, canAccessSection, resolveEffectiveFeatures } from './auth/permissions';
+import {
+  can,
+  canAccessSection,
+  isSuspendedBillingOnly,
+  resolveEffectiveFeatures,
+} from './auth/permissions';
 import { AppLayout } from './components/AppLayout';
 import { ChangePasswordForm } from './components/auth/ChangePasswordModal';
 import type { NavSection } from './components/Sidebar';
 import { useTheme } from './context/ThemeProvider';
 import type { AuthUser, BffHealth, Client } from './types/api';
-import { Skeleton, useDrawer, useModal, useToast } from './ui';
+import { Button, Skeleton, useDrawer, useModal, useToast } from './ui';
 import { BillingView } from './views/BillingView';
 import { BookingsView } from './views/BookingsView';
 import { CatalogView } from './views/CatalogView';
@@ -122,18 +128,27 @@ export function App() {
     void reloadSettings({ allowUnauthenticated: !user });
   }, [authChecked, user, reloadSettings]);
 
-  // Dynamically guard disabled feature, unmounted monolith module & unauthorized routes -> fall back to dashboard
+  const suspendedBillingOnly = isSuspendedBillingOnly(user);
+
+  // Dynamically guard disabled feature, unmounted monolith module, SUSPENDED mode & unauthorized routes
   useEffect(() => {
     if (!user) return;
+    if (suspendedBillingOnly) {
+      if (section !== 'my-plan') {
+        setSection('my-plan');
+      }
+      return;
+    }
     if (!canAccessSection(user, section, settings.features, health)) {
       setSection('dashboard');
     }
-  }, [user, section, settings.features, health]);
+  }, [user, suspendedBillingOnly, section, settings.features, health]);
 
   // Preserve telemetry page view tracking on navigation (only when effective telemetry is enabled and permitted)
   const effectiveFeatures = resolveEffectiveFeatures(settings.features, health);
   const telemetryTrackingAllowed =
     Boolean(user) &&
+    !suspendedBillingOnly &&
     health !== null &&
     !settingsLoading &&
     effectiveFeatures.telemetry &&
@@ -155,7 +170,7 @@ export function App() {
     async (next: NavSection) => {
       if (next === section) return;
       if (user && !canAccessSection(user, next, settings.features, health)) {
-        setSection('dashboard');
+        setSection(isSuspendedBillingOnly(user) ? 'my-plan' : 'dashboard');
         return;
       }
       if (section === 'settings' && settingsDirtyRef.current) {
@@ -233,6 +248,37 @@ export function App() {
   };
 
   const [switchingTenant, setSwitchingTenant] = useState(false);
+  const [refreshingAccountStatus, setRefreshingAccountStatus] = useState(false);
+
+  const handleRefreshAccountStatus = useCallback(async () => {
+    if (refreshingAccountStatus) return;
+    setRefreshingAccountStatus(true);
+    try {
+      const res = await bffClient.refreshSession();
+      if (res.authenticated && res.user) {
+        setUser(res.user);
+        await reloadSettings({ allowUnauthenticated: false });
+        if (!isSuspendedBillingOnly(res.user)) {
+          setSection('dashboard');
+          toast.success(
+            'Tu cuenta y tu sitio web están activos nuevamente.',
+            { title: 'Suscripción reactivada' },
+          );
+        } else {
+          toast.info(
+            'Tu cuenta aún figura como suspendida. Si acabas de pagar, espera unos segundos y vuelve a intentar.',
+            { title: 'Estado sin cambios' },
+          );
+        }
+      }
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : 'No se pudo verificar el estado de tu cuenta.',
+      );
+    } finally {
+      setRefreshingAccountStatus(false);
+    }
+  }, [refreshingAccountStatus, reloadSettings, toast]);
 
   const handleSwitchTenant = useCallback(
     async (targetTenantId: string | null) => {
@@ -311,7 +357,32 @@ export function App() {
       healthLoading={healthLoading}
       onRefreshHealth={checkHealth}
     >
-      {section === 'dashboard' && (
+      {suspendedBillingOnly && (
+        <div className="suspended-banner" role="alert">
+          <div className="suspended-banner-content">
+            <AlertTriangle size={20} className="suspended-banner-icon" aria-hidden="true" />
+            <div className="stack-2xs min-w-0">
+              <strong className="text-sm">
+                Cuenta y sitio web suspendidos por pago pendiente
+              </strong>
+              <span className="text-xs">
+                Tus datos permanecen seguros. Regulariza tu suscripción en <strong>Mi Plan</strong>{' '}
+                para reactivar el acceso completo y tu sitio web de forma automática.
+              </span>
+            </div>
+          </div>
+          <Button
+            variant="secondary"
+            size="sm"
+            icon={<RefreshCw size={14} />}
+            isLoading={refreshingAccountStatus}
+            onClick={() => void handleRefreshAccountStatus()}
+          >
+            Ya pagué / Actualizar estado
+          </Button>
+        </div>
+      )}
+      {section === 'dashboard' && !suspendedBillingOnly && (
         <DashboardView
           user={user}
           health={health}

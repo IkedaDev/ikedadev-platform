@@ -9,9 +9,9 @@
 | Servicio | Puerto Local | Prefijo Monolito (`ikeda-monolith:8080`) | Feature Monolito | Límite Body |
 | :--- | :---: | :--- | :--- | :---: |
 | `events-api` | `8080` | `/events` | `lite` (`events`) | `256 KiB` |
-| `crm-api` | `8081` | `/crm` | `lite` (`crm`) | `256 KiB` |
+| `crm-api` | `8081` | `/crm` | `lite` (`crm`) | `256 KiB` (`2 MiB` `/v1/clients/bulk`) |
 | `identity-api` | `8082` | `/identity` | `lite` (`identity`) | `256 KiB` |
-| `catalog-api` | `8083` | `/catalog` | `lite` (`catalog`) | `256 KiB` (`512 KiB` `/v1/items/batch`) |
+| `catalog-api` | `8083` | `/catalog` | `lite` (`catalog`) | `256 KiB` (`512 KiB` `/v1/items/batch`, `2 MiB` `/v1/items/bulk`) |
 | `bookings-api` | `8084` | `/bookings` | `lite` (`bookings`) | `256 KiB` |
 | `telemetry-api` | `8085` | `/telemetry` | `full` (`telemetry`) | `256 KiB` (`512 KiB` `/v1/events/batch`) |
 | `content-api` | `8086` | `/content` | `lite` (`content`) | `1 MiB` |
@@ -199,6 +199,7 @@ Scopes: `crm_read` = `crm:read|write|tenant:admin|platform:admin|tenant:member|s
 | :--- | :--- | :--- | :--- |
 | `POST /v1/clients` | `crm_write` | `CreateClientCommand` | `201` `Api<Client>` |
 | `POST /v1/clients/search` | `crm_read` | `Criteria` | `200` `Paginated<Client>` |
+| `POST /v1/clients/bulk` | `crm_write` | `{ duplicate_mode?: "SKIP"\|"UPSERT", items: BulkClientInput[] (1..=200) }` | `200` `Api<BulkImportResult>` (`422` si fuera de rango) |
 | `GET /v1/clients/{id}` | `crm_read` | — | `200` `Api<Client>` |
 | `PATCH /v1/clients/{id}` | `crm_write` | `UpdateClientCommand` | `200` `Api<Client>` |
 | `DELETE /v1/clients/{id}` | `crm_write` | — | `200` `Api<()>` |
@@ -214,6 +215,7 @@ Scopes: `crm_read` = `crm:read|write|tenant:admin|platform:admin|tenant:member|s
 - **DTOs:**
   - `CreateClientCommand`: `{ full_name, email?, phone?, tax_id?, address?, notes?, external_user_id?, is_active?: true, tags?: string[] (<=30), metadata?: {} }`. `UpdateClientCommand`: todos opcionales.
   - `Client`: `{ id, tenant_id, full_name, email, phone, tax_id, address, notes, external_user_id, is_active, tags[], metadata, created_at, updated_at, deleted_at }`.
+  - `BulkImportResult`: `{ created, updated, skipped, failed, errors: [{ row, field?, message }] }` (*partial success*; ignora `tenant_id` en payload, deduplica solo por `email`/`tax_id` dentro del tenant autenticado, preserva `metadata` histórica en `UPSERT`).
   - `CustomFieldType`: `"text" | "number" | "date" | "boolean" | "select"`.
 - **Criteria (`clients`):** `id`, `full_name`, `email`, `phone`, `tax_id`, `address`, `notes`, `external_user_id`, `is_active`, `tags` (`TextArray`), `created_at`, `updated_at`, `metadata.<key>`. Orden default: `created_at DESC`.
 
@@ -231,6 +233,7 @@ Scopes: `cat_read` = `catalog:read|write|tenant:admin|platform:admin|tenant:memb
 | `POST /v1/items` | `cat_write` | `CreateCatalogItemCommand` | `201` `Api<CatalogItem>` |
 | `POST /v1/items/search` | `cat_read` | `Criteria` | `200` `Paginated<CatalogItem>` |
 | `POST /v1/items/batch` | `cat_read` | `{ ids: Uuid[] }` (máx `100`) | `200` `Api<CatalogItem[]>` |
+| `POST /v1/items/bulk` | `cat_write` | `{ duplicate_mode?: "SKIP"\|"UPSERT", items: BulkCatalogItemInput[] (1..=200) }` | `200` `Api<BulkImportResult>` (`422` si fuera de rango) |
 | `GET /v1/items/{id}` | `cat_read` | — | `200` `Api<CatalogItem>` |
 | `PATCH /v1/items/{id}` | `cat_write` | `UpdateCatalogItemCommand` | `200` `Api<CatalogItem>` |
 | `DELETE /v1/items/{id}` | `cat_write` | — | `200` `Api<Value>` |

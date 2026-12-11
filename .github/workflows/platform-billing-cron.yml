@@ -1,9 +1,10 @@
-name: Daily Platform SaaS Billing Due Evaluation
+name: Daily Platform SaaS Billing Due Evaluation & Reminders
 
 on:
   schedule:
-    # Runs daily at 06:00 UTC to transition expired SaaS subscriptions:
-    # ACTIVE/TRIALING -> PAST_DUE (grace period), PAST_DUE (grace elapsed) -> SUSPENDED
+    # Runs daily at 06:00 UTC:
+    # 1. Transitions expired SaaS subscriptions (ACTIVE/TRIALING -> PAST_DUE -> SUSPENDED)
+    # 2. Dispatches expiring_soon reminders (idempotent per day) via portal/bff internal cron
     - cron: '0 6 * * *'
   workflow_dispatch:
     inputs:
@@ -20,28 +21,22 @@ on:
         required: false
         default: '3'
         type: string
+      days_ahead:
+        description: 'Days ahead window for expiring_soon reminders (1-30)'
+        required: false
+        default: '7'
+        type: string
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
-  process-due-platform-subscriptions:
-    name: Process Due SaaS Subscriptions
+  process-due-and-reminders:
+    name: Process Due SaaS Subscriptions & Expiring Reminders
     runs-on: ubuntu-latest
     environment: ${{ github.event.inputs.environment || 'prod' }}
     if: ${{ vars.PLATFORM_BILLING_CRON_ENABLED == 'true' }}
     steps:
-      - name: Authenticate to GCP via Workload Identity Federation
-        id: auth
-        uses: google-github-actions/auth@v2
-        with:
-          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
-
-      - name: Set up Cloud SDK
-        uses: google-github-actions/setup-gcloud@v2
-
       - name: Invoke billing-api POST /v1/platform-subscriptions/process-due
         env:
           BILLING_API_URL: ${{ vars.BILLING_API_URL }}
@@ -52,10 +47,8 @@ jobs:
             echo "Missing BILLING_API_URL or PLATFORM_ADMIN_API_KEY"
             exit 1
           fi
-          ID_TOKEN="$(gcloud auth print-identity-token --audiences="${BILLING_API_URL}")"
           HTTP_STATUS="$(curl -sS -o /tmp/process-due.json -w '%{http_code}' \
             -X POST "${BILLING_API_URL%/}/v1/platform-subscriptions/process-due" \
-            -H "X-Serverless-Authorization: Bearer ${ID_TOKEN}" \
             -H "X-Api-Key: ${PLATFORM_ADMIN_API_KEY}" \
             -H "Content-Type: application/json" \
             -d "{\"grace_period_days\": ${GRACE_PERIOD_DAYS}}")"
@@ -63,5 +56,27 @@ jobs:
           echo ""
           if [ "${HTTP_STATUS}" -lt 200 ] || [ "${HTTP_STATUS}" -ge 300 ]; then
             echo "process-due failed with HTTP ${HTTP_STATUS}"
+            exit 1
+          fi
+
+      - name: Invoke portal-bff POST /internal/cron/notify-expiring
+        env:
+          BFF_PUBLIC_URL: ${{ vars.BFF_PUBLIC_URL }}
+          PLATFORM_ADMIN_API_KEY: ${{ secrets.PLATFORM_ADMIN_API_KEY }}
+          DAYS_AHEAD: ${{ github.event.inputs.days_ahead || '7' }}
+        run: |
+          if [ -z "${BFF_PUBLIC_URL}" ] || [ -z "${PLATFORM_ADMIN_API_KEY}" ]; then
+            echo "Missing BFF_PUBLIC_URL or PLATFORM_ADMIN_API_KEY"
+            exit 1
+          fi
+          HTTP_STATUS="$(curl -sS -o /tmp/notify-expiring.json -w '%{http_code}' \
+            -X POST "${BFF_PUBLIC_URL%/}/internal/cron/notify-expiring" \
+            -H "X-Api-Key: ${PLATFORM_ADMIN_API_KEY}" \
+            -H "Content-Type: application/json" \
+            -d "{\"days_ahead\": ${DAYS_AHEAD}}")"
+          cat /tmp/notify-expiring.json
+          echo ""
+          if [ "${HTTP_STATUS}" -lt 200 ] || [ "${HTTP_STATUS}" -ge 300 ]; then
+            echo "notify-expiring failed with HTTP ${HTTP_STATUS}"
             exit 1
           fi

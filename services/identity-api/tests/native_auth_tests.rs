@@ -776,6 +776,7 @@ async fn test_rsa_key_rotation_validates_both_current_and_previous_kid() {
     let user = identity_api::domain::models::AuthUserInfo {
         id: Uuid::new_v4(),
         tenant_id: Uuid::new_v4(),
+        tenant_status: "ACTIVE".to_string(),
         email: "rotate@ikeda.dev".to_string(),
         full_name: "Rotate".to_string(),
         roles: vec!["tenant:admin".to_string()],
@@ -1155,4 +1156,101 @@ async fn test_login_and_refresh_embed_live_tenant_features_claim_in_jwt() {
         .expect("refreshed JWT must contain features claim");
     assert!(refreshed_feats.contains("blog"));
     assert!(!refreshed_feats.contains("site_sections"));
+}
+
+#[tokio::test]
+async fn test_suspended_tenant_allows_tenant_admin_blocks_staff_and_refreshes_to_active() {
+    use base64::Engine;
+    use identity_api::domain::models::{AuthError, LoginOutcome};
+    use identity_api::domain::services::IdentityProviderPort;
+
+    let store = Arc::new(InMemAuthStore::default());
+    let tenant_repo = Arc::new(InMemTenantRepo::default());
+    let key_ring = RsaKeyRing::generate_ephemeral("kid-susp").unwrap();
+    let hasher = Arc::new(Argon2PasswordHasher::new().unwrap());
+    let issuer = Arc::new(Rs256TokenIssuer::new(key_ring, JwtIssuerConfig::default()));
+    let limiter = Arc::new(InMemoryAuthRateLimiter::new(RateLimiterConfig::default()));
+
+    let mut suspended_tenant = Tenant::new(
+        "barberia-mora".to_string(),
+        "Barbería Mora".to_string(),
+        serde_json::json!({}),
+    );
+    suspended_tenant.status = "SUSPENDED".to_string();
+    let tid = suspended_tenant.id;
+    tenant_repo.create(&suspended_tenant).await.unwrap();
+    store.add_tenant(tid, "barberia-mora", "Barbería Mora");
+
+    let pwd_hash = hasher.hash_password("SecurePass123!").await.unwrap();
+    let admin_user = TenantUser::new(
+        tid,
+        Uuid::new_v4(),
+        "admin@mora.cl".to_string(),
+        "Admin Mora".to_string(),
+        vec!["tenant:admin".to_string()],
+        true,
+    );
+    let staff_user = TenantUser::new(
+        tid,
+        Uuid::new_v4(),
+        "staff@mora.cl".to_string(),
+        "Staff Mora".to_string(),
+        vec!["tenant:member".to_string(), "crm:read".to_string()],
+        true,
+    );
+    store.add_user(admin_user, pwd_hash.clone());
+    store.add_user(staff_user, pwd_hash);
+
+    let idp = NativeIdentityProvider::new(
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        tenant_repo.clone(),
+        hasher,
+        issuer,
+        limiter,
+    );
+
+    // 1. staff in SUSPENDED tenant must be rejected with InvalidCredentials
+    let staff_res = idp
+        .authenticate(
+            "staff@mora.cl",
+            "SecurePass123!",
+            Some("barberia-mora"),
+            &ClientMeta::default(),
+        )
+        .await;
+    assert!(matches!(staff_res, Err(AuthError::InvalidCredentials)));
+
+    // 2. tenant:admin in SUSPENDED tenant succeeds and receives tenant_status = "SUSPENDED" in user & JWT
+    let admin_res = idp
+        .authenticate(
+            "admin@mora.cl",
+            "SecurePass123!",
+            Some("barberia-mora"),
+            &ClientMeta::default(),
+        )
+        .await
+        .unwrap();
+    let tokens = match admin_res {
+        LoginOutcome::Authenticated(t) => t,
+        _ => panic!("Expected Authenticated outcome for tenant:admin"),
+    };
+    assert_eq!(tokens.user.tenant_status, "SUSPENDED");
+    let jwt_parts: Vec<&str> = tokens.access_token.split('.').collect();
+    assert_eq!(jwt_parts.len(), 3);
+    let payload_bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(jwt_parts[1])
+        .unwrap();
+    let claims: serde_json::Value = serde_json::from_slice(&payload_bytes).unwrap();
+    assert_eq!(claims["tenant_status"], "SUSPENDED");
+
+    // 3. After tenant is reactivated to ACTIVE, refresh returns fresh tenant_status = "ACTIVE"
+    suspended_tenant.status = "ACTIVE".to_string();
+    tenant_repo.update(&suspended_tenant).await.unwrap();
+    let refreshed = idp
+        .refresh(&tokens.refresh_token, &ClientMeta::default())
+        .await
+        .unwrap();
+    assert_eq!(refreshed.user.tenant_status, "ACTIVE");
 }

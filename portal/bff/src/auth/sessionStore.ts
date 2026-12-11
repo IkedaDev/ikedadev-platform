@@ -73,6 +73,14 @@ export function extractFeaturesFromClaims(claims: Record<string, unknown>): stri
     .map((f) => f.trim());
 }
 
+export function extractTenantStatusFromClaims(
+  claims: Record<string, unknown>,
+): string | undefined {
+  if (typeof claims.tenant_status !== 'string') return undefined;
+  const normalized = claims.tenant_status.trim().toUpperCase();
+  return normalized.length > 0 ? normalized : undefined;
+}
+
 export function extractSessionUser(
   accessToken: string,
   userHint?: NativeAuthTokenResponse['user'],
@@ -104,11 +112,17 @@ export function extractSessionUser(
       ? userHint.features
       : extractFeaturesFromClaims(accessClaims);
 
+  const tenant_status =
+    (typeof userHint?.tenant_status === 'string' && userHint.tenant_status.trim().toUpperCase()) ||
+    extractTenantStatusFromClaims(accessClaims) ||
+    'ACTIVE';
+
   return {
     id: userHint?.id || (typeof accessClaims.sub === 'string' ? accessClaims.sub : ''),
     email,
     name,
     tenant_id,
+    tenant_status,
     roles,
     ...(features !== undefined ? { features } : {}),
     must_change_password: Boolean(userHint?.must_change_password),
@@ -146,6 +160,27 @@ export async function createSession(
 
   await activeStore.set(session, options);
   return session;
+}
+
+export async function forceRefreshSession(
+  sessionId: string | undefined,
+): Promise<BffSession | null> {
+  if (!sessionId) return null;
+  const session = await activeStore.get(sessionId);
+  if (!session) return null;
+  if (Date.now() >= session.sessionExpiresAt) {
+    await activeStore.delete(sessionId);
+    return null;
+  }
+  const existing = inflightRefreshes.get(session.id);
+  if (existing) {
+    return existing;
+  }
+  const promise = refreshSessionTokens(session).finally(() => {
+    inflightRefreshes.delete(session.id);
+  });
+  inflightRefreshes.set(session.id, promise);
+  return promise;
 }
 
 export async function refreshSessionTokens(session: BffSession): Promise<BffSession | null> {

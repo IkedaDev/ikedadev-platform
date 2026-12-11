@@ -1,7 +1,13 @@
+pub mod bulk_import_items;
 pub mod category_use_cases;
 pub mod item_use_cases;
 pub mod variant_use_cases;
 pub mod webhook_use_cases;
+
+pub use bulk_import_items::{
+    BulkCatalogItemInput, BulkImportCatalogItemsCommand, BulkImportCatalogItemsUseCase,
+    BulkImportResult, BulkRowError, DuplicateMode, MAX_BULK_IMPORT_ITEMS,
+};
 
 pub use category_use_cases::{
     CreateCategoryCommand, CreateCategoryUseCase, DeleteCategoryUseCase, ListCategoriesUseCase,

@@ -1,0 +1,151 @@
+name: Database Migrations (SQLx -> Neon)
+
+on:
+  push:
+    branches: [develop, main]
+    paths:
+      - "services/*-api/migrations/**"
+      - ".github/workflows/db-migrations.yml"
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: "Target stage / GitHub Environment"
+        required: true
+        default: "qa"
+        type: choice
+        options:
+          - qa
+          - prod
+      module:
+        description: "Module to migrate (e.g. 'catalog', 'identity', 'telemetry') or 'all'"
+        required: false
+        default: "all"
+        type: string
+
+concurrency:
+  group: db-migrations-${{ github.event.inputs.stage || (github.ref_name == 'main' && 'prod' || 'qa') }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Resolve Target Stage & Module
+    runs-on: ubuntu-latest
+    outputs:
+      stage: ${{ steps.resolve.outputs.stage }}
+      module: ${{ steps.resolve.outputs.module }}
+    steps:
+      - name: Resolve stage and module
+        id: resolve
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            STAGE="${{ github.event.inputs.stage }}"
+            MODULE="${{ github.event.inputs.module }}"
+          else
+            if [ "${GITHUB_REF_NAME}" = "main" ]; then
+              STAGE="prod"
+            else
+              STAGE="qa"
+            fi
+            MODULE="all"
+          fi
+
+          MODULE="$(echo "${MODULE:-all}" | tr '[:upper:]' '[:lower:]' | xargs)"
+          echo "stage=${STAGE}" >> "${GITHUB_OUTPUT}"
+          echo "module=${MODULE}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved stage=${STAGE}, module=${MODULE}"
+
+  migrate:
+    name: Run SQLx Migrations (${{ needs.prepare.outputs.stage }})
+    needs: prepare
+    runs-on: ubuntu-latest
+    environment: ${{ needs.prepare.outputs.stage }}
+    if: ${{ vars.DB_MIGRATIONS_ENABLED == 'true' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install prebuilt sqlx-cli (no compilation)
+        uses: taiki-e/install-action@sqlx-cli
+
+      - name: Run SQLx migrations against Neon
+        shell: bash
+        env:
+          NEON_MIGRATION_BASE_URL: ${{ secrets.NEON_MIGRATION_BASE_URL }}
+          MONOLITH_FEATURES: ${{ vars.MONOLITH_FEATURES }}
+          TARGET_STAGE: ${{ needs.prepare.outputs.stage }}
+          TARGET_MODULE: ${{ needs.prepare.outputs.module }}
+        run: |
+          set -euo pipefail
+
+          # Fail-fast validation (never print credentials or URLs)
+          BASE_URL="${NEON_MIGRATION_BASE_URL%/}"
+          if [ -z "${BASE_URL}" ]; then
+            echo "::error::Missing secret NEON_MIGRATION_BASE_URL in GitHub Environment '${TARGET_STAGE}'."
+            echo "Expected format: postgres://<owner>:<password>@<direct-neon-host-without-pooler>"
+            exit 1
+          fi
+
+          if [[ "${BASE_URL}" == *"-pooler"* ]]; then
+            echo "::error::NEON_MIGRATION_BASE_URL must NOT use a PgBouncer '-pooler' endpoint."
+            echo "Use the direct Neon compute host so SQLx advisory locks and migrations do not hang."
+            exit 1
+          fi
+
+          MODULES=()
+          if [ "${TARGET_MODULE}" = "all" ]; then
+            # Default 9 modules for the 'lite' profile
+            MODULES=(
+              identity
+              crm
+              events
+              catalog
+              bookings
+              content
+              media
+              billing
+              notifications
+            )
+            # Automatically include telemetry when MONOLITH_FEATURES is 'full' (or explicitly lists telemetry)
+            FEATURES_NORM="$(echo "${MONOLITH_FEATURES:-lite}" | tr '[:upper:]' '[:lower:]')"
+            if [ "${FEATURES_NORM}" = "full" ] || [[ ",${FEATURES_NORM}," == *",telemetry,"* ]]; then
+              MODULES+=(telemetry)
+            fi
+          else
+            if [[ ! "${TARGET_MODULE}" =~ ^[a-z0-9_-]+$ ]]; then
+              echo "::error::Invalid module name '${TARGET_MODULE}'. Expected lowercase slug (e.g. 'catalog', 'identity')."
+              exit 1
+            fi
+            MODULES=("${TARGET_MODULE}")
+          fi
+
+          MIGRATED=()
+          for mod in "${MODULES[@]}"; do
+            MIGRATIONS_DIR="services/${mod}-api/migrations"
+            if [ ! -d "${MIGRATIONS_DIR}" ]; then
+              echo "::error::Migrations directory not found: ${MIGRATIONS_DIR}"
+              exit 1
+            fi
+
+            echo "==> [${TARGET_STAGE}] Migrating ${mod}_db (${MIGRATIONS_DIR})..."
+            DB_URL="${BASE_URL}/${mod}_db?sslmode=require"
+            sqlx migrate run \
+              --source "${MIGRATIONS_DIR}" \
+              --database-url "${DB_URL}"
+            unset DB_URL
+            MIGRATED+=("${mod}_db")
+          done
+
+          {
+            echo "### SQLx Migrations Completed (\`${TARGET_STAGE}\`)"
+            echo ""
+            echo "- **Target module input:** \`${TARGET_MODULE}\`"
+            echo "- **Databases migrated (${#MIGRATED[@]}):**"
+            for db in "${MIGRATED[@]}"; do
+              echo "  - \`${db}\`"
+            done
+          } >> "${GITHUB_STEP_SUMMARY}"

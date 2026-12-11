@@ -32,7 +32,6 @@ ikedadev-platform/
 │   ├── billing-api/                     # Cobros multi-pasarela (Mercado Pago/Manual), suscripciones, multi-moneda y RLS
 │   └── notifications-api/               # Notificaciones agnósticas (v1 Email: Resend/Postmark/SMTP), AES-256-GCM, idempotencia y RLS
 ├── deploy/
-│   ├── gcp/                             # Bootstrap Cloud Run, Kill Switch de costos y políticas Artifact Registry
 │   ├── observability/                   # Stack opcional local/K3s: Grafana Loki, Promtail y Grafana pre-aprovisionado
 │   ├── k8s/base/                        # Manifiestos Kustomize genéricos (Deployment, Service, ConfigMap)
 │   └── argo/workflow-template.yaml      # Plantilla declarativa para Argo Workflows
@@ -52,17 +51,10 @@ ikedadev-platform/
 │   └── web/                             # SPA administrativa en React 19 + TypeScript + Vite (Cloudflare Pages)
 └── .github/workflows/
     ├── ci.yml                           # Quality Gate del workspace (fmt, clippy -D warnings, tests)
-    ├── events-api.yml                   # Build OCI multi-stage (cargo-chef) y push a ghcr.io / Artifact Registry
-    ├── crm-api.yml                      # Build OCI multi-stage (cargo-chef) y push a ghcr.io / Artifact Registry
-    ├── identity-api.yml                 # Build OCI multi-stage (cargo-chef) y push a ghcr.io / Artifact Registry
-    ├── catalog-api.yml                  # Build OCI multi-stage (cargo-chef) y push a ghcr.io / Artifact Registry
-    ├── bookings-api.yml                 # Build OCI multi-stage (cargo-chef) y push a ghcr.io / Artifact Registry
-    ├── telemetry-api.yml                # Build OCI multi-stage (cargo-chef) y push a ghcr.io / Artifact Registry
-    ├── content-api.yml                  # Build OCI multi-stage (cargo-chef) y deploy a Cloud Run (content-api-*)
-    ├── media-api.yml                    # Build OCI multi-stage (cargo-chef) y deploy a Cloud Run (media-api-*)
-    ├── billing-api.yml                  # Build OCI multi-stage (cargo-chef) y deploy a Cloud Run (billing-api-*)
-    ├── notifications-api.yml            # Build OCI multi-stage (cargo-chef) y deploy a Cloud Run (notifications-api-*)
-    └── portal-bff.yml                   # Build Node 22 Alpine desde portal/bff y deploy a Cloud Run (tenant-portal-bff-*)
+    ├── ikeda-monolith-dockerhub.yml     # Build OCI multi-arch (cargo-chef) y push a Docker Hub
+    ├── portal-bff-dockerhub.yml         # Build Node 22 Alpine de portal/bff y push a Docker Hub
+    ├── platform-billing-cron.yml        # Cron diario de facturación SaaS (process-due + notify-expiring)
+    └── sdk-ts.yml                       # Pipeline del SDK oficial TypeScript (@ikedadev/sdk)
 ```
 
 ---
@@ -106,7 +98,7 @@ const hero = sections.find((s: { section_key: string }) => s.section_key === 'he
 - **Observabilidad y Telemetría:** módulo compartido `ikeda_core::observability` (logs JSON/pretty vía `tracing`, correlación `X-Request-Id`, latencia y `tenant_id` sin registrar credenciales sensibles), microservicio `telemetry-api` (`:8085`) para eventos `TRACKING`/`AUDIT` y perfil opcional `observability` en Docker Compose (**Loki + Promtail + Grafana** en `deploy/observability/`).
 - **Identidad y Autenticación Nativa:** `identity-api` (`NativeIdentityProvider` detrás de `IdentityProviderPort`) gestiona hashing **Argon2id** en `spawn_blocking`, emisión **JWT RS256** con rotación de `kid` (`GET /.well-known/jwks.json`) y claim `features: Vec<String>` con los módulos comerciales activos del tenant, **Refresh Tokens** opacos con rotación y detección de robo por `family_id` (RLS), rate limiting anti-fuerza bruta, y API Keys M2M (SHA-256) centralizadas en `identity_db` con caché (`CachedApiKeyValidator`, incluyendo `tenant_features` desde `authenticate_api_key`).
 - **Aislamiento Multi-Tenant:** PostgreSQL **Row-Level Security (RLS)** habilitado y forzado (`ENABLE` + `FORCE ROW LEVEL SECURITY`) en todas las tablas de negocio.
-- **Portal SaaS (`portal/`):** BFF en TypeScript + Hono (`portal/bff`, `@hono/node-server`, `zod`, endpoints `/api/settings`, `/api/branding/:slug`, `/api/billing/*`, `/api/platform/tenants/:id/subscription*` y `/api/platform/tenants/:id/billing-webhooks*`, secreto opcional `PLATFORM_ADMIN_API_KEY` en GCP y puerto desacoplado `SubscriptionNotificationHook` listo para una futura `email-api`) y SPA en React 19 + Vite (`portal/web`, desplegable en Cloudflare Pages) con **Design System Kropy**, branding dinámico por tenant, vista de **Cobros y Suscripciones (`BillingView`)** y panel `platform:admin` para suscripciones SaaS y webhooks firmados de suspensión no destructiva.
+- **Portal SaaS (`portal/`):** BFF en TypeScript + Hono (`portal/bff`, `@hono/node-server`, `zod`, endpoints `/api/settings`, `/api/branding/:slug`, `/api/billing/*`, `/api/platform/tenants/:id/subscription*`, `/webhooks/gateways/:provider` y `/internal/webhooks/billing`, con puerto `SubscriptionNotificationHook` conectado a `notifications-api`) y SPA en React 19 + Vite (`portal/web`, desplegable en Cloudflare Pages) con **Design System Kropy**, branding dinámico por tenant, vista de **Cobros y Suscripciones (`BillingView`)** y panel `platform:admin` para suscripciones SaaS y webhooks firmados de suspensión no destructiva.
 
 ---
 
@@ -188,7 +180,7 @@ cargo run -p telemetry-api
 
 ### Portal SaaS (`portal/`)
 
-Consulta [`portal/README.md`](portal/README.md) para instrucciones completas sobre el **Design System Kropy**, branding dinámico y feature toggles (`SettingsView` / `GET/PATCH /api/settings`), telemetría y despliegue en Cloud Run + Cloudflare Pages. En resumen:
+Consulta [`portal/README.md`](portal/README.md) para instrucciones completas sobre el **Design System Kropy**, branding dinámico y feature toggles (`SettingsView` / `GET/PATCH /api/settings`), telemetría y despliegue en K3s + ArgoCD + Cloudflare Pages. En resumen:
 
 ```bash
 # Terminal 1 — Portal BFF (puerto 4000)
@@ -237,8 +229,8 @@ cd portal/web && npx tsc --noEmit && npm run build
 Los workflows en `.github/workflows/` operan de forma independiente con filtros `paths:`:
 
 1. **[`ci.yml`](.github/workflows/ci.yml):** Quality Gate en PRs y pushes a `main`/`develop` (`cargo fmt`, `cargo clippy -D warnings`, `cargo test --workspace --lib`).
-2. **[`events-api.yml`](.github/workflows/events-api.yml), [`crm-api.yml`](.github/workflows/crm-api.yml), [`identity-api.yml`](.github/workflows/identity-api.yml), [`catalog-api.yml`](.github/workflows/catalog-api.yml), [`bookings-api.yml`](.github/workflows/bookings-api.yml), [`telemetry-api.yml`](.github/workflows/telemetry-api.yml):** Compilan cada servicio con `cargo-chef` y Docker Buildx únicamente cuando cambia su carpeta, `crates/ikeda-core`, `Cargo.toml` o `Cargo.lock`, publicando imágenes inmutables etiquetadas con `prod-<short-sha>` / `qa-<short-sha>` y despliegue automatizado en Google Cloud Run o Kubernetes ([`deploy/k8s/base`](deploy/k8s/base), [`deploy/argo`](deploy/argo)).
-3. **[`portal-bff.yml`](.github/workflows/portal-bff.yml):** Construye la imagen Node 22 Alpine de `portal/bff` y la despliega en Google Cloud Run manteniendo el servicio `tenant-portal-bff-qa` / `tenant-portal-bff-prod` (con `PLATFORM_ADMIN_API_KEY` opcional para `/api/settings`). El frontend `portal/web` se despliega en Cloudflare Pages.
+2. **[`ikeda-monolith-dockerhub.yml`](.github/workflows/ikeda-monolith-dockerhub.yml) y [`portal-bff-dockerhub.yml`](.github/workflows/portal-bff-dockerhub.yml):** Construyen imágenes multi-arquitectura (`cargo-chef` / Node 22 Alpine) y las publican en Docker Hub para despliegue continuo en K3s + ArgoCD ([`deploy/k8s/base`](deploy/k8s/base), [`docs/hosting-k3s-argocd.md`](docs/hosting-k3s-argocd.md)). El frontend `portal/web` se despliega en Cloudflare Pages.
+3. **[`platform-billing-cron.yml`](.github/workflows/platform-billing-cron.yml):** Evalúa suscripciones SaaS vencidas (`process-due`) y dispara recordatorios de próximo vencimiento (`notify-expiring`).
 
 ---
 

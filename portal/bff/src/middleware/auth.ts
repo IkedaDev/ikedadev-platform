@@ -4,8 +4,10 @@ import {
   decodeJwtPayload,
   extractFeaturesFromClaims,
   extractRolesFromClaims,
+  extractTenantStatusFromClaims,
   getValidSession,
 } from '../auth/sessionStore.js';
+import { isPlatformAdmin } from '../auth/permissions.js';
 import type { RequestContext } from '../clients/http.js';
 import { config } from '../config.js';
 
@@ -13,10 +15,38 @@ export interface AuthVariables {
   authorization?: string;
   actorId?: string;
   tenantId?: string;
+  tenantStatus?: string;
   roles?: string[];
   features?: string[];
   requestId?: string;
   authMethod?: 'session' | 'bearer';
+}
+
+/**
+ * Determines whether a request under `/api/*` is allowed while the tenant is `SUSPENDED`
+ * (billing-only recovery mode for `tenant:admin`).
+ */
+export function isAllowedForSuspendedTenant(method: string, path: string): boolean {
+  const normalizedPath = path.replace(/\/+$/, '') || '/';
+  if (normalizedPath === '/api/my-plan' || normalizedPath.startsWith('/api/my-plan/')) {
+    return true;
+  }
+  if (method.toUpperCase() === 'GET' && normalizedPath === '/api/settings') {
+    return true;
+  }
+  return false;
+}
+
+function suspendedBillingOnlyResponse(c: Context) {
+  return c.json(
+    {
+      success: false,
+      code: 'TENANT_SUSPENDED_BILLING_ONLY',
+      message:
+        'Tu cuenta se encuentra suspendida por pago pendiente. Regulariza tu suscripción en Mi Plan para reactivar el acceso.',
+    },
+    403,
+  );
 }
 
 /**
@@ -38,10 +68,20 @@ export async function requireAuth(c: Context, next: Next) {
     if (typeof claims.tenant_id === 'string' && claims.tenant_id) {
       c.set('tenantId', claims.tenant_id);
     }
-    c.set('roles', extractRolesFromClaims(claims));
+    const roles = extractRolesFromClaims(claims);
+    c.set('roles', roles);
     const features = extractFeaturesFromClaims(claims);
     if (features !== undefined) {
       c.set('features', features);
+    }
+    const tenantStatus = extractTenantStatusFromClaims(claims) ?? 'ACTIVE';
+    c.set('tenantStatus', tenantStatus);
+    if (
+      tenantStatus === 'SUSPENDED' &&
+      !isPlatformAdmin(roles) &&
+      !isAllowedForSuspendedTenant(c.req.method, c.req.path)
+    ) {
+      return suspendedBillingOnlyResponse(c);
     }
     return next();
   }
@@ -69,10 +109,23 @@ export async function requireAuth(c: Context, next: Next) {
     c.set('tenantId', session.user.tenant_id);
   }
   c.set('roles', session.user.roles);
-  const sessionFeatures =
-    session.user.features ?? extractFeaturesFromClaims(decodeJwtPayload(session.accessToken));
+  const accessClaims = decodeJwtPayload(session.accessToken);
+  const sessionFeatures = session.user.features ?? extractFeaturesFromClaims(accessClaims);
   if (sessionFeatures !== undefined) {
     c.set('features', sessionFeatures);
+  }
+  const tenantStatus =
+    session.user.tenant_status?.toUpperCase() ??
+    extractTenantStatusFromClaims(accessClaims) ??
+    'ACTIVE';
+  c.set('tenantStatus', tenantStatus);
+
+  if (
+    tenantStatus === 'SUSPENDED' &&
+    !isPlatformAdmin(session.user.roles) &&
+    !isAllowedForSuspendedTenant(c.req.method, c.req.path)
+  ) {
+    return suspendedBillingOnlyResponse(c);
   }
   return next();
 }
@@ -83,6 +136,7 @@ export function getAuthRequestContext(c: Context): RequestContext {
   const requestId = (c.get('requestId') as string | undefined) ?? c.req.header('X-Request-Id');
   const actorId = c.get('actorId') as string | undefined;
   const tenantId = c.get('tenantId') as string | undefined;
+  const tenantStatus = c.get('tenantStatus') as string | undefined;
   const roles = c.get('roles') as string[] | undefined;
   const features = c.get('features') as string[] | undefined;
   const authMethod = c.get('authMethod') as 'session' | 'bearer' | undefined;
@@ -92,6 +146,7 @@ export function getAuthRequestContext(c: Context): RequestContext {
   if (requestId) ctx.requestId = requestId;
   if (actorId) ctx.actorId = actorId;
   if (tenantId) ctx.tenantId = tenantId;
+  if (tenantStatus) ctx.tenantStatus = tenantStatus;
   if (roles) ctx.roles = roles;
   if (features !== undefined) ctx.features = features;
   if (authMethod) ctx.authMethod = authMethod;

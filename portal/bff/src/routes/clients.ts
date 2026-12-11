@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import {
+  canReadCrm,
   canWriteCrm,
   forbiddenResponse,
   hasFeature,
@@ -11,7 +12,33 @@ import { crmClient } from '../clients/crmClient.js';
 import { eventsClient } from '../clients/eventsClient.js';
 import { telemetryClient } from '../clients/telemetryClient.js';
 import { getAuthRequestContext as getCtx } from '../middleware/auth.js';
-import type { Calendar, Criteria } from '../types/platform.js';
+import type { Calendar, Client, Criteria, FilterRule } from '../types/platform.js';
+
+const MAX_BULK_ITEMS = 200;
+const MAX_EXPORT_ROWS = 2000;
+const EXPORT_PAGE_SIZE = 100;
+
+const bulkClientItemSchema = z.object({
+  row_number: z.number().int().positive().optional(),
+  full_name: z.string(),
+  email: z.string().optional().nullable(),
+  phone: z.string().optional().nullable(),
+  tax_id: z.string().optional().nullable(),
+  address: z.string().optional().nullable(),
+  notes: z.string().optional().nullable(),
+  is_active: z.boolean().optional(),
+  tags: z.array(z.string()).optional(),
+  custom_fields: z.record(z.unknown()).optional(),
+  metadata: z.record(z.unknown()).optional(),
+});
+
+const bulkImportClientsSchema = z.object({
+  duplicate_mode: z.enum(['SKIP', 'UPSERT']).default('SKIP'),
+  items: z
+    .array(bulkClientItemSchema)
+    .min(1, 'El lote debe contener al menos 1 cliente.')
+    .max(MAX_BULK_ITEMS, `Máximo ${MAX_BULK_ITEMS} clientes por petición.`),
+});
 
 const createClientSchema = z.object({
   full_name: z.string().trim().min(1, 'El nombre completo es obligatorio'),
@@ -293,6 +320,127 @@ clientsRoutes.post('/search', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as Criteria;
   const result = await crmClient.searchClients(body, ctx);
   return c.json(result);
+});
+
+// POST /api/clients/bulk
+clientsRoutes.post('/bulk', async (c) => {
+  const ctx = getCtx(c);
+  if (!canWriteCrm(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para importar clientes.');
+  }
+  const raw = await c.req.json().catch(() => null);
+  const parsed = bulkImportClientsSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Lote de importación de clientes inválido',
+        errors: parsed.error.flatten().fieldErrors,
+      },
+      422,
+    );
+  }
+
+  const summary = await crmClient.bulkImportClients(parsed.data, ctx);
+  telemetryClient.emitAuditEventAsync(
+    {
+      event_name: 'clients.bulk_imported',
+      resource_type: 'client',
+      actor_id: ctx.actorId,
+      request_id: ctx.requestId,
+      properties: {
+        module: 'crm',
+        duplicate_mode: parsed.data.duplicate_mode,
+        total_rows: parsed.data.items.length,
+        created: summary.created,
+        updated: summary.updated,
+        skipped: summary.skipped,
+        failed: summary.failed,
+      },
+    },
+    ctx,
+  );
+  return c.json({ success: true, data: summary });
+});
+
+// GET /api/clients/export
+clientsRoutes.get('/export', async (c) => {
+  const ctx = getCtx(c);
+  if (!canReadCrm(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para exportar clientes.');
+  }
+
+  const search = c.req.query('search')?.trim() ?? '';
+  const tag = c.req.query('tag')?.trim() ?? '';
+  const isActiveParam = c.req.query('is_active')?.trim() ?? '';
+
+  const andRules: FilterRule[] = [];
+  if (search) {
+    andRules.push({
+      or: [
+        { field: 'full_name', operator: 'contains', value: search },
+        { field: 'email', operator: 'contains', value: search },
+        { field: 'tax_id', operator: 'contains', value: search },
+        { field: 'phone', operator: 'contains', value: search },
+      ],
+    });
+  }
+  if (tag) {
+    andRules.push({ field: 'tags', operator: 'contains', value: tag });
+  }
+  if (isActiveParam === 'true' || isActiveParam === 'false') {
+    andRules.push({ field: 'is_active', operator: 'eq', value: isActiveParam === 'true' });
+  }
+
+  const items: Client[] = [];
+  let totalAvailable = 0;
+  let page = 1;
+  const maxPages = Math.ceil(MAX_EXPORT_ROWS / EXPORT_PAGE_SIZE);
+
+  while (page <= maxPages && items.length < MAX_EXPORT_ROWS) {
+    const res = await crmClient.searchClients(
+      {
+        filter: andRules.length > 0 ? { and: andRules } : undefined,
+        orderBy: [{ field: 'created_at', direction: 'desc' }],
+        pagination: { page, limit: EXPORT_PAGE_SIZE },
+      },
+      ctx,
+    );
+    totalAvailable = res.pagination.total_items;
+    items.push(...res.data);
+    if (!res.pagination.has_next_page || res.data.length === 0) {
+      break;
+    }
+    page += 1;
+  }
+
+  const capped = items.slice(0, MAX_EXPORT_ROWS);
+  const truncated = totalAvailable > capped.length;
+
+  telemetryClient.emitAuditEventAsync(
+    {
+      event_name: 'clients.exported',
+      resource_type: 'client',
+      actor_id: ctx.actorId,
+      request_id: ctx.requestId,
+      properties: {
+        module: 'crm',
+        exported_count: capped.length,
+        total_available: totalAvailable,
+        truncated,
+      },
+    },
+    ctx,
+  );
+
+  return c.json({
+    success: true,
+    data: capped,
+    total_available: totalAvailable,
+    truncated,
+    max_rows: MAX_EXPORT_ROWS,
+  });
 });
 
 // GET /api/clients/:id/bookings — Compact booking summary & upcoming/recent list for Client360Drawer

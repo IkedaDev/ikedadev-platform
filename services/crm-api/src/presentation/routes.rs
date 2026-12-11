@@ -3,7 +3,8 @@ use super::custom_field_handlers::{self, *};
 use super::state::AppState;
 use super::tag_handlers::{self, *};
 use crate::application::use_cases::{
-    CreateClientCommand, CreateClientTagCommand, CreateCustomFieldCommand, UpdateClientCommand,
+    BulkClientInput, BulkImportClientsCommand, BulkImportResult, BulkRowError, CreateClientCommand,
+    CreateClientTagCommand, CreateCustomFieldCommand, DuplicateMode, UpdateClientCommand,
     UpdateClientTagCommand, UpdateCustomFieldCommand,
 };
 use crate::domain::models::{Client, ClientCustomField, ClientTag, CustomFieldType, TagTone};
@@ -39,6 +40,7 @@ pub struct HealthStatus {
         client_handlers::patch_client,
         client_handlers::delete_client,
         client_handlers::search_clients,
+        client_handlers::bulk_import_clients,
         custom_field_handlers::list_custom_fields,
         custom_field_handlers::create_custom_field,
         custom_field_handlers::patch_custom_field,
@@ -53,6 +55,7 @@ pub struct HealthStatus {
             HealthStatus,
             ApiResponse<HealthStatus>,
             ApiResponse<Client>,
+            ApiResponse<BulkImportResult>,
             ApiResponse<ClientCustomField>,
             ApiResponse<Vec<ClientCustomField>>,
             ApiResponse<ClientTag>,
@@ -65,6 +68,11 @@ pub struct HealthStatus {
             TagTone,
             CreateClientCommand,
             UpdateClientCommand,
+            DuplicateMode,
+            BulkClientInput,
+            BulkImportClientsCommand,
+            BulkRowError,
+            BulkImportResult,
             CreateCustomFieldCommand,
             UpdateCustomFieldCommand,
             CreateClientTagCommand,
@@ -130,6 +138,10 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
     let protected = Router::new()
         .route("/v1/clients", post(create_client))
         .route("/v1/clients/search", post(search_clients))
+        .route(
+            "/v1/clients/bulk",
+            post(bulk_import_clients).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
+        )
         .route(
             "/v1/clients/{id}",
             get(get_client).patch(patch_client).delete(delete_client),

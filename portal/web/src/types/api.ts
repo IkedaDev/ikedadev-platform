@@ -33,6 +33,7 @@ export interface AuthUser {
   email: string;
   name: string;
   tenant_id: string | null;
+  tenant_status?: 'ACTIVE' | 'SUSPENDED' | string;
   home_tenant_id?: string | null;
   impersonating_tenant?: ImpersonatedTenant | null;
   roles: string[];
@@ -48,6 +49,63 @@ export interface AuthMeResponse {
   authenticated: boolean;
   user: AuthUser | null;
   expiresAt?: string;
+}
+
+export type DuplicateMode = 'SKIP' | 'UPSERT';
+
+export interface BulkRowError {
+  row: number;
+  field?: string;
+  message: string;
+}
+
+export interface BulkImportResult {
+  created: number;
+  updated: number;
+  skipped: number;
+  failed: number;
+  errors: BulkRowError[];
+}
+
+export interface BulkClientInput {
+  row_number?: number;
+  full_name: string;
+  email?: string | null;
+  phone?: string | null;
+  tax_id?: string | null;
+  address?: string | null;
+  notes?: string | null;
+  is_active?: boolean;
+  tags?: string[];
+  custom_fields?: Record<string, unknown>;
+}
+
+export interface BulkCatalogItemInput {
+  row_number?: number;
+  item_type: string;
+  name: string;
+  sku?: string | null;
+  category_id?: string | null;
+  category_name?: string | null;
+  description?: string | null;
+  image_url?: string | null;
+  base_price: number;
+  currency?: string;
+  tax_rate_bps?: number;
+  tax_included?: boolean;
+  duration_minutes?: number | null;
+  buffer_minutes?: number | null;
+  unit_of_measure?: string | null;
+  track_inventory?: boolean;
+  is_active?: boolean;
+}
+
+export interface ExportResponse<T> {
+  success: boolean;
+  data: T[];
+  total_available: number;
+  truncated: boolean;
+  max_rows: number;
 }
 
 export interface BffHealth {
