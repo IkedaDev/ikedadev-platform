@@ -30,57 +30,37 @@ permissions:
   contents: read
 
 jobs:
-  prepare:
-    name: Resolve Target Stage & Module
+  migrate:
+    name: Run SQLx Migrations (${{ github.event.inputs.stage || (github.ref_name == 'main' && 'prod' || 'qa') }})
     runs-on: ubuntu-latest
-    outputs:
-      stage: ${{ steps.resolve.outputs.stage }}
-      module: ${{ steps.resolve.outputs.module }}
+    environment: ${{ github.event.inputs.stage || (github.ref_name == 'main' && 'prod' || 'qa') }}
     steps:
-      - name: Resolve stage and module
-        id: resolve
+      - name: Check DB_MIGRATIONS_ENABLED gate
+        if: ${{ vars.DB_MIGRATIONS_ENABLED != 'true' }}
         shell: bash
         run: |
-          set -euo pipefail
-          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
-            STAGE="${{ github.event.inputs.stage }}"
-            MODULE="${{ github.event.inputs.module }}"
-          else
-            if [ "${GITHUB_REF_NAME}" = "main" ]; then
-              STAGE="prod"
-            else
-              STAGE="qa"
-            fi
-            MODULE="all"
-          fi
+          echo "Skipping SQLx migrations: vars.DB_MIGRATIONS_ENABLED is not 'true' in this environment."
 
-          MODULE="$(echo "${MODULE:-all}" | tr '[:upper:]' '[:lower:]' | xargs)"
-          echo "stage=${STAGE}" >> "${GITHUB_OUTPUT}"
-          echo "module=${MODULE}" >> "${GITHUB_OUTPUT}"
-          echo "Resolved stage=${STAGE}, module=${MODULE}"
-
-  migrate:
-    name: Run SQLx Migrations (${{ needs.prepare.outputs.stage }})
-    needs: prepare
-    runs-on: ubuntu-latest
-    environment: ${{ needs.prepare.outputs.stage }}
-    if: ${{ vars.DB_MIGRATIONS_ENABLED == 'true' }}
-    steps:
       - name: Checkout repository
+        if: ${{ vars.DB_MIGRATIONS_ENABLED == 'true' }}
         uses: actions/checkout@v4
 
       - name: Install prebuilt sqlx-cli (no compilation)
+        if: ${{ vars.DB_MIGRATIONS_ENABLED == 'true' }}
         uses: taiki-e/install-action@sqlx-cli
 
       - name: Run SQLx migrations against Neon
+        if: ${{ vars.DB_MIGRATIONS_ENABLED == 'true' }}
         shell: bash
         env:
           NEON_MIGRATION_BASE_URL: ${{ secrets.NEON_MIGRATION_BASE_URL }}
           MONOLITH_FEATURES: ${{ vars.MONOLITH_FEATURES }}
-          TARGET_STAGE: ${{ needs.prepare.outputs.stage }}
-          TARGET_MODULE: ${{ needs.prepare.outputs.module }}
+          TARGET_STAGE: ${{ github.event.inputs.stage || (github.ref_name == 'main' && 'prod' || 'qa') }}
+          TARGET_MODULE: ${{ github.event.inputs.module || 'all' }}
         run: |
           set -euo pipefail
+
+          TARGET_MODULE="$(echo "${TARGET_MODULE}" | tr '[:upper:]' '[:lower:]' | xargs)"
 
           # Fail-fast validation (never print credentials or URLs)
           BASE_URL="${NEON_MIGRATION_BASE_URL%/}"
