@@ -28,6 +28,7 @@ pub fn verify_upstash_signature_with_key(
 ) -> Result<(), AppError> {
     let mut validation = Validation::new(Algorithm::HS256);
     validation.validate_exp = true;
+    validation.validate_aud = false;
     validation.leeway = 5;
 
     let token_data = decode::<UpstashSignatureClaims>(
@@ -35,7 +36,9 @@ pub fn verify_upstash_signature_with_key(
         &DecodingKey::from_secret(signing_key.as_bytes()),
         &validation,
     )
-    .map_err(|_| AppError::Unauthorized("Invalid Upstash-Signature JWT".to_string()))?;
+    .map_err(|e| {
+        AppError::Unauthorized(format!("Invalid Upstash-Signature JWT ({:?})", e.kind()))
+    })?;
 
     if token_data.claims.iss != "Upstash" {
         return Err(AppError::Unauthorized(
@@ -44,8 +47,14 @@ pub fn verify_upstash_signature_with_key(
     }
 
     let computed = URL_SAFE_NO_PAD.encode(Sha256::digest(raw_body));
-    let trimmed_expected = token_data.claims.body.trim_end_matches('=');
-    if computed != trimmed_expected {
+    let normalized_expected = token_data
+        .claims
+        .body
+        .trim()
+        .trim_end_matches('=')
+        .replace('+', "-")
+        .replace('/', "_");
+    if computed != normalized_expected {
         return Err(AppError::Unauthorized(
             "Upstash-Signature body digest mismatch".to_string(),
         ));
@@ -67,17 +76,28 @@ pub fn verify_upstash_signature(
         ));
     }
 
-    if verify_upstash_signature_with_key(current_signing_key, signature_header, raw_body).is_ok() {
-        return Ok(());
-    }
+    let current_err =
+        match verify_upstash_signature_with_key(current_signing_key, signature_header, raw_body) {
+            Ok(()) => return Ok(()),
+            Err(err) => err,
+        };
 
+    let mut next_err: Option<AppError> = None;
     if let Some(next_key) = next_signing_key {
-        if !next_key.trim().is_empty()
-            && verify_upstash_signature_with_key(next_key, signature_header, raw_body).is_ok()
-        {
-            return Ok(());
+        if !next_key.trim().is_empty() {
+            match verify_upstash_signature_with_key(next_key, signature_header, raw_body) {
+                Ok(()) => return Ok(()),
+                Err(err) => next_err = Some(err),
+            }
         }
     }
+
+    tracing::warn!(
+        current_error = %current_err,
+        next_error = ?next_err.as_ref().map(ToString::to_string),
+        raw_body_len = raw_body.len(),
+        "Upstash-Signature verification failed"
+    );
 
     Err(AppError::Unauthorized(
         "Upstash-Signature verification failed".to_string(),
@@ -172,5 +192,38 @@ mod tests {
 
         let bad_iss = sign("current-key", "NotUpstash", body);
         assert!(verify_upstash_signature(&bad_iss, body, "current-key", None).is_err());
+    }
+
+    #[test]
+    fn verifies_standard_base64_body_digest_and_optional_aud_claim() {
+        use base64::engine::general_purpose::STANDARD;
+
+        #[derive(Serialize)]
+        struct ClaimsWithAud {
+            iss: String,
+            aud: String,
+            body: String,
+            exp: i64,
+        }
+
+        // SHA-256 in standard base64 contains '/' and '=' characters
+        let body = br#"{"tenant_id":"57e2f044-68d0-41da-ac4a-af52a337dbbc","webhook_id":"1b3329ef-2eec-4c58-873a-9142f2e1cee2"}"#;
+        let std_digest = STANDARD.encode(Sha256::digest(body));
+        assert!(std_digest.contains('/'));
+
+        let claims = ClaimsWithAud {
+            iss: "Upstash".to_string(),
+            aud: "https://platform-bff-qa.ikedadev.com".to_string(),
+            body: std_digest,
+            exp: chrono::Utc::now().timestamp() + 300,
+        };
+        let token = encode(
+            &Header::new(Algorithm::HS256),
+            &claims,
+            &EncodingKey::from_secret(b"current-key"),
+        )
+        .unwrap();
+
+        assert!(verify_upstash_signature(&token, body, "current-key", None).is_ok());
     }
 }
