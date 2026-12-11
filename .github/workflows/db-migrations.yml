@@ -47,7 +47,9 @@ jobs:
 
       - name: Install prebuilt sqlx-cli (no compilation)
         if: ${{ vars.DB_MIGRATIONS_ENABLED == 'true' }}
-        uses: taiki-e/install-action@sqlx-cli
+        uses: taiki-e/install-action@v2
+        with:
+          tool: sqlx-cli
 
       - name: Run SQLx migrations against Neon
         if: ${{ vars.DB_MIGRATIONS_ENABLED == 'true' }}
