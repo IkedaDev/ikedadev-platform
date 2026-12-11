@@ -32,8 +32,16 @@ export function canWriteCrm(roles: string[] | undefined): boolean {
   return isTenantAdmin(roles) || hasAnyRole(roles, ['crm:write']);
 }
 
+export function canReadCrm(roles: string[] | undefined): boolean {
+  return canWriteCrm(roles) || hasAnyRole(roles, ['crm:read', 'tenant:member', 'staff']);
+}
+
 export function canWriteCatalog(roles: string[] | undefined): boolean {
   return isTenantAdmin(roles) || hasAnyRole(roles, ['catalog:write']);
+}
+
+export function canReadCatalog(roles: string[] | undefined): boolean {
+  return canWriteCatalog(roles) || hasAnyRole(roles, ['catalog:read', 'tenant:member', 'staff']);
 }
 
 export function canManageCatalogWebhooks(roles: string[] | undefined): boolean {

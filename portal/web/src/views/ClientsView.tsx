@@ -11,17 +11,22 @@ import {
   SlidersHorizontal,
   Tag,
   Trash2,
+  Upload,
   Users,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { BffApiError, bffClient } from '../api/bffClient';
 import { resolveEffectiveFeatures, usePermissions } from '../auth/permissions';
+import { ExcelImportDrawer } from '../components/shared/ExcelImportDrawer';
+import { ExportMenuButton } from '../components/shared/ExportMenuButton';
 import { useTheme } from '../context/ThemeProvider';
+import { downloadSpreadsheet, type ImportFieldDefinition } from '../utils/spreadsheet';
 import type {
   AuthUser,
   BffHealth,
   BookingStatus,
+  BulkClientInput,
   Client,
   ClientBookingCompactItem,
   ClientBookingsHistory,
@@ -1491,7 +1496,10 @@ export function ClientsView({ user, health, onScheduleBooking }: ClientsViewProp
   const { settings } = useTheme();
   const { can, isAdmin } = usePermissions(user);
   const canWrite = can('crm:write');
+  const canRead = can('crm:read');
   const effectiveFeatures = resolveEffectiveFeatures(settings.features, health);
+  const canExport = effectiveFeatures.crm && canRead;
+  const canImport = effectiveFeatures.crm && canWrite;
   const canViewActivity = effectiveFeatures.telemetry && can('telemetry:read');
   const canViewBookings = effectiveFeatures.bookings && can('bookings:read');
   const canScheduleBooking =
@@ -1509,6 +1517,7 @@ export function ClientsView({ user, health, onScheduleBooking }: ClientsViewProp
   const [selectedTag, setSelectedTag] = useState<string>('');
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState(false);
   const [busyClientId, setBusyClientId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -1817,6 +1826,240 @@ export function ClientsView({ user, health, onScheduleBooking }: ClientsViewProp
     [busyClientId, canWrite, tagToneMap, openClientProfile, openClientDrawer, handleDelete],
   );
 
+  const clientImportFields = useMemo<ImportFieldDefinition[]>(() => {
+    const base: ImportFieldDefinition[] = [
+      {
+        key: 'full_name',
+        label: 'Nombre completo',
+        required: true,
+        example: 'Sofía González',
+        aliases: ['nombre', 'nombre completo', 'full_name', 'full name', 'name', 'cliente'],
+      },
+      {
+        key: 'email',
+        label: 'Correo electrónico',
+        example: 'sofia@ejemplo.cl',
+        aliases: ['correo', 'email', 'e-mail', 'correo electronico', 'mail'],
+      },
+      {
+        key: 'tax_id',
+        label: 'RUT / Tax ID',
+        example: '12.345.678-9',
+        aliases: ['rut', 'tax_id', 'tax id', 'dni', 'nit', 'cuit', 'identificacion'],
+      },
+      {
+        key: 'phone',
+        label: 'Teléfono',
+        example: '+56912345678',
+        aliases: ['telefono', 'phone', 'celular', 'movil', 'whatsapp'],
+      },
+      {
+        key: 'address',
+        label: 'Dirección',
+        example: 'Av. Providencia 1234',
+        aliases: ['direccion', 'address', 'domicilio'],
+      },
+      {
+        key: 'tags',
+        label: 'Etiquetas',
+        hint: 'Separadas por coma (deben existir en el catálogo de etiquetas)',
+        example: clientTags[0]?.name ?? 'VIP',
+        aliases: ['etiquetas', 'tags', 'tag', 'etiqueta'],
+      },
+      {
+        key: 'notes',
+        label: 'Notas',
+        example: 'Cliente preferencial',
+        aliases: ['notas', 'notes', 'observaciones', 'comentarios'],
+      },
+      {
+        key: 'is_active',
+        label: 'Activo',
+        hint: 'Sí / No (por defecto Sí)',
+        example: 'Sí',
+        aliases: ['activo', 'is_active', 'estado', 'active'],
+      },
+    ];
+
+    const dynamicFields: ImportFieldDefinition[] = customFields.map((cf) => ({
+      key: `cf:${cf.key}`,
+      label: cf.label,
+      required: cf.is_required,
+      hint:
+        cf.field_type === 'select' && cf.options.length > 0
+          ? `Opciones: ${cf.options.join(', ')}`
+          : cf.field_type === 'date'
+            ? 'Formato YYYY-MM-DD'
+            : undefined,
+      example:
+        cf.field_type === 'select'
+          ? (cf.options[0] ?? '')
+          : cf.field_type === 'boolean'
+            ? 'Sí'
+            : cf.field_type === 'date'
+              ? '2026-01-15'
+              : cf.field_type === 'number'
+                ? '10'
+                : (cf.placeholder ?? ''),
+      aliases: [cf.key, cf.label],
+    }));
+
+    return [...base, ...dynamicFields];
+  }, [customFields, clientTags]);
+
+  const openImportDrawer = useCallback(() => {
+    dirtyRef.current = false;
+    openDrawer({
+      title: 'Importar clientes desde Excel / CSV',
+      subtitle: 'Sube una planilla para crear o actualizar clientes en lotes de hasta 200 filas.',
+      size: 'lg',
+      hasUnsavedChanges: () => dirtyRef.current,
+      content: (
+        <ExcelImportDrawer<BulkClientInput>
+          entityLabel="clientes"
+          templateFileName="plantilla-clientes"
+          templateSheetName="Clientes"
+          fields={clientImportFields}
+          duplicateKeyHint="Los duplicados se detectan dentro de tu cuenta por Correo electrónico o RUT/Tax ID. Las filas sin correo ni RUT siempre crean un cliente nuevo."
+          buildRowPayload={(values, rowNumber) => {
+            const fullName = (values.full_name ?? '').trim();
+            if (!fullName) {
+              return { error: { field: 'full_name', message: 'El nombre completo es obligatorio.' } };
+            }
+
+            const email = (values.email ?? '').trim() || null;
+            if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+              return { error: { field: 'email', message: `Correo inválido: ${email}` } };
+            }
+
+            const rawActive = (values.is_active ?? '').trim().toLowerCase();
+            let isActive: boolean | undefined;
+            if (rawActive) {
+              if (['si', 'sí', 'true', '1', 'activo', 'yes'].includes(rawActive)) {
+                isActive = true;
+              } else if (['no', 'false', '0', 'inactivo'].includes(rawActive)) {
+                isActive = false;
+              } else {
+                return {
+                  error: { field: 'is_active', message: 'Estado Activo debe ser Sí o No.' },
+                };
+              }
+            }
+
+            const rawTags = (values.tags ?? '').trim();
+            const tags = rawTags
+              ? rawTags
+                  .split(',')
+                  .map((t) => t.trim())
+                  .filter(Boolean)
+              : undefined;
+
+            const cfObj: Record<string, unknown> = {};
+            for (const cf of customFields) {
+              const rawVal = (values[`cf:${cf.key}`] ?? '').trim();
+              if (!rawVal) continue;
+              cfObj[cf.key] = rawVal;
+            }
+
+            return {
+              payload: {
+                row_number: rowNumber,
+                full_name: fullName,
+                email,
+                tax_id: (values.tax_id ?? '').trim() || null,
+                phone: (values.phone ?? '').trim() || null,
+                address: (values.address ?? '').trim() || null,
+                notes: (values.notes ?? '').trim() || null,
+                is_active: isActive,
+                tags,
+                custom_fields: Object.keys(cfObj).length > 0 ? cfObj : undefined,
+              },
+            };
+          }}
+          submitChunk={(chunk, duplicateMode) =>
+            bffClient.bulkImportClients({ duplicate_mode: duplicateMode, items: chunk })
+          }
+          onDirtyChange={(dirty) => {
+            dirtyRef.current = dirty;
+          }}
+          onCompleted={() => {
+            void loadClients(searchTerm, selectedTag, 1);
+          }}
+          onClose={() => closeDrawer(true)}
+        />
+      ),
+    });
+  }, [openDrawer, closeDrawer, clientImportFields, customFields, loadClients, searchTerm, selectedTag]);
+
+  const handleExportClients = useCallback(
+    async (format: 'xlsx' | 'csv') => {
+      if (exporting) return;
+      setExporting(true);
+      try {
+        const res = await bffClient.exportClients({
+          search: searchTerm,
+          tag: selectedTag,
+        });
+        const headers = [
+          'Nombre completo',
+          'Correo electrónico',
+          'RUT / Tax ID',
+          'Teléfono',
+          'Dirección',
+          'Etiquetas',
+          'Notas',
+          'Estado',
+          ...customFields.map((cf) => cf.label),
+        ];
+        const rows = res.data.map((client) => [
+          client.full_name,
+          client.email ?? '',
+          client.tax_id ?? '',
+          client.phone ?? '',
+          client.address ?? '',
+          (client.tags ?? []).join(', '),
+          client.notes ?? '',
+          client.is_active ? 'Activo' : 'Inactivo',
+          ...customFields.map((cf) => {
+            const val = client.metadata?.[cf.key];
+            if (!isPresentMetadataValue(val)) return '';
+            return formatCustomFieldDisplayValue(val, cf);
+          }),
+        ]);
+        const dateStamp = new Date().toISOString().slice(0, 10);
+        await downloadSpreadsheet({
+          fileName: `clientes-${dateStamp}`,
+          format,
+          sheetName: 'Clientes',
+          headers,
+          rows,
+        });
+
+        if (res.truncated) {
+          toast.warning(
+            `Se exportaron los primeros ${res.data.length.toLocaleString('es-CL')} clientes de ${res.total_available.toLocaleString('es-CL')}. Aplica filtros para exportar el resto.`,
+            {
+              title: `Exportación limitada a ${res.max_rows.toLocaleString('es-CL')} registros`,
+            },
+          );
+        } else {
+          toast.success(
+            `Se descargaron ${res.data.length.toLocaleString('es-CL')} clientes en formato .${format}.`,
+            { title: 'Exportación completada' },
+          );
+        }
+      } catch (err) {
+        toast.error(
+          err instanceof Error ? err.message : 'No se pudo completar la exportación.',
+          { title: 'Error al exportar clientes' },
+        );
+      } finally {
+        setExporting(false);
+      }
+    },
+    [exporting, searchTerm, selectedTag, customFields, toast],
+  );
+
   return (
     <div className="stack-lg">
       <div className="page-header">
@@ -1828,8 +2071,20 @@ export function ClientsView({ user, health, onScheduleBooking }: ClientsViewProp
               : 'Administra tu cartera de clientes y sus datos de contacto.'}
           </p>
         </div>
-        {(isAdmin || canWrite) && (
+        {(isAdmin || canWrite || canExport) && (
           <div className="page-actions row-wrap">
+            {canExport && (
+              <ExportMenuButton onExport={handleExportClients} isLoading={exporting} />
+            )}
+            {canImport && (
+              <Button
+                variant="secondary"
+                icon={<Upload size={15} />}
+                onClick={openImportDrawer}
+              >
+                Importar
+              </Button>
+            )}
             {isAdmin && (
               <Button
                 variant="secondary"

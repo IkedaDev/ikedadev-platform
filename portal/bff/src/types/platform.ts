@@ -119,6 +119,69 @@ export interface UpdateClientCommand {
   metadata?: Record<string, unknown>;
 }
 
+export type DuplicateMode = 'SKIP' | 'UPSERT';
+
+export interface BulkRowError {
+  row: number;
+  field?: string;
+  message: string;
+}
+
+export interface BulkImportResult {
+  created: number;
+  updated: number;
+  skipped: number;
+  failed: number;
+  errors: BulkRowError[];
+}
+
+export interface BulkClientInput {
+  row_number?: number;
+  full_name: string;
+  email?: string | null;
+  phone?: string | null;
+  tax_id?: string | null;
+  address?: string | null;
+  notes?: string | null;
+  is_active?: boolean;
+  tags?: string[];
+  custom_fields?: Record<string, unknown>;
+  metadata?: Record<string, unknown>;
+}
+
+export interface BulkImportClientsCommand {
+  duplicate_mode: DuplicateMode;
+  items: BulkClientInput[];
+}
+
+export interface BulkCatalogItemInput {
+  row_number?: number;
+  item_type: string;
+  name: string;
+  sku?: string | null;
+  category_id?: string | null;
+  category_name?: string | null;
+  description?: string | null;
+  image_url?: string | null;
+  gallery_urls?: string[];
+  base_price: number;
+  currency?: string;
+  tax_rate_bps?: number;
+  tax_included?: boolean;
+  duration_minutes?: number | null;
+  buffer_minutes?: number | null;
+  unit_of_measure?: string | null;
+  track_inventory?: boolean;
+  items?: Array<{ item_id: string; quantity: number }>;
+  is_active?: boolean;
+  metadata?: Record<string, unknown>;
+}
+
+export interface BulkImportCatalogItemsCommand {
+  duplicate_mode: DuplicateMode;
+  items: BulkCatalogItemInput[];
+}
+
 export type CustomFieldType = 'text' | 'number' | 'date' | 'boolean' | 'select';
 
 export interface ClientCustomField {

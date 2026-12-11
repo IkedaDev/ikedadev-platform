@@ -8,6 +8,9 @@ import type {
   AvailabilityResult,
   BffHealth,
   BookingStatus,
+  BulkCatalogItemInput,
+  BulkClientInput,
+  BulkImportResult,
   Calendar,
   CalendarEventInstance,
   CalendarEventRecord,
@@ -25,6 +28,8 @@ import type {
   Criteria,
   CustomerSubscription,
   CustomFieldType,
+  DuplicateMode,
+  ExportResponse,
   TagTone,
   DashboardSummary,
   EmailDelivery,
@@ -365,6 +370,31 @@ export const bffClient = {
 
   deleteClient: (id: string) => request<{ success: boolean }>('DELETE', `/api/clients/${id}`),
 
+  bulkImportClients: async (payload: {
+    duplicate_mode: DuplicateMode;
+    items: BulkClientInput[];
+  }): Promise<BulkImportResult> => {
+    const res = await request<{ success: boolean; data: BulkImportResult }>(
+      'POST',
+      '/api/clients/bulk',
+      { body: payload, silent: true },
+    );
+    return res.data;
+  },
+
+  exportClients: async (params?: {
+    search?: string;
+    tag?: string;
+    is_active?: boolean;
+  }): Promise<ExportResponse<Client>> => {
+    const qs = new URLSearchParams();
+    if (params?.search?.trim()) qs.set('search', params.search.trim());
+    if (params?.tag?.trim()) qs.set('tag', params.tag.trim());
+    if (typeof params?.is_active === 'boolean') qs.set('is_active', String(params.is_active));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<ExportResponse<Client>>('GET', `/api/clients/export${suffix}`);
+  },
+
   listClientCustomFields: async (options?: { silent?: boolean }): Promise<ClientCustomField[]> => {
     const res = await request<{ success: boolean; data: ClientCustomField[] }>(
       'GET',
@@ -515,6 +545,31 @@ export const bffClient = {
   },
 
   deleteItem: (id: string) => request<{ success: boolean }>('DELETE', `/api/items/${id}`),
+
+  bulkImportItems: async (payload: {
+    duplicate_mode: DuplicateMode;
+    items: BulkCatalogItemInput[];
+  }): Promise<BulkImportResult> => {
+    const res = await request<{ success: boolean; data: BulkImportResult }>(
+      'POST',
+      '/api/items/bulk',
+      { body: payload, silent: true },
+    );
+    return res.data;
+  },
+
+  exportItems: async (params?: {
+    search?: string;
+    item_type?: string;
+    category_id?: string;
+  }): Promise<ExportResponse<CatalogItem>> => {
+    const qs = new URLSearchParams();
+    if (params?.search?.trim()) qs.set('search', params.search.trim());
+    if (params?.item_type && params.item_type !== 'ALL') qs.set('item_type', params.item_type);
+    if (params?.category_id) qs.set('category_id', params.category_id);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<ExportResponse<CatalogItem>>('GET', `/api/items/export${suffix}`);
+  },
 
   // Calendars & Availability
   listCalendars: async () => {

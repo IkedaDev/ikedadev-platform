@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import {
   canManageCatalogWebhooks,
+  canReadCatalog,
   canReadCatalogWebhooks,
   canWriteCatalog,
   forbiddenResponse,
@@ -10,11 +11,55 @@ import { catalogClient } from '../clients/catalogClient.js';
 import { telemetryClient } from '../clients/telemetryClient.js';
 import { config } from '../config.js';
 import type {
+  CatalogItem,
   CreateCatalogItemCommand,
   Criteria,
+  FilterRule,
   ItemDetails,
   UpdateCatalogItemCommand,
 } from '../types/platform.js';
+
+const MAX_BULK_ITEMS = 200;
+const MAX_EXPORT_ROWS = 2000;
+const EXPORT_PAGE_SIZE = 100;
+
+const bulkCatalogItemSchema = z.object({
+  row_number: z.number().int().positive().optional(),
+  item_type: z.string(),
+  name: z.string(),
+  sku: z.string().optional().nullable(),
+  category_id: z.string().uuid().optional().nullable(),
+  category_name: z.string().optional().nullable(),
+  description: z.string().optional().nullable(),
+  image_url: z.string().optional().nullable(),
+  gallery_urls: z.array(z.string()).optional(),
+  base_price: z.coerce.number().int(),
+  currency: z.string().optional(),
+  tax_rate_bps: z.coerce.number().int().optional(),
+  tax_included: z.boolean().optional(),
+  duration_minutes: z.coerce.number().int().optional().nullable(),
+  buffer_minutes: z.coerce.number().int().optional().nullable(),
+  unit_of_measure: z.string().optional().nullable(),
+  track_inventory: z.boolean().optional(),
+  items: z
+    .array(
+      z.object({
+        item_id: z.string().uuid(),
+        quantity: z.coerce.number().int().positive(),
+      }),
+    )
+    .optional(),
+  is_active: z.boolean().optional(),
+  metadata: z.record(z.unknown()).optional(),
+});
+
+const bulkImportCatalogItemsSchema = z.object({
+  duplicate_mode: z.enum(['SKIP', 'UPSERT']).default('SKIP'),
+  items: z
+    .array(bulkCatalogItemSchema)
+    .min(1, 'El lote debe contener al menos 1 ítem.')
+    .max(MAX_BULK_ITEMS, `Máximo ${MAX_BULK_ITEMS} ítems por petición.`),
+});
 
 const MAX_IMAGE_URL_LEN = 2048;
 const MAX_GALLERY_URLS = 8;
@@ -267,6 +312,136 @@ itemsRoutes.post('/search', async (c) => {
   const criteria = (await c.req.json().catch(() => ({}))) as Criteria;
   const result = await catalogClient.searchItems(criteria, ctx);
   return c.json(result);
+});
+
+// POST /api/items/bulk
+itemsRoutes.post('/bulk', async (c) => {
+  const ctx = getCtx(c);
+  if (!canWriteCatalog(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para importar ítems del catálogo.');
+  }
+  const raw = await c.req.json().catch(() => null);
+  const parsed = bulkImportCatalogItemsSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Lote de importación de catálogo inválido',
+        errors: parsed.error.flatten().fieldErrors,
+      },
+      422,
+    );
+  }
+
+  const summary = await catalogClient.bulkImportItems(parsed.data, ctx);
+  telemetryClient.emitAuditEventAsync(
+    {
+      event_name: 'catalog.bulk_imported',
+      resource_type: 'catalog_item',
+      actor_id: ctx.actorId,
+      request_id: ctx.requestId,
+      properties: {
+        module: 'catalog',
+        duplicate_mode: parsed.data.duplicate_mode,
+        total_rows: parsed.data.items.length,
+        created: summary.created,
+        updated: summary.updated,
+        skipped: summary.skipped,
+        failed: summary.failed,
+      },
+    },
+    ctx,
+  );
+  return c.json({ success: true, data: summary });
+});
+
+// GET /api/items/export
+itemsRoutes.get('/export', async (c) => {
+  const ctx = getCtx(c);
+  if (!canReadCatalog(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para exportar el catálogo.');
+  }
+
+  const search = c.req.query('search')?.trim() ?? '';
+  const itemType = c.req.query('item_type')?.trim().toUpperCase() ?? '';
+  const categoryId = c.req.query('category_id')?.trim() ?? '';
+
+  if (categoryId && !UUID_REGEX.test(categoryId)) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'category_id debe ser un UUID válido',
+      },
+      422,
+    );
+  }
+
+  const andRules: FilterRule[] = [];
+  if (search) {
+    andRules.push({
+      or: [
+        { field: 'name', operator: 'contains', value: search },
+        { field: 'sku', operator: 'contains', value: search },
+      ],
+    });
+  }
+  if (itemType === 'SERVICE' || itemType === 'PRODUCT' || itemType === 'BUNDLE') {
+    andRules.push({ field: 'item_type', operator: 'eq', value: itemType });
+  }
+  if (categoryId) {
+    andRules.push({ field: 'category_id', operator: 'eq', value: categoryId });
+  }
+
+  const items: CatalogItem[] = [];
+  let totalAvailable = 0;
+  let page = 1;
+  const maxPages = Math.ceil(MAX_EXPORT_ROWS / EXPORT_PAGE_SIZE);
+
+  while (page <= maxPages && items.length < MAX_EXPORT_ROWS) {
+    const res = await catalogClient.searchItems(
+      {
+        filter: andRules.length > 0 ? { and: andRules } : undefined,
+        orderBy: [{ field: 'created_at', direction: 'desc' }],
+        pagination: { page, limit: EXPORT_PAGE_SIZE },
+      },
+      ctx,
+    );
+    totalAvailable = res.pagination.total_items;
+    items.push(...res.data);
+    if (!res.pagination.has_next_page || res.data.length === 0) {
+      break;
+    }
+    page += 1;
+  }
+
+  const capped = items.slice(0, MAX_EXPORT_ROWS);
+  const truncated = totalAvailable > capped.length;
+
+  telemetryClient.emitAuditEventAsync(
+    {
+      event_name: 'catalog.exported',
+      resource_type: 'catalog_item',
+      actor_id: ctx.actorId,
+      request_id: ctx.requestId,
+      properties: {
+        module: 'catalog',
+        exported_count: capped.length,
+        total_available: totalAvailable,
+        truncated,
+      },
+    },
+    ctx,
+  );
+
+  return c.json({
+    success: true,
+    data: capped,
+    total_available: totalAvailable,
+    truncated,
+    max_rows: MAX_EXPORT_ROWS,
+  });
 });
 
 // POST /api/items

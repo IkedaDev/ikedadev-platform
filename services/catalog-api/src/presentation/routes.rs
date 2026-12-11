@@ -4,9 +4,10 @@ use super::state::AppState;
 use super::variant_handlers::{self, *};
 use super::webhook_handlers::{self, *};
 use crate::application::use_cases::{
-    BatchCatalogItemsQuery, CreateCatalogItemCommand, CreateCatalogWebhookCommand,
-    CreateCategoryCommand, CreateVariantCommand, UpdateCatalogItemCommand,
-    UpdateCatalogWebhookCommand, UpdateCategoryCommand, UpdateVariantCommand,
+    BatchCatalogItemsQuery, BulkCatalogItemInput, BulkImportCatalogItemsCommand, BulkImportResult,
+    BulkRowError, CreateCatalogItemCommand, CreateCatalogWebhookCommand, CreateCategoryCommand,
+    CreateVariantCommand, DuplicateMode, UpdateCatalogItemCommand, UpdateCatalogWebhookCommand,
+    UpdateCategoryCommand, UpdateVariantCommand,
 };
 use crate::domain::models::{
     BundleComponent, CatalogItem, CatalogItemVariant, CatalogWebhook, CatalogWebhookEvent,
@@ -49,6 +50,7 @@ pub struct HealthStatus {
         item_handlers::delete_item,
         item_handlers::search_items,
         item_handlers::batch_get_items,
+        item_handlers::bulk_import_items,
         variant_handlers::create_variant,
         variant_handlers::patch_variant,
         variant_handlers::delete_variant,
@@ -69,6 +71,7 @@ pub struct HealthStatus {
             ApiResponse<Vec<Category>>,
             ApiResponse<CatalogItem>,
             ApiResponse<Vec<CatalogItem>>,
+            ApiResponse<BulkImportResult>,
             ApiResponse<CatalogItemVariant>,
             ApiResponse<CatalogWebhook>,
             ApiResponse<Vec<CatalogWebhook>>,
@@ -93,6 +96,11 @@ pub struct HealthStatus {
             CreateCatalogItemCommand,
             UpdateCatalogItemCommand,
             BatchCatalogItemsQuery,
+            DuplicateMode,
+            BulkCatalogItemInput,
+            BulkImportCatalogItemsCommand,
+            BulkRowError,
+            BulkImportResult,
             CreateVariantCommand,
             UpdateVariantCommand,
             Criteria,
@@ -168,6 +176,10 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
         .route(
             "/v1/items/batch",
             post(batch_get_items).layer(DefaultBodyLimit::max(512 * 1024)),
+        )
+        .route(
+            "/v1/items/bulk",
+            post(bulk_import_items).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
         )
         .route(
             "/v1/items/{id}",

@@ -1,3 +1,4 @@
+pub mod bulk_import_clients;
 pub mod client_tags;
 pub mod create_client;
 pub mod custom_fields;
@@ -5,6 +6,11 @@ pub mod delete_client;
 pub mod get_client;
 pub mod search_clients;
 pub mod update_client;
+
+pub use bulk_import_clients::{
+    BulkClientInput, BulkImportClientsCommand, BulkImportClientsUseCase, BulkImportResult,
+    BulkRowError, DuplicateMode, MAX_BULK_IMPORT_ITEMS,
+};
 
 pub use client_tags::{
     canonicalize_client_tags, CreateClientTagCommand, CreateClientTagUseCase,

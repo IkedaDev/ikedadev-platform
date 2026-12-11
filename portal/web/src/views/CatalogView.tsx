@@ -1,13 +1,17 @@
-import { Folder, FolderPlus, Image as ImageIcon, Package, Pencil, Plus, Trash2, Webhook, X } from 'lucide-react';
+import { Folder, FolderPlus, Image as ImageIcon, Package, Pencil, Plus, Trash2, Upload, Webhook, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { BffApiError, bffClient } from '../api/bffClient';
 import { usePermissions } from '../auth/permissions';
 import { DeployHooksPanel } from '../components/shared/DeployHooksPanel';
+import { ExcelImportDrawer } from '../components/shared/ExcelImportDrawer';
+import { ExportMenuButton } from '../components/shared/ExportMenuButton';
 import { useMediaPicker } from '../components/shared/MediaPickerModal';
 import { PendingPublishBanner } from '../components/shared/PendingPublishBanner';
 import { useTheme } from '../context/ThemeProvider';
+import { downloadSpreadsheet, type ImportFieldDefinition } from '../utils/spreadsheet';
 import type {
   AuthUser,
+  BulkCatalogItemInput,
   CatalogItem,
   CatalogItemMutationPayload,
   CatalogItemType,
@@ -581,6 +585,9 @@ export function CatalogView({ user }: CatalogViewProps) {
   const { settings } = useTheme();
   const { can, canWriteMediaContext } = usePermissions(user);
   const canWrite = can('catalog:write');
+  const canRead = can('catalog:read');
+  const canExport = settings.features.catalog !== false && canRead;
+  const canImport = settings.features.catalog !== false && canWrite;
   const canReadWebhooks = can('catalog:webhooks:read');
   const canWriteWebhooks = can('catalog:webhooks:write');
   const canUploadCatalogMedia = canWriteMediaContext('catalog');
@@ -596,6 +603,7 @@ export function CatalogView({ user }: CatalogViewProps) {
   const [webhooks, setWebhooks] = useState<PublishWebhook[]>([]);
   const [webhooksLoading, setWebhooksLoading] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState(false);
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -953,6 +961,321 @@ export function CatalogView({ user }: CatalogViewProps) {
     [busyRowId, canWrite, categoryMap, openItemDrawer, handleDeleteItem],
   );
 
+  const catalogImportFields = useMemo<ImportFieldDefinition[]>(() => {
+    const defaultCurrency = settings.locale.currency || 'CLP';
+    return [
+      {
+        key: 'name',
+        label: 'Nombre',
+        required: true,
+        example: 'Corte clásico',
+        aliases: ['nombre', 'name', 'producto', 'servicio', 'item', 'titulo'],
+      },
+      {
+        key: 'item_type',
+        label: 'Tipo',
+        required: true,
+        hint: 'SERVICE (Servicio) o PRODUCT (Producto)',
+        example: 'SERVICE',
+        aliases: ['tipo', 'item_type', 'type', 'clase'],
+      },
+      {
+        key: 'base_price',
+        label: 'Precio base',
+        required: true,
+        hint: 'Número entero >= 0 en unidad mínima de la moneda',
+        example: '15000',
+        aliases: ['precio', 'precio base', 'base_price', 'price', 'valor', 'monto'],
+      },
+      {
+        key: 'currency',
+        label: 'Moneda',
+        hint: 'Código ISO 4217 (ej. CLP, USD, ARS)',
+        example: defaultCurrency,
+        aliases: ['moneda', 'currency', 'divisa'],
+      },
+      {
+        key: 'sku',
+        label: 'SKU / Código',
+        example: 'SRV-001',
+        aliases: ['sku', 'codigo', 'code', 'referencia'],
+      },
+      {
+        key: 'category_name',
+        label: 'Categoría',
+        hint: 'Nombre o slug de una categoría existente en tu catálogo',
+        example: categories[0]?.name ?? '',
+        aliases: ['categoria', 'category', 'category_name', 'rubro'],
+      },
+      {
+        key: 'duration_minutes',
+        label: 'Duración (min)',
+        hint: 'Obligatorio para servicios (> 0)',
+        example: '45',
+        aliases: ['duracion', 'duracion min', 'duration_minutes', 'duration', 'minutos'],
+      },
+      {
+        key: 'buffer_minutes',
+        label: 'Buffer (min)',
+        hint: 'Opcional para servicios (>= 0)',
+        example: '10',
+        aliases: ['buffer', 'buffer_minutes', 'descanso'],
+      },
+      {
+        key: 'unit_of_measure',
+        label: 'Unidad de medida',
+        hint: 'Para productos (ej. UNIT, KG, ML)',
+        example: 'UNIT',
+        aliases: ['unidad', 'unidad de medida', 'unit_of_measure', 'unit'],
+      },
+      {
+        key: 'track_inventory',
+        label: 'Controlar stock',
+        hint: 'Sí / No (para productos)',
+        example: 'No',
+        aliases: ['controlar stock', 'stock', 'track_inventory', 'inventario'],
+      },
+      {
+        key: 'tax_rate_bps',
+        label: 'Impuesto (bps)',
+        hint: '0 a 10000 (ej. 1900 = 19%)',
+        example: '1900',
+        aliases: ['impuesto', 'tax_rate_bps', 'iva', 'tax'],
+      },
+      {
+        key: 'image_url',
+        label: 'URL imagen',
+        hint: 'Debe iniciar con https://',
+        example: '',
+        aliases: ['imagen', 'url imagen', 'image_url', 'foto', 'image'],
+      },
+      {
+        key: 'description',
+        label: 'Descripción',
+        example: 'Incluye lavado y peinado',
+        aliases: ['descripcion', 'description', 'detalle'],
+      },
+      {
+        key: 'is_active',
+        label: 'Activo',
+        hint: 'Sí / No (por defecto Sí)',
+        example: 'Sí',
+        aliases: ['activo', 'is_active', 'estado', 'active'],
+      },
+    ];
+  }, [settings.locale.currency, categories]);
+
+  const openImportDrawer = useCallback(() => {
+    dirtyRef.current = false;
+    const defaultCurrency = settings.locale.currency || 'CLP';
+    openDrawer({
+      title: 'Importar catálogo desde Excel / CSV',
+      subtitle: 'Sube una planilla para crear o actualizar servicios y productos en lotes.',
+      size: 'lg',
+      hasUnsavedChanges: () => dirtyRef.current,
+      content: (
+        <ExcelImportDrawer<BulkCatalogItemInput>
+          entityLabel="ítems del catálogo"
+          templateFileName="plantilla-catalogo"
+          templateSheetName="Catalogo"
+          fields={catalogImportFields}
+          duplicateKeyHint="Los duplicados se detectan dentro de tu cuenta por SKU. Las filas sin SKU siempre crean un ítem nuevo."
+          buildRowPayload={(values, rowNumber) => {
+            const name = (values.name ?? '').trim();
+            if (!name) {
+              return { error: { field: 'name', message: 'El nombre del ítem es obligatorio.' } };
+            }
+
+            const rawType = (values.item_type ?? '').trim().toUpperCase();
+            let itemType = rawType;
+            if (rawType === 'SERVICIO') itemType = 'SERVICE';
+            else if (rawType === 'PRODUCTO') itemType = 'PRODUCT';
+            else if (rawType === 'PAQUETE') itemType = 'BUNDLE';
+            if (!['SERVICE', 'PRODUCT', 'BUNDLE'].includes(itemType)) {
+              return {
+                error: {
+                  field: 'item_type',
+                  message: `Tipo inválido '${values.item_type || ''}': usa SERVICE o PRODUCT.`,
+                },
+              };
+            }
+
+            const rawPrice = (values.base_price ?? '').replace(/[^0-9-]/g, '');
+            const basePrice = Number.parseInt(rawPrice, 10);
+            if (!Number.isFinite(basePrice) || basePrice < 0) {
+              return {
+                error: {
+                  field: 'base_price',
+                  message: 'El precio base debe ser un número entero mayor o igual a 0.',
+                },
+              };
+            }
+
+            let durationMinutes: number | undefined;
+            if (itemType === 'SERVICE') {
+              const dur = Number.parseInt((values.duration_minutes ?? '').trim(), 10);
+              if (!Number.isFinite(dur) || dur <= 0) {
+                return {
+                  error: {
+                    field: 'duration_minutes',
+                    message: 'Los servicios requieren una duración mayor a 0 minutos.',
+                  },
+                };
+              }
+              durationMinutes = dur;
+            }
+
+            const rawBuffer = (values.buffer_minutes ?? '').trim();
+            const bufferMinutes = rawBuffer ? Number.parseInt(rawBuffer, 10) : undefined;
+            if (bufferMinutes !== undefined && (!Number.isFinite(bufferMinutes) || bufferMinutes < 0)) {
+              return {
+                error: { field: 'buffer_minutes', message: 'Buffer debe ser >= 0.' },
+              };
+            }
+
+            const rawTax = (values.tax_rate_bps ?? '').trim();
+            const taxRateBps = rawTax ? Number.parseInt(rawTax, 10) : undefined;
+            if (taxRateBps !== undefined && (!Number.isFinite(taxRateBps) || taxRateBps < 0 || taxRateBps > 10000)) {
+              return {
+                error: { field: 'tax_rate_bps', message: 'Impuesto (bps) debe estar entre 0 y 10000.' },
+              };
+            }
+
+            const rawTrack = (values.track_inventory ?? '').trim().toLowerCase();
+            let trackInventory: boolean | undefined;
+            if (rawTrack) {
+              trackInventory = ['si', 'sí', 'true', '1', 'yes'].includes(rawTrack);
+            }
+
+            const rawActive = (values.is_active ?? '').trim().toLowerCase();
+            let isActive: boolean | undefined;
+            if (rawActive) {
+              if (['si', 'sí', 'true', '1', 'activo', 'yes'].includes(rawActive)) isActive = true;
+              else if (['no', 'false', '0', 'inactivo'].includes(rawActive)) isActive = false;
+              else {
+                return { error: { field: 'is_active', message: 'Activo debe ser Sí o No.' } };
+              }
+            }
+
+            const currency = ((values.currency ?? '').trim() || defaultCurrency).toUpperCase();
+            if (!/^[A-Z]{3}$/.test(currency)) {
+              return {
+                error: { field: 'currency', message: `Moneda inválida '${currency}' (usa 3 letras ISO 4217).` },
+              };
+            }
+
+            return {
+              payload: {
+                row_number: rowNumber,
+                name,
+                item_type: itemType,
+                base_price: basePrice,
+                currency,
+                sku: (values.sku ?? '').trim() || null,
+                category_name: (values.category_name ?? '').trim() || null,
+                description: (values.description ?? '').trim() || null,
+                image_url: (values.image_url ?? '').trim() || null,
+                duration_minutes: durationMinutes,
+                buffer_minutes: bufferMinutes,
+                unit_of_measure: (values.unit_of_measure ?? '').trim() || null,
+                track_inventory: trackInventory,
+                tax_rate_bps: taxRateBps,
+                is_active: isActive,
+              },
+            };
+          }}
+          submitChunk={(chunk, duplicateMode) =>
+            bffClient.bulkImportItems({ duplicate_mode: duplicateMode, items: chunk })
+          }
+          onDirtyChange={(dirty) => {
+            dirtyRef.current = dirty;
+          }}
+          onCompleted={() => {
+            void loadData(typeFilter);
+          }}
+          onClose={() => closeDrawer(true)}
+        />
+      ),
+    });
+  }, [openDrawer, closeDrawer, catalogImportFields, settings.locale.currency, loadData, typeFilter]);
+
+  const handleExportItems = useCallback(
+    async (format: 'xlsx' | 'csv') => {
+      if (exporting) return;
+      setExporting(true);
+      try {
+        const res = await bffClient.exportItems({
+          search: searchItem,
+          item_type: typeFilter,
+        });
+        const headers = [
+          'Nombre',
+          'Tipo',
+          'SKU / Código',
+          'Categoría',
+          'Precio base',
+          'Moneda',
+          'Impuesto (bps)',
+          'Impuesto incluido',
+          'Duración (min)',
+          'Buffer (min)',
+          'Unidad de medida',
+          'Controlar stock',
+          'URL imagen',
+          'Descripción',
+          'Estado',
+        ];
+        const rows = res.data.map((item) => [
+          item.name,
+          item.item_type,
+          item.sku ?? '',
+          item.category_id ? (categoryMap.get(item.category_id) ?? '') : '',
+          item.base_price,
+          item.currency,
+          item.tax_rate_bps,
+          item.tax_included ? 'Sí' : 'No',
+          item.duration_minutes ?? '',
+          item.buffer_minutes ?? '',
+          item.unit_of_measure ?? '',
+          item.track_inventory ? 'Sí' : 'No',
+          item.image_url ?? '',
+          item.description ?? '',
+          item.is_active ? 'Activo' : 'Inactivo',
+        ]);
+        const dateStamp = new Date().toISOString().slice(0, 10);
+        await downloadSpreadsheet({
+          fileName: `catalogo-${dateStamp}`,
+          format,
+          sheetName: 'Catalogo',
+          headers,
+          rows,
+        });
+
+        if (res.truncated) {
+          toast.warning(
+            `Se exportaron los primeros ${res.data.length.toLocaleString('es-CL')} ítems de ${res.total_available.toLocaleString('es-CL')}. Aplica filtros para exportar el resto.`,
+            {
+              title: `Exportación limitada a ${res.max_rows.toLocaleString('es-CL')} registros`,
+            },
+          );
+        } else {
+          toast.success(
+            `Se descargaron ${res.data.length.toLocaleString('es-CL')} ítems en formato .${format}.`,
+            { title: 'Exportación completada' },
+          );
+        }
+      } catch (err) {
+        toast.error(
+          err instanceof Error ? err.message : 'No se pudo completar la exportación.',
+          { title: 'Error al exportar catálogo' },
+        );
+      } finally {
+        setExporting(false);
+      }
+    },
+    [exporting, searchItem, typeFilter, categoryMap, toast],
+  );
+
   return (
     <div className="stack-lg">
       <div className="page-header">
@@ -962,22 +1285,38 @@ export function CatalogView({ user }: CatalogViewProps) {
             Organiza tus categorías, servicios agendables, productos y paquetes.
           </p>
         </div>
-        {canWrite && activeTab === 'catalog' && (
-          <div className="page-actions">
-            <Button
-              variant="secondary"
-              icon={<FolderPlus size={15} />}
-              onClick={() => openCategoryDrawer(null)}
-            >
-              Nueva categoría
-            </Button>
-            <Button
-              variant="primary"
-              icon={<Plus size={15} />}
-              onClick={() => openItemDrawer(null)}
-            >
-              Nuevo ítem
-            </Button>
+        {(canWrite || canExport) && activeTab === 'catalog' && (
+          <div className="page-actions row-wrap">
+            {canExport && (
+              <ExportMenuButton onExport={handleExportItems} isLoading={exporting} />
+            )}
+            {canImport && (
+              <Button
+                variant="secondary"
+                icon={<Upload size={15} />}
+                onClick={openImportDrawer}
+              >
+                Importar
+              </Button>
+            )}
+            {canWrite && (
+              <>
+                <Button
+                  variant="secondary"
+                  icon={<FolderPlus size={15} />}
+                  onClick={() => openCategoryDrawer(null)}
+                >
+                  Nueva categoría
+                </Button>
+                <Button
+                  variant="primary"
+                  icon={<Plus size={15} />}
+                  onClick={() => openItemDrawer(null)}
+                >
+                  Nuevo ítem
+                </Button>
+              </>
+            )}
           </div>
         )}
       </div>

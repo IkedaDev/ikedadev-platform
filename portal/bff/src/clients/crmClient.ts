@@ -1,5 +1,7 @@
 import { config } from '../config.js';
 import type {
+  BulkImportClientsCommand,
+  BulkImportResult,
   Client,
   ClientCustomField,
   ClientTag,
@@ -35,6 +37,16 @@ export const crmClient = {
 
   createClient(cmd: CreateClientCommand, ctx?: RequestContext): Promise<Client> {
     return http.requestData<Client>('POST', '/v1/clients', { body: cmd, ctx });
+  },
+
+  bulkImportClients(
+    cmd: BulkImportClientsCommand,
+    ctx?: RequestContext,
+  ): Promise<BulkImportResult> {
+    return http.requestData<BulkImportResult>('POST', '/v1/clients/bulk', {
+      body: cmd,
+      ctx,
+    });
   },
 
   updateClient(id: string, cmd: UpdateClientCommand, ctx?: RequestContext): Promise<Client> {
