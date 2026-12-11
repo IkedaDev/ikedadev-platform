@@ -388,6 +388,30 @@ impl PlatformWebhookUseCases {
             "non_destructive": true,
         });
 
+        // Deliver the global platform outbound webhook (e.g. portal/bff
+        // `POST /internal/webhooks/billing`) FIRST so `tenants.status` and
+        // `suspension_reasons` in `identity-api` are synchronized before any
+        // per-tenant `platform_billing_webhooks` (e.g. Cloudflare hooks) run.
+        if let Some(ref global_url) = self.global_outbound_url {
+            let result = self
+                .deliver_payload(
+                    global_url,
+                    self.global_outbound_secret.as_deref(),
+                    event_name,
+                    &payload,
+                )
+                .await;
+            if !result.ok {
+                tracing::warn!(
+                    tenant_id = %sub.tenant_id,
+                    event = event_name,
+                    status_code = result.status_code,
+                    error = ?result.error,
+                    "Global BILLING_OUTBOUND_WEBHOOK_URL delivery failed"
+                );
+            }
+        }
+
         for hook in hooks {
             let result = self
                 .deliver_payload(
@@ -408,25 +432,164 @@ impl PlatformWebhookUseCases {
                 )
                 .await;
         }
+    }
+}
 
-        if let Some(ref global_url) = self.global_outbound_url {
-            let result = self
-                .deliver_payload(
-                    global_url,
-                    self.global_outbound_secret.as_deref(),
-                    event_name,
-                    &payload,
-                )
-                .await;
-            if !result.ok {
-                tracing::warn!(
-                    tenant_id = %sub.tenant_id,
-                    event = event_name,
-                    status_code = result.status_code,
-                    error = ?result.error,
-                    "Global BILLING_OUTBOUND_WEBHOOK_URL delivery failed"
-                );
-            }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::models::{BillingInterval, GatewayProvider, PlatformBillingMode};
+    use async_trait::async_trait;
+    use axum::{extract::State, routing::post, Router};
+    use chrono::Duration;
+    use tokio::sync::Mutex;
+
+    struct StaticHooksRepo {
+        hooks: Vec<PlatformBillingWebhook>,
+    }
+
+    #[async_trait]
+    impl PlatformBillingWebhookRepository for StaticHooksRepo {
+        async fn list(&self, _tenant_id: Uuid) -> Result<Vec<PlatformBillingWebhook>, AppError> {
+            Ok(self.hooks.clone())
         }
+
+        async fn list_active_for_event(
+            &self,
+            _tenant_id: Uuid,
+            _event: &str,
+        ) -> Result<Vec<PlatformBillingWebhook>, AppError> {
+            Ok(self.hooks.clone())
+        }
+
+        async fn find_by_id(
+            &self,
+            _tenant_id: Uuid,
+            _id: Uuid,
+        ) -> Result<Option<PlatformBillingWebhook>, AppError> {
+            Ok(None)
+        }
+
+        async fn create(
+            &self,
+            _tenant_id: Uuid,
+            hook: &PlatformBillingWebhook,
+        ) -> Result<PlatformBillingWebhook, AppError> {
+            Ok(hook.clone())
+        }
+
+        async fn update(
+            &self,
+            _tenant_id: Uuid,
+            hook: &PlatformBillingWebhook,
+        ) -> Result<PlatformBillingWebhook, AppError> {
+            Ok(hook.clone())
+        }
+
+        async fn record_delivery(
+            &self,
+            _tenant_id: Uuid,
+            _id: Uuid,
+            _status_code: i16,
+            _error: Option<&str>,
+        ) -> Result<(), AppError> {
+            Ok(())
+        }
+
+        async fn soft_delete(&self, _tenant_id: Uuid, _id: Uuid) -> Result<bool, AppError> {
+            Ok(true)
+        }
+    }
+
+    #[tokio::test]
+    async fn dispatch_subscription_status_event_delivers_global_outbound_before_tenant_hooks() {
+        let log: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+        let app = Router::new()
+            .route(
+                "/global",
+                post(
+                    |State(log): State<Arc<Mutex<Vec<&'static str>>>>| async move {
+                        log.lock().await.push("global");
+                        axum::http::StatusCode::OK
+                    },
+                ),
+            )
+            .route(
+                "/tenant",
+                post(
+                    |State(log): State<Arc<Mutex<Vec<&'static str>>>>| async move {
+                        log.lock().await.push("tenant");
+                        axum::http::StatusCode::OK
+                    },
+                ),
+            )
+            .with_state(log.clone());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tenant_id = Uuid::new_v4();
+        let now = Utc::now();
+        let hook = PlatformBillingWebhook {
+            id: Uuid::new_v4(),
+            tenant_id,
+            name: "Tenant Hook".to_string(),
+            target_url: format!("http://{addr}/tenant"),
+            signing_secret: None,
+            events: vec!["platform.subscription.suspended".to_string()],
+            is_active: true,
+            last_triggered_at: None,
+            last_status_code: None,
+            last_error: None,
+            created_at: now,
+            updated_at: now,
+            deleted_at: None,
+        };
+        let sub = PlatformSubscription {
+            id: Uuid::new_v4(),
+            tenant_id,
+            plan_code: "PRO".to_string(),
+            plan_name: "Pro Plan".to_string(),
+            status: PlatformSubscriptionStatus::Suspended,
+            billing_interval: BillingInterval::Month,
+            interval_count: 1,
+            amount: 29990,
+            currency: "CLP".to_string(),
+            minor_unit_decimals: 0,
+            tax_rate_bps: 0,
+            tax_included: true,
+            gateway_provider: GatewayProvider::Manual,
+            billing_mode: PlatformBillingMode::default(),
+            external_subscription_id: None,
+            external_subscription_status: None,
+            current_period_start: now - Duration::days(30),
+            current_period_end: now,
+            grace_period_ends_at: None,
+            entitlements_snapshot: serde_json::json!({}),
+            metadata: serde_json::json!({}),
+            created_at: now,
+            updated_at: now,
+        };
+
+        let uc =
+            PlatformWebhookUseCases::new(Arc::new(StaticHooksRepo { hooks: vec![hook] }), true)
+                .with_global_outbound(
+                    Some(format!("http://{addr}/global")),
+                    Some("super-secret-signing-key-12345".to_string()),
+                );
+
+        uc.dispatch_subscription_status_event(
+            &sub,
+            Some(PlatformSubscriptionStatus::Active),
+            "platform.subscription.suspended",
+        )
+        .await;
+
+        server.abort();
+        let calls = log.lock().await.clone();
+        assert_eq!(calls, vec!["global", "tenant"]);
     }
 }

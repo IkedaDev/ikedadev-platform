@@ -98,6 +98,7 @@ export type {
   TenantConfig,
   TenantFeaturesConfig,
   TenantLocaleConfig,
+  TenantSiteStatus,
   TenantStatus,
   ThemeMode,
 } from './types/identity.js';

@@ -10,6 +10,7 @@ export interface SessionUser {
   name: string;
   tenant_id: string | null;
   tenant_status?: string;
+  suspension_reasons?: string[];
   home_tenant_id?: string | null;
   impersonating_tenant?: ImpersonatedTenant | null;
   roles: string[];

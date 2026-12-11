@@ -34,6 +34,7 @@ export interface AuthUser {
   name: string;
   tenant_id: string | null;
   tenant_status?: 'ACTIVE' | 'SUSPENDED' | string;
+  suspension_reasons?: string[];
   home_tenant_id?: string | null;
   impersonating_tenant?: ImpersonatedTenant | null;
   roles: string[];
@@ -699,6 +700,7 @@ export interface PlatformTenant {
   slug: string;
   name: string;
   status: PlatformTenantStatus;
+  suspension_reasons?: string[];
   config: {
     branding?: Partial<TenantBranding>;
     locale?: Partial<TenantLocale>;

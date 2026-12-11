@@ -1,4 +1,7 @@
-use crate::domain::models::Tenant;
+use crate::domain::models::{
+    normalize_suspension_reasons, validate_suspension_reason, Tenant, MAX_SUSPENSION_REASONS,
+    SUSPENSION_REASON_ADMIN,
+};
 use crate::domain::repositories::{TenantListFilter, TenantRepository};
 use chrono::{DateTime, Utc};
 use ikeda_core::error::AppError;
@@ -45,6 +48,18 @@ pub struct UpdateTenantCommand {
     pub name: Option<String>,
     /// Optional updated status (`ACTIVE`, `SUSPENDED`, `INACTIVE`).
     pub status: Option<String>,
+    /// Optional single suspension reason to add (e.g. `BILLING`, `ADMIN`, `MAINTENANCE`, `ABUSE`).
+    /// Transitions an `ACTIVE` tenant to `SUSPENDED`. Strictly `platform:admin`.
+    #[serde(default)]
+    pub add_suspension_reason: Option<String>,
+    /// Optional single suspension reason to remove. Only transitions a `SUSPENDED` tenant back to
+    /// `ACTIVE` once `suspension_reasons` becomes empty. Strictly `platform:admin`.
+    #[serde(default)]
+    pub remove_suspension_reason: Option<String>,
+    /// Optional explicit replacement list of suspension reasons (`UPPER_SNAKE_CASE`).
+    /// Strictly `platform:admin`.
+    #[serde(default)]
+    pub suspension_reasons: Option<Vec<String>>,
     /// Optional updated JSONB configuration object.
     pub config: Option<serde_json::Value>,
 }
@@ -223,12 +238,89 @@ impl UpdateTenantUseCase {
             tenant.name = trimmed.to_string();
         }
 
-        if let Some(status) = cmd.status {
+        let has_reason_delta =
+            cmd.add_suspension_reason.is_some() || cmd.remove_suspension_reason.is_some();
+        if cmd.status.is_some() && has_reason_delta {
+            return Err(AppError::BadRequest(
+                "Cannot combine 'status' with 'add_suspension_reason' or 'remove_suspension_reason' in the same update".to_string(),
+            ));
+        }
+        if cmd.suspension_reasons.is_some() && has_reason_delta {
+            return Err(AppError::BadRequest(
+                "Cannot combine 'suspension_reasons' with 'add_suspension_reason' or 'remove_suspension_reason' in the same update".to_string(),
+            ));
+        }
+        if cmd.add_suspension_reason.is_some() && cmd.remove_suspension_reason.is_some() {
+            return Err(AppError::BadRequest(
+                "Cannot specify both 'add_suspension_reason' and 'remove_suspension_reason' in the same update".to_string(),
+            ));
+        }
+
+        if let Some(raw_reason) = cmd.add_suspension_reason {
+            let reason = validate_suspension_reason(&raw_reason)?;
+            if !tenant.suspension_reasons.contains(&reason) {
+                if tenant.suspension_reasons.len() >= MAX_SUSPENSION_REASONS {
+                    return Err(AppError::BadRequest(format!(
+                        "Too many suspension reasons (max {MAX_SUSPENSION_REASONS})"
+                    )));
+                }
+                tenant.suspension_reasons.push(reason);
+            }
+            if tenant.status.eq_ignore_ascii_case("ACTIVE") {
+                tenant.status = "SUSPENDED".to_string();
+            }
+        } else if let Some(raw_reason) = cmd.remove_suspension_reason {
+            let reason = validate_suspension_reason(&raw_reason)?;
+            tenant.suspension_reasons.retain(|r| r != &reason);
+            if tenant.suspension_reasons.is_empty()
+                && tenant.status.eq_ignore_ascii_case("SUSPENDED")
+            {
+                tenant.status = "ACTIVE".to_string();
+            }
+        } else if let Some(raw_reasons) = cmd.suspension_reasons {
+            let normalized = normalize_suspension_reasons(&raw_reasons)?;
+            tenant.suspension_reasons = normalized;
+            if let Some(status) = cmd.status {
+                let upper = status.trim().to_uppercase();
+                if !matches!(upper.as_str(), "ACTIVE" | "SUSPENDED" | "INACTIVE") {
+                    return Err(AppError::BadRequest(format!(
+                        "Invalid tenant status '{status}'. Expected ACTIVE, SUSPENDED, or INACTIVE"
+                    )));
+                }
+                if upper == "ACTIVE" && !tenant.suspension_reasons.is_empty() {
+                    return Err(AppError::BadRequest(
+                        "Cannot set status to 'ACTIVE' with non-empty 'suspension_reasons'"
+                            .to_string(),
+                    ));
+                }
+                if upper == "SUSPENDED" && tenant.suspension_reasons.is_empty() {
+                    tenant
+                        .suspension_reasons
+                        .push(SUSPENSION_REASON_ADMIN.to_string());
+                }
+                tenant.status = upper;
+            } else if !tenant.suspension_reasons.is_empty() {
+                if tenant.status.eq_ignore_ascii_case("ACTIVE") {
+                    tenant.status = "SUSPENDED".to_string();
+                }
+            } else if tenant.status.eq_ignore_ascii_case("SUSPENDED") {
+                tenant.status = "ACTIVE".to_string();
+            }
+        } else if let Some(status) = cmd.status {
             let upper = status.trim().to_uppercase();
             if !matches!(upper.as_str(), "ACTIVE" | "SUSPENDED" | "INACTIVE") {
                 return Err(AppError::BadRequest(format!(
                     "Invalid tenant status '{status}'. Expected ACTIVE, SUSPENDED, or INACTIVE"
                 )));
+            }
+            if upper == "ACTIVE" {
+                // Explicit platform:admin override clears all suspension reasons.
+                tenant.suspension_reasons.clear();
+            } else if upper == "SUSPENDED" && tenant.suspension_reasons.is_empty() {
+                // Default manual suspension reason when platform:admin does not specify one.
+                tenant
+                    .suspension_reasons
+                    .push(SUSPENSION_REASON_ADMIN.to_string());
             }
             tenant.status = upper;
         }

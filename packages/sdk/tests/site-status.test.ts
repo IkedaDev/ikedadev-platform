@@ -30,12 +30,12 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe('IkedaClient.getSiteStatus()', () => {
-  it('returns ACTIVE with tenant metadata on 200 OK when tenantId is provided', async () => {
+  it('returns ACTIVE in a single call to GET /v1/tenants/me/status without extra GET /v1/tenants/{id}', async () => {
     const mockFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
       jsonResponse({
         success: true,
-        data: makeTenant(TENANT_A_ID, 'ACTIVE'),
-        timestamp: '2026-12-09T12:00:00Z',
+        data: { status: 'ACTIVE', reasons: [], primary_reason: null },
+        timestamp: '2026-12-11T12:00:00Z',
       }),
     );
 
@@ -50,14 +50,78 @@ describe('IkedaClient.getSiteStatus()', () => {
     expect(result.suspended).toBe(false);
     expect(result.status).toBe('ACTIVE');
     expect(result.httpStatus).toBe(200);
-    expect(result.tenant?.id).toBe(TENANT_A_ID);
+    expect(result.reasons).toEqual([]);
+    expect(result.reason).toBeUndefined();
     expect(mockFetch).toHaveBeenCalledTimes(1);
     expect(String(mockFetch.mock.calls[0]?.[0])).toBe(
+      'https://api.example.com/identity/v1/tenants/me/status',
+    );
+  });
+
+  it('returns SUSPENDED with reason and reasons from GET /v1/tenants/me/status', async () => {
+    const mockFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      jsonResponse({
+        success: true,
+        data: {
+          status: 'SUSPENDED',
+          reasons: ['BILLING', 'ADMIN'],
+          primary_reason: 'ADMIN',
+        },
+        timestamp: '2026-12-11T12:00:00Z',
+      }),
+    );
+
+    const client = createIkedaClient({
+      routing: { mode: 'monolith', baseUrl: 'https://api.example.com' },
+      auth: { type: 'apiKey', apiKey: 'ik_live_tenant_suspended' },
+      retry: false,
+      fetch: mockFetch,
+    });
+
+    const result = await client.getSiteStatus();
+    expect(result.suspended).toBe(true);
+    expect(result.status).toBe('SUSPENDED');
+    expect(result.httpStatus).toBe(200);
+    expect(result.reason).toBe('ADMIN');
+    expect(result.reasons).toEqual(['BILLING', 'ADMIN']);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to legacy GET /v1/tenants/{id} when /v1/tenants/me/status returns 404', async () => {
+    const mockFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse(
+          { success: false, message: 'Not Found', data: { code: 'NOT_FOUND' } },
+          404,
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          success: true,
+          data: makeTenant(TENANT_A_ID, 'ACTIVE'),
+          timestamp: '2026-12-11T12:00:00Z',
+        }),
+      );
+
+    const client = createIkedaClient({
+      routing: { mode: 'monolith', baseUrl: 'https://api.example.com' },
+      auth: { type: 'apiKey', apiKey: 'ik_live_tenant_a' },
+      retry: false,
+      fetch: mockFetch,
+    });
+
+    const result = await client.getSiteStatus({ tenantId: TENANT_A_ID });
+    expect(result.suspended).toBe(false);
+    expect(result.status).toBe('ACTIVE');
+    expect(result.tenant?.id).toBe(TENANT_A_ID);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(String(mockFetch.mock.calls[1]?.[0])).toBe(
       `https://api.example.com/identity/v1/tenants/${TENANT_A_ID}`,
     );
   });
 
-  it('returns SUSPENDED without throwing on 401 Unauthorized', async () => {
+  it('returns SUSPENDED with reason=UNKNOWN without throwing on 401 Unauthorized', async () => {
     const mockFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
       jsonResponse(
         {
@@ -81,6 +145,8 @@ describe('IkedaClient.getSiteStatus()', () => {
     expect(result.suspended).toBe(true);
     expect(result.status).toBe('SUSPENDED');
     expect(result.httpStatus).toBe(401);
+    expect(result.reason).toBe('UNKNOWN');
+    expect(result.reasons).toEqual([]);
   });
 
   it('returns ERROR (never SUSPENDED) on 500 Internal Server Error', async () => {
@@ -185,13 +251,17 @@ describe('IkedaClient.getSiteStatus()', () => {
       fetch: mockFetch,
     });
 
-    const disabledModuleRes = await client.getSiteStatus();
+    const disabledModuleRes = await client.getSiteStatus({
+      probe: { service: 'content', path: '/v1/sections' },
+    });
     expect(disabledModuleRes.suspended).toBe(false);
     expect(disabledModuleRes.status).toBe('ACTIVE');
     expect(disabledModuleRes.httpStatus).toBe(403);
     expect(disabledModuleRes.code).toBe('MODULE_DISABLED');
 
-    const forbiddenRes = await client.getSiteStatus();
+    const forbiddenRes = await client.getSiteStatus({
+      probe: { service: 'content', path: '/v1/sections' },
+    });
     expect(forbiddenRes.suspended).toBe(false);
     expect(forbiddenRes.status).toBe('ERROR');
     expect(forbiddenRes.httpStatus).toBe(403);

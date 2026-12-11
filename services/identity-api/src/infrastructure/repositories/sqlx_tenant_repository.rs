@@ -1,4 +1,4 @@
-use crate::domain::models::Tenant;
+use crate::domain::models::{Tenant, TenantSiteStatus};
 use crate::domain::repositories::{TenantListFilter, TenantRepository};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -46,10 +46,17 @@ struct TenantRow {
     slug: String,
     name: String,
     status: String,
+    suspension_reasons: Vec<String>,
     config: serde_json::Value,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     deleted_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, FromRow)]
+struct TenantSiteStatusRow {
+    status: String,
+    suspension_reasons: Vec<String>,
 }
 
 impl From<TenantRow> for Tenant {
@@ -59,6 +66,7 @@ impl From<TenantRow> for Tenant {
             slug: r.slug,
             name: r.name,
             status: r.status,
+            suspension_reasons: r.suspension_reasons,
             config: r.config,
             created_at: r.created_at,
             updated_at: r.updated_at,
@@ -83,15 +91,16 @@ impl TenantRepository for SqlxTenantRepository {
     async fn create(&self, tenant: &Tenant) -> Result<Tenant, AppError> {
         let row = sqlx::query_as::<_, TenantRow>(
             r#"
-            INSERT INTO tenants (id, slug, name, status, config, created_at, updated_at, deleted_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-            RETURNING id, slug, name, status, config, created_at, updated_at, deleted_at
+            INSERT INTO tenants (id, slug, name, status, suspension_reasons, config, created_at, updated_at, deleted_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            RETURNING id, slug, name, status, suspension_reasons, config, created_at, updated_at, deleted_at
             "#,
         )
         .bind(tenant.id)
         .bind(&tenant.slug)
         .bind(&tenant.name)
         .bind(&tenant.status)
+        .bind(&tenant.suspension_reasons)
         .bind(&tenant.config)
         .bind(tenant.created_at)
         .bind(tenant.updated_at)
@@ -116,7 +125,7 @@ impl TenantRepository for SqlxTenantRepository {
     async fn find_by_id(&self, id: Uuid) -> Result<Option<Tenant>, AppError> {
         let row = sqlx::query_as::<_, TenantRow>(
             r#"
-            SELECT id, slug, name, status, config, created_at, updated_at, deleted_at
+            SELECT id, slug, name, status, suspension_reasons, config, created_at, updated_at, deleted_at
             FROM tenants
             WHERE id = $1 AND deleted_at IS NULL
             "#,
@@ -132,7 +141,7 @@ impl TenantRepository for SqlxTenantRepository {
     async fn find_by_slug(&self, slug: &str) -> Result<Option<Tenant>, AppError> {
         let row = sqlx::query_as::<_, TenantRow>(
             r#"
-            SELECT id, slug, name, status, config, created_at, updated_at, deleted_at
+            SELECT id, slug, name, status, suspension_reasons, config, created_at, updated_at, deleted_at
             FROM tenants
             WHERE slug = $1 AND deleted_at IS NULL
             "#,
@@ -159,7 +168,7 @@ impl TenantRepository for SqlxTenantRepository {
             i64::try_from(filter.page.saturating_sub(1).saturating_mul(filter.limit)).unwrap_or(0);
 
         let mut data_qb = QueryBuilder::<Postgres>::new(
-            "SELECT id, slug, name, status, config, created_at, updated_at, deleted_at FROM tenants",
+            "SELECT id, slug, name, status, suspension_reasons, config, created_at, updated_at, deleted_at FROM tenants",
         );
         push_tenant_filters(&mut data_qb, filter);
         data_qb.push(" ORDER BY created_at DESC LIMIT ");
@@ -183,14 +192,15 @@ impl TenantRepository for SqlxTenantRepository {
         let row = sqlx::query_as::<_, TenantRow>(
             r#"
             UPDATE tenants
-            SET slug = $1, name = $2, status = $3, config = $4, updated_at = NOW()
-            WHERE id = $5 AND deleted_at IS NULL
-            RETURNING id, slug, name, status, config, created_at, updated_at, deleted_at
+            SET slug = $1, name = $2, status = $3, suspension_reasons = $4, config = $5, updated_at = NOW()
+            WHERE id = $6 AND deleted_at IS NULL
+            RETURNING id, slug, name, status, suspension_reasons, config, created_at, updated_at, deleted_at
             "#,
         )
         .bind(&tenant.slug)
         .bind(&tenant.name)
         .bind(&tenant.status)
+        .bind(&tenant.suspension_reasons)
         .bind(&tenant.config)
         .bind(tenant.id)
         .fetch_optional(&self.pool)
@@ -225,5 +235,25 @@ impl TenantRepository for SqlxTenantRepository {
         .map_err(|e| AppError::DatabaseError(format!("Failed to soft-delete tenant: {e}")))?;
 
         Ok(result.rows_affected() > 0)
+    }
+
+    async fn resolve_status_by_api_key_hash(
+        &self,
+        key_hash: &str,
+    ) -> Result<Option<TenantSiteStatus>, AppError> {
+        let row = sqlx::query_as::<_, TenantSiteStatusRow>(
+            r#"
+            SELECT status, suspension_reasons
+            FROM public.resolve_tenant_status_by_api_key($1)
+            "#,
+        )
+        .bind(key_hash)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| {
+            AppError::DatabaseError(format!("Failed to resolve tenant status by API key: {e}"))
+        })?;
+
+        Ok(row.map(|r| TenantSiteStatus::from_status_and_reasons(r.status, r.suspension_reasons)))
     }
 }

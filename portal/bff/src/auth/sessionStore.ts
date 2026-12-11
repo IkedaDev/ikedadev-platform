@@ -81,6 +81,15 @@ export function extractTenantStatusFromClaims(
   return normalized.length > 0 ? normalized : undefined;
 }
 
+export function extractSuspensionReasonsFromClaims(
+  claims: Record<string, unknown>,
+): string[] | undefined {
+  if (!Array.isArray(claims.suspension_reasons)) return undefined;
+  return claims.suspension_reasons
+    .filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
+    .map((r) => r.trim().toUpperCase());
+}
+
 export function extractSessionUser(
   accessToken: string,
   userHint?: NativeAuthTokenResponse['user'],
@@ -117,12 +126,20 @@ export function extractSessionUser(
     extractTenantStatusFromClaims(accessClaims) ||
     'ACTIVE';
 
+  const suspension_reasons =
+    Array.isArray(userHint?.suspension_reasons)
+      ? userHint.suspension_reasons
+          .filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
+          .map((r) => r.trim().toUpperCase())
+      : (extractSuspensionReasonsFromClaims(accessClaims) ?? []);
+
   return {
     id: userHint?.id || (typeof accessClaims.sub === 'string' ? accessClaims.sub : ''),
     email,
     name,
     tenant_id,
     tenant_status,
+    suspension_reasons,
     roles,
     ...(features !== undefined ? { features } : {}),
     must_change_password: Boolean(userHint?.must_change_password),

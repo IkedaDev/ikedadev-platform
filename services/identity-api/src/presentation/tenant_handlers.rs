@@ -11,17 +11,20 @@ use crate::application::use_cases::{
     UpdateTenantUseCase,
 };
 use crate::domain::models::{
-    ApiKeySummary, CreatedApiKey, CreatedTenantUser, Tenant, TenantUser, TenantWebhookEvent,
+    ApiKeySummary, CreatedApiKey, CreatedTenantUser, Tenant, TenantSiteStatus, TenantUser,
+    TenantWebhookEvent,
 };
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::IntoResponse,
     Json,
 };
 use ikeda_core::error::AppError;
 use ikeda_core::response::{ApiResponse, PaginatedApiResponse};
-use ikeda_core::tenant::{resolve_enabled_features_from_json, TenantContext};
+use ikeda_core::tenant::{
+    hash_api_key, resolve_enabled_features_from_json, TenantContext, HEADER_API_KEY,
+};
 use uuid::Uuid;
 
 /// Required scope for platform-level tenant administration.
@@ -54,9 +57,16 @@ fn authorize_patch_tenant(
         ));
     }
 
-    if cmd.slug.is_some() || cmd.name.is_some() || cmd.status.is_some() {
+    if cmd.slug.is_some()
+        || cmd.name.is_some()
+        || cmd.status.is_some()
+        || cmd.add_suspension_reason.is_some()
+        || cmd.remove_suspension_reason.is_some()
+        || cmd.suspension_reasons.is_some()
+    {
         return Err(AppError::Forbidden(
-            "Only 'platform:admin' can update tenant slug, name, or status".to_string(),
+            "Only 'platform:admin' can update tenant slug, name, status, or suspension reasons"
+                .to_string(),
         ));
     }
 
@@ -140,6 +150,42 @@ pub async fn create_tenant(
     ))
 }
 
+/// Returns sanitized site availability status (`ACTIVE` or `SUSPENDED` + active suspension reasons)
+/// for the tenant owning the presented `X-Api-Key`.
+///
+/// Authenticates the key via `resolve_tenant_status_by_api_key` (which checks hash, active flag,
+/// revocation, expiry, and `deleted_at IS NULL`, allowing `ACTIVE` and `SUSPENDED` tenants) while
+/// leaving `authenticate_api_key` strictly restricted to `ACTIVE` tenants for all domain APIs.
+#[utoipa::path(
+    get,
+    path = "/v1/tenants/me/status",
+    tag = "Tenants",
+    responses(
+        (status = 200, description = "Sanitized tenant site availability status", body = ApiResponse<TenantSiteStatus>),
+        (status = 401, description = "Unauthorized: missing, invalid, revoked, or expired API key", body = ApiResponse<serde_json::Value>)
+    )
+)]
+pub async fn get_my_tenant_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, AppError> {
+    let raw_key = headers
+        .get(HEADER_API_KEY)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::Unauthorized("Missing or invalid X-Api-Key header".to_string()))?;
+
+    let key_hash = hash_api_key(raw_key);
+    let site_status = state
+        .tenant_repo
+        .resolve_status_by_api_key_hash(&key_hash)
+        .await?
+        .ok_or_else(|| AppError::Unauthorized("Invalid or revoked API key".to_string()))?;
+
+    Ok(Json(ApiResponse::ok(site_status)))
+}
+
 /// Retrieves a tenant by ID (`platform:admin` for any tenant, or any authenticated user for their own tenant).
 #[utoipa::path(
     get,
@@ -195,17 +241,25 @@ pub async fn patch_tenant(
 
     if is_platform_admin {
         if ctx.tenant_id == id {
-            if let Some(ref status) = cmd.status {
-                if !status.trim().eq_ignore_ascii_case("ACTIVE") {
-                    return Err(AppError::BadRequest(
-                        "You cannot suspend or deactivate your own active tenant".to_string(),
-                    ));
-                }
+            let attempts_self_suspension = cmd
+                .status
+                .as_ref()
+                .is_some_and(|s| !s.trim().eq_ignore_ascii_case("ACTIVE"))
+                || cmd.add_suspension_reason.is_some()
+                || cmd
+                    .suspension_reasons
+                    .as_ref()
+                    .is_some_and(|reasons| !reasons.is_empty());
+            if attempts_self_suspension {
+                return Err(AppError::BadRequest(
+                    "You cannot suspend or deactivate your own active tenant".to_string(),
+                ));
             }
         }
         let previous = state.tenant_repo.find_by_id(id).await?;
         let prev_features = previous.as_ref().map(Tenant::enabled_feature_keys);
         let prev_status = previous.as_ref().map(|t| t.status.clone());
+        let prev_reasons = previous.as_ref().map(|t| t.suspension_reasons.clone());
 
         let tenant = use_case.execute(id, cmd).await?;
 
@@ -215,8 +269,13 @@ pub async fn patch_tenant(
         let status_changed = prev_status
             .as_ref()
             .is_some_and(|before| !before.eq_ignore_ascii_case(&tenant.status));
+        let reasons_changed = prev_reasons
+            .as_ref()
+            .is_some_and(|before| *before != tenant.suspension_reasons);
 
-        if features_changed || status_changed {
+        // Idempotent no-op guard: only invalidate API key cache and dispatch webhooks
+        // when features, status, or suspension_reasons actually changed.
+        if features_changed || status_changed || reasons_changed {
             // Immediately purge cached API keys for this tenant in shared monolith / local validator
             state.api_key_validator.invalidate_tenant(id).await;
         }
@@ -228,7 +287,7 @@ pub async fn patch_tenant(
                 TenantWebhookEvent::FeaturesUpdated,
             );
         }
-        if status_changed {
+        if status_changed || reasons_changed {
             tenant_webhook_use_cases::dispatch_tenant_lifecycle_event_async(
                 state.webhook_repo.clone(),
                 state.webhook_scheduler.clone(),
@@ -569,7 +628,7 @@ mod tests {
             Err(AppError::Forbidden(_))
         ));
 
-        // Modifying slug, name, or status blocked for tenant:admin
+        // Modifying slug, name, status, or suspension reasons blocked for tenant:admin
         for restricted in [
             UpdateTenantCommand {
                 slug: Some("hacked".to_string()),
@@ -581,6 +640,18 @@ mod tests {
             },
             UpdateTenantCommand {
                 status: Some("SUSPENDED".to_string()),
+                ..valid_self_cmd.clone()
+            },
+            UpdateTenantCommand {
+                add_suspension_reason: Some("BILLING".to_string()),
+                ..valid_self_cmd.clone()
+            },
+            UpdateTenantCommand {
+                remove_suspension_reason: Some("BILLING".to_string()),
+                ..valid_self_cmd.clone()
+            },
+            UpdateTenantCommand {
+                suspension_reasons: Some(vec![]),
                 ..valid_self_cmd.clone()
             },
         ] {

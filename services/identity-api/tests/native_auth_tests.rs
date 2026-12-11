@@ -777,6 +777,7 @@ async fn test_rsa_key_rotation_validates_both_current_and_previous_kid() {
         id: Uuid::new_v4(),
         tenant_id: Uuid::new_v4(),
         tenant_status: "ACTIVE".to_string(),
+        suspension_reasons: Vec::new(),
         email: "rotate@ikeda.dev".to_string(),
         full_name: "Rotate".to_string(),
         roles: vec!["tenant:admin".to_string()],
@@ -1177,6 +1178,7 @@ async fn test_suspended_tenant_allows_tenant_admin_blocks_staff_and_refreshes_to
         serde_json::json!({}),
     );
     suspended_tenant.status = "SUSPENDED".to_string();
+    suspended_tenant.suspension_reasons = vec!["BILLING".to_string()];
     let tid = suspended_tenant.id;
     tenant_repo.create(&suspended_tenant).await.unwrap();
     store.add_tenant(tid, "barberia-mora", "Barbería Mora");
@@ -1237,6 +1239,7 @@ async fn test_suspended_tenant_allows_tenant_admin_blocks_staff_and_refreshes_to
         _ => panic!("Expected Authenticated outcome for tenant:admin"),
     };
     assert_eq!(tokens.user.tenant_status, "SUSPENDED");
+    assert_eq!(tokens.user.suspension_reasons, vec!["BILLING".to_string()]);
     let jwt_parts: Vec<&str> = tokens.access_token.split('.').collect();
     assert_eq!(jwt_parts.len(), 3);
     let payload_bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -1244,13 +1247,297 @@ async fn test_suspended_tenant_allows_tenant_admin_blocks_staff_and_refreshes_to
         .unwrap();
     let claims: serde_json::Value = serde_json::from_slice(&payload_bytes).unwrap();
     assert_eq!(claims["tenant_status"], "SUSPENDED");
+    assert_eq!(claims["suspension_reasons"], serde_json::json!(["BILLING"]));
 
-    // 3. After tenant is reactivated to ACTIVE, refresh returns fresh tenant_status = "ACTIVE"
+    // 3. After tenant is reactivated to ACTIVE, refresh returns fresh tenant_status = "ACTIVE" and empty reasons
     suspended_tenant.status = "ACTIVE".to_string();
+    suspended_tenant.suspension_reasons.clear();
     tenant_repo.update(&suspended_tenant).await.unwrap();
     let refreshed = idp
         .refresh(&tokens.refresh_token, &ClientMeta::default())
         .await
         .unwrap();
     assert_eq!(refreshed.user.tenant_status, "ACTIVE");
+    assert!(refreshed.user.suspension_reasons.is_empty());
+}
+
+#[tokio::test]
+async fn test_get_my_tenant_status_endpoint_and_patch_idempotency() {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use identity_api::domain::models::TenantSiteStatus;
+    use identity_api::domain::repositories::TenantListFilter;
+    use identity_api::presentation::{create_router, AppState};
+    use ikeda_core::tenant::{hash_api_key, ApiKeyValidator, AuthenticatedKey, HEADER_API_KEY};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tower::ServiceExt;
+
+    struct StatusAwareTenantRepo {
+        tenants: std::sync::Mutex<std::collections::HashMap<Uuid, Tenant>>,
+        key_owners: std::sync::Mutex<std::collections::HashMap<String, (Uuid, bool)>>,
+    }
+
+    impl StatusAwareTenantRepo {
+        fn new() -> Self {
+            Self {
+                tenants: std::sync::Mutex::new(std::collections::HashMap::new()),
+                key_owners: std::sync::Mutex::new(std::collections::HashMap::new()),
+            }
+        }
+
+        fn register_key(&self, raw_key: &str, tenant_id: Uuid, active: bool) {
+            self.key_owners
+                .lock()
+                .unwrap()
+                .insert(hash_api_key(raw_key), (tenant_id, active));
+        }
+    }
+
+    #[async_trait]
+    impl TenantRepository for StatusAwareTenantRepo {
+        async fn create(&self, tenant: &Tenant) -> Result<Tenant, AppError> {
+            self.tenants
+                .lock()
+                .unwrap()
+                .insert(tenant.id, tenant.clone());
+            Ok(tenant.clone())
+        }
+
+        async fn find_by_id(&self, id: Uuid) -> Result<Option<Tenant>, AppError> {
+            Ok(self.tenants.lock().unwrap().get(&id).cloned())
+        }
+
+        async fn find_by_slug(&self, slug: &str) -> Result<Option<Tenant>, AppError> {
+            Ok(self
+                .tenants
+                .lock()
+                .unwrap()
+                .values()
+                .find(|t| t.slug == slug)
+                .cloned())
+        }
+
+        async fn list(&self, _filter: &TenantListFilter) -> Result<(Vec<Tenant>, u64), AppError> {
+            let list: Vec<Tenant> = self.tenants.lock().unwrap().values().cloned().collect();
+            let count = list.len() as u64;
+            Ok((list, count))
+        }
+
+        async fn update(&self, tenant: &Tenant) -> Result<Tenant, AppError> {
+            self.tenants
+                .lock()
+                .unwrap()
+                .insert(tenant.id, tenant.clone());
+            Ok(tenant.clone())
+        }
+
+        async fn soft_delete(&self, id: Uuid) -> Result<bool, AppError> {
+            Ok(self.tenants.lock().unwrap().remove(&id).is_some())
+        }
+
+        async fn resolve_status_by_api_key_hash(
+            &self,
+            key_hash: &str,
+        ) -> Result<Option<TenantSiteStatus>, AppError> {
+            let Some((tid, is_active_key)) = self.key_owners.lock().unwrap().get(key_hash).copied()
+            else {
+                return Ok(None);
+            };
+            if !is_active_key {
+                return Ok(None);
+            }
+            let guard = self.tenants.lock().unwrap();
+            let Some(tenant) = guard.get(&tid) else {
+                return Ok(None);
+            };
+            if tenant.deleted_at.is_some()
+                || (!tenant.status.eq_ignore_ascii_case("ACTIVE")
+                    && !tenant.status.eq_ignore_ascii_case("SUSPENDED"))
+            {
+                return Ok(None);
+            }
+            Ok(Some(TenantSiteStatus::from_status_and_reasons(
+                tenant.status.clone(),
+                tenant.suspension_reasons.clone(),
+            )))
+        }
+    }
+
+    struct CountingApiKeyValidator {
+        admin_tenant_id: Uuid,
+        admin_key_hash: String,
+        invalidations: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl ApiKeyValidator for CountingApiKeyValidator {
+        async fn validate_key_hash(
+            &self,
+            key_hash: &str,
+        ) -> Result<Option<AuthenticatedKey>, AppError> {
+            if key_hash == self.admin_key_hash {
+                return Ok(Some(AuthenticatedKey {
+                    tenant_id: self.admin_tenant_id,
+                    scopes: vec!["platform:admin".to_string()],
+                    enabled_features: None,
+                }));
+            }
+            Ok(None)
+        }
+
+        async fn invalidate_tenant(&self, _tenant_id: Uuid) {
+            self.invalidations.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let store = Arc::new(InMemAuthStore::default());
+    let tenant_repo = Arc::new(StatusAwareTenantRepo::new());
+    let key_ring = RsaKeyRing::generate_ephemeral("kid-status").unwrap();
+    let hasher = Arc::new(Argon2PasswordHasher::new().unwrap());
+    let issuer = Arc::new(Rs256TokenIssuer::new(key_ring, JwtIssuerConfig::default()));
+    let limiter = Arc::new(InMemoryAuthRateLimiter::new(RateLimiterConfig::default()));
+
+    let admin_tenant = Tenant::new(
+        "platform".to_string(),
+        "Platform".to_string(),
+        serde_json::json!({}),
+    );
+    let tenant_a = Tenant::new(
+        "tenant-a".to_string(),
+        "Tenant A".to_string(),
+        serde_json::json!({}),
+    );
+    let mut tenant_b = Tenant::new(
+        "tenant-b".to_string(),
+        "Tenant B".to_string(),
+        serde_json::json!({}),
+    );
+    tenant_b.status = "SUSPENDED".to_string();
+    tenant_b.suspension_reasons = vec!["BILLING".to_string(), "ADMIN".to_string()];
+
+    tenant_repo.create(&admin_tenant).await.unwrap();
+    tenant_repo.create(&tenant_a).await.unwrap();
+    tenant_repo.create(&tenant_b).await.unwrap();
+
+    let key_a = "ik_live_tenant_a_active";
+    let key_b = "ik_live_tenant_b_suspended";
+    let key_revoked = "ik_live_revoked_key";
+    let admin_key = "ik_live_platform_admin_key";
+
+    tenant_repo.register_key(key_a, tenant_a.id, true);
+    tenant_repo.register_key(key_b, tenant_b.id, true);
+    tenant_repo.register_key(key_revoked, tenant_a.id, false);
+
+    let validator = Arc::new(CountingApiKeyValidator {
+        admin_tenant_id: admin_tenant.id,
+        admin_key_hash: hash_api_key(admin_key),
+        invalidations: AtomicUsize::new(0),
+    });
+
+    let idp = Arc::new(NativeIdentityProvider::new(
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        tenant_repo.clone(),
+        hasher,
+        issuer,
+        limiter,
+    ));
+
+    let state = AppState::new(
+        tenant_repo.clone(),
+        store.clone(),
+        Arc::new(InMemApiKeyRepo),
+        idp,
+        validator.clone(),
+    );
+    let app = create_router(state);
+
+    // 1. Active tenant key -> 200 ACTIVE with empty reasons & null primary_reason
+    let res_a = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/tenants/me/status")
+                .header(HEADER_API_KEY, key_a)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_a.status(), StatusCode::OK);
+    let body_a: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res_a.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(body_a["data"]["status"], "ACTIVE");
+    assert_eq!(body_a["data"]["reasons"], serde_json::json!([]));
+    assert!(body_a["data"]["primary_reason"].is_null());
+
+    // 2. Suspended tenant B key -> 200 SUSPENDED with reasons & primary_reason=ADMIN (strictly tenant B)
+    let res_b = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/tenants/me/status")
+                .header(HEADER_API_KEY, key_b)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_b.status(), StatusCode::OK);
+    let body_b: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res_b.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(body_b["data"]["status"], "SUSPENDED");
+    assert_eq!(
+        body_b["data"]["reasons"],
+        serde_json::json!(["BILLING", "ADMIN"])
+    );
+    assert_eq!(body_b["data"]["primary_reason"], "ADMIN");
+
+    // 3. Revoked key or missing key -> 401 Unauthorized
+    for maybe_key in [Some(key_revoked), Some("ik_live_unknown"), None] {
+        let mut req = Request::builder().uri("/v1/tenants/me/status");
+        if let Some(k) = maybe_key {
+            req = req.header(HEADER_API_KEY, k);
+        }
+        let res = app
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    // 4. PATCH /v1/tenants/{id} idempotent no-op guard:
+    //    Applying add_suspension_reason="BILLING" twice to tenant_a invalidates cache ONLY once.
+    let patch_body = serde_json::json!({ "add_suspension_reason": "BILLING" }).to_string();
+    for _ in 0..2 {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/v1/tenants/{}", tenant_a.id))
+                    .header("Content-Type", "application/json")
+                    .header(HEADER_API_KEY, admin_key)
+                    .body(Body::from(patch_body.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+    assert_eq!(
+        validator.invalidations.load(Ordering::SeqCst),
+        1,
+        "Second identical add_suspension_reason PATCH must be a no-op without extra invalidations"
+    );
 }

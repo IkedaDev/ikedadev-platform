@@ -466,6 +466,7 @@ export interface Tenant {
   slug: string;
   name: string;
   status: string;
+  suspension_reasons?: string[];
   config: Record<string, unknown>;
   created_at: string;
   updated_at: string;
@@ -482,6 +483,9 @@ export interface UpdateTenantCommand {
   slug?: string;
   name?: string;
   status?: string;
+  add_suspension_reason?: string;
+  remove_suspension_reason?: string;
+  suspension_reasons?: string[];
   config?: Record<string, unknown>;
 }
 

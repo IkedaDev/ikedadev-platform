@@ -327,12 +327,14 @@ async fn test_tenant_lifecycle_use_cases() {
                 name: Some("Anami Studio SPA".to_string()),
                 status: Some("SUSPENDED".to_string()),
                 config: None,
+                ..Default::default()
             },
         )
         .await
         .unwrap();
     assert_eq!(updated.name, "Anami Studio SPA");
     assert_eq!(updated.status, "SUSPENDED");
+    assert_eq!(updated.suspension_reasons, vec!["ADMIN".to_string()]);
 }
 
 #[tokio::test]
@@ -744,4 +746,140 @@ async fn test_update_user_roles_rbac_and_anti_escalation() {
         .await
         .unwrap();
     assert_eq!(promoted.roles, vec!["tenant:admin".to_string()]);
+}
+
+#[tokio::test]
+async fn test_multi_reason_suspension_overlap_and_overrides() {
+    use crate::domain::models::TenantSiteStatus;
+
+    let repo = Arc::new(MockTenantRepo::default());
+    let create_uc = CreateTenantUseCase::new(repo.clone());
+    let update_uc = UpdateTenantUseCase::new(repo.clone());
+
+    let tenant = create_uc
+        .execute(CreateTenantCommand {
+            slug: "multi-reason".to_string(),
+            name: "Multi Reason".to_string(),
+            config: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(tenant.status, "ACTIVE");
+    assert!(tenant.suspension_reasons.is_empty());
+
+    // 1. Billing adds BILLING -> status becomes SUSPENDED with ["BILLING"]
+    let t1 = update_uc
+        .execute(
+            tenant.id,
+            UpdateTenantCommand {
+                add_suspension_reason: Some("billing".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(t1.status, "SUSPENDED");
+    assert_eq!(t1.suspension_reasons, vec!["BILLING".to_string()]);
+
+    // 2. Admin also adds ADMIN -> ["BILLING", "ADMIN"], primary_reason is ADMIN
+    let t2 = update_uc
+        .execute(
+            tenant.id,
+            UpdateTenantCommand {
+                add_suspension_reason: Some("ADMIN".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(t2.status, "SUSPENDED");
+    assert_eq!(
+        t2.suspension_reasons,
+        vec!["BILLING".to_string(), "ADMIN".to_string()]
+    );
+    let site_status =
+        TenantSiteStatus::from_status_and_reasons(t2.status.clone(), t2.suspension_reasons.clone());
+    assert_eq!(site_status.primary_reason.as_deref(), Some("ADMIN"));
+
+    // 3. Payment succeeds -> billing removes BILLING, tenant MUST stay SUSPENDED because ADMIN remains
+    let t3 = update_uc
+        .execute(
+            tenant.id,
+            UpdateTenantCommand {
+                remove_suspension_reason: Some("BILLING".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(t3.status, "SUSPENDED");
+    assert_eq!(t3.suspension_reasons, vec!["ADMIN".to_string()]);
+
+    // 4. Admin removes ADMIN -> reasons become empty, status returns to ACTIVE
+    let t4 = update_uc
+        .execute(
+            tenant.id,
+            UpdateTenantCommand {
+                remove_suspension_reason: Some("ADMIN".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(t4.status, "ACTIVE");
+    assert!(t4.suspension_reasons.is_empty());
+
+    // 5. Custom UPPER_SNAKE_CASE code + ABUSE priority + explicit ACTIVE override
+    let t5 = update_uc
+        .execute(
+            tenant.id,
+            UpdateTenantCommand {
+                suspension_reasons: Some(vec![
+                    "LEGAL_HOLD".to_string(),
+                    "ABUSE".to_string(),
+                    "BILLING".to_string(),
+                ]),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(t5.status, "SUSPENDED");
+    let site_abuse =
+        TenantSiteStatus::from_status_and_reasons(t5.status.clone(), t5.suspension_reasons.clone());
+    assert_eq!(site_abuse.primary_reason.as_deref(), Some("ABUSE"));
+
+    let t6 = update_uc
+        .execute(
+            tenant.id,
+            UpdateTenantCommand {
+                status: Some("ACTIVE".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(t6.status, "ACTIVE");
+    assert!(t6.suspension_reasons.is_empty());
+
+    // 6. Invalid reason code rejected
+    let invalid = update_uc
+        .execute(
+            tenant.id,
+            UpdateTenantCommand {
+                add_suspension_reason: Some("bad-reason!".to_string()),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(matches!(invalid, Err(AppError::BadRequest(_))));
+
+    // 7. TenantSiteStatus guarantees empty reasons & null primary_reason when ACTIVE
+    let clean_active = TenantSiteStatus::from_status_and_reasons(
+        "ACTIVE".to_string(),
+        vec!["BILLING".to_string()],
+    );
+    assert_eq!(clean_active.status, "ACTIVE");
+    assert!(clean_active.reasons.is_empty());
+    assert!(clean_active.primary_reason.is_none());
 }

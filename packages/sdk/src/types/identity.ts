@@ -62,10 +62,20 @@ export interface Tenant {
   slug: string;
   name: string;
   status: TenantStatus;
+  suspension_reasons?: string[];
   config: TenantConfig;
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
+}
+
+/**
+ * Sanitized availability status returned by `GET /v1/tenants/me/status`.
+ */
+export interface TenantSiteStatus {
+  status: TenantStatus;
+  reasons: string[];
+  primary_reason: string | null;
 }
 
 /**
@@ -116,6 +126,10 @@ export interface SiteStatusResult {
   httpStatus?: number;
   code?: string;
   message?: string;
-  /** Populated when probed via `identity` (`tenantId` provided) and the tenant was retrieved. */
+  /** Primary suspension reason code (e.g. `'BILLING'`, `'ADMIN'`, `'MAINTENANCE'`, `'ABUSE'`, or `'UNKNOWN'` on `401`/legacy fallback). */
+  reason?: string;
+  /** All active independent suspension reason codes (always `[]` when `ACTIVE`). */
+  reasons?: string[];
+  /** Populated only when falling back to legacy `GET /v1/tenants/{id}` on older backends. */
   tenant?: Tenant;
 }

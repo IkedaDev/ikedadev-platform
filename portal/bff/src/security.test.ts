@@ -2942,7 +2942,7 @@ describe('[BFF-26] Automated SaaS Billing — Signed Webhook Sync & Onboarding I
         getSecret: () => WEBHOOK_SECRET,
         getPlatformAdminApiKey: () => 'ik_live_platform_admin_test',
         getProtectedTenantId: () => TENANT_A_ID,
-        patchTenantStatus: async () => {
+        patchTenantSuspension: async () => {
           patched = true;
         },
       }),
@@ -2991,8 +2991,11 @@ describe('[BFF-26] Automated SaaS Billing — Signed Webhook Sync & Onboarding I
     assert.equal(patched, false);
   });
 
-  it('synchronizes tenants.status (SUSPENDED / ACTIVE) on valid HMAC and protects collector tenant', async () => {
-    const calls: Array<{ tenantId: string; status: string }> = [];
+  it('synchronizes BILLING suspension reason (add/remove) on valid HMAC and protects collector tenant', async () => {
+    const calls: Array<{
+      tenantId: string;
+      cmd: { add_suspension_reason: 'BILLING' } | { remove_suspension_reason: 'BILLING' };
+    }> = [];
     const app = new Hono();
     app.route(
       '/internal/webhooks',
@@ -3000,8 +3003,8 @@ describe('[BFF-26] Automated SaaS Billing — Signed Webhook Sync & Onboarding I
         getSecret: () => WEBHOOK_SECRET,
         getPlatformAdminApiKey: () => 'ik_live_platform_admin_test',
         getProtectedTenantId: () => TENANT_A_ID,
-        patchTenantStatus: async (tenantId, status) => {
-          calls.push({ tenantId, status });
+        patchTenantSuspension: async (tenantId, cmd) => {
+          calls.push({ tenantId, cmd });
         },
       }),
     );
@@ -3105,10 +3108,103 @@ describe('[BFF-26] Automated SaaS Billing — Signed Webhook Sync & Onboarding I
     assert.equal(rCancel.status, 200);
 
     assert.deepEqual(calls, [
-      { tenantId: TENANT_B_ID, status: 'SUSPENDED' },
-      { tenantId: TENANT_B_ID, status: 'ACTIVE' },
-      { tenantId: TENANT_B_ID, status: 'SUSPENDED' },
+      { tenantId: TENANT_B_ID, cmd: { add_suspension_reason: 'BILLING' } },
+      { tenantId: TENANT_B_ID, cmd: { remove_suspension_reason: 'BILLING' } },
+      { tenantId: TENANT_B_ID, cmd: { add_suspension_reason: 'BILLING' } },
     ]);
+  });
+
+  it('PATCH /api/platform/tenants/:id/subscription/:subId syncs BILLING reason directly and respects protected collector tenant', async () => {
+    const app = new Hono();
+    app.use('/api/*', async (c, next) => {
+      c.set('tenantId' as never, TENANT_A_ID as never);
+      c.set('roles' as never, ['platform:admin', 'tenant:admin'] as never);
+      c.set('authMethod' as never, 'session' as never);
+      c.set('authorization' as never, 'Bearer platform-jwt' as never);
+      await next();
+    });
+    app.route('/api/platform/tenants', platformTenantsRoutes);
+
+    const identityPatches: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const originalFetch = globalThis.fetch;
+    const originalProtected = config.PLATFORM_COLLECTOR_TENANT_ID;
+    config.PLATFORM_COLLECTOR_TENANT_ID = TENANT_A_ID;
+
+    const subId = '88888888-8888-4888-8888-888888888888';
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const bodyJson = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      if (url.includes(`/v1/platform-subscriptions/${subId}`)) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              id: subId,
+              tenant_id: bodyJson.target_tenant_id,
+              plan_code: 'PRO',
+              plan_name: 'Pro',
+              status: bodyJson.status ?? 'SUSPENDED',
+              current_period_end: new Date().toISOString(),
+              grace_period_ends_at: null,
+              amount: 29990,
+              currency: 'CLP',
+              minor_unit_decimals: 0,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/v1/tenants/') && init?.method === 'PATCH') {
+        identityPatches.push({ url, body: bodyJson });
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: { id: TENANT_B_ID, slug: 'tenant-b', name: 'Tenant B', status: 'SUSPENDED', config: {} },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ success: true, data: {} }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    try {
+      // 1. Suspending customer tenant B directly adds BILLING reason in identity-api
+      const rSuspend = await app.request(`/api/platform/tenants/${TENANT_B_ID}/subscription/${subId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'SUSPENDED' }),
+      });
+      assert.equal(rSuspend.status, 200);
+
+      // 2. Reactivating customer tenant B directly removes BILLING reason in identity-api
+      const rActivate = await app.request(`/api/platform/tenants/${TENANT_B_ID}/subscription/${subId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'ACTIVE' }),
+      });
+      assert.equal(rActivate.status, 200);
+
+      // 3. Protected collector tenant A is NOT suspended in identity-api
+      const rProtected = await app.request(`/api/platform/tenants/${TENANT_A_ID}/subscription/${subId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'SUSPENDED' }),
+      });
+      assert.equal(rProtected.status, 200);
+
+      assert.equal(identityPatches.length, 2);
+      assert.ok(identityPatches[0].url.endsWith(`/v1/tenants/${TENANT_B_ID}`));
+      assert.deepEqual(identityPatches[0].body, { add_suspension_reason: 'BILLING' });
+      assert.ok(identityPatches[1].url.endsWith(`/v1/tenants/${TENANT_B_ID}`));
+      assert.deepEqual(identityPatches[1].body, { remove_suspension_reason: 'BILLING' });
+    } finally {
+      globalThis.fetch = originalFetch;
+      config.PLATFORM_COLLECTOR_TENANT_ID = originalProtected;
+    }
   });
 
   it('creates optional initialSubscription strictly scoped to new tenant.id during POST /api/platform/tenants/onboard', async () => {

@@ -39,24 +39,70 @@ export class IkedaClient {
    * Performs a lightweight authenticated check to determine whether the tenant's site
    * is active or suspended, without throwing on `401`, `5xx`, timeout, or network errors.
    *
-   * - `401 Unauthorized` -> `{ suspended: true, status: 'SUSPENDED', httpStatus: 401 }`
-   * - `200 OK` -> `{ suspended: false, status: 'ACTIVE', httpStatus: 200 }`
+   * Primary path: calls `GET /v1/tenants/me/status` in a single request (exposing `reason`
+   * and `reasons` when suspended, or `{ suspended: false, status: 'ACTIVE', reasons: [] }`
+   * when active). If the backend responds `404`/`405` (older deployment without the endpoint),
+   * falls back transparently to `GET /v1/tenants/{tenantId}` or the domain probe.
+   *
+   * - `200 OK` (`ACTIVE`) -> `{ suspended: false, status: 'ACTIVE', httpStatus: 200, reasons: [] }`
+   * - `200 OK` (`SUSPENDED`) -> `{ suspended: true, status: 'SUSPENDED', httpStatus: 200, reason, reasons }`
+   * - `401 Unauthorized` -> `{ suspended: true, status: 'SUSPENDED', httpStatus: 401, reason: 'UNKNOWN', reasons: [] }`
    * - Domain probe `403` with `code === 'MODULE_DISABLED'` -> `{ suspended: false, status: 'ACTIVE', httpStatus: 403 }`
-   *   (confirms `authenticate_api_key` succeeded on an active tenant before module gating)
-   * - Identity `403` (e.g. another tenant's UUID), `5xx`, timeout, or network failure ->
-   *   `{ suspended: false, status: 'ERROR' }` so transient outages never mark a site as suspended.
+   * - `5xx`, timeout, or network failure -> `{ suspended: false, status: 'ERROR' }`
+   *   so transient outages never mark a site as suspended.
    */
   public async getSiteStatus(options?: GetSiteStatusOptions): Promise<SiteStatusResult> {
-    if (options?.tenantId !== undefined) {
-      const validTenantId = assertUuid(options.tenantId, 'tenantId');
+    const validTenantId =
+      options?.tenantId !== undefined ? assertUuid(options.tenantId, 'tenantId') : undefined;
+
+    if (!options?.probe) {
       try {
-        const tenant = await this.identity.getTenant(validTenantId, options.requestOptions);
-        const normalizedStatus = tenant.status.trim().toUpperCase();
+        const siteStatus = await this.identity.getMyTenantStatus(options?.requestOptions);
+        const normalizedStatus = siteStatus.status.trim().toUpperCase();
         if (normalizedStatus === 'SUSPENDED' || normalizedStatus === 'INACTIVE') {
+          const reasons = Array.isArray(siteStatus.reasons) ? siteStatus.reasons : [];
+          const primaryReason =
+            (typeof siteStatus.primary_reason === 'string' && siteStatus.primary_reason.trim()) ||
+            reasons[0] ||
+            'UNKNOWN';
           return {
             suspended: true,
             status: 'SUSPENDED',
             httpStatus: 200,
+            reason: primaryReason,
+            reasons,
+          };
+        }
+        return {
+          suspended: false,
+          status: 'ACTIVE',
+          httpStatus: 200,
+          reasons: [],
+        };
+      } catch (err) {
+        const isMissingEndpoint =
+          err instanceof IkedaApiError && (err.status === 404 || err.status === 405);
+        if (!isMissingEndpoint) {
+          return classifySiteStatusError(err, false);
+        }
+        // Fallback for older backends that do not expose GET /v1/tenants/me/status yet
+      }
+    }
+
+    if (validTenantId !== undefined) {
+      try {
+        const tenant = await this.identity.getTenant(validTenantId, options?.requestOptions);
+        const normalizedStatus = tenant.status.trim().toUpperCase();
+        if (normalizedStatus === 'SUSPENDED' || normalizedStatus === 'INACTIVE') {
+          const reasons = Array.isArray(tenant.suspension_reasons)
+            ? tenant.suspension_reasons
+            : [];
+          return {
+            suspended: true,
+            status: 'SUSPENDED',
+            httpStatus: 200,
+            reason: reasons[0] ?? 'UNKNOWN',
+            reasons,
             tenant,
           };
         }
@@ -64,6 +110,7 @@ export class IkedaClient {
           suspended: false,
           status: 'ACTIVE',
           httpStatus: 200,
+          reasons: [],
           tenant,
         };
       } catch (err) {
@@ -85,6 +132,7 @@ export class IkedaClient {
         suspended: false,
         status: 'ACTIVE',
         httpStatus: 200,
+        reasons: [],
       };
     } catch (err) {
       return classifySiteStatusError(err, true);
@@ -105,6 +153,8 @@ function classifySiteStatusError(err: unknown, isDomainProbe: boolean): SiteStat
         httpStatus: 401,
         code: err.code,
         message: err.message,
+        reason: 'UNKNOWN',
+        reasons: [],
       };
     }
 

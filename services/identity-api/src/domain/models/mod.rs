@@ -9,7 +9,11 @@ pub use auth::{
     AuthError, AuthTokenResponse, AuthUserInfo, ClientMeta, LoginCandidate, LoginOutcome,
     RateLimitDecision, RefreshTokenRecord, TenantSelectionOption,
 };
-pub use tenant::{Tenant, TenantFeatures};
+pub use tenant::{
+    normalize_suspension_reasons, resolve_primary_suspension_reason, validate_suspension_reason,
+    Tenant, TenantFeatures, TenantSiteStatus, MAX_SUSPENSION_REASONS, SUSPENSION_REASON_ABUSE,
+    SUSPENSION_REASON_ADMIN, SUSPENSION_REASON_BILLING, SUSPENSION_REASON_MAINTENANCE,
+};
 pub use tenant_user::{CreatedTenantUser, TenantUser};
 pub use tenant_webhook::{
     validate_tenant_webhook_cooldown, validate_tenant_webhook_trigger_mode, TenantWebhook,

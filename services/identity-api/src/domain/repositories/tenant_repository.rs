@@ -1,4 +1,4 @@
-use crate::domain::models::Tenant;
+use crate::domain::models::{Tenant, TenantSiteStatus};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ikeda_core::error::AppError;
@@ -39,4 +39,16 @@ pub trait TenantRepository: Send + Sync {
 
     /// Soft-deletes a tenant (`deleted_at = NOW()`, `status = 'SUSPENDED'`).
     async fn soft_delete(&self, id: Uuid) -> Result<bool, AppError>;
+
+    /// Resolves the sanitized site availability status (`ACTIVE` or `SUSPENDED` + reasons)
+    /// for the tenant owning the given SHA-256 API key hash.
+    ///
+    /// Returns `Ok(None)` if the key is missing, revoked, expired, or the tenant is
+    /// soft-deleted or `INACTIVE`.
+    async fn resolve_status_by_api_key_hash(
+        &self,
+        _key_hash: &str,
+    ) -> Result<Option<TenantSiteStatus>, AppError> {
+        Ok(None)
+    }
 }

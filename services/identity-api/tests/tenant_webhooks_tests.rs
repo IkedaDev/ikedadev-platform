@@ -441,6 +441,7 @@ async fn test_tenant_webhooks_validation_rbac_and_coalesced_features_diff() {
             name: "Cafe Ikeda".to_string(),
             slug: "cafe-ikeda".to_string(),
             status: "ACTIVE".to_string(),
+            suspension_reasons: Vec::new(),
             config: json!({
                 "features": {
                     "crm": true,

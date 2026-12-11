@@ -112,13 +112,11 @@ pub fn build_with_pool(
         cfg.public_base_url.clone(),
     ) {
         (Some(token), Some(current_signing_key), Some(public_base_url)) => {
-            let base = public_base_url.trim_end_matches('/');
-            let prefix = opts.mount_prefix.trim_end_matches('/');
-            let callback_url = if !prefix.is_empty() && !base.ends_with(prefix) {
-                format!("{base}{prefix}/v1/internal/qstash/publish")
-            } else {
-                format!("{base}/v1/internal/qstash/publish")
-            };
+            let callback_url = build_webhook_callback_url(
+                &public_base_url,
+                &opts.mount_prefix,
+                "/v1/internal/qstash/publish",
+            );
             tracing::info!(%callback_url, "Upstash QStash SchedulerPort enabled.");
             let qstash_http = reqwest::Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(5))

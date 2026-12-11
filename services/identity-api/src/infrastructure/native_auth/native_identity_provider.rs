@@ -65,16 +65,22 @@ impl NativeIdentityProvider {
     async fn resolve_tenant_context(
         &self,
         tenant_id: Uuid,
-    ) -> Result<(Vec<String>, String), AppError> {
+    ) -> Result<(Vec<String>, String, Vec<String>), AppError> {
         let tenant = self.tenant_repo.find_by_id(tenant_id).await?;
         Ok(match tenant {
             Some(t) => {
                 let features = t.enabled_feature_keys();
-                (features, t.status)
+                let reasons = if t.status.eq_ignore_ascii_case("ACTIVE") {
+                    Vec::new()
+                } else {
+                    t.suspension_reasons
+                };
+                (features, t.status, reasons)
             }
             None => (
                 TenantFeatures::enabled_keys_from_config(&serde_json::json!({})),
                 "ACTIVE".to_string(),
+                Vec::new(),
             ),
         })
     }
@@ -216,7 +222,8 @@ impl IdentityProviderPort for NativeIdentityProvider {
             return Err(AuthError::InvalidCredentials);
         };
 
-        let (features, tenant_status) = self.resolve_tenant_context(chosen.tenant_id).await?;
+        let (features, tenant_status, suspension_reasons) =
+            self.resolve_tenant_context(chosen.tenant_id).await?;
 
         let is_admin = chosen
             .roles
@@ -235,6 +242,7 @@ impl IdentityProviderPort for NativeIdentityProvider {
             id: chosen.user_id,
             tenant_id: chosen.tenant_id,
             tenant_status,
+            suspension_reasons,
             email: chosen.email,
             full_name: chosen.full_name,
             roles: chosen.roles,
@@ -344,7 +352,8 @@ impl IdentityProviderPort for NativeIdentityProvider {
             return Err(AuthError::InvalidCredentials);
         }
 
-        let (features, tenant_status) = self.resolve_tenant_context(user.tenant_id).await?;
+        let (features, tenant_status, suspension_reasons) =
+            self.resolve_tenant_context(user.tenant_id).await?;
 
         let is_admin = user
             .roles
@@ -365,6 +374,7 @@ impl IdentityProviderPort for NativeIdentityProvider {
             id: user.id,
             tenant_id: user.tenant_id,
             tenant_status,
+            suspension_reasons,
             email: user.email,
             full_name: user.full_name,
             roles: user.roles,

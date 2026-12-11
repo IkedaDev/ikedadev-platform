@@ -12,7 +12,7 @@ use crate::application::use_cases::{
 };
 use crate::domain::models::{
     ApiKeySummary, AuthTokenResponse, AuthUserInfo, CreatedApiKey, CreatedTenantUser, Tenant,
-    TenantSelectionOption, TenantUser, TenantWebhook, TenantWebhookEvent,
+    TenantSelectionOption, TenantSiteStatus, TenantUser, TenantWebhook, TenantWebhookEvent,
 };
 use crate::domain::scopes::{
     ApiKeyScopeCatalog, ScopeApiGroup, ScopeDefinition, ScopeFeatureGroup,
@@ -52,6 +52,7 @@ pub struct HealthStatus {
         auth_handlers::switch_tenant,
         tenant_handlers::list_tenants,
         tenant_handlers::create_tenant,
+        tenant_handlers::get_my_tenant_status,
         tenant_handlers::get_tenant,
         tenant_handlers::patch_tenant,
         tenant_handlers::delete_tenant,
@@ -88,6 +89,8 @@ pub struct HealthStatus {
             SwitchTenantCommand,
             SwitchTenantTokenResponse,
             ApiResponse<Tenant>,
+            ApiResponse<TenantSiteStatus>,
+            TenantSiteStatus,
             PaginatedApiResponse<Tenant>,
             ApiResponse<CreatedApiKey>,
             ApiResponse<Vec<ApiKeySummary>>,
@@ -189,8 +192,9 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
         .route("/v1/auth/logout", post(logout))
         .route("/v1/auth/change-password", post(change_password))
         .route("/v1/auth/switch-tenant", post(switch_tenant))
-        // Tenants (platform:admin)
+        // Tenants (platform:admin) + sanitized API-key site status endpoint
         .route("/v1/tenants", get(list_tenants).post(create_tenant))
+        .route("/v1/tenants/me/status", get(get_my_tenant_status))
         .route(
             "/v1/tenants/{id}",
             get(get_tenant).patch(patch_tenant).delete(delete_tenant),

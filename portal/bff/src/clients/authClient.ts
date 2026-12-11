@@ -4,6 +4,7 @@ export interface NativeAuthUserInfo {
   id: string;
   tenant_id: string;
   tenant_status?: string;
+  suspension_reasons?: string[];
   email: string;
   full_name: string;
   roles: string[];

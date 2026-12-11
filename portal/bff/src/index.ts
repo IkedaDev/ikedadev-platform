@@ -35,6 +35,7 @@ import { mediaRoutes } from './routes/media.js';
 import { notificationsRoutes, platformNotificationsRoutes } from './routes/notifications.js';
 import { myPlanRoutes, platformBillingRoutes } from './routes/platformBilling.js';
 import { platformTenantsRoutes } from './routes/platformTenants.js';
+import { qstashWebhooksRoutes } from './routes/qstashWebhooks.js';
 import { publicBrandingRoutes, settingsRoutes } from './routes/settings.js';
 import { telemetryRoutes } from './routes/telemetry.js';
 
@@ -113,6 +114,9 @@ app.route('/api/branding', publicBrandingRoutes);
 
 // Public payment gateway webhook passthrough (outside requireAuth; raw body + HMAC forwarded to billing-api)
 app.route('/webhooks/gateways', gatewayWebhooksRoutes);
+
+// Public Upstash QStash callback passthrough (outside requireAuth; strict allowlist + raw body + Upstash-Signature)
+app.route('/webhooks/qstash', qstashWebhooksRoutes);
 
 // Internal HMAC-SHA256 signed billing lifecycle webhook receiver (outside browser requireAuth;
 // authenticated strictly by `X-Ikeda-Signature` + `X-Ikeda-Timestamp`)

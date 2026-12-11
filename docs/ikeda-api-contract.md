@@ -148,14 +148,15 @@ Solo **3 endpoints** implementan `ETag` (SHA-256 truncado a 24 hex entre comilla
 ## 4. Referencia de Endpoints (Los 9 Servicios)
 
 ### 4.1 `identity-api` (`:8082` | `/identity`)
-> **Nota:** No existen `/v1/tenants/me` ni `/v1/tenants/by-slug/{slug}/branding` en `identity-api`. El propio tenant se consulta con `GET /v1/tenants/{id}` (permitido si `ctx.tenant_id == id` o `platform:admin`).
+> **Nota:** Para metadatos completos del tenant se consulta `GET /v1/tenants/{id}` (permitido si `ctx.tenant_id == id` o `platform:admin`). Para chequeo sanitizado de disponibilidad del sitio en builds SSG (incluso cuando el tenant está `SUSPENDED`), usar `GET /v1/tenants/me/status` con `X-Api-Key`.
 
 | Método y Ruta | Scope / Rol Requerido | Request / Query | Response (`2xx`) |
 | :--- | :--- | :--- | :--- |
 | `GET /v1/tenants` | `platform:admin` | Query: `search?, status?(ACTIVE\|SUSPENDED\|INACTIVE), created_after?, page?, limit?` | `200` `Paginated<Tenant>` |
 | `POST /v1/tenants` | `platform:admin` | `{ slug, name, config?: {} }` | `201` `Api<Tenant>` |
+| `GET /v1/tenants/me/status` | `X-Api-Key` válida (tenant `ACTIVE` o `SUSPENDED`, no borrado) | — (sin notas internas ni cruce multi-tenant) | `200` `Api<TenantSiteStatus>` (`401` si key inválida/revocada/expirada) |
 | `GET /v1/tenants/{id}` | `platform:admin` \| propio `tenant_id` | — | `200` `Api<Tenant>` |
-| `PATCH /v1/tenants/{id}` | `platform:admin` \| `tenant:admin` propio* | `{ slug?, name?, status?, config? }` | `200` `Api<Tenant>` |
+| `PATCH /v1/tenants/{id}` | `platform:admin` \| `tenant:admin` propio* | `{ slug?, name?, status?, add_suspension_reason?, remove_suspension_reason?, suspension_reasons?, config? }` | `200` `Api<Tenant>` |
 | `DELETE /v1/tenants/{id}` | `platform:admin` (no propio) | — | `200` `Api<()>` |
 | `GET /v1/tenants/{id}/users` | `platform:admin` | — | `200` `Api<TenantUser[]>` |
 | `POST /v1/tenants/{id}/users` | `platform:admin` | `CreateTenantUserCommand` | `201` `Api<CreatedTenantUser>` |
@@ -180,12 +181,15 @@ Solo **3 endpoints** implementan `ETag` (SHA-256 truncado a 24 hex entre comilla
 | `DELETE /v1/users/{id}` | `identity:write` \| admin (no self/plat) | — | `200` `Api<()>` |
 | `PATCH /v1/users/{id}/roles` | `tenant:admin` \| `platform:admin` | `{ roles: string[] }` (1..=64) | `200` `Api<TenantUser>` |
 
-- `*PATCH /v1/tenants/{id}` como `tenant:admin`: solo permite enviar `config` (objeto JSON sin clave `"features"`, hace merge preservando `features`; `slug/name/status` deben omitirse). Cuando `platform:admin` cambia realmente `config.features` o `status`, `identity-api` invalida la caché de API Keys del tenant objetivo y dispara de forma no bloqueante los `tenant_webhooks` suscritos a `tenant.features.updated` / `tenant.status.updated`.
+- `*PATCH /v1/tenants/{id}` como `tenant:admin`: solo permite enviar `config` (objeto JSON sin clave `"features"`, hace merge preservando `features`; `slug/name/status/add_suspension_reason/remove_suspension_reason/suspension_reasons` deben omitirse).
+- **Suspensión extensible multi-razón (`suspension_reasons`):** Soporta razones independientes en `UPPER_SNAKE_CASE` (`BILLING`, `ADMIN`, `MAINTENANCE`, `ABUSE`, o códigos futuros). Agregar una razón (`add_suspension_reason`) pasa `ACTIVE` → `SUSPENDED`; quitarla (`remove_suspension_reason`) solo vuelve a `ACTIVE` cuando `suspension_reasons` queda vacío (`[]`). Un `status: "SUSPENDED"` manual sin razones agrega `"ADMIN"` por defecto; `status: "ACTIVE"` manual limpia todas las razones (override de `platform:admin`). Cuando `platform:admin` cambia realmente `config.features`, `status` o `suspension_reasons` (operaciones idempotentes *no-op* se omiten), `identity-api` invalida la caché de API Keys del tenant objetivo y dispara de forma no bloqueante los `tenant_webhooks` suscritos a `tenant.features.updated` / `tenant.status.updated`.
+- **JWT y `/auth/me`:** Los tokens RS256 emitidos por `identity-api` incluyen el claim `suspension_reasons: string[]` (junto a `tenant_status`), propagado por `portal/bff` en `GET /auth/me`.
 - **Eventos y reglas de `tenant_webhooks`:** Eventos válidos: `tenant.features.updated` (default), `tenant.status.updated`. Solo admite `trigger_mode`: `"DEBOUNCED"` (`cooldown_seconds` `70..=3600`, default `90` para superar el TTL de 60s de `CachedApiKeyValidator`) o `"MANUAL"` (`IMMEDIATE` rechazado con `400`).
 - **DTOs:**
   - `CreateTenantUserCommand`: `{ email, full_name, initial_password? (alias temporary_password), roles?: string[], must_change_password? }`.
   - `CreateApiKeyCommand`: `{ name, scopes: string[] (1..=64), expires_at?: DateTime }`.
-  - `Tenant`: `{ id, slug, name, status, config, created_at, updated_at, deleted_at }`.
+  - `Tenant`: `{ id, slug, name, status, suspension_reasons[], config, created_at, updated_at, deleted_at }`.
+  - `TenantSiteStatus`: `{ status: "ACTIVE"|"SUSPENDED", reasons: string[], primary_reason: string|null }` (prioridad `ABUSE` > `ADMIN` > `MAINTENANCE` > `BILLING` > custom; cuando `status == "ACTIVE"`, siempre `reasons: []` y `primary_reason: null`).
   - `TenantUser`: `{ id, tenant_id, email, full_name, roles[], is_active, must_change_password, last_login_at?, created_at, updated_at, deleted_at }`. `CreatedTenantUser` añade `generated_password?` (aplanado).
   - `ApiKeySummary`: `{ id, tenant_id, name, key_prefix, scopes[], is_active, expires_at, last_used_at, created_at, revoked_at }`. `CreatedApiKey`: `{ key: ApiKeySummary, raw_key }`.
   - `ApiKeyScopeCatalog`: `{ groups: [{ api, label, feature_flag?, features: [{ id, label, scopes: ScopeDef[] }] }], scopes: ScopeDef[] }` donde `ScopeDef = { scope, api, feature, action, description }`.

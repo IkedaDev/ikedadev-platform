@@ -90,7 +90,11 @@ export interface InternalBillingWebhookDeps {
   getSecret?: () => string | undefined;
   getPlatformAdminApiKey?: () => string | undefined;
   getProtectedTenantId?: () => string | undefined;
-  patchTenantStatus?: (tenantId: string, status: 'ACTIVE' | 'SUSPENDED', apiKey: string) => Promise<void>;
+  patchTenantSuspension?: (
+    tenantId: string,
+    cmd: { add_suspension_reason: 'BILLING' } | { remove_suspension_reason: 'BILLING' },
+    apiKey: string,
+  ) => Promise<void>;
 }
 
 export function createInternalBillingWebhookRoutes(deps?: InternalBillingWebhookDeps) {
@@ -100,10 +104,14 @@ export function createInternalBillingWebhookRoutes(deps?: InternalBillingWebhook
   const getPlatformAdminApiKey = deps?.getPlatformAdminApiKey ?? (() => config.PLATFORM_ADMIN_API_KEY);
   const getProtectedTenantId =
     deps?.getProtectedTenantId ?? (() => config.PLATFORM_COLLECTOR_TENANT_ID);
-  const patchTenantStatus =
-    deps?.patchTenantStatus ??
-    (async (tenantId: string, status: 'ACTIVE' | 'SUSPENDED', apiKey: string) => {
-      await identityClient.patchTenant(tenantId, { status }, { apiKeyOverride: apiKey });
+  const patchTenantSuspension =
+    deps?.patchTenantSuspension ??
+    (async (
+      tenantId: string,
+      cmd: { add_suspension_reason: 'BILLING' } | { remove_suspension_reason: 'BILLING' },
+      apiKey: string,
+    ) => {
+      await identityClient.patchTenant(tenantId, cmd, { apiKeyOverride: apiKey });
     });
 
   // POST /internal/webhooks/billing
@@ -232,14 +240,18 @@ export function createInternalBillingWebhookRoutes(deps?: InternalBillingWebhook
       );
     }
 
-    const targetStatus: 'ACTIVE' | 'SUSPENDED' = isSuspensionEvent ? 'SUSPENDED' : 'ACTIVE';
+    const patchCmd: { add_suspension_reason: 'BILLING' } | { remove_suspension_reason: 'BILLING' } =
+      isSuspensionEvent
+        ? { add_suspension_reason: 'BILLING' }
+        : { remove_suspension_reason: 'BILLING' };
 
-    await patchTenantStatus(payload.tenant_id, targetStatus, adminKey);
+    await patchTenantSuspension(payload.tenant_id, patchCmd, adminKey);
 
     return c.json({
       success: true,
       handled: true,
-      action: targetStatus === 'SUSPENDED' ? 'suspended' : 'reactivated',
+      action: isSuspensionEvent ? 'suspended' : 'reactivated',
+      reason: 'BILLING',
       tenant_id: payload.tenant_id,
       event: payload.event,
     });

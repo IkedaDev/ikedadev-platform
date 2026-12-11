@@ -194,6 +194,7 @@ impl SwitchTenantUseCase {
             id: actor_user_id,
             tenant_id: tenant.id,
             tenant_status: tenant.status.clone(),
+            suspension_reasons: Vec::new(),
             email: String::new(),
             full_name: String::new(),
             roles: vec!["platform:admin".to_string()],

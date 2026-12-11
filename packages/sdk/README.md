@@ -127,7 +127,7 @@ export const collections = {
 
 ### Site Suspension Guard for Astro SSG (Deploy Hook Integration)
 
-Register your Cloudflare Pages Deploy Hook in `identity-api` `tenant_webhooks` (`tenant.status.updated`, `DEBOUNCED >= 70s`). During static builds, `getAstroSiteStatus` runs a single memoized check per build and distinguishes `401` (`SUSPENDED`) from transient network/`5xx` errors (`ERROR`, never treated as suspended):
+Register your Cloudflare Pages Deploy Hook in `identity-api` `tenant_webhooks` (`tenant.status.updated`, `DEBOUNCED >= 70s`). During static builds, `getAstroSiteStatus` performs a single memoized call to `GET /v1/tenants/me/status` per build (with automatic fallback to legacy `GET /v1/tenants/{id}` / domain probe on `404`/`405` and `reason: 'UNKNOWN'` on `401`), exposes `reason` (`BILLING`, `ADMIN`, `MAINTENANCE`, `ABUSE`, custom codes, or `UNKNOWN`) and `reasons`, and distinguishes suspension from transient network/`5xx` errors (`ERROR`, never treated as suspended):
 
 ```astro
 ---
@@ -135,12 +135,16 @@ Register your Cloudflare Pages Deploy Hook in `identity-api` `tenant_webhooks` (
 import { getAstroSiteStatus } from '@ikedadev/sdk/astro';
 import { ikeda } from '../lib/ikeda';
 
-const siteStatus = await getAstroSiteStatus(ikeda, {
-  tenantId: import.meta.env.IKEDA_TENANT_ID,
-});
+const siteStatus = await getAstroSiteStatus(ikeda);
 ---
 {siteStatus.suspended ? (
-  <main><h1>Sitio temporalmente suspendido</h1></main>
+  <main>
+    {siteStatus.reason === 'MAINTENANCE' ? (
+      <h1>Sitio en mantenimiento programado</h1>
+    ) : (
+      <h1>Sitio temporalmente no disponible</h1>
+    )}
+  </main>
 ) : (
   <slot />
 )}

@@ -1312,7 +1312,24 @@ platformTenantsRoutes.patch('/:id/subscription/:subId', async (c) => {
     ctx,
   );
 
+  // Synchronize the BILLING suspension reason directly in identity-api so manual SaaS
+  // subscription updates from the portal do not depend solely on the outbound webhook
+  // round-trip. Never overwrites independent ADMIN/MAINTENANCE/ABUSE reasons, and preserves
+  // the anti-self-suspension guardrail for PLATFORM_COLLECTOR_TENANT_ID.
   if (parsed.data.status) {
+    const protectedTenantId = config.PLATFORM_COLLECTOR_TENANT_ID?.trim().toLowerCase();
+    const isProtectedTenant =
+      Boolean(protectedTenantId) && id.trim().toLowerCase() === protectedTenantId;
+
+    if (
+      (updated.status === 'SUSPENDED' || updated.status === 'CANCELED') &&
+      !isProtectedTenant
+    ) {
+      await identityClient.patchTenant(id, { add_suspension_reason: 'BILLING' }, { ctx });
+    } else if (updated.status === 'ACTIVE') {
+      await identityClient.patchTenant(id, { remove_suspension_reason: 'BILLING' }, { ctx });
+    }
+
     const notifEvent = mapPlatformStatusToNotificationEvent(updated.status);
     if (notifEvent) {
       await dispatchSubscriptionNotification(

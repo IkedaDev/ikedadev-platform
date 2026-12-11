@@ -337,23 +337,34 @@ La plataforma centraliza la publicación y verificación de firma en `crates/ike
 
 ---
 
-### 4.3 Configuración y Pruebas de QStash en QA sobre K3s
+### 4.3 Configuración y Pruebas de QStash en QA sobre K3s (Vía Proxy en `portal/bff`)
 
 - **Monolito en K3s vs. Local:**
   - En **K3s** (pods siempre vivos), `InMemoryWebhookScheduler` sí funciona para debounced webhooks con 1 réplica, **pero** cualquier reinicio/rollout del pod descarta timers en vuelo y la publicación programada de artículos en `content-api` queda inactiva (`NoopScheduler`). Por ello, para **QA realista y Producción** se recomienda habilitar QStash real.
-- **Requisito de Ingress en K3s:** Upstash QStash debe poder alcanzar por HTTPS público las 4 rutas de callback:
-  - `POST https://api-qa.<dominio>/identity/v1/internal/qstash/flush-webhooks`
-  - `POST https://api-qa.<dominio>/content/v1/internal/qstash/publish`
-  - `POST https://api-qa.<dominio>/content/v1/internal/qstash/flush-webhooks`
-  - `POST https://api-qa.<dominio>/catalog/v1/internal/qstash/flush-webhooks`
-  *(Asegúrate de que Cloudflare/WAF/Traefik no bloquee `User-Agent: Upstash-QStash` ni modifique el cuerpo raw del JSON, ya que alteraría el digest SHA-256 de `Upstash-Signature`).*
+- **Patrón recomendado en K3s (Cero Ingress hacia `ikeda-monolith`):**
+  - `portal/bff` expone el proxy público `POST /webhooks/qstash/:service/v1/internal/qstash/:action` (fuera de `requireAuth`, análogo a `/webhooks/gateways/:provider`), con **allowlist estricta** (`identity/flush-webhooks`, `content/publish`, `content/flush-webhooks`, `catalog/flush-webhooks`), preservando el *raw body* byte-for-byte (`arrayBuffer()`) y reenviando `Upstash-Signature` + `Content-Type` hacia `${*_API_URL}/v1/internal/qstash/${action}`.
+  - De este modo, `ikeda-monolith` (y los microservicios futuros) permanecen **100% privados (`ClusterIP`)** sin exponerse a Internet.
+  - Upstash QStash entrega a las 4 rutas públicas sobre el dominio del BFF:
+    - `POST https://platform-bff-qa.<dominio>/webhooks/qstash/identity/v1/internal/qstash/flush-webhooks`
+    - `POST https://platform-bff-qa.<dominio>/webhooks/qstash/content/v1/internal/qstash/publish`
+    - `POST https://platform-bff-qa.<dominio>/webhooks/qstash/content/v1/internal/qstash/flush-webhooks`
+    - `POST https://platform-bff-qa.<dominio>/webhooks/qstash/catalog/v1/internal/qstash/flush-webhooks`
+    *(Asegúrate de que Cloudflare/WAF/Bot Fight Mode no bloquee `User-Agent: Upstash-QStash` en `/webhooks/qstash/*` ni modifique el cuerpo raw del JSON, ya que alteraría el digest SHA-256 de `Upstash-Signature`).*
+- **Tabla de configuración de `PUBLIC_BASE_URL` (Monolito vs. Microservicios vs. Híbrido):**
+
+| Topología | `PUBLIC_BASE_URL` en Rust (`ConfigMap`) | `*_API_URL` en `portal/bff` (`ConfigMap`) | Resultado |
+| :--- | :--- | :--- | :--- |
+| **Monolito (`ikeda-monolith`)** | `https://platform-bff-qa.<dom>/webhooks/qstash` *(1 sola variable; `opts.mount_prefix` agrega `/identity`, `/content`, `/catalog`)* | `IDENTITY_API_URL=http://ikeda-monolith-svc:8080/identity`<br>`CONTENT_API_URL=http://ikeda-monolith-svc:8080/content`<br>`CATALOG_API_URL=http://ikeda-monolith-svc:8080/catalog` | Cero duplicación de prefijos; `ikeda-monolith` permanece 100% `ClusterIP`. |
+| **Microservicios (standalone)** | `identity-api`: `https://platform-bff-qa.<dom>/webhooks/qstash/identity`<br>`content-api`: `https://platform-bff-qa.<dom>/webhooks/qstash/content`<br>`catalog-api`: `https://platform-bff-qa.<dom>/webhooks/qstash/catalog` | `IDENTITY_API_URL=http://identity-api-svc:8082`<br>`CONTENT_API_URL=http://content-api-svc:8086`<br>`CATALOG_API_URL=http://catalog-api-svc:8083` | Mismas 4 URLs públicas para QStash; transición transparente cambiando solo env vars. |
+| **Híbrido** *(ej. `content-api` extraído)* | Monolito: `https://platform-bff-qa.<dom>/webhooks/qstash`<br>`content-api`: `https://platform-bff-qa.<dom>/webhooks/qstash/content` | `CONTENT_API_URL=http://content-api-svc:8086`<br>`IDENTITY_API_URL=http://ikeda-monolith-svc:8080/identity` | Cero cambios de código ni de Ingress. |
+
 - **Cómo probarlo en QA:**
   1. Al arrancar `ikeda-monolith`, verificar en los logs JSON los 4 mensajes:
      - `Upstash QStash WebhookDelayScheduler enabled for identity-api.`
      - `Upstash QStash SchedulerPort enabled.`
      - `Upstash QStash WebhookDelayScheduler enabled for content-api.`
      - `Upstash QStash WebhookDelayScheduler enabled for catalog-api.`
-  2. Probar rechazo de firma inválida: `curl -i -X POST https://api-qa.<dominio>/content/v1/internal/qstash/publish -d '{}'` → debe devolver `401 Unauthorized`.
+  2. Probar rechazo de firma inválida: `curl -i -X POST https://platform-bff-qa.<dominio>/webhooks/qstash/content/v1/internal/qstash/publish -H "Content-Type: application/json" -d '{}'` → debe devolver `401 Unauthorized` (validado en Rust).
   3. Crear un Deploy Hook en modo `DEBOUNCED` (o programar un artículo a +2 min) y verificar en el panel de Upstash QStash que el mensaje se entrega con `200 OK` al endpoint correspondiente.
 
 ---
@@ -489,7 +500,7 @@ La plataforma centraliza la publicación y verificación de firma en `crates/ike
 | `QSTASH_CURRENT_SIGNING_KEY` | **Sí** | *(vacío)* | **Secret** | Clave HS256 principal para verificar el header `Upstash-Signature` en callbacks. |
 | `QSTASH_NEXT_SIGNING_KEY` | Recomendada | *(vacío)* | **Secret** | Clave HS256 secundaria para rotación sin downtime en Upstash. |
 | `QSTASH_BASE_URL` | No | `https://qstash.upstash.io/v2/publish` | ConfigMap | Endpoint base de publicación de QStash. |
-| `PUBLIC_BASE_URL` | **Sí** | *(vacío)* | ConfigMap | URL pública HTTPS alcanzable por Upstash QStash hacia el monolito (ej. `https://api-qa.<dom>`) o hacia el servicio standalone. |
+| `PUBLIC_BASE_URL` | **Sí** | *(vacío)* | ConfigMap | URL pública HTTPS base alcanzable por Upstash QStash. Vía proxy BFF: `https://platform-bff-qa.<dom>/webhooks/qstash` en `ikeda-monolith`, o `https://platform-bff-qa.<dom>/webhooks/qstash/<modulo>` en microservicios standalone. |
 
 ---
 
@@ -580,9 +591,22 @@ La plataforma centraliza la publicación y verificación de firma en `crates/ike
 
 ## CronJob nativo de K3s para Facturación SaaS (`process-due` + `notify-expiring`)
 
-En lugar de depender de un runner externo, puedes ejecutar la evaluación diaria de mora/suspensión y los recordatorios de vencimiento directamente por la red interna del clúster apuntando a `ikeda-monolith-svc` y `portal-bff-svc` (sin exponer `ikeda-monolith` a internet):
+En lugar de depender de un runner externo, puedes ejecutar la evaluación diaria de mora/suspensión y los recordatorios de vencimiento directamente por la red interna del clúster (sin exponer `ikeda-monolith` a internet). Parametrizando `BILLING_API_URL` y `BFF_INTERNAL_URL` desde un `ConfigMap`, el mismo manifiesto funciona hoy en **Monolito** (`http://ikeda-monolith-svc:8080/billing`) y mañana en **Microservicios** (`http://billing-api-svc:8088`) sin reescribir el `CronJob`:
 
 ```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: platform-billing-cron-config
+  namespace: ikeda-prod
+data:
+  # Monolito:      http://ikeda-monolith-svc:8080/billing
+  # Microservicio: http://billing-api-svc:8088
+  BILLING_API_URL: "http://ikeda-monolith-svc:8080/billing"
+  BFF_INTERNAL_URL: "http://portal-bff-svc:4000"
+  GRACE_PERIOD_DAYS: "3"
+  DAYS_AHEAD: "7"
+---
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -607,6 +631,9 @@ spec:
                 runAsUser: 10001
                 allowPrivilegeEscalation: false
                 readOnlyRootFilesystem: true
+              envFrom:
+                - configMapRef:
+                    name: platform-billing-cron-config
               env:
                 - name: PLATFORM_ADMIN_API_KEY
                   valueFrom:
@@ -619,17 +646,17 @@ spec:
                 - |
                   echo "[1/2] Evaluating due SaaS subscriptions..."
                   curl --fail --silent --show-error -X POST \
-                    "http://ikeda-monolith-svc:8080/billing/v1/platform-subscriptions/process-due" \
+                    "${BILLING_API_URL%/}/v1/platform-subscriptions/process-due" \
                     -H "X-Api-Key: ${PLATFORM_ADMIN_API_KEY}" \
                     -H "Content-Type: application/json" \
-                    -d '{"grace_period_days": 3}'
+                    -d "{\"grace_period_days\": ${GRACE_PERIOD_DAYS:-3}}"
                   echo ""
                   echo "[2/2] Dispatching expiring_soon reminders..."
                   curl --fail --silent --show-error -X POST \
-                    "http://portal-bff-svc:4000/internal/cron/notify-expiring" \
+                    "${BFF_INTERNAL_URL%/}/internal/cron/notify-expiring" \
                     -H "X-Api-Key: ${PLATFORM_ADMIN_API_KEY}" \
                     -H "Content-Type: application/json" \
-                    -d '{"days_ahead": 7}'
+                    -d "{\"days_ahead\": ${DAYS_AHEAD:-7}}"
                   echo ""
 ```
 

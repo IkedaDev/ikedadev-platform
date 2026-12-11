@@ -28,6 +28,7 @@ fn test_identity_openapi_spec_generation() {
     assert!(openapi.paths.paths.contains_key("/v1/auth/logout"));
     assert!(openapi.paths.paths.contains_key("/v1/auth/change-password"));
     assert!(openapi.paths.paths.contains_key("/v1/tenants"));
+    assert!(openapi.paths.paths.contains_key("/v1/tenants/me/status"));
     assert!(openapi.paths.paths.contains_key("/v1/tenants/{id}"));
     assert!(openapi.paths.paths.contains_key("/v1/tenants/{id}/users"));
     assert!(openapi

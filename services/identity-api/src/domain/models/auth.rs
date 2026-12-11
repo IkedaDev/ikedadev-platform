@@ -43,6 +43,9 @@ pub struct AuthUserInfo {
     /// Current lifecycle status of the user's tenant (`"ACTIVE"` or `"SUSPENDED"`).
     #[serde(default = "default_active_tenant_status")]
     pub tenant_status: String,
+    /// Active independent suspension reason codes for the user's tenant (e.g. `["BILLING"]`, `["ADMIN"]`).
+    #[serde(default)]
+    pub suspension_reasons: Vec<String>,
     pub email: String,
     pub full_name: String,
     pub roles: Vec<String>,
