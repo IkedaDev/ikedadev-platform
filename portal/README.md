@@ -196,17 +196,16 @@ cd portal/web && npx tsc --noEmit && npm run build
 
 ---
 
-## Despliegue en Producción (Cloud Run + Cloudflare Pages)
+## Despliegue en Producción (K3s + ArgoCD + Docker Hub + Cloudflare Pages)
 
-- **Portal BFF en Google Cloud Run (`.github/workflows/portal-bff.yml`):**
-  - Se dispara automáticamente al modificar `portal/bff/**` o `.github/workflows/portal-bff.yml` en `develop` (`qa`) o `main` (`prod`).
-  - Construye la imagen Node 22 Alpine desde `context: portal/bff` (`portal/bff/Dockerfile`).
-  - Mantiene el nombre del servicio Cloud Run **`tenant-portal-bff-qa`** / **`tenant-portal-bff-prod`** para preservar los mapeos DNS existentes (ej. `https://platform-bff-qa.ikedadev.com`) y los bindings IAM (`bff-invoker`).
-  - Inyecta `GCP_IAM_AUTH=true`, las URLs privadas de los 6 microservicios (incluido `TELEMETRY_API_URL`) y el secreto opcional `PLATFORM_ADMIN_API_KEY`.
+- **Portal BFF en K3s (`.github/workflows/portal-bff-dockerhub.yml`):**
+  - Se dispara automáticamente al modificar `portal/bff/**` en `develop` (`qa`) o `main` (`prod`).
+  - Construye la imagen Node 22 Alpine desde `context: portal/bff` (`portal/bff/Dockerfile`) y la publica en Docker Hub para sincronización con ArgoCD.
+  - Se comunica por red interna del clúster con `ikeda-monolith-svc` (o microservicios independientes) y expone `POST /webhooks/gateways/:provider` para recibir webhooks firmados de Mercado Pago sin exponer `ikeda-monolith` a internet.
 - **Portal Web en Cloudflare Pages (`portal/web`):**
   - **Root directory:** `portal/web`
   - **Build command:** `npm run build`
   - **Build output directory:** `dist`
-  - **Environment variable:** `VITE_BFF_URL` apuntando al dominio público del BFF (ej. `https://platform-bff-qa.ikedadev.com`).
+  - **Environment variable:** `VITE_BFF_URL` apuntando al dominio público del BFF (ej. `https://platform-bff.ikedadev.com`).
 
-Consulta [`deploy/gcp/README.md`](../deploy/gcp/README.md) para el runbook completo de infraestructura, variables de entorno y WAF.
+Consulta [`docs/hosting-k3s-argocd.md`](../docs/hosting-k3s-argocd.md) para la guía operativa completa de infraestructura K3s + ArgoCD, variables de entorno y `CronJob` de facturación SaaS.

@@ -27,8 +27,10 @@ import { clientsRoutes } from './routes/clients.js';
 import { contentRoutes } from './routes/content.js';
 import { dashboardRoutes } from './routes/dashboard.js';
 import { eventsRoutes } from './routes/events.js';
+import { gatewayWebhooksRoutes } from './routes/gatewayWebhooks.js';
 import { identityRoutes } from './routes/identity.js';
 import { internalBillingWebhookRoutes } from './routes/internalBillingWebhook.js';
+import { internalCronRoutes } from './routes/internalCron.js';
 import { mediaRoutes } from './routes/media.js';
 import { notificationsRoutes, platformNotificationsRoutes } from './routes/notifications.js';
 import { myPlanRoutes, platformBillingRoutes } from './routes/platformBilling.js';
@@ -109,9 +111,15 @@ app.route('/auth', authRoutes);
 // Public white-label tenant branding lookup (mounted outside requireAuth)
 app.route('/api/branding', publicBrandingRoutes);
 
+// Public payment gateway webhook passthrough (outside requireAuth; raw body + HMAC forwarded to billing-api)
+app.route('/webhooks/gateways', gatewayWebhooksRoutes);
+
 // Internal HMAC-SHA256 signed billing lifecycle webhook receiver (outside browser requireAuth;
 // authenticated strictly by `X-Ikeda-Signature` + `X-Ikeda-Timestamp`)
 app.route('/internal/webhooks', internalBillingWebhookRoutes);
+
+// Internal cron endpoints (outside browser requireAuth; fail-closed X-Api-Key timingSafeEqual)
+app.route('/internal/cron', internalCronRoutes);
 
 // Protect all other `/api/*` endpoints with native session/JWT authentication
 app.use('/api/*', requireAuth);

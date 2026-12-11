@@ -193,6 +193,7 @@ impl SwitchTenantUseCase {
         let user_info = AuthUserInfo {
             id: actor_user_id,
             tenant_id: tenant.id,
+            tenant_status: tenant.status.clone(),
             email: String::new(),
             full_name: String::new(),
             roles: vec!["platform:admin".to_string()],

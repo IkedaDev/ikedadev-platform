@@ -30,6 +30,7 @@ fn test_catalog_openapi_spec_generation() {
     assert!(openapi.paths.paths.contains_key("/v1/items/{id}"));
     assert!(openapi.paths.paths.contains_key("/v1/items/search"));
     assert!(openapi.paths.paths.contains_key("/v1/items/batch"));
+    assert!(openapi.paths.paths.contains_key("/v1/items/bulk"));
     assert!(openapi.paths.paths.contains_key("/v1/items/{id}/variants"));
     assert!(openapi
         .paths
@@ -504,4 +505,444 @@ async fn test_catalog_rls_criteria_batch_and_soft_delete_on_postgres() {
     )
     .unwrap();
     assert_eq!(search_after_json["data"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn test_catalog_bulk_http_rbac_feature_guard_and_limit() {
+    use catalog_api::domain::models::{CatalogItem, CatalogItemVariant, Category};
+    use catalog_api::domain::repositories::{
+        CatalogItemRepository, CatalogItemSearchPage, CategoryRepository,
+    };
+    use ikeda_core::error::AppError;
+    use ikeda_core::tenant::{ApiKeyValidator, AuthenticatedKey};
+    use std::collections::{HashMap, HashSet};
+
+    struct StubCatRepo;
+    #[async_trait::async_trait]
+    impl CategoryRepository for StubCatRepo {
+        async fn create(&self, _t: Uuid, c: &Category) -> Result<Category, AppError> {
+            Ok(c.clone())
+        }
+        async fn find_by_id(&self, _t: Uuid, _id: Uuid) -> Result<Option<Category>, AppError> {
+            Ok(None)
+        }
+        async fn find_by_slug(&self, _t: Uuid, _s: &str) -> Result<Option<Category>, AppError> {
+            Ok(None)
+        }
+        async fn list(&self, _t: Uuid) -> Result<Vec<Category>, AppError> {
+            Ok(vec![])
+        }
+        async fn update(&self, _t: Uuid, c: &Category) -> Result<Category, AppError> {
+            Ok(c.clone())
+        }
+        async fn soft_delete(&self, _t: Uuid, _id: Uuid) -> Result<bool, AppError> {
+            Ok(true)
+        }
+    }
+
+    struct StubItemRepo;
+    #[async_trait::async_trait]
+    impl CatalogItemRepository for StubItemRepo {
+        async fn create(&self, _t: Uuid, i: &CatalogItem) -> Result<CatalogItem, AppError> {
+            Ok(i.clone())
+        }
+        async fn find_by_id(&self, _t: Uuid, _id: Uuid) -> Result<Option<CatalogItem>, AppError> {
+            Ok(None)
+        }
+        async fn find_by_sku(&self, _t: Uuid, _s: &str) -> Result<Option<CatalogItem>, AppError> {
+            Ok(None)
+        }
+        async fn find_by_ids_batch(
+            &self,
+            _t: Uuid,
+            _ids: &[Uuid],
+        ) -> Result<Vec<CatalogItem>, AppError> {
+            Ok(vec![])
+        }
+        async fn search_by_criteria(
+            &self,
+            _t: Uuid,
+            _c: &Criteria,
+        ) -> Result<CatalogItemSearchPage, AppError> {
+            Ok(CatalogItemSearchPage {
+                items: vec![],
+                total_items: 0,
+            })
+        }
+        async fn update(&self, _t: Uuid, i: &CatalogItem) -> Result<CatalogItem, AppError> {
+            Ok(i.clone())
+        }
+        async fn soft_delete(&self, _t: Uuid, _id: Uuid) -> Result<bool, AppError> {
+            Ok(true)
+        }
+        async fn add_variant(
+            &self,
+            _t: Uuid,
+            v: &CatalogItemVariant,
+        ) -> Result<CatalogItemVariant, AppError> {
+            Ok(v.clone())
+        }
+        async fn find_variant_by_id(
+            &self,
+            _t: Uuid,
+            _item_id: Uuid,
+            _vid: Uuid,
+        ) -> Result<Option<CatalogItemVariant>, AppError> {
+            Ok(None)
+        }
+        async fn update_variant(
+            &self,
+            _t: Uuid,
+            v: &CatalogItemVariant,
+        ) -> Result<CatalogItemVariant, AppError> {
+            Ok(v.clone())
+        }
+        async fn delete_variant(
+            &self,
+            _t: Uuid,
+            _item_id: Uuid,
+            _vid: Uuid,
+        ) -> Result<bool, AppError> {
+            Ok(true)
+        }
+    }
+
+    struct StubWebhookRepo;
+    #[async_trait::async_trait]
+    impl catalog_api::domain::repositories::CatalogWebhookRepository for StubWebhookRepo {
+        async fn create(
+            &self,
+            _data: catalog_api::domain::repositories::CreateCatalogWebhookData,
+        ) -> Result<catalog_api::domain::models::CatalogWebhook, AppError> {
+            unimplemented!()
+        }
+        async fn list(
+            &self,
+            _tenant_id: Uuid,
+        ) -> Result<Vec<catalog_api::domain::models::CatalogWebhook>, AppError> {
+            Ok(vec![])
+        }
+        async fn find_by_id(
+            &self,
+            _tenant_id: Uuid,
+            _id: Uuid,
+        ) -> Result<Option<catalog_api::domain::models::CatalogWebhook>, AppError> {
+            Ok(None)
+        }
+        async fn find_active_for_event(
+            &self,
+            _tenant_id: Uuid,
+            _event_name: &str,
+        ) -> Result<Vec<catalog_api::domain::models::CatalogWebhook>, AppError> {
+            Ok(vec![])
+        }
+        async fn update(
+            &self,
+            _tenant_id: Uuid,
+            _id: Uuid,
+            _data: catalog_api::domain::repositories::UpdateCatalogWebhookData,
+        ) -> Result<catalog_api::domain::models::CatalogWebhook, AppError> {
+            unimplemented!()
+        }
+        async fn record_delivery(
+            &self,
+            _tenant_id: Uuid,
+            _id: Uuid,
+            _status_code: i16,
+        ) -> Result<(), AppError> {
+            Ok(())
+        }
+        async fn mark_pending(
+            &self,
+            _tenant_id: Uuid,
+            _id: Uuid,
+        ) -> Result<Option<(bool, i32)>, AppError> {
+            Ok(None)
+        }
+        async fn claim_pending_by_id(
+            &self,
+            _tenant_id: Uuid,
+            _id: Uuid,
+        ) -> Result<Option<(catalog_api::domain::models::CatalogWebhook, i32)>, AppError> {
+            Ok(None)
+        }
+        async fn claim_all_pending(
+            &self,
+            _tenant_id: Uuid,
+        ) -> Result<Vec<(catalog_api::domain::models::CatalogWebhook, i32)>, AppError> {
+            Ok(vec![])
+        }
+        async fn soft_delete(&self, _tenant_id: Uuid, _id: Uuid) -> Result<(), AppError> {
+            Ok(())
+        }
+    }
+
+    struct MapKeyValidator(HashMap<String, AuthenticatedKey>);
+    #[async_trait::async_trait]
+    impl ApiKeyValidator for MapKeyValidator {
+        async fn validate_key_hash(
+            &self,
+            key_hash: &str,
+        ) -> Result<Option<AuthenticatedKey>, AppError> {
+            Ok(self.0.get(key_hash).cloned())
+        }
+    }
+
+    let tid = Uuid::new_v4();
+    let mut keys = HashMap::new();
+    keys.insert(
+        hash_api_key("cat_readonly"),
+        AuthenticatedKey {
+            tenant_id: tid,
+            scopes: vec!["catalog:read".to_string()],
+            enabled_features: Some(HashSet::from(["catalog".to_string()])),
+        },
+    );
+    keys.insert(
+        hash_api_key("cat_disabled"),
+        AuthenticatedKey {
+            tenant_id: tid,
+            scopes: vec!["catalog:write".to_string()],
+            enabled_features: Some(HashSet::from(["crm".to_string()])),
+        },
+    );
+    keys.insert(
+        hash_api_key("cat_write"),
+        AuthenticatedKey {
+            tenant_id: tid,
+            scopes: vec!["catalog:write".to_string()],
+            enabled_features: Some(HashSet::from(["catalog".to_string()])),
+        },
+    );
+
+    let state = AppState::new(
+        Arc::new(StubCatRepo),
+        Arc::new(StubItemRepo),
+        Arc::new(StubWebhookRepo),
+        Arc::new(MapKeyValidator(keys)),
+    );
+    let app = create_router(state);
+
+    let valid_body = serde_json::json!({
+        "duplicate_mode": "SKIP",
+        "items": [{ "item_type": "PRODUCT", "name": "Shampoo", "base_price": 5000 }]
+    });
+
+    // 1. Missing catalog:write -> 403 Forbidden
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/items/bulk")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, "cat_readonly")
+                .body(Body::from(valid_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // 2. Module catalog disabled -> 403 MODULE_DISABLED
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/items/bulk")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, "cat_disabled")
+                .body(Body::from(valid_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(json["code"], "MODULE_DISABLED");
+
+    // 3. > 200 items -> 422 Unprocessable Entity
+    let items: Vec<serde_json::Value> = (0..201)
+        .map(|i| serde_json::json!({ "item_type": "PRODUCT", "name": format!("Prod {i}"), "base_price": 1000 }))
+        .collect();
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/items/bulk")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, "cat_write")
+                .body(Body::from(
+                    serde_json::json!({ "duplicate_mode": "SKIP", "items": items }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn test_catalog_bulk_rls_isolation_on_postgres() {
+    let db_url = std::env::var("CATALOG_DATABASE_URL").unwrap_or_else(|_| {
+        "postgres://ikeda_app:ikeda_app_password@localhost:5432/catalog_db?sslmode=disable"
+            .to_string()
+    });
+
+    let pool = match sqlx::PgPool::connect(&db_url).await {
+        Ok(p) => p,
+        Err(_) => {
+            eprintln!(
+                "PostgreSQL catalog_db not reachable at {db_url}. Skipping live bulk RLS test."
+            );
+            return;
+        }
+    };
+
+    let tenant_a = Uuid::new_v4();
+    let tenant_b = Uuid::new_v4();
+    let key_a = format!("ik_cat_bulk_a_{}", Uuid::new_v4().simple());
+    let key_b = format!("ik_cat_bulk_b_{}", Uuid::new_v4().simple());
+
+    for (tid, name, raw_key) in [
+        (tenant_a, "Cat Bulk A", &key_a),
+        (tenant_b, "Cat Bulk B", &key_b),
+    ] {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SELECT set_config('app.current_tenant', $1, true)")
+            .bind(tid.to_string())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO api_keys (tenant_id, name, key_prefix, key_hash, scopes, is_active) VALUES ($1, $2, 'ik_cblk', $3, '{\"catalog:read\",\"catalog:write\"}', true)",
+        )
+        .bind(tid)
+        .bind(name)
+        .bind(hash_api_key(raw_key))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    let state = AppState::new(
+        Arc::new(SqlxCategoryRepository::new(pool.clone())),
+        Arc::new(SqlxCatalogItemRepository::new(pool.clone())),
+        Arc::new(catalog_api::infrastructure::SqlxCatalogWebhookRepository::new(pool.clone())),
+        Arc::new(CachedApiKeyValidator::new(SqlxApiKeyValidator::new(pool))),
+    );
+    let app = create_router(state);
+
+    // Tenant B creates a category and a product with SKU
+    let cat_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/categories")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_b)
+                .body(Body::from(
+                    serde_json::json!({
+                        "name": "Privada B",
+                        "slug": format!("privada-b-{}", Uuid::new_v4().simple())
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cat_res.status(), StatusCode::CREATED);
+    let cat_b_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(cat_res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let cat_b_id = cat_b_json["data"]["id"].as_str().unwrap().to_string();
+
+    let shared_sku = format!("SKU-{}", Uuid::new_v4().simple());
+    let res_b = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/items/bulk")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_b)
+                .body(Body::from(
+                    serde_json::json!({
+                        "duplicate_mode": "UPSERT",
+                        "items": [{
+                            "item_type": "PRODUCT",
+                            "name": "Tenant B Product",
+                            "sku": shared_sku,
+                            "category_id": cat_b_id,
+                            "base_price": 25000
+                        }]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_b.status(), StatusCode::OK);
+
+    // Tenant A imports in UPSERT mode with same SKU + another row targeting Tenant B's category_id
+    let res_a = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/items/bulk")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_a)
+                .body(Body::from(
+                    serde_json::json!({
+                        "duplicate_mode": "UPSERT",
+                        "items": [
+                            {
+                                "row_number": 2,
+                                "tenant_id": tenant_b,
+                                "item_type": "PRODUCT",
+                                "name": "Tenant A Own Product",
+                                "sku": shared_sku,
+                                "base_price": 9900
+                            },
+                            {
+                                "row_number": 3,
+                                "item_type": "PRODUCT",
+                                "name": "Cross Tenant Cat",
+                                "category_id": cat_b_id,
+                                "base_price": 5000
+                            }
+                        ]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_a.status(), StatusCode::OK);
+    let body_a: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res_a.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(body_a["data"]["created"], 1);
+    assert_eq!(body_a["data"]["updated"], 0);
+    assert_eq!(body_a["data"]["failed"], 1);
+    assert_eq!(body_a["data"]["errors"][0]["row"], 3);
 }

@@ -190,10 +190,12 @@ export function createInternalBillingWebhookRoutes(deps?: InternalBillingWebhook
       occurred_at: payload.occurred_at ?? new Date().toISOString(),
     });
 
-    if (
-      payload.event !== 'platform.subscription.suspended' &&
-      payload.event !== 'platform.subscription.reactivated'
-    ) {
+    const isSuspensionEvent =
+      payload.event === 'platform.subscription.suspended' ||
+      payload.event === 'platform.subscription.canceled';
+    const isReactivationEvent = payload.event === 'platform.subscription.reactivated';
+
+    if (!isSuspensionEvent && !isReactivationEvent) {
       return c.json({
         success: true,
         handled: true,
@@ -205,7 +207,7 @@ export function createInternalBillingWebhookRoutes(deps?: InternalBillingWebhook
 
     // Anti-self-suspension guardrail: never suspend the platform collector/home tenant
     if (
-      payload.event === 'platform.subscription.suspended' &&
+      isSuspensionEvent &&
       protectedTenantId &&
       payload.tenant_id.toLowerCase() === protectedTenantId
     ) {
@@ -230,8 +232,7 @@ export function createInternalBillingWebhookRoutes(deps?: InternalBillingWebhook
       );
     }
 
-    const targetStatus: 'ACTIVE' | 'SUSPENDED' =
-      payload.event === 'platform.subscription.suspended' ? 'SUSPENDED' : 'ACTIVE';
+    const targetStatus: 'ACTIVE' | 'SUSPENDED' = isSuspensionEvent ? 'SUSPENDED' : 'ACTIVE';
 
     await patchTenantStatus(payload.tenant_id, targetStatus, adminKey);
 

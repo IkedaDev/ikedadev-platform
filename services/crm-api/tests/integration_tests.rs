@@ -24,6 +24,7 @@ fn test_crm_openapi_spec_generation() {
     assert!(openapi.paths.paths.contains_key("/v1/clients"));
     assert!(openapi.paths.paths.contains_key("/v1/clients/{id}"));
     assert!(openapi.paths.paths.contains_key("/v1/clients/search"));
+    assert!(openapi.paths.paths.contains_key("/v1/clients/bulk"));
 }
 
 #[tokio::test]
@@ -332,4 +333,338 @@ async fn test_crm_rls_isolation_tax_id_uniqueness_and_criteria_search() {
         .await
         .unwrap();
     assert_eq!(res_unauth.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn test_crm_bulk_http_rbac_feature_guard_and_limit() {
+    use crm_api::domain::models::{Client, ClientCustomField, ClientTag};
+    use crm_api::domain::repositories::{
+        ClientRepository, ClientSearchPage, ClientTagRepository, CustomFieldRepository,
+    };
+    use ikeda_core::error::AppError;
+    use ikeda_core::tenant::{ApiKeyValidator, AuthenticatedKey};
+    use std::collections::{HashMap, HashSet};
+
+    struct StubClientRepo;
+    #[async_trait::async_trait]
+    impl ClientRepository for StubClientRepo {
+        async fn create(&self, _t: Uuid, c: &Client) -> Result<Client, AppError> {
+            Ok(c.clone())
+        }
+        async fn find_by_id(&self, _t: Uuid, _id: Uuid) -> Result<Option<Client>, AppError> {
+            Ok(None)
+        }
+        async fn find_by_email(&self, _t: Uuid, _e: &str) -> Result<Option<Client>, AppError> {
+            Ok(None)
+        }
+        async fn find_by_tax_id(&self, _t: Uuid, _tx: &str) -> Result<Option<Client>, AppError> {
+            Ok(None)
+        }
+        async fn update(&self, _t: Uuid, c: &Client) -> Result<Client, AppError> {
+            Ok(c.clone())
+        }
+        async fn soft_delete(&self, _t: Uuid, _id: Uuid) -> Result<bool, AppError> {
+            Ok(true)
+        }
+        async fn search(&self, _t: Uuid, _c: &Criteria) -> Result<ClientSearchPage, AppError> {
+            Ok(ClientSearchPage {
+                items: vec![],
+                total_items: 0,
+            })
+        }
+    }
+
+    struct StubCfRepo;
+    #[async_trait::async_trait]
+    impl CustomFieldRepository for StubCfRepo {
+        async fn list(&self, _t: Uuid) -> Result<Vec<ClientCustomField>, AppError> {
+            Ok(vec![])
+        }
+        async fn count(&self, _t: Uuid) -> Result<usize, AppError> {
+            Ok(0)
+        }
+        async fn find_by_id(
+            &self,
+            _t: Uuid,
+            _id: Uuid,
+        ) -> Result<Option<ClientCustomField>, AppError> {
+            Ok(None)
+        }
+        async fn find_by_key(
+            &self,
+            _t: Uuid,
+            _k: &str,
+        ) -> Result<Option<ClientCustomField>, AppError> {
+            Ok(None)
+        }
+        async fn create(
+            &self,
+            _t: Uuid,
+            f: &ClientCustomField,
+        ) -> Result<ClientCustomField, AppError> {
+            Ok(f.clone())
+        }
+        async fn update(
+            &self,
+            _t: Uuid,
+            f: &ClientCustomField,
+        ) -> Result<ClientCustomField, AppError> {
+            Ok(f.clone())
+        }
+        async fn delete(&self, _t: Uuid, _id: Uuid) -> Result<bool, AppError> {
+            Ok(true)
+        }
+    }
+
+    struct StubTagRepo;
+    #[async_trait::async_trait]
+    impl ClientTagRepository for StubTagRepo {
+        async fn list(&self, _t: Uuid) -> Result<Vec<ClientTag>, AppError> {
+            Ok(vec![])
+        }
+        async fn count(&self, _t: Uuid) -> Result<usize, AppError> {
+            Ok(0)
+        }
+        async fn find_by_id(&self, _t: Uuid, _id: Uuid) -> Result<Option<ClientTag>, AppError> {
+            Ok(None)
+        }
+        async fn find_by_name_ci(&self, _t: Uuid, _n: &str) -> Result<Option<ClientTag>, AppError> {
+            Ok(None)
+        }
+        async fn create(&self, _t: Uuid, tag: &ClientTag) -> Result<ClientTag, AppError> {
+            Ok(tag.clone())
+        }
+        async fn update_with_propagation(
+            &self,
+            _t: Uuid,
+            tag: &ClientTag,
+            _old: Option<&str>,
+        ) -> Result<ClientTag, AppError> {
+            Ok(tag.clone())
+        }
+        async fn delete(&self, _t: Uuid, _id: Uuid) -> Result<bool, AppError> {
+            Ok(true)
+        }
+    }
+
+    struct MapKeyValidator(HashMap<String, AuthenticatedKey>);
+    #[async_trait::async_trait]
+    impl ApiKeyValidator for MapKeyValidator {
+        async fn validate_key_hash(
+            &self,
+            key_hash: &str,
+        ) -> Result<Option<AuthenticatedKey>, AppError> {
+            Ok(self.0.get(key_hash).cloned())
+        }
+    }
+
+    let tid = Uuid::new_v4();
+    let mut keys = HashMap::new();
+    keys.insert(
+        hash_api_key("key_readonly"),
+        AuthenticatedKey {
+            tenant_id: tid,
+            scopes: vec!["crm:read".to_string()],
+            enabled_features: Some(HashSet::from(["crm".to_string()])),
+        },
+    );
+    keys.insert(
+        hash_api_key("key_disabled"),
+        AuthenticatedKey {
+            tenant_id: tid,
+            scopes: vec!["crm:write".to_string()],
+            enabled_features: Some(HashSet::from(["catalog".to_string()])),
+        },
+    );
+    keys.insert(
+        hash_api_key("key_write"),
+        AuthenticatedKey {
+            tenant_id: tid,
+            scopes: vec!["crm:write".to_string()],
+            enabled_features: Some(HashSet::from(["crm".to_string()])),
+        },
+    );
+
+    let state = AppState::new(
+        Arc::new(StubClientRepo),
+        Arc::new(StubCfRepo),
+        Arc::new(StubTagRepo),
+        Arc::new(MapKeyValidator(keys)),
+    );
+    let app = create_router(state);
+
+    let valid_body = serde_json::json!({
+        "duplicate_mode": "SKIP",
+        "items": [{ "full_name": "Test Client" }]
+    });
+
+    // 1. Missing crm:write -> 403 Forbidden
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/clients/bulk")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, "key_readonly")
+                .body(Body::from(valid_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // 2. Module crm disabled -> 403 MODULE_DISABLED
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/clients/bulk")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, "key_disabled")
+                .body(Body::from(valid_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json["code"], "MODULE_DISABLED");
+
+    // 3. > 200 items -> 422 Unprocessable Entity
+    let items: Vec<serde_json::Value> = (0..201)
+        .map(|i| serde_json::json!({ "full_name": format!("Client {i}") }))
+        .collect();
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/clients/bulk")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, "key_write")
+                .body(Body::from(
+                    serde_json::json!({ "duplicate_mode": "SKIP", "items": items }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn test_crm_bulk_rls_isolation_on_postgres() {
+    let db_url = std::env::var("CRM_DATABASE_URL").unwrap_or_else(|_| {
+        "postgres://ikeda_app:ikeda_app_password@localhost:5432/crm_db?sslmode=disable".to_string()
+    });
+
+    let pool = match sqlx::PgPool::connect(&db_url).await {
+        Ok(p) => p,
+        Err(_) => {
+            eprintln!("PostgreSQL crm_db not reachable at {db_url}. Skipping live bulk RLS test.");
+            return;
+        }
+    };
+
+    let tenant_a = Uuid::new_v4();
+    let tenant_b = Uuid::new_v4();
+    let key_a = format!("ikeda_bulk_a_{}", Uuid::new_v4().simple());
+    let key_b = format!("ikeda_bulk_b_{}", Uuid::new_v4().simple());
+
+    for (tid, name, raw_key) in [(tenant_a, "Bulk A", &key_a), (tenant_b, "Bulk B", &key_b)] {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SELECT set_config('app.current_tenant', $1, true)")
+            .bind(tid.to_string())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO api_keys (tenant_id, name, key_prefix, key_hash, scopes, is_active) VALUES ($1, $2, 'ikeda_blk', $3, '{\"crm:read\",\"crm:write\"}', true)",
+        )
+        .bind(tid)
+        .bind(name)
+        .bind(hash_api_key(raw_key))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    let state = AppState::new(
+        Arc::new(SqlxClientRepository::new(pool.clone())),
+        Arc::new(SqlxCustomFieldRepository::new(pool.clone())),
+        Arc::new(SqlxClientTagRepository::new(pool.clone())),
+        Arc::new(SqlxApiKeyValidator::new(pool)),
+    );
+    let app = create_router(state);
+
+    let shared_email = format!("shared-{}@example.com", Uuid::new_v4().simple());
+    let shared_tax = format!("99.{:03}-K", (Uuid::new_v4().as_u128() % 999));
+
+    // Tenant B creates a client first
+    let res_b = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/clients/bulk")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_b)
+                .body(Body::from(
+                    serde_json::json!({
+                        "duplicate_mode": "UPSERT",
+                        "items": [{
+                            "full_name": "Tenant B Original",
+                            "email": shared_email,
+                            "tax_id": shared_tax
+                        }]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_b.status(), StatusCode::OK);
+
+    // Tenant A imports in UPSERT mode with same email/tax_id and injected tenant_id=tenant_b
+    let res_a = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/clients/bulk")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_a)
+                .body(Body::from(
+                    serde_json::json!({
+                        "duplicate_mode": "UPSERT",
+                        "items": [{
+                            "tenant_id": tenant_b,
+                            "full_name": "Tenant A Own Copy",
+                            "email": shared_email,
+                            "tax_id": shared_tax
+                        }]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_a.status(), StatusCode::OK);
+    let body_a: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res_a.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    // Must create a NEW record in Tenant A (not update Tenant B!)
+    assert_eq!(body_a["data"]["created"], 1);
+    assert_eq!(body_a["data"]["updated"], 0);
 }

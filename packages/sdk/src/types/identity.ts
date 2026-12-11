@@ -1,3 +1,5 @@
+import type { RequestOptions } from './core.js';
+
 export type TenantStatus = 'ACTIVE' | 'SUSPENDED' | 'INACTIVE' | (string & {});
 
 export type ThemeMode = 'light' | 'dark' | 'system';
@@ -75,4 +77,45 @@ export interface TenantBranding {
   name: string;
   branding: TenantBrandingConfig;
   locale: TenantLocaleConfig;
+}
+
+/**
+ * High-level site availability status for Astro SSG / SSR suspension checks.
+ *
+ * - `'ACTIVE'`: Authenticated tenant is active and serving normally.
+ * - `'SUSPENDED'`: Tenant is suspended or API key was rejected with `401 Unauthorized`.
+ * - `'ERROR'`: Transient network, timeout, `5xx`, or unexpected non-`401` error (never treated as suspended).
+ */
+export type SiteStatusState = 'ACTIVE' | 'SUSPENDED' | 'ERROR';
+
+export interface SiteStatusProbeConfig {
+  /** Domain service to probe when `tenantId` is omitted (default: `'content'`). */
+  service?: 'content' | 'catalog';
+  /** Relative authenticated endpoint path (default: `'/v1/sections'` or `'/v1/categories'`). */
+  path?: string;
+}
+
+export interface GetSiteStatusOptions {
+  /**
+   * Optional tenant UUID. When provided, probes `GET /v1/tenants/{tenantId}` on `identity-api`
+   * (recommended: works regardless of commercial modules and returns `tenant` metadata).
+   */
+  tenantId?: string;
+  /**
+   * Lightweight domain probe used when `tenantId` is omitted.
+   * Defaults to `{ service: 'content', path: '/v1/sections' }` with `?limit=1`.
+   */
+  probe?: SiteStatusProbeConfig;
+  /** Per-request options (`timeoutMs`, `signal`, `requestId`, etc.). */
+  requestOptions?: RequestOptions;
+}
+
+export interface SiteStatusResult {
+  suspended: boolean;
+  status: SiteStatusState;
+  httpStatus?: number;
+  code?: string;
+  message?: string;
+  /** Populated when probed via `identity` (`tenantId` provided) and the tenant was retrieved. */
+  tenant?: Tenant;
 }

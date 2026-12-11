@@ -62,11 +62,20 @@ impl NativeIdentityProvider {
         }
     }
 
-    async fn resolve_tenant_features(&self, tenant_id: Uuid) -> Result<Vec<String>, AppError> {
+    async fn resolve_tenant_context(
+        &self,
+        tenant_id: Uuid,
+    ) -> Result<(Vec<String>, String), AppError> {
         let tenant = self.tenant_repo.find_by_id(tenant_id).await?;
         Ok(match tenant {
-            Some(t) => t.enabled_feature_keys(),
-            None => TenantFeatures::enabled_keys_from_config(&serde_json::json!({})),
+            Some(t) => {
+                let features = t.enabled_feature_keys();
+                (features, t.status)
+            }
+            None => (
+                TenantFeatures::enabled_keys_from_config(&serde_json::json!({})),
+                "ACTIVE".to_string(),
+            ),
         })
     }
 }
@@ -207,11 +216,25 @@ impl IdentityProviderPort for NativeIdentityProvider {
             return Err(AuthError::InvalidCredentials);
         };
 
-        let features = self.resolve_tenant_features(chosen.tenant_id).await?;
+        let (features, tenant_status) = self.resolve_tenant_context(chosen.tenant_id).await?;
+
+        let is_admin = chosen
+            .roles
+            .iter()
+            .any(|r| r == "tenant:admin" || r == "platform:admin");
+        if tenant_status.eq_ignore_ascii_case("SUSPENDED") && !is_admin {
+            return Err(AuthError::InvalidCredentials);
+        }
+        if !tenant_status.eq_ignore_ascii_case("ACTIVE")
+            && !tenant_status.eq_ignore_ascii_case("SUSPENDED")
+        {
+            return Err(AuthError::InvalidCredentials);
+        }
 
         let user_info = AuthUserInfo {
             id: chosen.user_id,
             tenant_id: chosen.tenant_id,
+            tenant_status,
             email: chosen.email,
             full_name: chosen.full_name,
             roles: chosen.roles,
@@ -321,11 +344,27 @@ impl IdentityProviderPort for NativeIdentityProvider {
             return Err(AuthError::InvalidCredentials);
         }
 
-        let features = self.resolve_tenant_features(user.tenant_id).await?;
+        let (features, tenant_status) = self.resolve_tenant_context(user.tenant_id).await?;
+
+        let is_admin = user
+            .roles
+            .iter()
+            .any(|r| r == "tenant:admin" || r == "platform:admin");
+        if (tenant_status.eq_ignore_ascii_case("SUSPENDED") && !is_admin)
+            || (!tenant_status.eq_ignore_ascii_case("ACTIVE")
+                && !tenant_status.eq_ignore_ascii_case("SUSPENDED"))
+        {
+            let _ = self
+                .refresh_repo
+                .revoke_all_for_user(tenant_id, user_id, None)
+                .await;
+            return Err(AuthError::InvalidCredentials);
+        }
 
         let user_info = AuthUserInfo {
             id: user.id,
             tenant_id: user.tenant_id,
+            tenant_status,
             email: user.email,
             full_name: user.full_name,
             roles: user.roles,

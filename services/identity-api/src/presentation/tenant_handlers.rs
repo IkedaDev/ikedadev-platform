@@ -276,6 +276,15 @@ pub async fn delete_tenant(
     }
     let use_case = DeleteTenantUseCase::new(state.tenant_repo.clone());
     use_case.execute(id).await?;
+    // Strictly scoped to target tenant `id`: purge only this tenant's cached API keys
+    // and dispatch non-blocking `tenant.status.updated` webhooks under target tenant RLS.
+    state.api_key_validator.invalidate_tenant(id).await;
+    tenant_webhook_use_cases::dispatch_tenant_lifecycle_event_async(
+        state.webhook_repo.clone(),
+        state.webhook_scheduler.clone(),
+        id,
+        TenantWebhookEvent::StatusUpdated,
+    );
     Ok(Json(ApiResponse::message("Tenant deleted successfully")))
 }
 

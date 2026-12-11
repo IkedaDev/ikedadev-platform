@@ -1,9 +1,10 @@
 use super::state::AppState;
 use crate::application::use_cases::webhook_use_cases::dispatch_catalog_webhooks_async;
 use crate::application::use_cases::{
-    BatchCatalogItemsQuery, CreateCatalogItemCommand, CreateCatalogItemUseCase,
-    DeleteCatalogItemUseCase, GetCatalogItemUseCase, GetCatalogItemsBatchUseCase,
-    SearchCatalogItemsUseCase, UpdateCatalogItemCommand, UpdateCatalogItemUseCase,
+    BatchCatalogItemsQuery, BulkImportCatalogItemsCommand, BulkImportCatalogItemsUseCase,
+    BulkImportResult, CreateCatalogItemCommand, CreateCatalogItemUseCase, DeleteCatalogItemUseCase,
+    GetCatalogItemUseCase, GetCatalogItemsBatchUseCase, SearchCatalogItemsUseCase,
+    UpdateCatalogItemCommand, UpdateCatalogItemUseCase,
 };
 use crate::domain::models::{CatalogItem, CatalogWebhookEvent};
 use axum::{
@@ -227,6 +228,42 @@ pub async fn batch_get_items(
     let uc = GetCatalogItemsBatchUseCase::new(state.item_repo.clone());
     let items = uc.execute(tenant.tenant_id, query.ids).await?;
     Ok(Json(ApiResponse::ok(items)))
+}
+
+/// Bulk-imports up to 200 catalog items in a single JSON request with partial-success reporting.
+#[utoipa::path(
+    post,
+    path = "/v1/items/bulk",
+    tag = "Items",
+    request_body = BulkImportCatalogItemsCommand,
+    responses(
+        (status = 200, description = "Bulk import processed (partial success)", body = ApiResponse<BulkImportResult>),
+        (status = 422, description = "Invalid batch size (must be 1..=200 items)", body = ApiResponse<serde_json::Value>),
+        (status = 403, description = "Missing scope catalog:write or module disabled", body = ApiResponse<serde_json::Value>),
+        (status = 401, description = "Unauthorized", body = ApiResponse<serde_json::Value>)
+    )
+)]
+pub async fn bulk_import_items(
+    State(state): State<AppState>,
+    tenant: TenantContext,
+    Json(cmd): Json<BulkImportCatalogItemsCommand>,
+) -> Result<impl IntoResponse, AppError> {
+    tenant.require_feature("catalog")?;
+    require_catalog_write(&tenant)?;
+    let uc =
+        BulkImportCatalogItemsUseCase::new(state.category_repo.clone(), state.item_repo.clone())
+            .with_allow_http_urls(state.allow_http_urls);
+    let summary = uc.execute(tenant.tenant_id, cmd).await?;
+    if summary.created > 0 || summary.updated > 0 {
+        dispatch_catalog_webhooks_async(
+            state.webhook_repo.clone(),
+            state.webhook_scheduler.clone(),
+            tenant.tenant_id,
+            CatalogWebhookEvent::ItemChanged,
+            Uuid::nil(),
+        );
+    }
+    Ok(Json(ApiResponse::ok(summary)))
 }
 
 #[cfg(test)]

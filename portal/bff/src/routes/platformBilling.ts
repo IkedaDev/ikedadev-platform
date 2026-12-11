@@ -6,11 +6,7 @@ import { UpstreamApiError } from '../clients/http.js';
 import { identityClient } from '../clients/identityClient.js';
 import { telemetryClient } from '../clients/telemetryClient.js';
 import { getAuthRequestContext as getCtx } from '../middleware/auth.js';
-import {
-  dispatchSubscriptionNotification,
-  dispatchSubscriptionNotificationsAsync,
-  type SubscriptionNotificationEvent,
-} from '../notifications/subscriptionNotifications.js';
+import { dispatchSubscriptionNotification } from '../notifications/subscriptionNotifications.js';
 import type { Invoice, PlatformSubscription, Tenant } from '../types/platform.js';
 
 const ONLINE_GATEWAY_PROVIDERS = ['MERCADOPAGO', 'TRANSBANK', 'KHIPU', 'PAYPAL', 'STRIPE'] as const;
@@ -196,35 +192,10 @@ platformBillingRoutes.post('/process-due', async (c) => {
       422,
     );
   }
+  // Lifecycle emails (`past_due` / `suspended`) with real amount, currency, and
+  // grace_period_ends_at are dispatched exclusively via billing-api's signed outbound
+  // webhook to `POST /internal/webhooks/billing` (avoiding duplicate $0 notifications).
   const result = await billingClient.processDuePlatformSubscriptions(parsed.data, ctx);
-
-  // Non-blocking notification dispatch for any newly transitioned PAST_DUE / SUSPENDED subscriptions
-  const nowIso = new Date().toISOString();
-  const events: SubscriptionNotificationEvent[] = [];
-  for (const t of result.transitions ?? []) {
-    const eventType =
-      t.new_status === 'PAST_DUE'
-        ? 'platform.subscription.past_due'
-        : t.new_status === 'SUSPENDED'
-          ? 'platform.subscription.suspended'
-          : null;
-    if (!eventType) continue;
-    events.push({
-      event_type: eventType,
-      scope: 'platform_tenant',
-      tenant_id: t.tenant_id,
-      subscription_id: t.subscription_id,
-      status: t.new_status,
-      plan_code: t.plan_code,
-      current_period_end: nowIso,
-      grace_period_ends_at: null,
-      amount: 0,
-      currency: 'CLP',
-      minor_unit_decimals: 0,
-      occurred_at: nowIso,
-    });
-  }
-  dispatchSubscriptionNotificationsAsync(events, ctx);
 
   return c.json({ success: true, data: result });
 });

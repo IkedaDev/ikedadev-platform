@@ -585,3 +585,178 @@ async fn test_image_url_validation_gallery_limits_and_patch_clear() {
     assert_eq!(cleared.image_url, None);
     assert!(cleared.gallery_urls.is_empty());
 }
+
+#[tokio::test]
+async fn test_bulk_import_catalog_tenant_isolation_anti_idor_and_validation() {
+    let cat_repo = Arc::new(MockCategoryRepo::default());
+    let item_repo = Arc::new(MockItemRepo::default());
+
+    let tenant_a = Uuid::new_v4();
+    let tenant_b = Uuid::new_v4();
+
+    let create_cat = CreateCategoryUseCase::new(cat_repo.clone());
+    let cat_a = create_cat
+        .execute(
+            tenant_a,
+            CreateCategoryCommand {
+                parent_id: None,
+                name: "Peluquería".to_string(),
+                slug: "peluqueria".to_string(),
+                description: None,
+                display_order: 0,
+                is_active: None,
+            },
+        )
+        .await
+        .unwrap();
+    let cat_b = create_cat
+        .execute(
+            tenant_b,
+            CreateCategoryCommand {
+                parent_id: None,
+                name: "Privada B".to_string(),
+                slug: "privada-b".to_string(),
+                description: None,
+                display_order: 0,
+                is_active: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    // Tenant B has an existing product with SKU "SKU-SHARED"
+    let create_item = CreateCatalogItemUseCase::new(cat_repo.clone(), item_repo.clone());
+    let item_b = create_item
+        .execute(
+            tenant_b,
+            CreateCatalogItemCommand {
+                category_id: Some(cat_b.id),
+                sku: Some("SKU-SHARED".to_string()),
+                name: "Original Tenant B Product".to_string(),
+                description: None,
+                image_url: None,
+                gallery_urls: vec![],
+                base_price: 50000,
+                currency: Some("CLP".to_string()),
+                tax_rate_bps: None,
+                tax_included: None,
+                details: ItemDetails::Product {
+                    unit_of_measure: Some("UNIT".to_string()),
+                    track_inventory: false,
+                },
+                is_active: Some(true),
+                metadata: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let bulk_uc = BulkImportCatalogItemsUseCase::new(cat_repo.clone(), item_repo.clone());
+
+    let raw_json = serde_json::json!({
+        "duplicate_mode": "UPSERT",
+        "items": [
+            {
+                "row_number": 2,
+                "tenant_id": tenant_b,
+                "item_type": "PRODUCT",
+                "name": "Tenant A Same SKU",
+                "sku": "SKU-SHARED",
+                "category_name": "peluquería",
+                "base_price": 12000,
+                "currency": "CLP"
+            },
+            {
+                "row_number": 3,
+                "item_type": "SERVICE",
+                "name": "Corte Sin SKU",
+                "base_price": 15000,
+                "duration_minutes": 30
+            },
+            {
+                "row_number": 4,
+                "item_type": "SERVICE",
+                "name": "Corte Sin SKU",
+                "base_price": 15000,
+                "duration_minutes": 30
+            },
+            {
+                "row_number": 5,
+                "item_type": "PRODUCT",
+                "name": "Cross Tenant Category Attack",
+                "category_id": cat_b.id,
+                "base_price": 1000
+            },
+            {
+                "row_number": 6,
+                "item_type": "PRODUCT",
+                "name": "XSS Image",
+                "image_url": "javascript:alert(1)",
+                "base_price": 1000
+            },
+            {
+                "row_number": 7,
+                "item_type": "PRODUCT",
+                "name": "Bad Currency",
+                "base_price": 1000,
+                "currency": "INVALID"
+            },
+            {
+                "row_number": 8,
+                "item_type": "PRODUCT",
+                "name": "Negative Price",
+                "base_price": -100,
+                "currency": "CLP"
+            }
+        ]
+    });
+    let cmd: BulkImportCatalogItemsCommand = serde_json::from_value(raw_json).unwrap();
+    let res = bulk_uc.execute(tenant_a, cmd).await.unwrap();
+
+    assert_eq!(res.created, 3);
+    assert_eq!(res.updated, 0);
+    assert_eq!(res.skipped, 0);
+    assert_eq!(res.failed, 4);
+    assert_eq!(
+        res.errors.iter().map(|e| e.row).collect::<Vec<_>>(),
+        vec![5, 6, 7, 8]
+    );
+
+    // Tenant B item must be completely untouched
+    let reloaded_b = item_repo
+        .find_by_id(tenant_b, item_b.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reloaded_b.name, "Original Tenant B Product");
+    assert_eq!(reloaded_b.base_price, 50000);
+
+    // Tenant A item resolved category_name to cat_a.id
+    let created_a = item_repo
+        .find_by_sku(tenant_a, "SKU-SHARED")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(created_a.category_id, Some(cat_a.id));
+
+    // > 200 items must fail with 422 UnprocessableEntity
+    let too_many: Vec<BulkCatalogItemInput> = (0..201)
+        .map(|i| BulkCatalogItemInput {
+            item_type: "PRODUCT".to_string(),
+            name: format!("Item {i}"),
+            base_price: 1000,
+            ..Default::default()
+        })
+        .collect();
+    let err = bulk_uc
+        .execute(
+            tenant_a,
+            BulkImportCatalogItemsCommand {
+                duplicate_mode: DuplicateMode::Skip,
+                items: too_many,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::UnprocessableEntity { .. }));
+}

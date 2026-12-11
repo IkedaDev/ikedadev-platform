@@ -953,3 +953,205 @@ async fn test_client_tags_catalog_rename_propagation_and_canonicalization() {
         vec!["Cliente VIP".to_string(), "Convenio".to_string()]
     );
 }
+
+#[tokio::test]
+async fn test_bulk_import_clients_tenant_isolation_upsert_metadata_merge_and_no_key_create() {
+    let client_repo = Arc::new(MockClientRepository::default());
+    let cf_repo = Arc::new(MockCustomFieldRepository::default());
+    let tag_repo = Arc::new(MockClientTagRepository::default());
+
+    let tenant_a = Uuid::new_v4();
+    let tenant_b = Uuid::new_v4();
+
+    // Seed tags & custom fields strictly per tenant
+    CreateClientTagUseCase::new(tag_repo.clone())
+        .execute(
+            tenant_a,
+            CreateClientTagCommand {
+                name: "VIP".to_string(),
+                tone: crate::domain::models::TagTone::Blue,
+            },
+        )
+        .await
+        .unwrap();
+    CreateClientTagUseCase::new(tag_repo.clone())
+        .execute(
+            tenant_b,
+            CreateClientTagCommand {
+                name: "SoloTenantB".to_string(),
+                tone: crate::domain::models::TagTone::Red,
+            },
+        )
+        .await
+        .unwrap();
+
+    CreateCustomFieldUseCase::new(cf_repo.clone())
+        .execute(
+            tenant_a,
+            CreateCustomFieldCommand {
+                label: "Plan".to_string(),
+                key: Some("plan".to_string()),
+                field_type: crate::domain::models::CustomFieldType::Select,
+                options: vec!["Basic".to_string(), "Pro".to_string()],
+                placeholder: None,
+                is_required: false,
+                sort_order: 0,
+            },
+        )
+        .await
+        .unwrap();
+
+    // Seed Tenant B client with email + tax_id
+    let create_uc = CreateClientUseCase::new(client_repo.clone());
+    let tenant_b_client = create_uc
+        .execute(
+            tenant_b,
+            CreateClientCommand {
+                full_name: "Original Tenant B".to_string(),
+                email: Some("shared@example.com".to_string()),
+                phone: Some("+56900000000".to_string()),
+                tax_id: Some("11.111.111-1".to_string()),
+                address: None,
+                notes: None,
+                external_user_id: None,
+                is_active: Some(true),
+                tags: None,
+                metadata: Some(serde_json::json!({ "secret_b": "untouched" })),
+            },
+        )
+        .await
+        .unwrap();
+
+    // Seed Tenant A client with historical metadata key that is NOT in the Excel file
+    let tenant_a_existing = create_uc
+        .execute(
+            tenant_a,
+            CreateClientCommand {
+                full_name: "Cliente Existente A".to_string(),
+                email: Some("existing@tenant-a.cl".to_string()),
+                phone: None,
+                tax_id: Some("22.222.222-2".to_string()),
+                address: None,
+                notes: None,
+                external_user_id: None,
+                is_active: Some(true),
+                tags: None,
+                metadata: Some(serde_json::json!({ "legacy_code": "HIST-999" })),
+            },
+        )
+        .await
+        .unwrap();
+
+    let bulk_uc = BulkImportClientsUseCase::new(client_repo.clone())
+        .with_custom_field_repo(cf_repo.clone())
+        .with_tag_repo(tag_repo.clone());
+
+    // Deserializing a JSON payload that attempts to inject `tenant_id` of Tenant B must ignore it
+    let raw_json = serde_json::json!({
+        "duplicate_mode": "UPSERT",
+        "items": [
+            {
+                "row_number": 2,
+                "tenant_id": tenant_b,
+                "full_name": "Tenant A Same Email",
+                "email": "SHARED@example.com",
+                "tax_id": "11.111.111-1",
+                "tags": ["vip"],
+                "custom_fields": { "plan": "pro" }
+            },
+            {
+                "row_number": 3,
+                "full_name": "Cliente Existente A Actualizado",
+                "email": "existing@tenant-a.cl",
+                "custom_fields": { "plan": "Basic" }
+            },
+            {
+                "row_number": 4,
+                "full_name": "Sin Clave 1"
+            },
+            {
+                "row_number": 5,
+                "full_name": "Sin Clave 1"
+            },
+            {
+                "row_number": 6,
+                "full_name": "Tag De Otro Tenant",
+                "tags": ["SoloTenantB"]
+            },
+            {
+                "row_number": 7,
+                "full_name": "   "
+            }
+        ]
+    });
+    let cmd: BulkImportClientsCommand = serde_json::from_value(raw_json).unwrap();
+    let res = bulk_uc.execute(tenant_a, cmd).await.unwrap();
+
+    // Row 2 created in Tenant A (not updating Tenant B!), Row 3 updated in Tenant A,
+    // Rows 4 & 5 both created (no email/tax_id => never deduplicated by full_name),
+    // Row 6 failed (Tenant B's tag is unknown in Tenant A), Row 7 failed (empty full_name).
+    assert_eq!(res.created, 3);
+    assert_eq!(res.updated, 1);
+    assert_eq!(res.skipped, 0);
+    assert_eq!(res.failed, 2);
+    assert_eq!(res.errors.len(), 2);
+    assert_eq!(res.errors[0].row, 6);
+    assert_eq!(res.errors[1].row, 7);
+
+    // Tenant B's client is 100% untouched
+    let reloaded_b = client_repo
+        .find_by_id(tenant_b, tenant_b_client.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reloaded_b.full_name, "Original Tenant B");
+    assert_eq!(reloaded_b.metadata["secret_b"], "untouched");
+
+    // Tenant A's existing client preserved historical `legacy_code` AND merged `plan`
+    let reloaded_a = client_repo
+        .find_by_id(tenant_a, tenant_a_existing.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reloaded_a.full_name, "Cliente Existente A Actualizado");
+    assert_eq!(reloaded_a.metadata["legacy_code"], "HIST-999");
+    assert_eq!(reloaded_a.metadata["plan"], "Basic");
+
+    // SKIP mode leaves existing client untouched
+    let skip_res = bulk_uc
+        .execute(
+            tenant_a,
+            BulkImportClientsCommand {
+                duplicate_mode: DuplicateMode::Skip,
+                items: vec![BulkClientInput {
+                    row_number: Some(2),
+                    full_name: "Should Be Skipped".to_string(),
+                    email: Some("existing@tenant-a.cl".to_string()),
+                    ..Default::default()
+                }],
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(skip_res.skipped, 1);
+    assert_eq!(skip_res.updated, 0);
+
+    // > 200 items must fail with 422 UnprocessableEntity
+    let too_many: Vec<BulkClientInput> = (0..201)
+        .map(|i| BulkClientInput {
+            full_name: format!("Client {i}"),
+            ..Default::default()
+        })
+        .collect();
+    let err = bulk_uc
+        .execute(
+            tenant_a,
+            BulkImportClientsCommand {
+                duplicate_mode: DuplicateMode::Skip,
+                items: too_many,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::UnprocessableEntity { .. }));
+}

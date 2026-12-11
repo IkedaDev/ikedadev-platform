@@ -45,12 +45,6 @@ export const envSchema = z
       z.string().uuid().optional(),
     ),
 
-    // Optional GCP Cloud Run IAM auth (X-Serverless-Authorization via metadata server)
-    GCP_IAM_AUTH: z
-      .enum(['true', 'false'])
-      .default('false')
-      .transform((v) => v === 'true'),
-
     // Upstream Rust services (supports standalone ports OR monolith path prefixes like http://ikeda-monolith:8080/crm)
     IDENTITY_API_URL: z.string().url().default('http://localhost:8082'),
     CRM_API_URL: z.string().url().default('http://localhost:8081'),

@@ -1,5 +1,7 @@
 import { config } from '../config.js';
 import type {
+  BulkImportCatalogItemsCommand,
+  BulkImportResult,
   CatalogItem,
   CatalogWebhook,
   Category,
@@ -67,6 +69,16 @@ export const catalogClient = {
 
   createItem(cmd: CreateCatalogItemCommand, ctx?: RequestContext): Promise<CatalogItem> {
     return http.requestData<CatalogItem>('POST', '/v1/items', { body: cmd, ctx });
+  },
+
+  bulkImportItems(
+    cmd: BulkImportCatalogItemsCommand,
+    ctx?: RequestContext,
+  ): Promise<BulkImportResult> {
+    return http.requestData<BulkImportResult>('POST', '/v1/items/bulk', {
+      body: cmd,
+      ctx,
+    });
   },
 
   updateItem(

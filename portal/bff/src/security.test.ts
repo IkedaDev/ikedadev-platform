@@ -3066,9 +3066,48 @@ describe('[BFF-26] Automated SaaS Billing — Signed Webhook Sync & Onboarding I
     });
     assert.equal(rReact.status, 200);
 
+    // 4. Customer tenant canceled -> identity-api PATCH status=SUSPENDED (and protected tenant still guarded)
+    const protectedCancelBody = JSON.stringify({
+      event: 'platform.subscription.canceled',
+      tenant_id: TENANT_A_ID,
+      subscription_id: '99999999-9999-4999-8999-999999999999',
+      status: 'CANCELED',
+    });
+    const rProtCancel = await app.request('/internal/webhooks/billing', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Ikeda-Timestamp': String(nowSec),
+        'X-Ikeda-Signature': signPayload(WEBHOOK_SECRET, nowSec, protectedCancelBody),
+      },
+      body: protectedCancelBody,
+    });
+    assert.equal(rProtCancel.status, 200);
+    const protCancelJson = (await rProtCancel.json()) as { handled: boolean; reason: string };
+    assert.equal(protCancelJson.handled, false);
+    assert.equal(protCancelJson.reason, 'protected_platform_tenant');
+
+    const cancelBody = JSON.stringify({
+      event: 'platform.subscription.canceled',
+      tenant_id: TENANT_B_ID,
+      subscription_id: '99999999-9999-4999-8999-999999999999',
+      status: 'CANCELED',
+    });
+    const rCancel = await app.request('/internal/webhooks/billing', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Ikeda-Timestamp': String(nowSec),
+        'X-Ikeda-Signature': signPayload(WEBHOOK_SECRET, nowSec, cancelBody),
+      },
+      body: cancelBody,
+    });
+    assert.equal(rCancel.status, 200);
+
     assert.deepEqual(calls, [
       { tenantId: TENANT_B_ID, status: 'SUSPENDED' },
       { tenantId: TENANT_B_ID, status: 'ACTIVE' },
+      { tenantId: TENANT_B_ID, status: 'SUSPENDED' },
     ]);
   });
 

@@ -88,6 +88,10 @@ export type {
 } from './types/catalog.js';
 
 export type {
+  GetSiteStatusOptions,
+  SiteStatusProbeConfig,
+  SiteStatusResult,
+  SiteStatusState,
   Tenant,
   TenantBranding,
   TenantBrandingConfig,

@@ -41,7 +41,7 @@ Documentación operativa y de arquitectura para hospedar **`ikedadev-platform`**
 ```mermaid
 flowchart LR
     User["Navegador / Admin"] -->|HTTPS| CF["Cloudflare Pages<br/>(portal/web SPA)"]
-    User -->|HTTPS + Cookie HttpOnly| IngBFF["Ingress / Traefik<br/>bff-qa.dominio.com"]
+    User -->|HTTPS + Cookie HttpOnly| IngBFF["Ingress / Traefik<br/>platform-bff-qa.dominio.com"]
     QStash["Upstash QStash /<br/>Mercado Pago"] -->|HTTPS Callbacks| IngAPI["Ingress / Traefik<br/>api-qa.dominio.com<br/>(rutas públicas/webhook)"]
 
     subgraph K3s ["Cluster K3s — Namespace: ikeda-qa"]
@@ -59,8 +59,8 @@ Componentes concretos a desplegar en `ikeda-qa`:
 2. **`ikeda-monolith` (Deployment):** Imagen compilada con `--build-arg FEATURES="lite"` (o `"full"` si QA valida `telemetry-api`). Puerto `8080`, `Service` `ClusterIP` interno `http://ikeda-monolith:8080`.
 3. **`portal-bff` (Deployment):** Imagen construida desde `portal/bff/Dockerfile` (Node 22 Alpine, UID `node`). Apunta sus 10 variables `*_API_URL` a `http://ikeda-monolith:8080/<modulo>`.
    - **Importante (`replicas: 1`):** `portal/bff/src/auth/sessionStore.ts` utiliza actualmente `MemorySessionStore` (`MAX_SESSIONS = 10_000`). Mientras no se conecte un `SessionStore` distribuido (Redis/Upstash), **`portal-bff` debe mantenerse en `replicas: 1`** (o usar sticky sessions a nivel Ingress) para evitar cierres de sesión inesperados.
-4. **`portal/web` (SPA React 19 + Vite):** **No existe `Dockerfile` para `portal/web` en el repositorio.** Su diseño oficial (`README.md`, `portal/README.md`) es compilar estáticamente (`VITE_BFF_URL=https://bff-qa.<dominio> npm run build`) y alojar en **Cloudflare Pages** (con preview/branch `qa`). Si se desea 100% self-hosted en K3s, se requiere añadir un `Dockerfile` multi-stage (`node:22-alpine` → `nginx:alpine` o `caddy:alpine` con fallback SPA `try_files $uri /index.html`).
-5. **`platform-billing-due` (CronJob K8s opcional):** Reemplaza en K3s al workflow `.github/workflows/platform-billing-cron.yml` (que hoy está orientado a GCP Cloud Run + WIF). Ejecuta `POST http://ikeda-monolith:8080/billing/v1/platform-subscriptions/process-due` a las `06:00 UTC` con header `X-Api-Key: <PLATFORM_ADMIN_API_KEY>` y body `{"grace_period_days": 3}`.
+4. **`portal/web` (SPA React 19 + Vite):** **No existe `Dockerfile` para `portal/web` en el repositorio.** Su diseño oficial (`README.md`, `portal/README.md`) es compilar estáticamente (`VITE_BFF_URL=https://platform-bff-qa.<dominio> npm run build`) y alojar en **Cloudflare Pages** (con preview/branch `qa`). Si se desea 100% self-hosted en K3s, se requiere añadir un `Dockerfile` multi-stage (`node:22-alpine` → `nginx:alpine` o `caddy:alpine` con fallback SPA `try_files $uri /index.html`).
+5. **`platform-billing-due` (CronJob K8s recomendado):** Ejecuta diariamente a las `06:00 UTC` por red interna del clúster `POST http://ikeda-monolith-svc:8080/billing/v1/platform-subscriptions/process-due` y `POST http://portal-bff-svc:4000/internal/cron/notify-expiring` con header `X-Api-Key: <PLATFORM_ADMIN_API_KEY>`. Ver manifiesto listo para copiar al final de esta guía.
 6. **Observabilidad opcional (`deploy/observability/`):** Loki + Promtail + Grafana. En K3s **nunca** montar `/var/run/docker.sock` (como hace el `docker-compose.yml` local); Promtail debe leer `/var/log/containers/*.log` usando `LOG_FORMAT=json` (emitido por defecto por `ikeda_core::observability`).
 
 ---
@@ -91,11 +91,32 @@ Para poder extraer uno o todos los servicios (ej. sacar `billing-api` o `events-
 | :--- | :---: | :--- |
 | `deploy/k8s/base/` | Parcial (solo plantilla) | Contiene `deployment.yaml`, `service.yaml`, `configmap.yaml`, `kustomization.yaml` únicamente como ejemplo genérico de `events-api` con tag `:latest`. **No incluye** manifiestos para `ikeda-monolith`, `portal-bff`, `postgres` ni `Ingress`. |
 | `deploy/argo/workflow-template.yaml` | **Argo Workflows** (no ArgoCD) | Es un `WorkflowTemplate` (`argoproj.io/v1alpha1`) de CI/CD para `events-api` (tests + Kaniko + Kustomize). **No existen** manifiestos `Application` ni `ApplicationSet` de **ArgoCD**. |
-| `.github/workflows/*.yml` | Parcial | Existen workflows para los 10 microservicios individuales (`*-api.yml`), `portal-bff.yml`, `ci.yml`, `sdk-ts.yml` y `platform-billing-cron.yml`, orientados a GCP Cloud Run (`vars.GCP_DEPLOY_ENABLED == 'true'`). **No existe** todavía `.github/workflows/ikeda-monolith.yml` para construir y publicar la imagen del monolito. |
+| `.github/workflows/*.yml` | Listo (Docker Hub + CI + Cron) | Existen workflows de publicación a **Docker Hub** (repos públicos, ARM64/AMD64 nativo) para `ikeda-monolith` (`.github/workflows/ikeda-monolith-dockerhub.yml`) y `portal-bff` (`.github/workflows/portal-bff-dockerhub.yml`) basados en el workflow reusable `.github/workflows/_dockerhub-publish.yml`, además de `ci.yml`, `sdk-ts.yml` y `platform-billing-cron.yml`. |
 
 ---
 
-### 2.2 Organización recomendada de Stages y GitOps
+### 2.2 Publicación de Imágenes a Docker Hub (Repos Públicos, Multi-Stage y Multi-Arch)
+
+Para alimentar K3s/ArgoCD sin depender de `imagePullSecret` ni pagar registry privado, las imágenes se publican en **repositorios públicos de Docker Hub** (`<DOCKER_USER>/ikeda-monolith` y `<DOCKER_USER>/portal-bff`) mediante `.github/workflows/_dockerhub-publish.yml`:
+
+- **Credenciales (reutilización de Organization Secrets):** Autentica vía `docker/login-action@v3` reutilizando directamente los **Organization Secrets** ya configurados en `IkedaDev`:
+  - Usuario / namespace: `${{ secrets.DOCKER_USER || vars.DOCKERHUB_USERNAME }}`
+  - Token (PAT Read & Write): `${{ secrets.DOCKER_TOKEN || secrets.DOCKERHUB_TOKEN }}`
+  *(No es necesario duplicar credenciales en el repositorio si la organización ya expone `DOCKER_USER` y `DOCKER_TOKEN` al repo).*
+- **Disparadores y Stages:** `push` a `develop` → Environment **`qa`** (`qa-<short-sha>` + `qa-latest`), `push` a `main` → Environment **`prod`** (`prod-<short-sha>` + `prod-latest`), o `workflow_dispatch` eligiendo `stage`, `features` y `platforms`.
+- **Gate explícito:** Requiere `vars.DOCKERHUB_PUBLISH_ENABLED == 'true'` (configurable en el GitHub Environment `qa`/`prod` o a nivel de repositorio).
+- **Compilación nativa sin QEMU lento:** Compila `linux/arm64` en runner nativo `ubuntu-24.04-arm` (ideal para Raspberry Pi 5 / K3s) y `linux/amd64` en `ubuntu-latest`. Si se solicitan ambas arquitecturas (`linux/amd64,linux/arm64`), cada runner publica por digest y el job `merge-manifest` ensambla el manifest list con `docker buildx imagetools create`.
+- **Seguridad y caché:** La caché GHA se aísla por `component` + `arch` + `features`, `dev-auth` se bloquea explícitamente en `prepare` y en `services/ikeda-monolith/Dockerfile` (`--no-default-features --features "${FEATURES}"`), y **jamás** se inyectan secretos en `ARG`, `ENV` ni `labels`.
+- **Actualización automática GitOps (`ikedadev-infra` + ArgoCD):** Al finalizar la publicación de la imagen, el job opcional `update-infra` de `_dockerhub-publish.yml` (activo cuando `infra_manifest_path` no es vacío) clona `IkedaDev/ikedadev-infra` (`main`) usando el Organization Secret **`INFRA_REPO_TOKEN`**, actualiza únicamente el tag inmutable `<stage>-<short-sha>` en el `deployment.yaml` correspondiente (ej. `tenants/ikedadev/<stage>/<componente>/deployment.yaml`) y hace commit/push con retry + `git pull --rebase` para que **ArgoCD** sincronice el rollout automáticamente sin depender de `:qa-latest` ni `kubectl rollout restart`.
+- **Checklist mínima en GitHub para activar `qa`:**
+  - Confirmar acceso del repositorio a los Organization Secrets `DOCKER_USER`, `DOCKER_TOKEN` e `INFRA_REPO_TOKEN` de `IkedaDev` (fallback opcional: `vars.DOCKERHUB_USERNAME` y `secrets.DOCKERHUB_TOKEN`).
+  - En *Settings → Environments → `qa`* definir **Variable**: `DOCKERHUB_PUBLISH_ENABLED=true`.
+  - Opcionalmente en el Environment `qa`: `MONOLITH_FEATURES` (`lite` por defecto, o `full`), `MONOLITH_PLATFORMS` / `DOCKERHUB_PLATFORMS` (`linux/arm64` por defecto, `linux/amd64`, o `linux/amd64,linux/arm64`), `DOCKERHUB_MONOLITH_REPO` (`ikeda-monolith`) y `DOCKERHUB_BFF_REPO` (`portal-bff`).
+- **Cómo agregar un microservicio independiente mañana:** Crea `.github/workflows/<servicio>-api-dockerhub.yml` (~35 líneas) filtrando `paths: ["services/<servicio>-api/**", "crates/ikeda-core/**", "Cargo.toml", "Cargo.lock"]` e invocando `./.github/workflows/_dockerhub-publish.yml` con `component: <servicio>-api`, `default_repo_name: <servicio>-api`, `dockerfile: services/<servicio>-api/Dockerfile`, `use_monolith_features: false` y `secrets: inherit`.
+
+---
+
+### 2.3 Organización recomendada de Stages y GitOps
 
 Se recomienda mantener un árbol Kustomize (en este repo bajo `deploy/gitops/` o en un repositorio separado `ikedadev-gitops`) con aislamiento estricto por **namespace**, **ConfigMap**, **Secret** e **Ingress**:
 
@@ -114,12 +135,12 @@ deploy/gitops/
     ├── qa/                          # Namespace: ikeda-qa
     │   ├── kustomization.yaml       # Tags inmutables qa-<short-sha>
     │   ├── configmap-patch.yaml     # APP_ENV=qa (o production con llaves reales), URLs qa
-    │   ├── ingress.yaml             # bff-qa.<dom>, api-qa.<dom> (TLS cert-manager / Cloudflare)
+    │   ├── ingress.yaml             # platform-bff-qa.<dom>, api-qa.<dom> (TLS cert-manager / Cloudflare)
     │   └── sealed-secrets.yaml      # SealedSecrets / ExternalSecrets propios de QA
     └── prod/                        # Namespace: ikeda-prod
         ├── kustomization.yaml       # Tags inmutables prod-<short-sha>
         ├── configmap-patch.yaml     # APP_ENV=production, URLs prod
-        ├── ingress.yaml             # bff.<dom>, api.<dom>
+        ├── ingress.yaml             # platform-bff.<dom>, api.<dom>
         └── sealed-secrets.yaml      # Secretos 100% independientes de QA
 ```
 
@@ -130,7 +151,7 @@ deploy/gitops/
 
 ---
 
-### 2.3 Flujo GitOps con ArgoCD (`ApplicationSet` y Sync Policies)
+### 2.4 Flujo GitOps con ArgoCD (`ApplicationSet` y Sync Policies)
 
 Ejemplo de `ApplicationSet` preparado para iniciar con `qa` y habilitar `prod` agregando un elemento:
 
@@ -185,7 +206,7 @@ spec:
 
 ---
 
-### 2.4 Checklist de Arranque en Limpio para el Stage `qa`
+### 2.5 Checklist de Arranque en Limpio para el Stage `qa`
 
 1. **Imagen y Registry:** Publicar `ikeda-monolith:qa-<sha>` (compilada con `FEATURES="lite"` o `"full"`) y `portal-bff:qa-<sha>` en GHCR/Artifact Registry y crear `imagePullSecret` en `ikeda-qa` si el registry es privado.
 2. **Llaves criptográficas y secretos de QA:**
@@ -198,14 +219,14 @@ spec:
    - Crear las 9 DBs (`lite`) o 10 DBs (`full`), crear rol `ikeda_app` (`NOBYPASSRLS`), ejecutar todas las migraciones SQL y otorgar `GRANT` + `GRANT EXECUTE` sobre las 8 funciones `SECURITY DEFINER`.
    - Crear el tenant inicial de QA y usuario `platform:admin` (sin dejar contraseñas demo `Admin123!` expuestas a Internet).
 4. **DNS, TLS e Ingress:**
-   - `portal-qa.<dominio>` (Cloudflare Pages) compilado con `VITE_BFF_URL=https://bff-qa.<dominio>`.
-   - `bff-qa.<dominio>` → Service `portal-bff`.
+   - `portal-qa.<dominio>` (Cloudflare Pages) compilado con `VITE_BFF_URL=https://platform-bff-qa.<dominio>`.
+   - `platform-bff-qa.<dominio>` → Service `portal-bff`.
    - `api-qa.<dominio>` → Service `ikeda-monolith` (exponiendo solo rutas públicas/callbacks necesarios).
 5. **Smoke Tests post-sync en `qa`:**
    - `curl -sf https://api-qa.<dominio>/health` (o port-forward interno) → `200 OK` + lista `modules` esperada.
    - `curl -sf http://ikeda-monolith:8080/ready` (desde dentro del clúster) → `200 OK` con `databases.<mod>: true` en todos los módulos.
    - `curl -sf https://api-qa.<dominio>/identity/.well-known/jwks.json` → devuelve JWK con `kid` configurado.
-   - `curl -sf https://bff-qa.<dominio>/health` → `status: "healthy"`, `identity.ok: true`.
+   - `curl -sf https://platform-bff-qa.<dominio>/health` → `status: "healthy"`, `identity.ok: true`.
    - Login en `https://portal-qa.<dominio>` → cookie `ikeda_bff_session` con flags `HttpOnly`, `Secure`, `SameSite=Lax`.
    - Verificación RLS: conectarse como `ikeda_app` y confirmar `SELECT * FROM clients;` devuelve `0` filas sin `app.current_tenant`.
 
@@ -318,8 +339,7 @@ La plataforma centraliza la publicación y verificación de firma en `crates/ike
 
 ### 4.3 Configuración y Pruebas de QStash en QA sobre K3s
 
-- **Monolito en K3s vs. Cloud Run vs. Local:**
-  - En **Cloud Run** (scale-to-zero), `InMemoryWebhookScheduler` no es viable porque la instancia se apaga antes de cumplirse el timer; QStash es obligatorio.
+- **Monolito en K3s vs. Local:**
   - En **K3s** (pods siempre vivos), `InMemoryWebhookScheduler` sí funciona para debounced webhooks con 1 réplica, **pero** cualquier reinicio/rollout del pod descarta timers en vuelo y la publicación programada de artículos en `content-api` queda inactiva (`NoopScheduler`). Por ello, para **QA realista y Producción** se recomienda habilitar QStash real.
 - **Requisito de Ingress en K3s:** Upstash QStash debe poder alcanzar por HTTPS público las 4 rutas de callback:
   - `POST https://api-qa.<dominio>/identity/v1/internal/qstash/flush-webhooks`
@@ -431,7 +451,7 @@ La plataforma centraliza la publicación y verificación de firma en `crates/ike
 | :--- | :---: | :--- | :---: | :--- |
 | `MERCADOPAGO_API_BASE_URL` | No | `https://api.mercadopago.com` *(interno del adapter)* | ConfigMap | Override de URL base de la API de Mercado Pago (útil para mocks/sandbox). |
 | `BILLING_PUBLIC_WEBHOOK_BASE_URL` | **Sí** *(si usas Mercado Pago)* | *(vacío)* | ConfigMap | URL pública base de `billing-api` para construir `notification_url` de Mercado Pago (en monolito: `https://api-qa.<dom>/billing`). |
-| `BILLING_OUTBOUND_WEBHOOK_URL` | Recomendada *(SaaS)* | *(vacío)* | ConfigMap | URL donde `billing-api` envía webhooks firmados HMAC-SHA256 de eventos de suscripción SaaS (ej. `https://bff-qa.<dom>/internal/webhooks/billing`). |
+| `BILLING_OUTBOUND_WEBHOOK_URL` | Recomendada *(SaaS)* | *(vacío)* | ConfigMap | URL donde `billing-api` envía webhooks firmados HMAC-SHA256 de eventos de suscripción SaaS (ej. `https://platform-bff-qa.<dom>/internal/webhooks/billing`). |
 | `BILLING_OUTBOUND_WEBHOOK_SECRET` | **Sí** *(si usas outbound)* | *(vacío)* | **Secret** | Secreto HMAC-SHA256 compartido con `portal/bff` (`>= 16` chars exigido por `portal/bff`). |
 | `PLATFORM_COLLECTOR_TENANT_ID` | Recomendada *(SaaS)* | *(vacío)* | ConfigMap | UUID del tenant colector/plataforma (protegido contra auto-suspensión). |
 | `ALLOW_INSECURE_HTTP_URLS` | No (`false` en Prod) | `false` | ConfigMap | Permite `http://` en webhooks outbound (compartida con `content-api` y `catalog-api` en el monolito). |
@@ -478,14 +498,14 @@ La plataforma centraliza la publicación y verificación de firma en `crates/ike
 | Variable | Requerida en K3s | Default en código (`config.ts`) | Tipo K8s | Descripción |
 | :--- | :---: | :--- | :---: | :--- |
 | `PORT` | Recomendada | `4000` *(OJO: `portal/bff/Dockerfile` fija `ENV PORT=8080`)* | ConfigMap | Puerto HTTP del BFF. Fijar explícitamente (ej. `4000` o `8080`) para alinear con el `Service` K8s. |
-| `BFF_PUBLIC_URL` | **Sí** | `http://localhost:4000` | ConfigMap | URL pública HTTPS del BFF (ej. `https://bff-qa.<dom>`). Si comienza con `https://`, activa automáticamente `Secure` en la cookie de sesión. |
+| `BFF_PUBLIC_URL` | **Sí** | `http://localhost:4000` | ConfigMap | URL pública HTTPS del BFF (ej. `https://platform-bff-qa.<dom>`). Si comienza con `https://`, activa automáticamente `Secure` en la cookie de sesión. |
 | `WEB_APP_URL` | **Sí** | `http://localhost:5173` | ConfigMap | URL pública de `portal/web` (ej. `https://portal-qa.<dom>`). |
 | `CORS_ORIGIN` | **Sí** | `http://localhost:5173` | ConfigMap | Lista CSV de orígenes permitidos. **Prohibido `*`** (el proceso aborta con `exit(1)` en validación Zod). |
 | `SESSION_COOKIE_NAME` | No | `ikeda_bff_session` | ConfigMap | Nombre de la cookie `HttpOnly` de sesión BFF. |
 | `PLATFORM_ADMIN_API_KEY` | Recomendada | *(vacío / opcional)* | **Secret** | API Key privilegiada usada **únicamente** en `routes/settings.ts` (cuando `authMethod === 'session'`), sync interno de webhook de billing y CLI seed. |
 | `BILLING_OUTBOUND_WEBHOOK_SECRET` | Si usas billing SaaS | *(vacío / mín. 16 chars)* | **Secret** | Secreto HMAC-SHA256 compartido con `billing-api` para autenticar `POST /internal/webhooks/billing`. |
 | `PLATFORM_COLLECTOR_TENANT_ID` | Si usas billing SaaS | *(vacío / UUID)* | ConfigMap | UUID del tenant colector protegido contra auto-suspensión por webhook. |
-| `GCP_IAM_AUTH` | **No (`false` en K3s)** | `false` | ConfigMap | Activa `X-Serverless-Authorization` vía metadata server de GCP. **Mantener siempre en `false` en K3s.** |
+| `NOTIFICATIONS_API_URL` | **Recomendado** | `http://ikeda-monolith-svc:8080/notifications` | ConfigMap | Activa `NotificationsApiSubscriptionHook` para envío automático de correos de facturación SaaS (`expiring_soon`, `past_due`, `suspended`, `reactivated`). |
 | `IDENTITY_API_URL` | **Sí** | `http://localhost:8082` | ConfigMap | En K3s con monolito: `http://ikeda-monolith:8080/identity`. |
 | `CRM_API_URL` | **Sí** | `http://localhost:8081` | ConfigMap | En K3s con monolito: `http://ikeda-monolith:8080/crm`. |
 | `EVENTS_API_URL` | **Sí** | `http://localhost:8080` | ConfigMap | En K3s con monolito: `http://ikeda-monolith:8080/events`. |
@@ -506,7 +526,7 @@ La plataforma centraliza la publicación y verificación de firma en `crates/ike
 
 | Variable | Momento | Default en código | Descripción |
 | :--- | :---: | :--- | :--- |
-| `VITE_BFF_URL` | **Build-time** (`npm run build`) | `http://localhost:4000` | Única variable de entorno del frontend (`portal/web/src/api/bffClient.ts`). Se incrusta en el bundle estático; en Cloudflare Pages configurar por branch (`qa` → `https://bff-qa.<dom>`, `main` → `https://bff.<dom>`). |
+| `VITE_BFF_URL` | **Build-time** (`npm run build`) | `http://localhost:4000` | Única variable de entorno del frontend (`portal/web/src/api/bffClient.ts`). Se incrusta en el bundle estático; en Cloudflare Pages configurar por branch (`qa` → `https://platform-bff-qa.<dom>`, `main` → `https://platform-bff.<dom>`). |
 | `import.meta.env.DEV` | **Automática (Vite)** | `false` en `vite build` | Usada en `src/utils/url.ts` (permitir `http://` local) y `src/views/LoginView.tsx` (atalaya/hints dev). Siempre `false` en builds de producción/QA. |
 
 ---
@@ -537,7 +557,7 @@ La plataforma centraliza la publicación y verificación de firma en `crates/ike
 7. **Cookies y CORS entre `portal/web` y `portal/bff`:**
    - `CORS_ORIGIN` en `portal/bff` no acepta `*` (aborta al iniciar).
    - `BFF_PUBLIC_URL` debe usar `https://` para habilitar el flag `Secure` en `ikeda_bff_session`.
-   - Al usar `SameSite=Lax`, alojar `portal-qa.midominio.com` y `bff-qa.midominio.com` bajo el mismo dominio registrable evita bloqueos de cookies third-party en navegadores modernos.
+   - Al usar `SameSite=Lax`, alojar `portal-qa.midominio.com` y `platform-bff-qa.midominio.com` bajo el mismo dominio registrable evita bloqueos de cookies third-party en navegadores modernos.
 8. **Efecto compartido de `ALLOW_INSECURE_HTTP_URLS` en `ikeda-monolith`:** Si configuras `BILLING_OUTBOUND_WEBHOOK_URL=http://portal-bff:4000/internal/webhooks/billing` (HTTP interno) y activas `ALLOW_INSECURE_HTTP_URLS=true`, también relajarás la exigencia de HTTPS en `content-api` y `catalog-api`. En `prod`, apunta `BILLING_OUTBOUND_WEBHOOK_URL` al endpoint HTTPS del BFF (o mantén `ALLOW_INSECURE_HTTP_URLS=false`).
 9. **Agotamiento de conexiones PostgreSQL:** En `full` (10 módulos) con `MONOLITH_DB_MAX_CONNECTIONS=4`, cada réplica puede consumir hasta 40 conexiones. Si escalas `ikeda-monolith` a 2–3 réplicas sin subir `max_connections` (o sin PgBouncer), aparecerán errores de `too many clients`.
 10. **Feature `dev-auth`:** Verificar que ningún `Dockerfile` ni workflow de CI compile con `--features ikeda-core/dev-auth`.
@@ -549,8 +569,87 @@ La plataforma centraliza la publicación y verificación de firma en `crates/ike
 - [ ] **Imágenes inmutables:** Todos los manifiestos de `overlays/prod/` usan tags `prod-<short-sha>` (cero `:latest`) y build sin `dev-auth`.
 - [ ] **ArgoCD Sync Policy:** `prod` con sync manual o aprobación explícita por PR; `PreSync` Hook de migraciones probado primero en `qa`.
 - [ ] **Aislamiento total de secretos:** Par RSA RS256 exclusivo de `prod`, contraseñas DB distintas, `PREVIEW_TOKEN_SECRET` (`>= 32` B), `NOTIFICATIONS_ENCRYPTION_KEY`, `BILLING_OUTBOUND_WEBHOOK_SECRET` (`>= 16` B), bucket R2 exclusivo de `prod`, llaves Upstash QStash exclusivas de `prod`.
-- [ ] **Endurecimiento de flags:** `APP_ENV=production`, `JWT_DEV_EPHEMERAL_KEY=false`, `ALLOW_LOCAL_MEDIA_STORAGE=false`, `ALLOW_INSECURE_HTTP_URLS=false`, `ALLOW_INSECURE_SMTP=false`, `GCP_IAM_AUTH=false`, `AUTH_TRUST_FORWARDED_FOR=true`, `LOG_FORMAT=json`.
+- [ ] **Endurecimiento de flags:** `APP_ENV=production`, `JWT_DEV_EPHEMERAL_KEY=false`, `ALLOW_LOCAL_MEDIA_STORAGE=false`, `ALLOW_INSECURE_HTTP_URLS=false`, `ALLOW_INSECURE_SMTP=false`, `AUTH_TRUST_FORWARDED_FOR=true`, `LOG_FORMAT=json`.
 - [ ] **PostgreSQL y RLS:** Rol `ikeda_app` verificado con `rolbypassrls = false` y `rolsuper = false`; sin tenant/usuarios demo de `init-databases.sh`; `PGDATA` en subdirectorio; backups automatizados a R2/S3 y prueba de restore validada.
 - [ ] **Ingresses y Superficie de Ataque:** `ikeda-monolith` expone públicamente solo callbacks firmados (`/v1/internal/qstash/*`, `/billing/v1/webhooks/gateways/*`), JWKS (`/identity/.well-known/jwks.json`) y rutas públicas opt-in necesarias; TLS activo y `BFF_PUBLIC_URL` en `https://`.
 - [ ] **CronJob SaaS Billing:** `CronJob` de `POST /billing/v1/platform-subscriptions/process-due` configurado en `ikeda-prod` (si aplica facturación SaaS) y probado en `qa`.
 - [ ] **Plan de rotación de llaves:** Llave pública RSA inicial respaldada para permitir rotación sin downtime (`JWT_PREVIOUS_KEY_ID` + `JWT_PREVIOUS_PUBLIC_KEY_FILE`) y `QSTASH_NEXT_SIGNING_KEY` configurada.
+
+
+---
+
+## CronJob nativo de K3s para Facturación SaaS (`process-due` + `notify-expiring`)
+
+En lugar de depender de un runner externo, puedes ejecutar la evaluación diaria de mora/suspensión y los recordatorios de vencimiento directamente por la red interna del clúster apuntando a `ikeda-monolith-svc` y `portal-bff-svc` (sin exponer `ikeda-monolith` a internet):
+
+```yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: platform-billing-daily
+  namespace: ikeda-prod
+spec:
+  schedule: "0 6 * * *" # 06:00 UTC diario
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: billing-cron
+              image: curlimages/curl:8.11.1
+              securityContext:
+                runAsNonRoot: true
+                runAsUser: 10001
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+              env:
+                - name: PLATFORM_ADMIN_API_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: ikeda-platform-secrets
+                      key: PLATFORM_ADMIN_API_KEY
+              command:
+                - /bin/sh
+                - -ec
+                - |
+                  echo "[1/2] Evaluating due SaaS subscriptions..."
+                  curl --fail --silent --show-error -X POST \
+                    "http://ikeda-monolith-svc:8080/billing/v1/platform-subscriptions/process-due" \
+                    -H "X-Api-Key: ${PLATFORM_ADMIN_API_KEY}" \
+                    -H "Content-Type: application/json" \
+                    -d '{"grace_period_days": 3}'
+                  echo ""
+                  echo "[2/2] Dispatching expiring_soon reminders..."
+                  curl --fail --silent --show-error -X POST \
+                    "http://portal-bff-svc:4000/internal/cron/notify-expiring" \
+                    -H "X-Api-Key: ${PLATFORM_ADMIN_API_KEY}" \
+                    -H "Content-Type: application/json" \
+                    -d '{"days_ahead": 7}'
+                  echo ""
+```
+
+> **Webhooks de Mercado Pago en K3s:** Configura `BILLING_PUBLIC_WEBHOOK_BASE_URL` en `ikeda-monolith` y el Dashboard de Mercado Pago apuntando a `https://<tu-dominio-bff>/webhooks/gateways/mercadopago`. El BFF reenvía el raw body intacto y las firmas HMAC hacia `http://ikeda-monolith-svc:8080/billing/v1/webhooks/gateways/mercadopago`, manteniendo el monolito 100% interno.
+
+
+---
+
+## Migraciones Automáticas de Base de Datos (SQLx → Neon)
+
+El workflow [`.github/workflows/db-migrations.yml`](../.github/workflows/db-migrations.yml) ejecuta `sqlx migrate run` automáticamente al hacer `push` a `develop` (`qa`) o `main` (`prod`) cuando cambian archivos bajo `services/*-api/migrations/**` (o manualmente vía `workflow_dispatch` seleccionando `stage` y `module`).
+
+### Configuración en GitHub Environments (`qa` y `prod`)
+
+Configura únicamente **1 variable y 1 secreto** por Environment (Settings → Environments → `qa` / `prod`):
+
+| Tipo | Nombre | Valor | Notas |
+| :--- | :--- | :--- | :--- |
+| **Variable** | `DB_MIGRATIONS_ENABLED` | `true` | Gate de activación por entorno. Enciende primero `qa` y deja `prod` en `false` (o sin definir) hasta validar. |
+| **Secret** | `NEON_MIGRATION_BASE_URL` | `postgres://<owner>:<pass>@<host-directo>` | **Sin `-pooler`**, sin `/` final y sin nombre de DB. El workflow construye `${BASE_URL}/${mod}_db?sslmode=require` en memoria sin imprimirlo en logs y falla rápido si detecta `-pooler`. |
+
+- Por defecto migra los 9 módulos de `lite` (`identity`, `crm`, `events`, `catalog`, `bookings`, `content`, `media`, `billing`, `notifications`) y suma `telemetry` automáticamente si `vars.MONOLITH_FEATURES == 'full'`.
+- **Importante para funciones `SECURITY DEFINER`:** Toda migración nueva que cree o reemplace una función `SECURITY DEFINER` debe incluir en el mismo `.sql` el bloque idempotente `REVOKE ALL FROM PUBLIC` y `GRANT EXECUTE ... TO ikeda_app;` (protegido con `IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ikeda_app')`) para que el rol de runtime `ikeda_app` (`NOBYPASSRLS`) pueda invocarla inmediatamente tras la migración.
