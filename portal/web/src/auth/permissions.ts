@@ -101,6 +101,11 @@ export function isAdminRoles(roles: string[] | undefined | null): boolean {
   return hasAny(buildRoleSet(roles), ['tenant:admin', 'platform:admin']);
 }
 
+export function isSuspendedBillingOnly(user: AuthUser | null | undefined): boolean {
+  if (!user) return false;
+  return user.tenant_status?.toUpperCase() === 'SUSPENDED' && !isPlatformAdminRoles(user.roles);
+}
+
 export function can(user: AuthUser | null | undefined, permission: Permission): boolean {
   if (!user) return false;
   const set = buildRoleSet(user.roles);
@@ -268,6 +273,9 @@ export function canAccessSection(
   health?: BffHealth | null,
 ): boolean {
   if (!user) return false;
+  if (isSuspendedBillingOnly(user)) {
+    return section === 'my-plan';
+  }
   const effective = resolveEffectiveFeatures(features, health);
 
   switch (section) {

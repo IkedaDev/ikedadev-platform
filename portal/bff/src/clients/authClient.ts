@@ -1,9 +1,9 @@
 import { config } from '../config.js';
-import { getGcpIdentityToken } from './gcpAuth.js';
 
 export interface NativeAuthUserInfo {
   id: string;
   tenant_id: string;
+  tenant_status?: string;
   email: string;
   full_name: string;
   roles: string[];
@@ -68,10 +68,6 @@ async function buildAuthHeaders(extra?: {
   }
   if (extra?.authorization) {
     headers.Authorization = extra.authorization;
-  }
-  if (config.GCP_IAM_AUTH) {
-    const idToken = await getGcpIdentityToken(identityBaseUrl());
-    headers['X-Serverless-Authorization'] = `Bearer ${idToken}`;
   }
   return headers;
 }

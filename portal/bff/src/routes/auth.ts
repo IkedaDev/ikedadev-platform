@@ -5,6 +5,7 @@ import { isPlatformAdmin } from '../auth/permissions.js';
 import {
   createSession,
   deleteSession,
+  forceRefreshSession,
   getValidSession,
   switchSessionTenant,
   updateSessionUserFlag,
@@ -152,6 +153,35 @@ authRoutes.post('/login', async (c) => {
   });
 });
 
+// POST /auth/refresh — Forces an immediate refresh against identity-api to pick up live tenant_status/features
+authRoutes.post('/refresh', async (c) => {
+  const origin = c.req.header('Origin');
+  if (origin && !ALLOWED_ORIGINS.includes(origin)) {
+    return c.json(
+      {
+        success: false,
+        code: 'FORBIDDEN_ORIGIN',
+        message: 'Origen no permitido para actualizar sesión.',
+      },
+      403,
+    );
+  }
+
+  const sessionId = getCookie(c, config.SESSION_COOKIE_NAME);
+  const refreshed = await forceRefreshSession(sessionId);
+
+  if (!refreshed) {
+    deleteCookie(c, config.SESSION_COOKIE_NAME, { path: '/', secure: IS_HTTPS });
+    return c.json({ authenticated: false, user: null }, 401);
+  }
+
+  return c.json({
+    authenticated: true,
+    user: refreshed.user,
+    expiresAt: new Date(refreshed.expiresAt).toISOString(),
+  });
+});
+
 // GET /auth/me — Returns current authenticated user profile (auto-refreshes token if needed)
 authRoutes.get('/me', async (c) => {
   const sessionId = getCookie(c, config.SESSION_COOKIE_NAME);
@@ -166,6 +196,35 @@ authRoutes.get('/me', async (c) => {
     authenticated: true,
     user: session.user,
     expiresAt: new Date(session.expiresAt).toISOString(),
+  });
+});
+
+// POST /auth/refresh — Forces an immediate refresh against identity-api to pick up live tenant_status/features
+authRoutes.post('/refresh', async (c) => {
+  const origin = c.req.header('Origin');
+  if (origin && !ALLOWED_ORIGINS.includes(origin)) {
+    return c.json(
+      {
+        success: false,
+        code: 'FORBIDDEN_ORIGIN',
+        message: 'Origen no permitido para actualizar sesión.',
+      },
+      403,
+    );
+  }
+
+  const sessionId = getCookie(c, config.SESSION_COOKIE_NAME);
+  const refreshed = await forceRefreshSession(sessionId);
+
+  if (!refreshed) {
+    deleteCookie(c, config.SESSION_COOKIE_NAME, { path: '/', secure: IS_HTTPS });
+    return c.json({ authenticated: false, user: null }, 401);
+  }
+
+  return c.json({
+    authenticated: true,
+    user: refreshed.user,
+    expiresAt: new Date(refreshed.expiresAt).toISOString(),
   });
 });
 

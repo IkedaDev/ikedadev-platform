@@ -1,12 +1,11 @@
-import { config } from '../config.js';
 import type { ApiResponse } from '../types/platform.js';
-import { getGcpIdentityToken } from './gcpAuth.js';
 
 export interface RequestContext {
   authorization?: string;
   requestId?: string;
   actorId?: string;
   tenantId?: string;
+  tenantStatus?: string;
   roles?: string[];
   features?: string[];
   authMethod?: 'session' | 'bearer';
@@ -112,13 +111,6 @@ export class ServiceHttpClient {
       headers['Authorization'] = options.ctx.authorization;
     }
 
-    // Optional GCP Cloud Run private service-to-service IAM authentication.
-    // Sent in X-Serverless-Authorization so Authorization / X-Api-Key stay intact for ikeda-core.
-    if (config.GCP_IAM_AUTH) {
-      const idToken = await getGcpIdentityToken(this.baseUrl);
-      headers['X-Serverless-Authorization'] = `Bearer ${idToken}`;
-    }
-
     const timeoutMs = options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     let response: Response;
     try {
@@ -192,10 +184,6 @@ export class ServiceHttpClient {
   public async health(): Promise<{ ok: boolean; status: number }> {
     try {
       const headers: Record<string, string> = { Accept: 'application/json' };
-      if (config.GCP_IAM_AUTH) {
-        const idToken = await getGcpIdentityToken(this.baseUrl);
-        headers['X-Serverless-Authorization'] = `Bearer ${idToken}`;
-      }
       const res = await fetch(`${this.baseUrl}/health`, {
         headers,
         signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS),

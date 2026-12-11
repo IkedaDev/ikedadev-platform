@@ -5682,3 +5682,35 @@ textarea {
     left: 0;
   }
 }
+
+/* ============================================================================
+ * Suspended Tenant Billing-Only Recovery Banner (Kropy)
+ * ============================================================================ */
+
+.suspended-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 14px 16px;
+  margin-bottom: 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-danger);
+  background: color-mix(in srgb, var(--color-danger) 10%, var(--bg-surface));
+  color: var(--text-primary);
+}
+
+.suspended-banner-content {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.suspended-banner-icon {
+  color: var(--color-danger);
+  flex-shrink: 0;
+  margin-top: 2px;
+}

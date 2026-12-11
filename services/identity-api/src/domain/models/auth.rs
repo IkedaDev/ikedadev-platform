@@ -31,11 +31,18 @@ pub struct TenantSelectionOption {
     pub name: String,
 }
 
+fn default_active_tenant_status() -> String {
+    "ACTIVE".to_string()
+}
+
 /// Public user summary returned alongside issued auth tokens.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct AuthUserInfo {
     pub id: Uuid,
     pub tenant_id: Uuid,
+    /// Current lifecycle status of the user's tenant (`"ACTIVE"` or `"SUSPENDED"`).
+    #[serde(default = "default_active_tenant_status")]
+    pub tenant_status: String,
     pub email: String,
     pub full_name: String,
     pub roles: Vec<String>,
@@ -58,6 +65,7 @@ pub struct AuthTokenResponse {
 
 /// Result of a login attempt, including multi-tenant disambiguation after password verification.
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum LoginOutcome {
     Authenticated(AuthTokenResponse),
     TenantSelectionRequired(Vec<TenantSelectionOption>),

@@ -33,6 +33,7 @@ export interface AuthUser {
   email: string;
   name: string;
   tenant_id: string | null;
+  tenant_status?: 'ACTIVE' | 'SUSPENDED' | string;
   home_tenant_id?: string | null;
   impersonating_tenant?: ImpersonatedTenant | null;
   roles: string[];

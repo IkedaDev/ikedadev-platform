@@ -9,6 +9,7 @@ export interface SessionUser {
   email: string;
   name: string;
   tenant_id: string | null;
+  tenant_status?: string;
   home_tenant_id?: string | null;
   impersonating_tenant?: ImpersonatedTenant | null;
   roles: string[];

@@ -271,6 +271,8 @@ export const bffClient = {
 
   getMe: () => request<AuthMeResponse>('GET', '/auth/me', { silent: true }),
 
+  refreshSession: () => request<AuthMeResponse>('POST', '/auth/refresh', { silent: true }),
+
   logout: () => request<{ success: boolean }>('POST', '/auth/logout'),
 
   switchTenant: (targetTenantId: string | null) =>
