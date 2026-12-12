@@ -287,6 +287,20 @@ export const bffClient = {
       skipUnauthorizedHandler: true,
     }),
 
+  forgotPassword: (payload: { email: string; tenant_slug?: string }) =>
+    request<{ success: boolean; message: string }>('POST', '/auth/forgot-password', {
+      body: payload,
+      silent: true,
+      skipUnauthorizedHandler: true,
+    }),
+
+  resetPassword: (payload: { token: string; new_password: string }) =>
+    request<{ success: boolean; message: string }>('POST', '/auth/reset-password', {
+      body: payload,
+      silent: true,
+      skipUnauthorizedHandler: true,
+    }),
+
   health: () => request<BffHealth>('GET', '/health', { silent: true }),
 
   // Tenant Settings & Public Branding

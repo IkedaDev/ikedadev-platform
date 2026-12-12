@@ -6,7 +6,8 @@ pub mod tenant_webhook;
 
 pub use api_key::{ApiKeyRecord, ApiKeySummary, CreatedApiKey};
 pub use auth::{
-    AuthError, AuthTokenResponse, AuthUserInfo, ClientMeta, LoginCandidate, LoginOutcome,
+    AuthError, AuthTokenResponse, AuthUserInfo, ClientMeta, IssuedPasswordResetToken,
+    LoginCandidate, LoginOutcome, PasswordResetCandidate, PasswordResetRequestResponse,
     RateLimitDecision, RefreshTokenRecord, TenantSelectionOption,
 };
 pub use tenant::{

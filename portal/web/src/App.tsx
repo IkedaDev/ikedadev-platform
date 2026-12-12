@@ -27,6 +27,7 @@ import { MyPlanView } from './views/MyPlanView';
 import { NotificationsView } from './views/NotificationsView';
 import { PlatformBillingView } from './views/PlatformBillingView';
 import { PlatformTenantsView } from './views/PlatformTenantsView';
+import { ResetPasswordView } from './views/ResetPasswordView';
 import { SettingsView } from './views/SettingsView';
 import { SiteSectionsView } from './views/SiteSectionsView';
 import { TelemetryView } from './views/TelemetryView';
@@ -43,6 +44,18 @@ export function App() {
   const [health, setHealth] = useState<BffHealth | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
   const [pendingBookingClient, setPendingBookingClient] = useState<Client | null>(null);
+  const [resetRoute, setResetRoute] = useState<{ active: boolean; token: string }>(() => {
+    try {
+      const isResetPath = window.location.pathname.replace(/\/+$/, '') === '/reset-password';
+      const token = isResetPath
+        ? (new URLSearchParams(window.location.search).get('token') ?? '').trim()
+        : '';
+      return { active: isResetPath, token };
+    } catch {
+      return { active: false, token: '' };
+    }
+  });
+  const [loginInitialMode, setLoginInitialMode] = useState<'login' | 'forgot'>('login');
 
   const settingsDirtyRef = useRef(false);
   const platformManageDirtyRef = useRef(false);
@@ -333,6 +346,27 @@ export function App() {
     [switchingTenant, closeDrawer, clearModals, clearToasts, toast],
   );
 
+  const exitResetRoute = useCallback((nextMode: 'login' | 'forgot') => {
+    setLoginInitialMode(nextMode);
+    setResetRoute({ active: false, token: '' });
+    try {
+      window.history.replaceState({}, '', '/');
+    } catch {
+      // ignore history errors
+    }
+  }, []);
+
+  if (resetRoute.active) {
+    return (
+      <ResetPasswordView
+        initialToken={resetRoute.token}
+        health={health}
+        onBackToLogin={() => exitResetRoute('login')}
+        onRequestNewLink={() => exitResetRoute('forgot')}
+      />
+    );
+  }
+
   if (!authChecked) {
     return (
       <div className="login-shell">
@@ -351,8 +385,10 @@ export function App() {
   if (!user) {
     return (
       <LoginView
+        key={loginInitialMode}
         health={health}
         authError={authError}
+        initialMode={loginInitialMode}
         onLoginSuccess={handleLoginSuccess}
       />
     );

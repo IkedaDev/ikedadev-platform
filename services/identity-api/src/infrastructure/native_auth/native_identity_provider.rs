@@ -1,10 +1,12 @@
 use super::argon2_hasher::{MAX_PASSWORD_LEN, MIN_PASSWORD_LEN};
 use crate::domain::models::{
-    AuthError, AuthTokenResponse, AuthUserInfo, ClientMeta, LoginOutcome, RateLimitDecision,
-    RefreshTokenRecord, TenantFeatures, TenantSelectionOption,
+    AuthError, AuthTokenResponse, AuthUserInfo, ClientMeta, IssuedPasswordResetToken, LoginOutcome,
+    PasswordResetRequestResponse, RateLimitDecision, RefreshTokenRecord, TenantFeatures,
+    TenantSelectionOption,
 };
 use crate::domain::repositories::{
-    CredentialRepository, RefreshTokenRepository, RotateRefreshOutcome, TenantRepository,
+    ConsumePasswordResetOutcome, CredentialRepository, NoopPasswordResetTokenRepository,
+    PasswordResetTokenRepository, RefreshTokenRepository, RotateRefreshOutcome, TenantRepository,
     TenantUserRepository,
 };
 use crate::domain::services::{
@@ -24,6 +26,9 @@ use uuid::Uuid;
 const GENERATED_PASSWORD_ALPHABET: &[u8] =
     b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%&*";
 
+/// Default lifetime of a single-use password reset token (45 minutes).
+pub const DEFAULT_PASSWORD_RESET_TTL_SECS: u64 = 45 * 60;
+
 /// Native Identity Provider implementing `IdentityProviderPort` with:
 /// - Argon2id password hashing (on `spawn_blocking` with bounded concurrency)
 /// - RS256 JWT access tokens with `kid` rotation and `/.well-known/jwks.json`
@@ -32,6 +37,7 @@ const GENERATED_PASSWORD_ALPHABET: &[u8] =
 pub struct NativeIdentityProvider {
     cred_repo: Arc<dyn CredentialRepository>,
     refresh_repo: Arc<dyn RefreshTokenRepository>,
+    password_reset_repo: Arc<dyn PasswordResetTokenRepository>,
     user_repo: Arc<dyn TenantUserRepository>,
     tenant_repo: Arc<dyn TenantRepository>,
     hasher: Arc<dyn PasswordHasherPort>,
@@ -54,12 +60,23 @@ impl NativeIdentityProvider {
         Self {
             cred_repo,
             refresh_repo,
+            password_reset_repo: Arc::new(NoopPasswordResetTokenRepository),
             user_repo,
             tenant_repo,
             hasher,
             token_issuer,
             rate_limiter,
         }
+    }
+
+    /// Attaches the RLS-scoped password reset token repository.
+    #[must_use]
+    pub fn with_password_reset_repo(
+        mut self,
+        password_reset_repo: Arc<dyn PasswordResetTokenRepository>,
+    ) -> Self {
+        self.password_reset_repo = password_reset_repo;
+        self
     }
 
     async fn resolve_tenant_context(
@@ -526,5 +543,126 @@ impl IdentityProviderPort for NativeIdentityProvider {
         user_info: &AuthUserInfo,
     ) -> Result<(String, u64), AppError> {
         self.token_issuer.issue_access_token(user_info)
+    }
+
+    async fn request_password_reset(
+        &self,
+        email: &str,
+        tenant_slug: Option<&str>,
+        meta: &ClientMeta,
+    ) -> Result<PasswordResetRequestResponse, AuthError> {
+        let normalized_email = email.trim().to_ascii_lowercase();
+        if normalized_email.is_empty() || !normalized_email.contains('@') {
+            return Err(AuthError::App(AppError::BadRequest(
+                "A valid email address is required".to_string(),
+            )));
+        }
+
+        let ip_key = meta
+            .ip_address
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|ip| format!("pwreset_req:{ip}"))
+            .unwrap_or_default();
+        let email_key = format!("pwreset_req:{normalized_email}");
+
+        if let RateLimitDecision::Limited { retry_after_secs } =
+            self.rate_limiter.check(&ip_key, &email_key)
+        {
+            return Err(AuthError::RateLimited { retry_after_secs });
+        }
+
+        // Always record attempt regardless of whether the email exists (anti-enumeration + anti-spam).
+        self.rate_limiter.record_failure(&ip_key, &email_key);
+
+        let normalized_slug = tenant_slug.map(str::trim).filter(|s| !s.is_empty());
+        let candidates = self
+            .password_reset_repo
+            .find_reset_candidates(&normalized_email, normalized_slug)
+            .await?;
+
+        let expires_at = Utc::now()
+            + Duration::seconds(i64::try_from(DEFAULT_PASSWORD_RESET_TTL_SECS).unwrap_or(2700));
+        let mut issued = Vec::with_capacity(candidates.len());
+
+        for candidate in candidates {
+            let raw_token = generate_opaque_refresh_token();
+            let token_hash = hash_refresh_token(&raw_token);
+            self.password_reset_repo
+                .create_token(
+                    candidate.tenant_id,
+                    candidate.user_id,
+                    &token_hash,
+                    expires_at,
+                )
+                .await?;
+
+            issued.push(IssuedPasswordResetToken {
+                tenant_id: candidate.tenant_id,
+                tenant_slug: candidate.tenant_slug,
+                tenant_name: candidate.tenant_name,
+                email: candidate.email,
+                full_name: candidate.full_name,
+                reset_token: raw_token,
+                expires_in_secs: DEFAULT_PASSWORD_RESET_TTL_SECS,
+            });
+        }
+
+        Ok(PasswordResetRequestResponse { tokens: issued })
+    }
+
+    async fn reset_password(
+        &self,
+        token: &str,
+        new_password: &str,
+        meta: &ClientMeta,
+    ) -> Result<(), AuthError> {
+        let ip_key = meta
+            .ip_address
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|ip| format!("pwreset_confirm:{ip}"))
+            .unwrap_or_default();
+
+        if let RateLimitDecision::Limited { retry_after_secs } =
+            self.rate_limiter.check(&ip_key, "")
+        {
+            return Err(AuthError::RateLimited { retry_after_secs });
+        }
+
+        if new_password.len() < MIN_PASSWORD_LEN || new_password.len() > MAX_PASSWORD_LEN {
+            return Err(AuthError::App(AppError::BadRequest(format!(
+                "Password must be between {MIN_PASSWORD_LEN} and {MAX_PASSWORD_LEN} characters"
+            ))));
+        }
+
+        let trimmed_token = token.trim();
+        if trimmed_token.is_empty() {
+            self.rate_limiter.record_failure(&ip_key, "");
+            return Err(AuthError::InvalidCredentials);
+        }
+
+        let token_hash = hash_refresh_token(trimmed_token);
+        let Some(tenant_id) = self
+            .password_reset_repo
+            .resolve_tenant_by_hash(&token_hash)
+            .await?
+        else {
+            self.rate_limiter.record_failure(&ip_key, "");
+            return Err(AuthError::InvalidCredentials);
+        };
+
+        let new_hash = self.hasher.hash_password(new_password).await?;
+        match self
+            .password_reset_repo
+            .consume_and_reset_password(tenant_id, &token_hash, &new_hash)
+            .await?
+        {
+            ConsumePasswordResetOutcome::ResetCompleted { .. } => Ok(()),
+            ConsumePasswordResetOutcome::InvalidOrExpired => {
+                self.rate_limiter.record_failure(&ip_key, "");
+                Err(AuthError::InvalidCredentials)
+            }
+        }
     }
 }

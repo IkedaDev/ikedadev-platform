@@ -1541,3 +1541,570 @@ async fn test_get_my_tenant_status_endpoint_and_patch_idempotency() {
         "Second identical add_suspension_reason PATCH must be a no-op without extra invalidations"
     );
 }
+
+struct InMemResetTokenRow {
+    tenant_id: Uuid,
+    user_id: Uuid,
+    token_hash: String,
+    expires_at: chrono::DateTime<chrono::Utc>,
+    used: bool,
+}
+
+#[derive(Default)]
+struct InMemPasswordResetStore {
+    candidates: Mutex<Vec<identity_api::domain::models::PasswordResetCandidate>>,
+    tokens: Mutex<Vec<InMemResetTokenRow>>,
+    revoked_users: Mutex<Vec<(Uuid, Uuid)>>,
+}
+
+#[async_trait::async_trait]
+impl identity_api::domain::repositories::PasswordResetTokenRepository for InMemPasswordResetStore {
+    async fn find_reset_candidates(
+        &self,
+        email: &str,
+        tenant_slug: Option<&str>,
+    ) -> Result<Vec<identity_api::domain::models::PasswordResetCandidate>, AppError> {
+        let guard = self.candidates.lock().unwrap();
+        Ok(guard
+            .iter()
+            .filter(|c| c.email.eq_ignore_ascii_case(email))
+            .filter(|c| {
+                tenant_slug
+                    .map(|s| c.tenant_slug.eq_ignore_ascii_case(s))
+                    .unwrap_or(true)
+            })
+            .cloned()
+            .collect())
+    }
+
+    async fn resolve_tenant_by_hash(&self, token_hash: &str) -> Result<Option<Uuid>, AppError> {
+        let guard = self.tokens.lock().unwrap();
+        Ok(guard
+            .iter()
+            .find(|row| row.token_hash == token_hash)
+            .map(|row| row.tenant_id))
+    }
+
+    async fn create_token(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        token_hash: &str,
+        expires_at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Uuid, AppError> {
+        let mut guard = self.tokens.lock().unwrap();
+        for row in guard.iter_mut() {
+            if row.tenant_id == tenant_id && row.user_id == user_id && !row.used {
+                row.used = true;
+            }
+        }
+        guard.push(InMemResetTokenRow {
+            tenant_id,
+            user_id,
+            token_hash: token_hash.to_string(),
+            expires_at,
+            used: false,
+        });
+        Ok(Uuid::new_v4())
+    }
+
+    async fn consume_and_reset_password(
+        &self,
+        tenant_id: Uuid,
+        token_hash: &str,
+        _new_password_hash: &str,
+    ) -> Result<identity_api::domain::repositories::ConsumePasswordResetOutcome, AppError> {
+        let mut guard = self.tokens.lock().unwrap();
+        let Some(row) = guard
+            .iter_mut()
+            .find(|row| row.tenant_id == tenant_id && row.token_hash == token_hash)
+        else {
+            return Ok(
+                identity_api::domain::repositories::ConsumePasswordResetOutcome::InvalidOrExpired,
+            );
+        };
+        if row.used || row.expires_at <= chrono::Utc::now() {
+            return Ok(
+                identity_api::domain::repositories::ConsumePasswordResetOutcome::InvalidOrExpired,
+            );
+        }
+        row.used = true;
+        let user_id = row.user_id;
+        self.revoked_users
+            .lock()
+            .unwrap()
+            .push((tenant_id, user_id));
+        Ok(
+            identity_api::domain::repositories::ConsumePasswordResetOutcome::ResetCompleted {
+                user_id,
+            },
+        )
+    }
+}
+
+struct MultiScopeApiKeyValidator {
+    keys: Mutex<std::collections::HashMap<String, (Uuid, Vec<String>)>>,
+}
+
+#[async_trait::async_trait]
+impl ApiKeyValidator for MultiScopeApiKeyValidator {
+    async fn validate_key_hash(
+        &self,
+        key_hash: &str,
+    ) -> Result<Option<ikeda_core::prelude::AuthenticatedKey>, AppError> {
+        let guard = self.keys.lock().unwrap();
+        Ok(guard
+            .get(key_hash)
+            .map(|(tid, scopes)| ikeda_core::prelude::AuthenticatedKey {
+                tenant_id: *tid,
+                scopes: scopes.clone(),
+                enabled_features: None,
+            }))
+    }
+}
+
+#[tokio::test]
+async fn test_password_reset_http_authz_single_use_and_rate_limit() {
+    let store = Arc::new(InMemAuthStore::default());
+    let reset_store = Arc::new(InMemPasswordResetStore::default());
+    let tenant_repo = Arc::new(InMemTenantRepo::default());
+    let hasher = Arc::new(Argon2PasswordHasher::with_params(8 * 1024, 1, 1).unwrap());
+    let key_ring = RsaKeyRing::generate_ephemeral("reset-http-kid").unwrap();
+    let issuer = Arc::new(Rs256TokenIssuer::new(key_ring, JwtIssuerConfig::default()));
+    let limiter = Arc::new(InMemoryAuthRateLimiter::new(RateLimiterConfig {
+        ip_max_attempts: 3,
+        ip_window: std::time::Duration::from_secs(60),
+        email_max_failures: 3,
+        email_window: std::time::Duration::from_secs(60),
+    }));
+
+    let tenant_a = Uuid::new_v4();
+    let tenant_b = Uuid::new_v4();
+    let user_a = Uuid::new_v4();
+    let user_b = Uuid::new_v4();
+    {
+        let mut cands = reset_store.candidates.lock().unwrap();
+        cands.push(identity_api::domain::models::PasswordResetCandidate {
+            user_id: user_a,
+            tenant_id: tenant_a,
+            tenant_slug: "negocio-a".to_string(),
+            tenant_name: "Negocio A".to_string(),
+            email: "shared@example.com".to_string(),
+            full_name: "Usuario Compartido".to_string(),
+        });
+        cands.push(identity_api::domain::models::PasswordResetCandidate {
+            user_id: user_b,
+            tenant_id: tenant_b,
+            tenant_slug: "negocio-b".to_string(),
+            tenant_name: "Negocio B".to_string(),
+            email: "shared@example.com".to_string(),
+            full_name: "Usuario Compartido".to_string(),
+        });
+    }
+
+    let admin_key = "ik_live_platform_admin_reset";
+    let tenant_key = "ik_live_tenant_admin_reset";
+    let mut keys_map = std::collections::HashMap::new();
+    keys_map.insert(
+        ikeda_core::tenant::hash_api_key(admin_key),
+        (tenant_a, vec!["platform:admin".to_string()]),
+    );
+    keys_map.insert(
+        ikeda_core::tenant::hash_api_key(tenant_key),
+        (tenant_a, vec!["tenant:admin".to_string()]),
+    );
+    let validator = Arc::new(MultiScopeApiKeyValidator {
+        keys: Mutex::new(keys_map),
+    });
+
+    let idp = Arc::new(
+        NativeIdentityProvider::new(
+            store.clone(),
+            store.clone(),
+            store.clone(),
+            tenant_repo.clone(),
+            hasher,
+            issuer,
+            limiter,
+        )
+        .with_password_reset_repo(reset_store.clone()),
+    );
+
+    let state = AppState::new(
+        tenant_repo,
+        store,
+        Arc::new(InMemApiKeyRepo),
+        idp,
+        validator,
+    )
+    .with_trust_forwarded_for(true);
+    let app = create_router(state);
+
+    // 1. Unauthenticated caller -> 401
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/password-reset/request")
+                .header("Content-Type", "application/json")
+                .body(Body::from(r#"{"email":"shared@example.com"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // 2. Non-platform:admin caller -> 403
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/password-reset/request")
+                .header("Content-Type", "application/json")
+                .header("x-api-key", tenant_key)
+                .body(Body::from(r#"{"email":"shared@example.com"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // 3. Trusted platform:admin caller -> 200 with 2 independent tenant tokens
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/password-reset/request")
+                .header("Content-Type", "application/json")
+                .header("X-Forwarded-For", "203.0.113.10")
+                .header("x-api-key", admin_key)
+                .body(Body::from(r#"{"email":"shared@example.com"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let tokens = body["data"]["tokens"].as_array().unwrap();
+    assert_eq!(tokens.len(), 2);
+    let raw_token_a = tokens[0]["reset_token"].as_str().unwrap().to_string();
+    let raw_token_b = tokens[1]["reset_token"].as_str().unwrap().to_string();
+    assert_ne!(raw_token_a, raw_token_b);
+
+    // 4. Short password rejected with 400
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/reset-password")
+                .header("Content-Type", "application/json")
+                .header("X-Forwarded-For", "203.0.113.20")
+                .body(Body::from(
+                    serde_json::json!({ "token": raw_token_a, "new_password": "short" })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // 5. Valid reset -> 200 OK
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/reset-password")
+                .header("Content-Type", "application/json")
+                .header("X-Forwarded-For", "203.0.113.20")
+                .body(Body::from(
+                    serde_json::json!({ "token": raw_token_a, "new_password": "NewSecurePassword123!" })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // 6. Single-use replay -> 401 Unauthorized
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/reset-password")
+                .header("Content-Type", "application/json")
+                .header("X-Forwarded-For", "203.0.113.20")
+                .body(Body::from(
+                    serde_json::json!({ "token": raw_token_a, "new_password": "AnotherPassword123!" })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // 7. Rate limiting after repeated invalid attempts from same forwarded IP -> 429
+    for _ in 0..2 {
+        let _ = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/auth/reset-password")
+                    .header("Content-Type", "application/json")
+                    .header("X-Forwarded-For", "203.0.113.20")
+                    .body(Body::from(
+                        serde_json::json!({ "token": "invalid-tok", "new_password": "AnotherPassword123!" })
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/reset-password")
+                .header("Content-Type", "application/json")
+                .header("X-Forwarded-For", "203.0.113.20")
+                .body(Body::from(
+                    serde_json::json!({ "token": "invalid-tok", "new_password": "AnotherPassword123!" })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn test_password_reset_tokens_rls_expiration_and_session_revocation_on_postgres() {
+    use identity_api::domain::models::{AuthError, LoginOutcome};
+    use identity_api::domain::repositories::PasswordResetTokenRepository as _;
+    use identity_api::domain::services::IdentityProviderPort as _;
+
+    let db_url = std::env::var("IDENTITY_DATABASE_URL").unwrap_or_else(|_| {
+        "postgres://ikeda_app:ikeda_app_password@localhost:5432/identity_db?sslmode=disable"
+            .to_string()
+    });
+
+    let pool = match sqlx::PgPool::connect(&db_url).await {
+        Ok(p) => p,
+        Err(_) => {
+            eprintln!("PostgreSQL identity_db not reachable at {db_url}. Skipping live password reset RLS test.");
+            return;
+        }
+    };
+
+    // Ensure the new migration is present before running live test
+    let table_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'password_reset_tokens')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap_or(false);
+    if !table_exists {
+        eprintln!("password_reset_tokens table not yet migrated in local DB. Skipping live test.");
+        return;
+    }
+
+    let tenant_active_a = Uuid::new_v4();
+    let tenant_active_b = Uuid::new_v4();
+    let tenant_suspended = Uuid::new_v4();
+    let slug_a = format!("pr-a-{}", Uuid::new_v4().simple());
+    let slug_b = format!("pr-b-{}", Uuid::new_v4().simple());
+    let slug_s = format!("pr-s-{}", Uuid::new_v4().simple());
+
+    for (tid, slug, status) in [
+        (tenant_active_a, &slug_a, "ACTIVE"),
+        (tenant_active_b, &slug_b, "ACTIVE"),
+        (tenant_suspended, &slug_s, "SUSPENDED"),
+    ] {
+        sqlx::query("INSERT INTO tenants (id, slug, name, status) VALUES ($1, $2, $3, $4)")
+            .bind(tid)
+            .bind(slug)
+            .bind(format!("Tenant {slug}"))
+            .bind(status)
+            .execute(&pool)
+            .await
+            .expect("insert tenant");
+    }
+
+    let tenant_repo = Arc::new(SqlxTenantRepository::new(pool.clone()));
+    let user_repo = Arc::new(SqlxTenantUserRepository::new(pool.clone()));
+    let cred_repo = Arc::new(SqlxCredentialRepository::new(pool.clone()));
+    let refresh_repo = Arc::new(SqlxRefreshTokenRepository::new(pool.clone()));
+    let reset_repo =
+        Arc::new(identity_api::infrastructure::SqlxPasswordResetTokenRepository::new(pool.clone()));
+    let hasher = Arc::new(Argon2PasswordHasher::with_params(8 * 1024, 1, 1).unwrap());
+    let key_ring = RsaKeyRing::generate_ephemeral("rls-pr-kid").unwrap();
+    let idp = Arc::new(
+        NativeIdentityProvider::new(
+            cred_repo,
+            refresh_repo,
+            user_repo.clone(),
+            tenant_repo,
+            hasher.clone(),
+            Arc::new(Rs256TokenIssuer::new(key_ring, JwtIssuerConfig::default())),
+            Arc::new(InMemoryAuthRateLimiter::default()),
+        )
+        .with_password_reset_repo(reset_repo.clone()),
+    );
+
+    let shared_email = format!("reset-{}@test.dev", Uuid::new_v4().simple());
+    let old_hash = hasher.hash_password("OldPass123!").await.unwrap();
+    let mut user_b_id = Uuid::nil();
+
+    for tid in [tenant_active_a, tenant_active_b, tenant_suspended] {
+        let uid = Uuid::new_v4();
+        if tid == tenant_active_b {
+            user_b_id = uid;
+        }
+        let u = TenantUser::new(
+            tid,
+            uid,
+            shared_email.clone(),
+            "Reset User".to_string(),
+            vec!["tenant:admin".to_string()],
+            false,
+        );
+        user_repo
+            .create(tid, &u, Some(&old_hash))
+            .await
+            .expect("create user");
+    }
+
+    // Login in tenant_active_a to obtain an active refresh token
+    let login_outcome = idp
+        .authenticate(
+            &shared_email,
+            "OldPass123!",
+            Some(&slug_a),
+            &ClientMeta::default(),
+        )
+        .await
+        .expect("initial login");
+    let pre_reset_refresh = match login_outcome {
+        LoginOutcome::Authenticated(resp) => resp.refresh_token,
+        other => panic!("Expected Authenticated, got {other:?}"),
+    };
+
+    // Request password reset without tenant_slug -> only ACTIVE tenants (A and B), NOT SUSPENDED
+    let req_resp = idp
+        .request_password_reset(&shared_email, None, &ClientMeta::default())
+        .await
+        .expect("request password reset");
+    assert_eq!(req_resp.tokens.len(), 2);
+    assert!(req_resp
+        .tokens
+        .iter()
+        .any(|t| t.tenant_id == tenant_active_a));
+    assert!(req_resp
+        .tokens
+        .iter()
+        .any(|t| t.tenant_id == tenant_active_b));
+    assert!(!req_resp
+        .tokens
+        .iter()
+        .any(|t| t.tenant_id == tenant_suspended));
+
+    // RLS isolation check: without app.current_tenant, ikeda_app sees 0 rows
+    let visible_without_rls: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM password_reset_tokens")
+        .fetch_one(&pool)
+        .await
+        .expect("query without rls");
+    assert_eq!(visible_without_rls, 0);
+
+    // RLS isolation check: setting app.current_tenant = tenant_active_a sees ONLY tenant_active_a's row
+    let mut tx_a = identity_api::infrastructure::begin_tenant_tx(&pool, tenant_active_a)
+        .await
+        .expect("begin tx A");
+    let visible_in_a: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM password_reset_tokens")
+        .fetch_one(&mut *tx_a)
+        .await
+        .expect("count in A");
+    assert_eq!(visible_in_a, 1);
+    tx_a.commit().await.unwrap();
+
+    // Expired token test: insert an already-expired token for tenant_active_b and verify 401
+    let expired_raw = format!("expired_token_{}", Uuid::new_v4().simple());
+    let expired_hash =
+        identity_api::infrastructure::native_auth::native_identity_provider::hash_refresh_token(
+            &expired_raw,
+        );
+    reset_repo
+        .create_token(
+            tenant_active_b,
+            user_b_id,
+            &expired_hash,
+            chrono::Utc::now() - chrono::Duration::minutes(5),
+        )
+        .await
+        .expect("insert expired token");
+    let exp_res = idp
+        .reset_password(&expired_raw, "BrandNewPass123!", &ClientMeta::default())
+        .await;
+    assert!(matches!(exp_res, Err(AuthError::InvalidCredentials)));
+
+    // Consume valid token for tenant_active_a
+    let token_a = req_resp
+        .tokens
+        .iter()
+        .find(|t| t.tenant_id == tenant_active_a)
+        .unwrap()
+        .reset_token
+        .clone();
+    idp.reset_password(&token_a, "BrandNewPass123!", &ClientMeta::default())
+        .await
+        .expect("reset password succeeded");
+
+    // Single-use check: reusing token_a fails
+    let replay = idp
+        .reset_password(&token_a, "AnotherPass123!", &ClientMeta::default())
+        .await;
+    assert!(matches!(replay, Err(AuthError::InvalidCredentials)));
+
+    // Pre-reset refresh token must be revoked
+    let refresh_after = idp
+        .refresh(&pre_reset_refresh, &ClientMeta::default())
+        .await;
+    assert!(matches!(refresh_after, Err(AuthError::InvalidCredentials)));
+
+    // Old password login fails, new password login succeeds
+    let old_login = idp
+        .authenticate(
+            &shared_email,
+            "OldPass123!",
+            Some(&slug_a),
+            &ClientMeta::default(),
+        )
+        .await;
+    assert!(matches!(old_login, Err(AuthError::InvalidCredentials)));
+
+    let new_login = idp
+        .authenticate(
+            &shared_email,
+            "BrandNewPass123!",
+            Some(&slug_a),
+            &ClientMeta::default(),
+        )
+        .await;
+    assert!(matches!(new_login, Ok(LoginOutcome::Authenticated(_))));
+}
