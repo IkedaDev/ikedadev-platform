@@ -14,7 +14,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import { BffApiError, bffClient } from '../api/bffClient';
 import { isPlatformAdminRoles } from '../auth/permissions';
 import { PaymentGatewaysPanel } from '../components/billing/PaymentGatewaysPanel';
-import { ManageTenantDrawer } from '../components/platform/ManageTenantDrawer';
 import { OnboardTenantDrawer } from '../components/platform/OnboardTenantDrawer';
 import { OnboardingCredentialsModal } from '../components/platform/OnboardingCredentialsModal';
 import {
@@ -23,6 +22,7 @@ import {
   getTenantFeatures,
   getTenantLocale,
 } from '../components/platform/platformHelpers';
+import { PlatformTenantDetailView } from './PlatformTenantDetailView';
 import type {
   AuthUser,
   PlatformTenant,
@@ -46,6 +46,7 @@ export interface PlatformTenantsViewProps {
   user: AuthUser;
   switchingTenant?: boolean;
   onOperateTenant?: (tenant: PlatformTenant) => void;
+  onManageDirtyChange?: (dirty: boolean) => void;
 }
 
 const EMPTY_SUMMARY: PlatformTenantsSummary = {
@@ -59,11 +60,14 @@ export function PlatformTenantsView({
   user,
   switchingTenant = false,
   onOperateTenant,
+  onManageDirtyChange,
 }: PlatformTenantsViewProps) {
   const { openDrawer, closeDrawer } = useDrawer();
   const { openModal, closeModal, confirm } = useModal();
   const { toast } = useToast();
   const drawerDirtyRef = useRef(false);
+  const manageDirtyRef = useRef(false);
+  const [selectedTenant, setSelectedTenant] = useState<PlatformTenant | null>(null);
   const isPlatformHomeContext =
     isPlatformAdminRoles(user.roles) && !user.impersonating_tenant;
 
@@ -168,31 +172,44 @@ export function PlatformTenantsView({
     });
   }, [openDrawer, closeDrawer, loadTenants, openModal, closeModal]);
 
-  const openManageDrawer = useCallback(
-    (tenant: PlatformTenant) => {
-      drawerDirtyRef.current = false;
-      openDrawer({
-        title: tenant.name,
-        subtitle: `Administración integral del negocio (${tenant.slug})`,
-        size: 'lg',
-        hasUnsavedChanges: () => drawerDirtyRef.current,
-        content: (
-          <ManageTenantDrawer
-            tenant={tenant}
-            currentUserTenantId={user.tenant_id}
-            onDirtyChange={(dirty) => {
-              drawerDirtyRef.current = dirty;
-            }}
-            onTenantUpdated={(updated) => {
-              setTenants((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-              void loadTenants();
-            }}
-          />
-        ),
-      });
+  useEffect(() => {
+    return () => {
+      manageDirtyRef.current = false;
+      onManageDirtyChange?.(false);
+    };
+  }, [onManageDirtyChange]);
+
+  const handleManageDirty = useCallback(
+    (dirty: boolean) => {
+      manageDirtyRef.current = dirty;
+      onManageDirtyChange?.(dirty);
     },
-    [openDrawer, user.tenant_id, loadTenants],
+    [onManageDirtyChange],
   );
+
+  const openManageView = useCallback(
+    (tenant: PlatformTenant) => {
+      handleManageDirty(false);
+      setSelectedTenant(tenant);
+    },
+    [handleManageDirty],
+  );
+
+  const handleBackFromManage = useCallback(async () => {
+    if (manageDirtyRef.current) {
+      const ok = await confirm({
+        title: 'Cambios sin guardar',
+        message:
+          'Tienes cambios sin guardar en la gestión de este negocio. ¿Deseas volver al listado y descartarlos?',
+        variant: 'danger',
+        confirmLabel: 'Descartar cambios',
+        cancelLabel: 'Seguir editando',
+      });
+      if (!ok) return;
+    }
+    handleManageDirty(false);
+    setSelectedTenant(null);
+  }, [confirm, handleManageDirty]);
 
   const handleToggleStatus = useCallback(
     async (tenant: PlatformTenant) => {
@@ -283,7 +300,7 @@ export function PlatformTenantsView({
                   <button
                     type="button"
                     className="platform-tenant-link"
-                    onClick={() => openManageDrawer(t)}
+                    onClick={() => openManageView(t)}
                   >
                     {branding.displayName || t.name}
                   </button>
@@ -387,7 +404,7 @@ export function PlatformTenantsView({
                 size="sm"
                 icon={<Settings2 size={14} />}
                 disabled={busyRowId !== null}
-                onClick={() => openManageDrawer(t)}
+                onClick={() => openManageView(t)}
               >
                 Gestionar
               </Button>
@@ -431,11 +448,33 @@ export function PlatformTenantsView({
       busyRowId,
       switchingTenant,
       onOperateTenant,
-      openManageDrawer,
+      openManageView,
       handleToggleStatus,
       handleDeleteTenant,
     ],
   );
+
+  if (selectedTenant) {
+    return (
+      <PlatformTenantDetailView
+        key={selectedTenant.id}
+        tenant={selectedTenant}
+        currentUserTenantId={user.tenant_id}
+        homeTenantId={user.home_tenant_id ?? user.tenant_id}
+        switchingTenant={switchingTenant}
+        onOperateTenant={onOperateTenant}
+        onDirtyChange={handleManageDirty}
+        onTenantUpdated={(updated) => {
+          setSelectedTenant(updated);
+          setTenants((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+          void loadTenants();
+        }}
+        onBack={() => {
+          void handleBackFromManage();
+        }}
+      />
+    );
+  }
 
   return (
     <div className="stack-lg">

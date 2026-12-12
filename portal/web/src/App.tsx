@@ -45,6 +45,7 @@ export function App() {
   const [pendingBookingClient, setPendingBookingClient] = useState<Client | null>(null);
 
   const settingsDirtyRef = useRef(false);
+  const platformManageDirtyRef = useRef(false);
   const loggingOutRef = useRef(false);
 
   /**
@@ -53,6 +54,7 @@ export function App() {
    */
   const clearClientSessionState = useCallback(() => {
     settingsDirtyRef.current = false;
+    platformManageDirtyRef.current = false;
     setPendingBookingClient(null);
     closeDrawer(true);
     clearModals();
@@ -185,6 +187,18 @@ export function App() {
         if (!ok) return;
         settingsDirtyRef.current = false;
       }
+      if (section === 'platform-tenants' && platformManageDirtyRef.current) {
+        const ok = await confirm({
+          title: 'Cambios sin guardar',
+          message:
+            'Tienes cambios sin guardar en la gestión del negocio. ¿Deseas salir y descartarlos?',
+          variant: 'danger',
+          confirmLabel: 'Descartar cambios',
+          cancelLabel: 'Seguir editando',
+        });
+        if (!ok) return;
+        platformManageDirtyRef.current = false;
+      }
       setSection(next);
     },
     [section, confirm, user, settings.features, health],
@@ -192,6 +206,10 @@ export function App() {
 
   const handleSettingsDirtyChange = useCallback((dirty: boolean) => {
     settingsDirtyRef.current = dirty;
+  }, []);
+
+  const handlePlatformManageDirtyChange = useCallback((dirty: boolean) => {
+    platformManageDirtyRef.current = dirty;
   }, []);
 
   const openChangePasswordModal = useCallback(
@@ -290,6 +308,7 @@ export function App() {
           throw new Error('No se pudo actualizar el contexto del negocio.');
         }
         settingsDirtyRef.current = false;
+        platformManageDirtyRef.current = false;
         setPendingBookingClient(null);
         closeDrawer(true);
         clearModals();
@@ -448,6 +467,7 @@ export function App() {
             onOperateTenant={(tenant) => {
               void handleSwitchTenant(tenant.id);
             }}
+            onManageDirtyChange={handlePlatformManageDirtyChange}
           />
         )}
       {section === 'platform-billing' &&
