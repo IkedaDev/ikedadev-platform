@@ -341,19 +341,22 @@ impl TenantWebhookRepository for SqlxTenantWebhookRepository {
         let row = sqlx::query_as::<_, (bool, i32)>(
             r#"
             WITH prev AS (
-                SELECT pending_since IS NULL AS was_clean
+                SELECT (
+                    pending_since IS NULL
+                    OR pending_since < NOW() - make_interval(secs => GREATEST(cooldown_seconds * 2, cooldown_seconds + 120))
+                ) AS should_schedule
                 FROM tenant_webhooks
                 WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL AND is_active = true
                 FOR UPDATE
             )
             UPDATE tenant_webhooks w
             SET
-                pending_since = COALESCE(w.pending_since, NOW()),
+                pending_since = CASE WHEN prev.should_schedule THEN NOW() ELSE w.pending_since END,
                 pending_changes_count = w.pending_changes_count + 1,
                 updated_at = NOW()
             FROM prev
             WHERE w.id = $1 AND w.tenant_id = $2 AND w.deleted_at IS NULL AND w.is_active = true
-            RETURNING prev.was_clean, w.cooldown_seconds
+            RETURNING prev.should_schedule, w.cooldown_seconds
             "#,
         )
         .bind(id)

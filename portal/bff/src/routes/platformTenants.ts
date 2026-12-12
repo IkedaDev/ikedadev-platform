@@ -1414,6 +1414,12 @@ platformTenantsRoutes.post('/:id/subscription/:subId/checkout', async (c) => {
     idempotencyKey,
   );
 
+  // When payment settles immediately (e.g. MANUAL), synchronize removal of the BILLING
+  // suspension reason directly in identity-api (idempotent with the outbound webhook).
+  if (result.transaction.status === 'APPROVED' && result.subscription.status === 'ACTIVE') {
+    await identityClient.patchTenant(id, { remove_suspension_reason: 'BILLING' }, { ctx });
+  }
+
   // Non-blocking notification hook when payment settles immediately (e.g. MANUAL)
   if (result.transaction.status === 'APPROVED') {
     void dispatchSubscriptionNotification(

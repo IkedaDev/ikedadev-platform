@@ -3207,6 +3207,96 @@ describe('[BFF-26] Automated SaaS Billing — Signed Webhook Sync & Onboarding I
     }
   });
 
+  it('POST /api/platform/tenants/:id/subscription/:subId/checkout removes BILLING reason in identity-api when MANUAL payment settles as APPROVED+ACTIVE', async () => {
+    const app = new Hono();
+    app.use('/api/*', async (c, next) => {
+      c.set('tenantId' as never, TENANT_A_ID as never);
+      c.set('roles' as never, ['platform:admin', 'tenant:admin'] as never);
+      c.set('authMethod' as never, 'session' as never);
+      c.set('authorization' as never, 'Bearer platform-jwt' as never);
+      await next();
+    });
+    app.route('/api/platform/tenants', platformTenantsRoutes);
+
+    const subId = '44444444-4444-4444-8444-444444444444';
+    const identityPatches: Array<{ url: string; body: Record<string, unknown> }> = [];
+    let txStatus: 'APPROVED' | 'PENDING' = 'APPROVED';
+
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.includes(`/v1/platform-subscriptions/${subId}/checkout`) && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              subscription: {
+                id: subId,
+                tenant_id: TENANT_B_ID,
+                plan_code: 'PRO',
+                plan_name: 'Plan Pro',
+                status: txStatus === 'APPROVED' ? 'ACTIVE' : 'SUSPENDED',
+                current_period_end: '2026-12-31T00:00:00Z',
+                grace_period_ends_at: null,
+                amount: 10000,
+                currency: 'CLP',
+                minor_unit_decimals: 0,
+              },
+              invoice: {
+                id: '55555555-5555-4555-8555-555555555555',
+                total_amount: 10000,
+                currency: 'CLP',
+                minor_unit_decimals: 0,
+              },
+              transaction: {
+                id: '66666666-6666-4666-8666-666666666666',
+                status: txStatus,
+              },
+            },
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes(`/v1/tenants/${TENANT_B_ID}`) && method === 'PATCH') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        identityPatches.push({ url, body });
+        return new Response(JSON.stringify({ success: true, data: { id: TENANT_B_ID } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ success: true, data: {} }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    try {
+      // 1. MANUAL payment approved immediately -> removes BILLING reason in identity-api
+      txStatus = 'APPROVED';
+      const rManual = await app.request(`/api/platform/tenants/${TENANT_B_ID}/subscription/${subId}/checkout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ gateway_provider: 'MANUAL' }),
+      });
+      assert.equal(rManual.status, 201);
+      assert.equal(identityPatches.length, 1);
+      assert.deepEqual(identityPatches[0].body, { remove_suspension_reason: 'BILLING' });
+
+      // 2. Gateway checkout still PENDING -> does NOT reactivate identity-api prematurely
+      txStatus = 'PENDING';
+      const rPending = await app.request(`/api/platform/tenants/${TENANT_B_ID}/subscription/${subId}/checkout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ gateway_provider: 'MERCADOPAGO' }),
+      });
+      assert.equal(rPending.status, 201);
+      assert.equal(identityPatches.length, 1);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it('creates optional initialSubscription strictly scoped to new tenant.id during POST /api/platform/tenants/onboard', async () => {
     const app = new Hono();
     app.use('/api/*', async (c, next) => {

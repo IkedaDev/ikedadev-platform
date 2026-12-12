@@ -326,15 +326,28 @@ impl WebhookRepository for SqlxWebhookRepository {
         let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
         let row = sqlx::query_as::<_, MarkPendingRow>(
             r#"
-            UPDATE publish_webhooks
-            SET pending_since = COALESCE(pending_since, NOW()),
-                pending_changes_count = pending_changes_count + 1,
+            WITH prev AS (
+                SELECT (
+                    pending_since IS NULL
+                    OR pending_since < NOW() - make_interval(secs => GREATEST(cooldown_seconds * 2, cooldown_seconds + 120))
+                ) AS is_first_in_batch
+                FROM publish_webhooks
+                WHERE id = $1
+                  AND tenant_id = $2
+                  AND deleted_at IS NULL
+                  AND is_active = true
+                FOR UPDATE
+            )
+            UPDATE publish_webhooks w
+            SET pending_since = CASE WHEN prev.is_first_in_batch THEN NOW() ELSE w.pending_since END,
+                pending_changes_count = w.pending_changes_count + 1,
                 updated_at = NOW()
-            WHERE id = $1
-              AND tenant_id = $2
-              AND deleted_at IS NULL
-              AND is_active = true
-            RETURNING (pending_changes_count = 1) AS is_first_in_batch, cooldown_seconds
+            FROM prev
+            WHERE w.id = $1
+              AND w.tenant_id = $2
+              AND w.deleted_at IS NULL
+              AND w.is_active = true
+            RETURNING prev.is_first_in_batch, w.cooldown_seconds
             "#,
         )
         .bind(id)
