@@ -1,6 +1,6 @@
 {
   "name": "@ikedadev/sdk",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Official zero-dependency TypeScript SDK for IkedaDev Platform (Node 20+, Astro SSR/SSG, Cloudflare Workers, Hono).",
   "license": "MIT",
   "type": "module",
