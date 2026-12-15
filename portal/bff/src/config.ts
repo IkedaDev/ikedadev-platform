@@ -21,6 +21,11 @@ export const envSchema = z
     PORT: z.coerce.number().int().positive().default(4000),
     BFF_PUBLIC_URL: z.string().url().default('http://localhost:4000'),
     WEB_APP_URL: z.string().url().default('http://localhost:5173'),
+    // Trusted public base URL used to construct password reset links (falls back to WEB_APP_URL; never uses request Host/Origin)
+    PORTAL_PUBLIC_URL: z.preprocess(
+      (val) => (typeof val === 'string' && val.trim() === '' ? undefined : val),
+      z.string().url().optional(),
+    ),
     CORS_ORIGIN: z.string().min(1).default('http://localhost:5173'),
 
     // Native Auth BFF Session cookie name

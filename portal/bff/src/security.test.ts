@@ -802,9 +802,18 @@ describe('[BFF-07] Outbound Fetch Timeouts', () => {
   it('maps aborted/timed-out upstream requests to UpstreamApiError 504', async () => {
     globalThis.fetch = ((_input: unknown, init?: RequestInit) =>
       new Promise<Response>((_resolve, reject) => {
-        init?.signal?.addEventListener('abort', () => {
-          reject(init.signal?.reason ?? Object.assign(new Error('Timed out'), { name: 'TimeoutError' }));
-        });
+        // Keep the event loop ref'd until AbortSignal.timeout fires (in Node 22 its internal timer is unref'd).
+        const keepAlive = setTimeout(() => {
+          reject(new Error('Expected AbortSignal timeout to fire first'));
+        }, 5_000);
+        init?.signal?.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(keepAlive);
+            reject(init.signal?.reason ?? Object.assign(new Error('Timed out'), { name: 'TimeoutError' }));
+          },
+          { once: true },
+        );
       })) as typeof fetch;
 
     const client = new ServiceHttpClient({

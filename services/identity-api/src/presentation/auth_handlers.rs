@@ -2,11 +2,13 @@ use super::state::AppState;
 use super::tenant_handlers::SCOPE_PLATFORM_ADMIN;
 use crate::application::use_cases::{
     ChangePasswordCommand, ChangePasswordUseCase, LoginCommand, LoginUseCase, LogoutCommand,
-    LogoutUseCase, RefreshCommand, RefreshTokenUseCase, SwitchTenantCommand,
+    LogoutUseCase, RefreshCommand, RefreshTokenUseCase, RequestPasswordResetCommand,
+    RequestPasswordResetUseCase, ResetPasswordCommand, ResetPasswordUseCase, SwitchTenantCommand,
     SwitchTenantTokenResponse, SwitchTenantUseCase,
 };
 use crate::domain::models::{
-    AuthError, AuthTokenResponse, ClientMeta, LoginOutcome, TenantSelectionOption,
+    AuthError, AuthTokenResponse, ClientMeta, LoginOutcome, PasswordResetRequestResponse,
+    TenantSelectionOption,
 };
 use axum::{
     extract::{ConnectInfo, State},
@@ -22,6 +24,7 @@ use std::net::SocketAddr;
 
 const GENERIC_LOGIN_ERROR_MSG: &str = "Invalid email or password";
 const GENERIC_REFRESH_ERROR_MSG: &str = "Invalid or expired refresh token";
+const GENERIC_RESET_TOKEN_ERROR_MSG: &str = "Invalid or expired password reset token";
 
 fn extract_client_meta(
     headers: &HeaderMap,
@@ -265,6 +268,75 @@ pub async fn switch_tenant(
     let use_case = SwitchTenantUseCase::new(state.idp.clone(), state.tenant_repo.clone());
     let token_response = use_case.execute(actor_user_id, cmd).await?;
     Ok(Json(ApiResponse::ok(token_response)))
+}
+
+/// Generates single-use password reset token(s) for active matching account(s).
+/// Strictly restricted to trusted `platform:admin` server callers (e.g. `portal/bff`).
+#[utoipa::path(
+    post,
+    path = "/v1/auth/password-reset/request",
+    tag = "Auth",
+    request_body = RequestPasswordResetCommand,
+    responses(
+        (status = 200, description = "Issued password reset token(s) for active matching accounts (may be empty)", body = ApiResponse<PasswordResetRequestResponse>),
+        (status = 400, description = "Invalid email address", body = ApiResponse<serde_json::Value>),
+        (status = 401, description = "Unauthorized", body = ApiResponse<serde_json::Value>),
+        (status = 403, description = "Forbidden: requires platform:admin scope", body = ApiResponse<serde_json::Value>),
+        (status = 429, description = "Rate limit exceeded", body = ApiResponse<serde_json::Value>)
+    )
+)]
+pub async fn request_password_reset(
+    State(state): State<AppState>,
+    ctx: TenantContext,
+    headers: HeaderMap,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    Json(cmd): Json<RequestPasswordResetCommand>,
+) -> Response {
+    if let Err(err) = ctx.require_scope(SCOPE_PLATFORM_ADMIN) {
+        return err.into_response();
+    }
+    let peer = connect_info.map(|Extension(ConnectInfo(addr))| addr);
+    let meta = extract_client_meta(&headers, peer, state.trust_forwarded_for);
+    let use_case = RequestPasswordResetUseCase::new(state.idp.clone());
+
+    match use_case.execute(cmd, &meta).await {
+        Ok(resp) => (StatusCode::OK, Json(ApiResponse::ok(resp))).into_response(),
+        Err(err) => auth_error_to_response(err, GENERIC_RESET_TOKEN_ERROR_MSG),
+    }
+}
+
+/// Validates a single-use password reset token, updates the user's password (Argon2id),
+/// and revokes all active refresh tokens.
+#[utoipa::path(
+    post,
+    path = "/v1/auth/reset-password",
+    tag = "Auth",
+    request_body = ResetPasswordCommand,
+    responses(
+        (status = 200, description = "Password reset completed and active sessions revoked", body = ApiResponse<serde_json::Value>),
+        (status = 400, description = "Invalid new password policy", body = ApiResponse<serde_json::Value>),
+        (status = 401, description = "Invalid, used, or expired reset token", body = ApiResponse<serde_json::Value>),
+        (status = 429, description = "Rate limit exceeded", body = ApiResponse<serde_json::Value>)
+    )
+)]
+pub async fn reset_password(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    Json(cmd): Json<ResetPasswordCommand>,
+) -> Response {
+    let peer = connect_info.map(|Extension(ConnectInfo(addr))| addr);
+    let meta = extract_client_meta(&headers, peer, state.trust_forwarded_for);
+    let use_case = ResetPasswordUseCase::new(state.idp.clone());
+
+    match use_case.execute(cmd, &meta).await {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(ApiResponse::<()>::message("Password reset successfully")),
+        )
+            .into_response(),
+        Err(err) => auth_error_to_response(err, GENERIC_RESET_TOKEN_ERROR_MSG),
+    }
 }
 
 #[cfg(test)]

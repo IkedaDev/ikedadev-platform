@@ -1,4 +1,7 @@
-use crate::domain::models::{AuthError, AuthTokenResponse, AuthUserInfo, ClientMeta, LoginOutcome};
+use crate::domain::models::{
+    AuthError, AuthTokenResponse, AuthUserInfo, ClientMeta, LoginOutcome,
+    PasswordResetRequestResponse,
+};
 use async_trait::async_trait;
 use ikeda_core::error::AppError;
 use jsonwebtoken::jwk::JwkSet;
@@ -83,5 +86,31 @@ pub trait IdentityProviderPort: Send + Sync {
         Err(AppError::InternalServerError(
             "Tenant switching is not supported by this identity provider".to_string(),
         ))
+    }
+
+    /// Generates single-use password reset token(s) for active account(s) matching `email`
+    /// (and optional `tenant_slug`). Only called by trusted `platform:admin` server callers.
+    async fn request_password_reset(
+        &self,
+        _email: &str,
+        _tenant_slug: Option<&str>,
+        _meta: &ClientMeta,
+    ) -> Result<PasswordResetRequestResponse, AuthError> {
+        Err(AuthError::App(AppError::InternalServerError(
+            "Password reset is not supported by this identity provider".to_string(),
+        )))
+    }
+
+    /// Consumes a single-use password reset token, updates the user's password with Argon2id,
+    /// and revokes all active refresh tokens.
+    async fn reset_password(
+        &self,
+        _token: &str,
+        _new_password: &str,
+        _meta: &ClientMeta,
+    ) -> Result<(), AuthError> {
+        Err(AuthError::App(AppError::InternalServerError(
+            "Password reset is not supported by this identity provider".to_string(),
+        )))
     }
 }

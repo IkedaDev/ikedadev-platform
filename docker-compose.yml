@@ -2,12 +2,12 @@ name: ikedadev-platform
 
 services:
   # ============================================================================
-  # 1. PostgreSQL Database (Multi-DB Auto-Init for all 8 Rust APIs)
+  # 1. PostgreSQL Database (Multi-DB Auto-Init for all 10 Rust APIs)
   #    Always starts as base infrastructure:
   #      docker compose up -d                         -> postgres only
-  #      docker compose --profile apis up -d          -> postgres + 8 Rust APIs
+  #      docker compose --profile apis up -d          -> postgres + 10 Rust APIs
   #      docker compose --profile observability up -d -> postgres + loki + promtail + grafana
-  #      docker compose --profile full up -d          -> postgres + 8 Rust APIs
+  #      docker compose --profile full up -d          -> postgres + 10 Rust APIs
   # ============================================================================
   postgres:
     image: postgres:17-alpine
@@ -121,6 +121,12 @@ services:
       JWT_KEY_ID: "${JWT_KEY_ID:-ikeda-key-1}"
       JWT_PRIVATE_KEY_PEM: "${JWT_PRIVATE_KEY_PEM:-}"
       JWT_DEV_EPHEMERAL_KEY: "${JWT_DEV_EPHEMERAL_KEY:-true}"
+      AUTH_TRUST_FORWARDED_FOR: "${AUTH_TRUST_FORWARDED_FOR:-false}"
+      QSTASH_TOKEN: "${QSTASH_TOKEN:-}"
+      QSTASH_CURRENT_SIGNING_KEY: "${QSTASH_CURRENT_SIGNING_KEY:-}"
+      QSTASH_NEXT_SIGNING_KEY: "${QSTASH_NEXT_SIGNING_KEY:-}"
+      QSTASH_BASE_URL: "${QSTASH_BASE_URL:-https://qstash.upstash.io/v2/publish}"
+      PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:-}"
       LOG_FORMAT: "${LOG_FORMAT:-json}"
       RUST_LOG: "info,identity_api=debug,tower_http=info"
     ports:
@@ -148,6 +154,11 @@ services:
       JWKS_URI: "${JWKS_URI:-http://identity-api:8082/.well-known/jwks.json}"
       JWT_ISSUER: "${JWT_ISSUER:-ikeda-identity}"
       ALLOW_INSECURE_HTTP_URLS: "${ALLOW_INSECURE_HTTP_URLS:-true}"
+      QSTASH_TOKEN: "${QSTASH_TOKEN:-}"
+      QSTASH_CURRENT_SIGNING_KEY: "${QSTASH_CURRENT_SIGNING_KEY:-}"
+      QSTASH_NEXT_SIGNING_KEY: "${QSTASH_NEXT_SIGNING_KEY:-}"
+      QSTASH_BASE_URL: "${QSTASH_BASE_URL:-https://qstash.upstash.io/v2/publish}"
+      PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:-}"
       LOG_FORMAT: "${LOG_FORMAT:-json}"
       RUST_LOG: "info,catalog_api=debug,tower_http=info"
     ports:
@@ -228,6 +239,11 @@ services:
       JWT_ISSUER: "${JWT_ISSUER:-ikeda-identity}"
       PREVIEW_TOKEN_SECRET: "${PREVIEW_TOKEN_SECRET:-dev-preview-token-secret-change-in-production}"
       ALLOW_INSECURE_HTTP_URLS: "${ALLOW_INSECURE_HTTP_URLS:-true}"
+      QSTASH_TOKEN: "${QSTASH_TOKEN:-}"
+      QSTASH_CURRENT_SIGNING_KEY: "${QSTASH_CURRENT_SIGNING_KEY:-}"
+      QSTASH_NEXT_SIGNING_KEY: "${QSTASH_NEXT_SIGNING_KEY:-}"
+      QSTASH_BASE_URL: "${QSTASH_BASE_URL:-https://qstash.upstash.io/v2/publish}"
+      PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:-}"
       LOG_FORMAT: "${LOG_FORMAT:-json}"
       RUST_LOG: "info,content_api=debug,tower_http=info"
     ports:
@@ -250,6 +266,7 @@ services:
     environment:
       PORT: "8087"
       HOST: "0.0.0.0"
+      APP_ENV: "${APP_ENV:-development}"
       DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/media_db?sslmode=disable"
       IDENTITY_DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/identity_db?sslmode=disable"
       JWKS_URI: "${JWKS_URI:-http://identity-api:8082/.well-known/jwks.json}"
@@ -259,6 +276,12 @@ services:
       LOCAL_MEDIA_DIR: "/tmp/ikeda-media-local"
       LOCAL_MEDIA_SIGNING_SECRET: "${LOCAL_MEDIA_SIGNING_SECRET:-dev-local-media-hmac-secret-change-me}"
       LOCAL_CORS_ORIGIN: "${LOCAL_CORS_ORIGIN:-http://localhost:5173}"
+      R2_ACCOUNT_ID: "${R2_ACCOUNT_ID:-}"
+      R2_BUCKET_NAME: "${R2_BUCKET_NAME:-}"
+      R2_ACCESS_KEY_ID: "${R2_ACCESS_KEY_ID:-}"
+      R2_SECRET_ACCESS_KEY: "${R2_SECRET_ACCESS_KEY:-}"
+      R2_PUBLIC_BASE_URL: "${R2_PUBLIC_BASE_URL:-}"
+      R2_ENDPOINT_URL: "${R2_ENDPOINT_URL:-}"
       LOG_FORMAT: "${LOG_FORMAT:-json}"
       RUST_LOG: "info,media_api=debug,tower_http=info"
     ports:
@@ -281,6 +304,7 @@ services:
     environment:
       PORT: "8088"
       HOST: "0.0.0.0"
+      APP_ENV: "${APP_ENV:-development}"
       DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/billing_db?sslmode=disable"
       IDENTITY_DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/identity_db?sslmode=disable"
       JWKS_URI: "${JWKS_URI:-http://identity-api:8082/.well-known/jwks.json}"
@@ -319,13 +343,25 @@ services:
       JWT_ISSUER: "${JWT_ISSUER:-ikeda-identity}"
       NOTIFICATIONS_ENCRYPTION_KEY: "${NOTIFICATIONS_ENCRYPTION_KEY:-dev-notifications-encryption-key-change-me}"
       ALLOW_INSECURE_SMTP: "${ALLOW_INSECURE_SMTP:-false}"
+      PLATFORM_EMAIL_PROVIDER: "${PLATFORM_EMAIL_PROVIDER:-}"
+      PLATFORM_EMAIL_FROM: "${PLATFORM_EMAIL_FROM:-}"
+      PLATFORM_EMAIL_FROM_NAME: "${PLATFORM_EMAIL_FROM_NAME:-}"
+      PLATFORM_EMAIL_REPLY_TO: "${PLATFORM_EMAIL_REPLY_TO:-}"
+      RESEND_API_KEY: "${RESEND_API_KEY:-}"
+      POSTMARK_SERVER_TOKEN: "${POSTMARK_SERVER_TOKEN:-}"
+      POSTMARK_MESSAGE_STREAM: "${POSTMARK_MESSAGE_STREAM:-}"
+      SMTP_HOST: "${SMTP_HOST:-}"
+      SMTP_PORT: "${SMTP_PORT:-}"
+      SMTP_TLS_MODE: "${SMTP_TLS_MODE:-}"
+      SMTP_USERNAME: "${SMTP_USERNAME:-}"
+      SMTP_PASSWORD: "${SMTP_PASSWORD:-}"
       LOG_FORMAT: "${LOG_FORMAT:-json}"
       RUST_LOG: "info,notifications_api=debug,tower_http=info"
     ports:
       - "127.0.0.1:8089:8089"
 
   # ============================================================================
-  # 11. Local Observability Stack (Loki + Promtail + Grafana)
+  # 12. Local Observability Stack (Loki + Promtail + Grafana)
   #    Start with: docker compose --profile observability up -d
   # ============================================================================
   loki:

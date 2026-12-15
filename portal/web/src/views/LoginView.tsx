@@ -1,4 +1,14 @@
-import { AlertTriangle, Building2, ChevronRight, KeyRound, LogIn, ShieldCheck } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Building2,
+  CheckCircle2,
+  ChevronRight,
+  KeyRound,
+  LogIn,
+  Mail,
+  ShieldCheck,
+} from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { BffApiError, bffClient } from '../api/bffClient';
 import { useTheme } from '../context/ThemeProvider';
@@ -8,6 +18,7 @@ import { BrandLogo, Button, Input } from '../ui';
 interface LoginViewProps {
   health: BffHealth | null;
   authError: string | null;
+  initialMode?: 'login' | 'forgot';
   onLoginSuccess: (user: AuthUser) => void;
 }
 
@@ -20,18 +31,25 @@ function getInitialTenantSlug(): string {
   }
 }
 
-export function LoginView({ health, authError, onLoginSuccess }: LoginViewProps) {
+export function LoginView({
+  health,
+  authError,
+  initialMode = 'login',
+  onLoginSuccess,
+}: LoginViewProps) {
   const { settings } = useTheme();
   const { branding } = settings;
   const displayName = branding.displayName?.trim() || 'Kropy';
 
   const initialSlug = getInitialTenantSlug();
+  const [mode, setMode] = useState<'login' | 'forgot'>(initialMode);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [tenantSlug, setTenantSlug] = useState(initialSlug);
   const [showSlugField, setShowSlugField] = useState(Boolean(initialSlug));
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [forgotSuccess, setForgotSuccess] = useState<string | null>(null);
   const [tenantChoices, setTenantChoices] = useState<TenantSelectionOption[] | null>(null);
 
   const submitLogin = async (slugOverride?: string) => {
@@ -100,7 +118,49 @@ export function LoginView({ health, authError, onLoginSuccess }: LoginViewProps)
     void submitLogin();
   };
 
-  const activeError = error ?? authError;
+  const handleForgotSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (submitting) return;
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+      setError('Ingresa un correo electrónico válido.');
+      return;
+    }
+
+    setError(null);
+    setSubmitting(true);
+    try {
+      const effectiveSlug = tenantSlug.trim();
+      const res = await bffClient.forgotPassword({
+        email: trimmedEmail,
+        ...(effectiveSlug ? { tenant_slug: effectiveSlug } : {}),
+      });
+      setForgotSuccess(
+        res.message ||
+          'Si el correo está registrado en una cuenta activa, recibirás un enlace para restablecer tu contraseña.',
+      );
+    } catch (err) {
+      if (err instanceof BffApiError) {
+        if (err.status === 429) {
+          const payload = err.details as { retry_after_secs?: number } | undefined;
+          const secs = payload?.retry_after_secs;
+          setError(
+            secs
+              ? `Demasiados intentos. Vuelve a intentarlo en ${secs} segundos.`
+              : 'Demasiados intentos. Vuelve a intentarlo más tarde.',
+          );
+          return;
+        }
+        setError(err.message || 'No se pudo procesar la solicitud.');
+      } else {
+        setError('No se pudo conectar con el servidor. Verifica tu conexión.');
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const activeError = error ?? (mode === 'login' ? authError : null);
   const healthClass = !health ? 'offline' : health.status === 'healthy' ? 'ok' : 'degraded';
   const healthLabel = !health
     ? 'Sin conexión'
@@ -114,8 +174,14 @@ export function LoginView({ health, authError, onLoginSuccess }: LoginViewProps)
         <div className="login-brand">
           <BrandLogo logoUrl={branding.logoUrl} name={displayName} className="login-logo" />
           <div className="stack-xs">
-            <h1 className="page-title">{displayName}</h1>
-            <p className="page-subtitle">Bienvenido a tu portal de gestión</p>
+            <h1 className="page-title">
+              {mode === 'forgot' ? 'Recuperar contraseña' : displayName}
+            </h1>
+            <p className="page-subtitle">
+              {mode === 'forgot'
+                ? 'Te enviaremos un enlace de un solo uso a tu correo'
+                : 'Bienvenido a tu portal de gestión'}
+            </p>
           </div>
         </div>
 
@@ -126,7 +192,89 @@ export function LoginView({ health, authError, onLoginSuccess }: LoginViewProps)
           </div>
         )}
 
-        {tenantChoices ? (
+        {mode === 'forgot' ? (
+          forgotSuccess ? (
+            <div className="stack-md">
+              <div className="alert-banner alert-banner-success" role="status">
+                <CheckCircle2 size={18} />
+                <div className="alert-banner-body">{forgotSuccess}</div>
+              </div>
+              <Button
+                type="button"
+                variant="primary"
+                size="lg"
+                block
+                icon={<ArrowLeft size={16} />}
+                onClick={() => {
+                  setForgotSuccess(null);
+                  setError(null);
+                  setMode('login');
+                }}
+              >
+                Volver al inicio de sesión
+              </Button>
+            </div>
+          ) : (
+            <form className="login-form" onSubmit={(e) => void handleForgotSubmit(e)} noValidate>
+              <Input
+                label="Correo electrónico"
+                type="email"
+                placeholder="nombre@empresa.com"
+                autoComplete="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                disabled={submitting}
+                required
+              />
+
+              {showSlugField ? (
+                <Input
+                  label="Organización (opcional)"
+                  type="text"
+                  placeholder="ej. mi-negocio"
+                  value={tenantSlug}
+                  onChange={(e) => setTenantSlug(e.target.value)}
+                  disabled={submitting}
+                />
+              ) : (
+                <button
+                  type="button"
+                  className="login-slug-toggle"
+                  onClick={() => setShowSlugField(true)}
+                >
+                  ¿Tienes un código de organización?
+                </button>
+              )}
+
+              <Button
+                type="submit"
+                variant="primary"
+                size="lg"
+                block
+                isLoading={submitting}
+                icon={<Mail size={17} />}
+              >
+                Enviar enlace de recuperación
+              </Button>
+
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                block
+                disabled={submitting}
+                icon={<ArrowLeft size={15} />}
+                onClick={() => {
+                  setError(null);
+                  setForgotSuccess(null);
+                  setMode('login');
+                }}
+              >
+                Volver al inicio de sesión
+              </Button>
+            </form>
+          )
+        ) : tenantChoices ? (
           <div className="stack-md">
             <div className="stack-xs">
               <p className="font-semibold text-sm">Selecciona tu negocio</p>
@@ -197,15 +345,32 @@ export function LoginView({ health, authError, onLoginSuccess }: LoginViewProps)
                 onChange={(e) => setTenantSlug(e.target.value)}
                 disabled={submitting}
               />
-            ) : (
+            ) : null}
+
+            <div className="login-actions-row">
+              {!showSlugField ? (
+                <button
+                  type="button"
+                  className="login-slug-toggle"
+                  onClick={() => setShowSlugField(true)}
+                >
+                  ¿Tienes un código de organización?
+                </button>
+              ) : (
+                <span />
+              )}
               <button
                 type="button"
-                className="login-slug-toggle"
-                onClick={() => setShowSlugField(true)}
+                className="login-forgot-link"
+                onClick={() => {
+                  setError(null);
+                  setForgotSuccess(null);
+                  setMode('forgot');
+                }}
               >
-                ¿Tienes un código de organización?
+                ¿Olvidaste tu contraseña?
               </button>
-            )}
+            </div>
 
             <Button
               type="submit"

@@ -46,6 +46,28 @@ export type LoginUpstreamResult =
   | { kind: 'rate_limited'; retryAfterSecs: number; message: string }
   | { kind: 'error'; status: number; message: string };
 
+export interface IssuedPasswordResetToken {
+  tenant_id: string;
+  tenant_slug: string;
+  tenant_name: string;
+  email: string;
+  full_name: string;
+  reset_token: string;
+  expires_in_secs: number;
+}
+
+export type PasswordResetRequestUpstreamResult =
+  | { kind: 'ok'; tokens: IssuedPasswordResetToken[] }
+  | { kind: 'rate_limited'; retryAfterSecs: number; message: string }
+  | { kind: 'error'; status: number; message: string };
+
+export type ResetPasswordUpstreamResult =
+  | { kind: 'ok'; message: string }
+  | { kind: 'invalid_token'; message: string }
+  | { kind: 'validation_error'; message: string }
+  | { kind: 'rate_limited'; retryAfterSecs: number; message: string }
+  | { kind: 'error'; status: number; message: string };
+
 const AUTH_TIMEOUT_MS = 10_000;
 
 function identityBaseUrl(): string {
@@ -56,6 +78,7 @@ async function buildAuthHeaders(extra?: {
   forwardedFor?: string;
   userAgent?: string;
   authorization?: string;
+  apiKey?: string;
 }): Promise<Record<string, string>> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
@@ -69,6 +92,8 @@ async function buildAuthHeaders(extra?: {
   }
   if (extra?.authorization) {
     headers.Authorization = extra.authorization;
+  } else if (extra?.apiKey) {
+    headers['X-Api-Key'] = extra.apiKey;
   }
   return headers;
 }
@@ -245,5 +270,120 @@ export const authClient = {
         message: 'Servicio de identidad no disponible temporalmente.',
       };
     }
+  },
+
+  async requestPasswordReset(
+    apiKey: string,
+    payload: { email: string; tenant_slug?: string },
+    meta?: { forwardedFor?: string; userAgent?: string },
+  ): Promise<PasswordResetRequestUpstreamResult> {
+    const headers = await buildAuthHeaders({ ...meta, apiKey });
+    let res: Response;
+    try {
+      res = await fetch(`${identityBaseUrl()}/v1/auth/password-reset/request`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(AUTH_TIMEOUT_MS),
+      });
+    } catch {
+      return {
+        kind: 'error',
+        status: 503,
+        message: 'Servicio de autenticación no disponible temporalmente.',
+      };
+    }
+
+    const raw = (await res.json().catch(() => null)) as {
+      message?: string;
+      data?: { tokens?: IssuedPasswordResetToken[]; retry_after_secs?: number };
+    } | null;
+
+    if (res.ok) {
+      const tokens = Array.isArray(raw?.data?.tokens) ? raw.data.tokens : [];
+      return { kind: 'ok', tokens };
+    }
+
+    if (res.status === 429) {
+      const retryHeader = res.headers.get('Retry-After');
+      const retryAfterSecs =
+        Number(retryHeader ?? raw?.data?.retry_after_secs ?? 60) || 60;
+      return {
+        kind: 'rate_limited',
+        retryAfterSecs,
+        message: 'Demasiados intentos. Intenta nuevamente más tarde.',
+      };
+    }
+
+    return {
+      kind: 'error',
+      status: res.status || 502,
+      message: raw?.message ?? 'No se pudo procesar la solicitud de recuperación.',
+    };
+  },
+
+  async resetPassword(
+    payload: { token: string; new_password: string },
+    meta?: { forwardedFor?: string; userAgent?: string },
+  ): Promise<ResetPasswordUpstreamResult> {
+    const headers = await buildAuthHeaders(meta);
+    let res: Response;
+    try {
+      res = await fetch(`${identityBaseUrl()}/v1/auth/reset-password`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(AUTH_TIMEOUT_MS),
+      });
+    } catch {
+      return {
+        kind: 'error',
+        status: 503,
+        message: 'Servicio de autenticación no disponible temporalmente.',
+      };
+    }
+
+    const raw = (await res.json().catch(() => null)) as {
+      message?: string;
+      data?: { retry_after_secs?: number };
+    } | null;
+
+    if (res.ok) {
+      return {
+        kind: 'ok',
+        message: 'Tu contraseña se restableció correctamente. Ya puedes iniciar sesión.',
+      };
+    }
+
+    if (res.status === 429) {
+      const retryHeader = res.headers.get('Retry-After');
+      const retryAfterSecs =
+        Number(retryHeader ?? raw?.data?.retry_after_secs ?? 60) || 60;
+      return {
+        kind: 'rate_limited',
+        retryAfterSecs,
+        message: 'Demasiados intentos. Vuelve a intentarlo más tarde.',
+      };
+    }
+
+    if (res.status === 401) {
+      return {
+        kind: 'invalid_token',
+        message: 'El enlace de recuperación es inválido, ya fue utilizado o expiró.',
+      };
+    }
+
+    if (res.status === 400 || res.status === 422) {
+      return {
+        kind: 'validation_error',
+        message: 'La nueva contraseña debe tener entre 8 y 128 caracteres.',
+      };
+    }
+
+    return {
+      kind: 'error',
+      status: res.status || 502,
+      message: raw?.message ?? 'No se pudo restablecer la contraseña.',
+    };
   },
 };

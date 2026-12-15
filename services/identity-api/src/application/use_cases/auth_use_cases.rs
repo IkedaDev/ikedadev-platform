@@ -1,4 +1,7 @@
-use crate::domain::models::{AuthError, AuthTokenResponse, AuthUserInfo, ClientMeta, LoginOutcome};
+use crate::domain::models::{
+    AuthError, AuthTokenResponse, AuthUserInfo, ClientMeta, LoginOutcome,
+    PasswordResetRequestResponse,
+};
 use crate::domain::repositories::TenantRepository;
 use crate::domain::services::IdentityProviderPort;
 use ikeda_core::error::AppError;
@@ -212,5 +215,68 @@ impl SwitchTenantUseCase {
             tenant_slug: tenant.slug,
             tenant_name: tenant.name,
         })
+    }
+}
+
+/// Request payload for `POST /v1/auth/password-reset/request` (`platform:admin` server-to-server only).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RequestPasswordResetCommand {
+    /// Target user email address.
+    pub email: String,
+    /// Optional tenant slug to restrict token generation to a single active organization.
+    #[serde(default)]
+    pub tenant_slug: Option<String>,
+}
+
+/// Request payload for `POST /v1/auth/reset-password` (public, rate-limited).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ResetPasswordCommand {
+    /// Single-use opaque password reset token delivered via email.
+    pub token: String,
+    /// Desired new password (8..=128 characters).
+    pub new_password: String,
+}
+
+/// Use case: issues single-use password reset token(s) for active matching account(s).
+pub struct RequestPasswordResetUseCase {
+    idp: Arc<dyn IdentityProviderPort>,
+}
+
+impl RequestPasswordResetUseCase {
+    #[must_use]
+    pub fn new(idp: Arc<dyn IdentityProviderPort>) -> Self {
+        Self { idp }
+    }
+
+    pub async fn execute(
+        &self,
+        cmd: RequestPasswordResetCommand,
+        meta: &ClientMeta,
+    ) -> Result<PasswordResetRequestResponse, AuthError> {
+        self.idp
+            .request_password_reset(&cmd.email, cmd.tenant_slug.as_deref(), meta)
+            .await
+    }
+}
+
+/// Use case: validates a single-use password reset token, updates the password, and revokes sessions.
+pub struct ResetPasswordUseCase {
+    idp: Arc<dyn IdentityProviderPort>,
+}
+
+impl ResetPasswordUseCase {
+    #[must_use]
+    pub fn new(idp: Arc<dyn IdentityProviderPort>) -> Self {
+        Self { idp }
+    }
+
+    pub async fn execute(
+        &self,
+        cmd: ResetPasswordCommand,
+        meta: &ClientMeta,
+    ) -> Result<(), AuthError> {
+        self.idp
+            .reset_password(&cmd.token, &cmd.new_password, meta)
+            .await
     }
 }

@@ -16,13 +16,16 @@
 
 ## 2. Base de Datos (Neon PostgreSQL) y Red en K3s
 - **Neon PostgreSQL:** Usar pooler endpoints con `?sslmode=require`, `ikeda_app` (`NOBYPASSRLS`) por DB y `api_key_reader` para `IDENTITY_READER_DATABASE_URL`.
-- **Aislamiento de red en K3s (`deploy/k8s/base/`):**
+- **Uptime checks y Scale-to-Zero en Neon:** Todo monitor externo de disponibilidad DEBE apuntar exclusivamente a `/health` (liveness) y **nunca** a `/ready`, para no impedir que Neon escale a cero ni consumir CU-hours innecesariamente.
+- **Aislamiento de red y manifiestos en K3s (`ikedadev-infra`):**
+  - Los manifiestos reales de producción y QA para K3s + ArgoCD (`ikeda-monolith`, `portal-bff`, `SealedSecret`, etc.) viven en el repositorio separado **`ikedadev-infra`** (`tenants/ikedadev/qa/` y `prod/`). El directorio legacy `deploy/k8s/base/` de este repositorio no se usa en producción.
   - `ikeda-monolith-svc` permanece 100% interno al clúster (ClusterIP, UID `10001`, `readOnlyRootFilesystem: true`, probes `/health`).
   - Solo `portal-bff-svc` se expone públicamente vía Cloudflare Tunnel / Ingress; los webhooks entrantes de pasarelas de pago (ej. Mercado Pago) ingresan por `POST /webhooks/gateways/:provider` en `portal/bff`, que reenvía el raw body intacto y firmas hacia `billing-api`.
+  - `portal-bff` opera inicialmente con `MemorySessionStore` (`replicas: 1`); Redis detrás de `SessionStore` queda como mejora P1 y code-splitting de `portal/web` como P2.
   - Stack opcional de observabilidad Loki/Promtail/Grafana en `deploy/observability/`.
 
 ## 3. Cron de Facturación SaaS
-- `.github/workflows/platform-billing-cron.yml` (o un `CronJob` nativo de K3s documentado en `docs/hosting-k3s-argocd.md`) ejecuta diariamente `POST /v1/platform-subscriptions/process-due` en `billing-api` y `POST /internal/cron/notify-expiring` en `portal/bff` autenticados con `X-Api-Key: PLATFORM_ADMIN_API_KEY`.
+- `.github/workflows/platform-billing-cron.yml` ya corre diariamente a las `06:00 UTC` (con `workflow_dispatch` para `qa` y `prod`) ejecutando `POST /v1/platform-subscriptions/process-due` en `billing-api` y `POST /internal/cron/notify-expiring` en `portal/bff` autenticados con `X-Api-Key: PLATFORM_ADMIN_API_KEY`. No duplicar con un `CronJob` en K3s.
 
 ## 4. SDK TypeScript Oficial (`packages/sdk/`)
 - `packages/sdk/` aloja el paquete `@ikedadev/sdk` (cero dependencias de runtime, aislado del Cargo Workspace) con su propio pipeline `.github/workflows/sdk-ts.yml` (GitHub Packages) y excluido de `ci.yml` vía `paths-ignore`.

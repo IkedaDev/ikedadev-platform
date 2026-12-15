@@ -27,6 +27,7 @@ import { MyPlanView } from './views/MyPlanView';
 import { NotificationsView } from './views/NotificationsView';
 import { PlatformBillingView } from './views/PlatformBillingView';
 import { PlatformTenantsView } from './views/PlatformTenantsView';
+import { ResetPasswordView } from './views/ResetPasswordView';
 import { SettingsView } from './views/SettingsView';
 import { SiteSectionsView } from './views/SiteSectionsView';
 import { TelemetryView } from './views/TelemetryView';
@@ -43,8 +44,21 @@ export function App() {
   const [health, setHealth] = useState<BffHealth | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
   const [pendingBookingClient, setPendingBookingClient] = useState<Client | null>(null);
+  const [resetRoute, setResetRoute] = useState<{ active: boolean; token: string }>(() => {
+    try {
+      const isResetPath = window.location.pathname.replace(/\/+$/, '') === '/reset-password';
+      const token = isResetPath
+        ? (new URLSearchParams(window.location.search).get('token') ?? '').trim()
+        : '';
+      return { active: isResetPath, token };
+    } catch {
+      return { active: false, token: '' };
+    }
+  });
+  const [loginInitialMode, setLoginInitialMode] = useState<'login' | 'forgot'>('login');
 
   const settingsDirtyRef = useRef(false);
+  const platformManageDirtyRef = useRef(false);
   const loggingOutRef = useRef(false);
 
   /**
@@ -53,6 +67,7 @@ export function App() {
    */
   const clearClientSessionState = useCallback(() => {
     settingsDirtyRef.current = false;
+    platformManageDirtyRef.current = false;
     setPendingBookingClient(null);
     closeDrawer(true);
     clearModals();
@@ -185,6 +200,18 @@ export function App() {
         if (!ok) return;
         settingsDirtyRef.current = false;
       }
+      if (section === 'platform-tenants' && platformManageDirtyRef.current) {
+        const ok = await confirm({
+          title: 'Cambios sin guardar',
+          message:
+            'Tienes cambios sin guardar en la gestión del negocio. ¿Deseas salir y descartarlos?',
+          variant: 'danger',
+          confirmLabel: 'Descartar cambios',
+          cancelLabel: 'Seguir editando',
+        });
+        if (!ok) return;
+        platformManageDirtyRef.current = false;
+      }
       setSection(next);
     },
     [section, confirm, user, settings.features, health],
@@ -192,6 +219,10 @@ export function App() {
 
   const handleSettingsDirtyChange = useCallback((dirty: boolean) => {
     settingsDirtyRef.current = dirty;
+  }, []);
+
+  const handlePlatformManageDirtyChange = useCallback((dirty: boolean) => {
+    platformManageDirtyRef.current = dirty;
   }, []);
 
   const openChangePasswordModal = useCallback(
@@ -290,6 +321,7 @@ export function App() {
           throw new Error('No se pudo actualizar el contexto del negocio.');
         }
         settingsDirtyRef.current = false;
+        platformManageDirtyRef.current = false;
         setPendingBookingClient(null);
         closeDrawer(true);
         clearModals();
@@ -314,6 +346,27 @@ export function App() {
     [switchingTenant, closeDrawer, clearModals, clearToasts, toast],
   );
 
+  const exitResetRoute = useCallback((nextMode: 'login' | 'forgot') => {
+    setLoginInitialMode(nextMode);
+    setResetRoute({ active: false, token: '' });
+    try {
+      window.history.replaceState({}, '', '/');
+    } catch {
+      // ignore history errors
+    }
+  }, []);
+
+  if (resetRoute.active) {
+    return (
+      <ResetPasswordView
+        initialToken={resetRoute.token}
+        health={health}
+        onBackToLogin={() => exitResetRoute('login')}
+        onRequestNewLink={() => exitResetRoute('forgot')}
+      />
+    );
+  }
+
   if (!authChecked) {
     return (
       <div className="login-shell">
@@ -332,8 +385,10 @@ export function App() {
   if (!user) {
     return (
       <LoginView
+        key={loginInitialMode}
         health={health}
         authError={authError}
+        initialMode={loginInitialMode}
         onLoginSuccess={handleLoginSuccess}
       />
     );
@@ -448,6 +503,7 @@ export function App() {
             onOperateTenant={(tenant) => {
               void handleSwitchTenant(tenant.id);
             }}
+            onManageDirtyChange={handlePlatformManageDirtyChange}
           />
         )}
       {section === 'platform-billing' &&

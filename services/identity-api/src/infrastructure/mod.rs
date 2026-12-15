@@ -9,6 +9,7 @@ pub use native_auth::{
     DEFAULT_ACCESS_TOKEN_TTL_SECS, DEFAULT_JWT_ISSUER, DEFAULT_REFRESH_TOKEN_TTL_SECS,
 };
 pub use repositories::{
-    SqlxApiKeyRepository, SqlxCredentialRepository, SqlxRefreshTokenRepository,
-    SqlxTenantRepository, SqlxTenantUserRepository, SqlxTenantWebhookRepository,
+    SqlxApiKeyRepository, SqlxCredentialRepository, SqlxPasswordResetTokenRepository,
+    SqlxRefreshTokenRepository, SqlxTenantRepository, SqlxTenantUserRepository,
+    SqlxTenantWebhookRepository,
 };

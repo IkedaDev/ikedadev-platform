@@ -13,6 +13,7 @@ import {
 import { authClient } from '../clients/authClient.js';
 import { telemetryClient } from '../clients/telemetryClient.js';
 import { config, parseAllowedOrigins } from '../config.js';
+import { dispatchPasswordResetEmail } from '../notifications/passwordResetEmail.js';
 
 const IS_HTTPS = config.BFF_PUBLIC_URL.startsWith('https://');
 const ALLOWED_ORIGINS = parseAllowedOrigins(config.CORS_ORIGIN);
@@ -38,6 +39,22 @@ const changePasswordSchema = z.object({
     .min(8, 'La nueva contraseña debe tener al menos 8 caracteres')
     .refine(maxPasswordUtf8Bytes, 'La nueva contraseña excede el límite permitido de 128 bytes'),
 });
+
+const forgotPasswordSchema = z.object({
+  email: z.string().trim().email('Ingresa un correo electrónico válido'),
+  tenant_slug: z.string().trim().max(100).optional(),
+});
+
+const resetPasswordSchema = z.object({
+  token: z.string().trim().min(1, 'El enlace de recuperación es inválido o incompleto').max(512),
+  new_password: z
+    .string()
+    .min(8, 'La nueva contraseña debe tener al menos 8 caracteres')
+    .refine(maxPasswordUtf8Bytes, 'La nueva contraseña excede el límite permitido de 128 bytes'),
+});
+
+const UNIFORM_FORGOT_PASSWORD_MESSAGE =
+  'Si el correo está registrado en una cuenta activa, recibirás un enlace para restablecer tu contraseña en los próximos minutos.';
 
 export const authRoutes = new Hono();
 
@@ -422,5 +439,171 @@ authRoutes.post('/switch-tenant', async (c) => {
     authenticated: true,
     user: updated.user,
     expiresAt: new Date(updated.expiresAt).toISOString(),
+  });
+});
+
+// POST /auth/forgot-password — Public, anti-enumeration password reset request
+authRoutes.post('/forgot-password', async (c) => {
+  const origin = c.req.header('Origin');
+  if (origin && !ALLOWED_ORIGINS.includes(origin)) {
+    return c.json(
+      {
+        success: false,
+        code: 'FORBIDDEN_ORIGIN',
+        message: 'Origen no permitido para solicitar recuperación de contraseña.',
+      },
+      403,
+    );
+  }
+
+  const rawBody = await c.req.json().catch(() => null);
+  const parsed = forgotPasswordSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message ?? 'Ingresa un correo electrónico válido.',
+      },
+      400,
+    );
+  }
+
+  const apiKey = config.PLATFORM_ADMIN_API_KEY?.trim();
+  if (!apiKey) {
+    console.warn('[password-reset] PLATFORM_ADMIN_API_KEY is not configured in BFF.');
+    return c.json({
+      success: true,
+      message: UNIFORM_FORGOT_PASSWORD_MESSAGE,
+    });
+  }
+
+  const forwardedFor = c.req.header('X-Forwarded-For') ?? c.req.header('X-Real-IP');
+  const userAgent = c.req.header('User-Agent');
+
+  const result = await authClient.requestPasswordReset(
+    apiKey,
+    {
+      email: parsed.data.email,
+      ...(parsed.data.tenant_slug ? { tenant_slug: parsed.data.tenant_slug } : {}),
+    },
+    { forwardedFor, userAgent },
+  );
+
+  if (result.kind === 'rate_limited') {
+    c.header('Retry-After', String(result.retryAfterSecs));
+    return c.json(
+      {
+        success: false,
+        code: 'RATE_LIMITED',
+        message: result.message,
+        retry_after_secs: result.retryAfterSecs,
+      },
+      429,
+    );
+  }
+
+  if (result.kind === 'ok' && result.tokens.length > 0) {
+    await dispatchPasswordResetEmail(result.tokens);
+  } else if (result.kind === 'error') {
+    console.warn(
+      `[password-reset] identity-api returned status ${result.status} during reset request.`,
+    );
+  }
+
+  // Strict anti-enumeration: always return the exact same 200 OK payload
+  return c.json({
+    success: true,
+    message: UNIFORM_FORGOT_PASSWORD_MESSAGE,
+  });
+});
+
+// POST /auth/reset-password — Public, rate-limited single-use password reset completion
+authRoutes.post('/reset-password', async (c) => {
+  const origin = c.req.header('Origin');
+  if (origin && !ALLOWED_ORIGINS.includes(origin)) {
+    return c.json(
+      {
+        success: false,
+        code: 'FORBIDDEN_ORIGIN',
+        message: 'Origen no permitido para restablecer la contraseña.',
+      },
+      403,
+    );
+  }
+
+  const rawBody = await c.req.json().catch(() => null);
+  const parsed = resetPasswordSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message ?? 'Datos inválidos para restablecer contraseña.',
+      },
+      400,
+    );
+  }
+
+  const forwardedFor = c.req.header('X-Forwarded-For') ?? c.req.header('X-Real-IP');
+  const userAgent = c.req.header('User-Agent');
+
+  const result = await authClient.resetPassword(
+    {
+      token: parsed.data.token,
+      new_password: parsed.data.new_password,
+    },
+    { forwardedFor, userAgent },
+  );
+
+  if (result.kind === 'rate_limited') {
+    c.header('Retry-After', String(result.retryAfterSecs));
+    return c.json(
+      {
+        success: false,
+        code: 'RATE_LIMITED',
+        message: result.message,
+        retry_after_secs: result.retryAfterSecs,
+      },
+      429,
+    );
+  }
+
+  if (result.kind === 'invalid_token') {
+    return c.json(
+      {
+        success: false,
+        code: 'INVALID_RESET_TOKEN',
+        message: result.message,
+      },
+      401,
+    );
+  }
+
+  if (result.kind === 'validation_error') {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: result.message,
+      },
+      422,
+    );
+  }
+
+  if (result.kind === 'error') {
+    return c.json(
+      {
+        success: false,
+        code: 'AUTH_SERVICE_ERROR',
+        message: result.message,
+      },
+      (result.status >= 400 && result.status <= 599 ? result.status : 502) as 502,
+    );
+  }
+
+  return c.json({
+    success: true,
+    message: result.message,
   });
 });

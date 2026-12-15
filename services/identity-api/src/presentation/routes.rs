@@ -6,13 +6,15 @@ use super::tenant_webhook_handlers::{self, *};
 use super::user_handlers::{self, *};
 use crate::application::use_cases::{
     ChangePasswordCommand, CreateApiKeyCommand, CreateTenantCommand, CreateTenantUserCommand,
-    CreateTenantWebhookCommand, LoginCommand, LogoutCommand, RefreshCommand, SwitchTenantCommand,
+    CreateTenantWebhookCommand, LoginCommand, LogoutCommand, RefreshCommand,
+    RequestPasswordResetCommand, ResetPasswordCommand, SwitchTenantCommand,
     SwitchTenantTokenResponse, UpdateTenantCommand, UpdateTenantUserRolesCommand,
     UpdateTenantWebhookCommand,
 };
 use crate::domain::models::{
-    ApiKeySummary, AuthTokenResponse, AuthUserInfo, CreatedApiKey, CreatedTenantUser, Tenant,
-    TenantSelectionOption, TenantSiteStatus, TenantUser, TenantWebhook, TenantWebhookEvent,
+    ApiKeySummary, AuthTokenResponse, AuthUserInfo, CreatedApiKey, CreatedTenantUser,
+    IssuedPasswordResetToken, PasswordResetRequestResponse, Tenant, TenantSelectionOption,
+    TenantSiteStatus, TenantUser, TenantWebhook, TenantWebhookEvent,
 };
 use crate::domain::scopes::{
     ApiKeyScopeCatalog, ScopeApiGroup, ScopeDefinition, ScopeFeatureGroup,
@@ -50,6 +52,8 @@ pub struct HealthStatus {
         auth_handlers::logout,
         auth_handlers::change_password,
         auth_handlers::switch_tenant,
+        auth_handlers::request_password_reset,
+        auth_handlers::reset_password,
         tenant_handlers::list_tenants,
         tenant_handlers::create_tenant,
         tenant_handlers::get_my_tenant_status,
@@ -86,6 +90,11 @@ pub struct HealthStatus {
             ApiResponse<HealthStatus>,
             ApiResponse<AuthTokenResponse>,
             ApiResponse<SwitchTenantTokenResponse>,
+            ApiResponse<PasswordResetRequestResponse>,
+            RequestPasswordResetCommand,
+            ResetPasswordCommand,
+            IssuedPasswordResetToken,
+            PasswordResetRequestResponse,
             SwitchTenantCommand,
             SwitchTenantTokenResponse,
             ApiResponse<Tenant>,
@@ -192,6 +201,11 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
         .route("/v1/auth/logout", post(logout))
         .route("/v1/auth/change-password", post(change_password))
         .route("/v1/auth/switch-tenant", post(switch_tenant))
+        .route(
+            "/v1/auth/password-reset/request",
+            post(request_password_reset),
+        )
+        .route("/v1/auth/reset-password", post(reset_password))
         // Tenants (platform:admin) + sanitized API-key site status endpoint
         .route("/v1/tenants", get(list_tenants).post(create_tenant))
         .route("/v1/tenants/me/status", get(get_my_tenant_status))

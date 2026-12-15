@@ -1,4 +1,7 @@
 import {
+  ArrowLeft,
+  ArrowRightLeft,
+  Building2,
   Check,
   Copy,
   CreditCard,
@@ -16,29 +19,10 @@ import {
   Wand2,
   Webhook,
 } from 'lucide-react';
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { BffApiError, bffClient } from '../../api/bffClient';
-import type {
-  ApiKeyScopeCatalog,
-  ApiKeySummary,
-  PlatformTenant,
-  PublishWebhook,
-  TenantUser,
-} from '../../types/api';
-import { ApiKeyScopeSelector, isScopeAllowedForFeatures } from '../identity/ApiKeyScopeSelector';
-import { DeployHooksPanel } from '../shared/DeployHooksPanel';
-import { PlatformBillingTab } from './PlatformBillingTab';
-import {
-  Button,
-  Checkbox,
-  Input,
-  Select,
-  Skeleton,
-  StatusBadge,
-  formatDateTime,
-  useModal,
-  useToast,
-} from '../../ui';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { BffApiError, bffClient } from '../api/bffClient';
+import { ApiKeyScopeSelector, isScopeAllowedForFeatures } from '../components/identity/ApiKeyScopeSelector';
+import { PlatformBillingTab } from '../components/platform/PlatformBillingTab';
 import {
   CURRENCY_OPTIONS,
   LANGUAGE_OPTIONS,
@@ -50,18 +34,42 @@ import {
   getTenantLocale,
   type ExplicitTenantFeatures,
   type FeatureKey,
-} from './platformHelpers';
+} from '../components/platform/platformHelpers';
+import { DeployHooksPanel } from '../components/shared/DeployHooksPanel';
+import type {
+  ApiKeyScopeCatalog,
+  ApiKeySummary,
+  PlatformTenant,
+  PublishWebhook,
+  TenantUser,
+} from '../types/api';
+import {
+  Button,
+  Checkbox,
+  EmptyState,
+  Input,
+  Select,
+  Skeleton,
+  StatusBadge,
+  formatDateTime,
+  useModal,
+  useToast,
+} from '../ui';
 
 type ManageTab = 'general' | 'modules' | 'users' | 'api-keys' | 'webhooks' | 'billing';
 
 const TENANT_WEBHOOK_EVENTS = ['tenant.features.updated', 'tenant.status.updated'] as const;
 const TENANT_WEBHOOK_MODES = ['DEBOUNCED', 'MANUAL'] as const;
 
-export interface ManageTenantDrawerProps {
+export interface PlatformTenantDetailViewProps {
   tenant: PlatformTenant;
   currentUserTenantId: string | null;
+  homeTenantId: string | null;
+  switchingTenant?: boolean;
+  onOperateTenant?: (tenant: PlatformTenant) => void;
   onDirtyChange: (dirty: boolean) => void;
   onTenantUpdated: (updated: PlatformTenant) => void;
+  onBack: () => void;
 }
 
 function OneTimeSecretModal({
@@ -132,21 +140,39 @@ function OneTimeSecretModal({
   );
 }
 
-export function ManageTenantDrawer({
+function isSafePreviewUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export function PlatformTenantDetailView({
   tenant: initialTenant,
   currentUserTenantId,
+  homeTenantId,
+  switchingTenant = false,
+  onOperateTenant,
   onDirtyChange,
   onTenantUpdated,
-}: ManageTenantDrawerProps) {
+  onBack,
+}: PlatformTenantDetailViewProps) {
   const { toast } = useToast();
   const { confirm, openModal, closeModal } = useModal();
 
   const [tenant, setTenant] = useState<PlatformTenant>(initialTenant);
   const [tab, setTab] = useState<ManageTab>('general');
+  const [copiedId, setCopiedId] = useState(false);
 
-  const isOwnTenant =
-    Boolean(currentUserTenantId) &&
-    tenant.id.toLowerCase() === currentUserTenantId?.toLowerCase();
+  const isHomeTenant =
+    Boolean(homeTenantId) && tenant.id.toLowerCase() === homeTenantId?.toLowerCase();
+  const isCurrentTenant =
+    Boolean(currentUserTenantId) && tenant.id.toLowerCase() === currentUserTenantId?.toLowerCase();
+  const isOwnTenant = isHomeTenant || isCurrentTenant;
 
   // Tab 1: General & Status
   const initialLocale = getTenantLocale(initialTenant);
@@ -200,6 +226,13 @@ export function ManageTenantDrawer({
   const [webhooks, setWebhooks] = useState<PublishWebhook[]>([]);
   const [webhooksLoading, setWebhooksLoading] = useState(false);
   const [webhooksLoaded, setWebhooksLoaded] = useState(false);
+
+  const activeModulesCount = useMemo(
+    () => MODULE_OPTIONS.filter((m) => features[m.key]).length,
+    [features],
+  );
+
+  const currentBranding = useMemo(() => getTenantBranding(tenant), [tenant]);
 
   useEffect(() => {
     let active = true;
@@ -283,6 +316,17 @@ export function ManageTenantDrawer({
     webhooksLoading,
     loadWebhooks,
   ]);
+
+  const handleCopyTenantId = async () => {
+    try {
+      await navigator.clipboard.writeText(tenant.id);
+      setCopiedId(true);
+      toast.success('ID del negocio copiado al portapapeles.');
+      window.setTimeout(() => setCopiedId(false), 2000);
+    } catch {
+      toast.error('No se pudo copiar el ID.');
+    }
+  };
 
   const handleSaveGeneral = async (e: FormEvent) => {
     e.preventDefault();
@@ -421,21 +465,21 @@ export function ManageTenantDrawer({
     }
   };
 
-  const handleDeleteUser = async (user: TenantUser) => {
+  const handleDeleteUser = async (targetUser: TenantUser) => {
     const ok = await confirm({
-      title: `Eliminar usuario "${user.full_name}"`,
-      message: `Se revocarán las sesiones activas de ${user.email} y perderá acceso a ${tenant.name}.`,
+      title: `Eliminar usuario "${targetUser.full_name}"`,
+      message: `Se revocarán las sesiones activas de ${targetUser.email} y perderá acceso a ${tenant.name}.`,
       variant: 'danger',
       confirmLabel: 'Eliminar usuario',
       cancelLabel: 'Cancelar',
     });
     if (!ok) return;
 
-    setBusyUserId(user.id);
+    setBusyUserId(targetUser.id);
     try {
-      await bffClient.deletePlatformTenantUser(tenant.id, user.id);
-      setUsers((prev) => prev.filter((u) => u.id !== user.id));
-      toast.success(`Usuario "${user.full_name}" eliminado.`);
+      await bffClient.deletePlatformTenantUser(tenant.id, targetUser.id);
+      setUsers((prev) => prev.filter((u) => u.id !== targetUser.id));
+      toast.success(`Usuario "${targetUser.full_name}" eliminado.`);
     } catch (err) {
       if (!(err instanceof BffApiError && err.notified)) {
         toast.error(err instanceof Error ? err.message : 'No se pudo eliminar el usuario.');
@@ -517,94 +561,166 @@ export function ManageTenantDrawer({
     onDirtyChange(true);
   };
 
-  const toggleKeyScope = (scopeId: string) => {
-    setNewKeyScopes((prev) =>
-      prev.includes(scopeId) ? prev.filter((s) => s !== scopeId) : [...prev, scopeId],
-    );
-  };
+  const isActive = tenant.status === 'ACTIVE';
 
   return (
-    <div className="stack-md">
-      {/* Header summary */}
-      <div className="row-between row-wrap">
-        <div className="row-xs">
-          <StatusBadge
-            label={tenant.status === 'ACTIVE' ? 'Activo' : 'Suspendido'}
-            tone={tenant.status === 'ACTIVE' ? 'emerald' : 'red'}
-          />
-          <code className="platform-slug-code">{tenant.slug}</code>
-        </div>
-        <span className="text-xs text-muted">Creado: {formatDateTime(tenant.created_at)}</span>
+    <div className="stack-lg">
+      {/* Breadcrumb & Back Navigation */}
+      <div className="platform-detail-breadcrumb">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          icon={<ArrowLeft size={15} />}
+          onClick={onBack}
+        >
+          Volver a Negocios
+        </Button>
+        <span className="text-xs text-muted" aria-hidden="true">
+          /
+        </span>
+        <span className="text-xs text-muted truncate">{tenant.name}</span>
       </div>
 
-      {/* 4 Tabs */}
-      <div className="platform-tabs" role="tablist" aria-label="Gestión del negocio">
+      {/* Tenant Hero Header Card */}
+      <div className="card platform-detail-hero">
+        <div className="platform-detail-hero-main">
+          <div className="platform-detail-avatar" aria-hidden="true">
+            {isSafePreviewUrl(currentBranding.logoUrl) ? (
+              <img
+                src={currentBranding.logoUrl}
+                alt=""
+                className="platform-detail-avatar-img"
+              />
+            ) : (
+              <Building2 size={22} />
+            )}
+          </div>
+
+          <div className="stack-xs min-w-0">
+            <div className="row-xs row-wrap">
+              <h1 className="page-title truncate">{currentBranding.displayName || tenant.name}</h1>
+              <StatusBadge
+                label={isActive ? 'Activo' : 'Suspendido'}
+                tone={isActive ? 'emerald' : 'red'}
+              />
+              {isHomeTenant && <StatusBadge label="Tu negocio" tone="blue" />}
+              {isCurrentTenant && !isHomeTenant && (
+                <StatusBadge label="Operando aquí" tone="amber" />
+              )}
+            </div>
+            <div className="platform-detail-meta row-wrap">
+              <code className="platform-slug-code">{tenant.slug}</code>
+              <span className="text-xs text-muted">
+                Creado: {formatDateTime(tenant.created_at)}
+              </span>
+              <span className="text-xs text-muted">
+                {activeModulesCount} de {MODULE_OPTIONS.length} módulos activos
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="row-xs row-wrap">
+          {onOperateTenant && isActive && !isCurrentTenant && (
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              icon={<ArrowRightLeft size={14} />}
+              disabled={switchingTenant}
+              isLoading={switchingTenant}
+              onClick={() => onOperateTenant(tenant)}
+            >
+              Operar en este negocio
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* Full-Width Section Tabs */}
+      <div className="platform-detail-tabs" role="tablist" aria-label="Gestión del negocio">
         <button
           type="button"
           role="tab"
           aria-selected={tab === 'general'}
-          className={`platform-tab-btn ${tab === 'general' ? 'is-active' : ''}`}
+          className={`platform-detail-tab ${tab === 'general' ? 'is-active' : ''}`}
           onClick={() => setTab('general')}
         >
-          <Settings2 size={14} />
+          <Settings2 size={15} />
           <span>General</span>
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={tab === 'modules'}
-          className={`platform-tab-btn ${tab === 'modules' ? 'is-active' : ''}`}
+          className={`platform-detail-tab ${tab === 'modules' ? 'is-active' : ''}`}
           onClick={() => setTab('modules')}
         >
-          <Palette size={14} />
+          <Palette size={15} />
           <span>Módulos y Branding</span>
+          <span className="platform-detail-tab-badge">
+            {activeModulesCount}/{MODULE_OPTIONS.length}
+          </span>
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={tab === 'users'}
-          className={`platform-tab-btn ${tab === 'users' ? 'is-active' : ''}`}
+          className={`platform-detail-tab ${tab === 'users' ? 'is-active' : ''}`}
           onClick={() => setTab('users')}
         >
-          <Users size={14} />
+          <Users size={15} />
           <span>Usuarios</span>
+          {usersLoaded && <span className="platform-detail-tab-badge">{users.length}</span>}
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={tab === 'api-keys'}
-          className={`platform-tab-btn ${tab === 'api-keys' ? 'is-active' : ''}`}
+          className={`platform-detail-tab ${tab === 'api-keys' ? 'is-active' : ''}`}
           onClick={() => setTab('api-keys')}
         >
-          <KeyRound size={14} />
+          <KeyRound size={15} />
           <span>API Keys</span>
+          {keysLoaded && <span className="platform-detail-tab-badge">{apiKeys.length}</span>}
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={tab === 'webhooks'}
-          className={`platform-tab-btn ${tab === 'webhooks' ? 'is-active' : ''}`}
+          className={`platform-detail-tab ${tab === 'webhooks' ? 'is-active' : ''}`}
           onClick={() => setTab('webhooks')}
         >
-          <Webhook size={14} />
+          <Webhook size={15} />
           <span>Deploy Hooks (Sitio)</span>
+          {webhooksLoaded && <span className="platform-detail-tab-badge">{webhooks.length}</span>}
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={tab === 'billing'}
-          className={`platform-tab-btn ${tab === 'billing' ? 'is-active' : ''}`}
+          className={`platform-detail-tab ${tab === 'billing' ? 'is-active' : ''}`}
           onClick={() => setTab('billing')}
         >
-          <CreditCard size={14} />
+          <CreditCard size={15} />
           <span>Suscripción y Cobro</span>
         </button>
       </div>
 
       {/* TAB 1: General & Status */}
       {tab === 'general' && (
-        <div className="stack-lg">
-          <form className="stack-md" onSubmit={handleSaveGeneral}>
+        <div className="settings-layout">
+          <form className="card" onSubmit={handleSaveGeneral}>
+            <div className="card-header">
+              <div>
+                <h2 className="card-title">Información general y configuración regional</h2>
+                <p className="card-subtitle">
+                  Identidad base, moneda por defecto, zona horaria e idioma del negocio.
+                </p>
+              </div>
+            </div>
+
             <div className="form-grid-2">
               <Input
                 label="Nombre del negocio"
@@ -678,28 +794,75 @@ export function ManageTenantDrawer({
             </div>
           </form>
 
-          <div className="platform-status-box">
-            <div className="stack-xs">
-              <strong>Estado operativo del negocio</strong>
-              <p className="text-sm text-muted">
-                {isOwnTenant
-                  ? 'Este es tu negocio activo actual. Por seguridad no puedes suspenderlo desde tu propia sesión.'
-                  : tenant.status === 'ACTIVE'
-                    ? 'Suspender el negocio bloquea el acceso de sus usuarios y API Keys sin eliminar sus datos.'
-                    : 'Este negocio se encuentra suspendido. Reactívalo para restablecer el acceso inmediatamente.'}
-              </p>
+          <div className="stack-md">
+            <div className="card">
+              <div className="card-header">
+                <div>
+                  <h2 className="card-title">Resumen técnico</h2>
+                  <p className="card-subtitle">Identificadores internos del tenant.</p>
+                </div>
+              </div>
+
+              <div className="stack-sm">
+                <div className="platform-credential-row">
+                  <div className="min-w-0">
+                    <div className="text-xs text-muted">Tenant ID</div>
+                    <code className="platform-code-value">{tenant.id}</code>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    icon={copiedId ? <Check size={14} /> : <Copy size={14} />}
+                    onClick={() => void handleCopyTenantId()}
+                  >
+                    {copiedId ? 'Copiado' : 'Copiar'}
+                  </Button>
+                </div>
+
+                <div className="row-between text-sm">
+                  <span className="text-muted">Slug</span>
+                  <code className="platform-slug-code">{tenant.slug}</code>
+                </div>
+                <div className="row-between text-sm">
+                  <span className="text-muted">Fecha de alta</span>
+                  <span>{formatDateTime(tenant.created_at)}</span>
+                </div>
+              </div>
             </div>
-            <Button
-              type="button"
-              variant={tenant.status === 'ACTIVE' ? 'danger' : 'primary'}
-              size="sm"
-              disabled={isOwnTenant}
-              isLoading={togglingStatus}
-              icon={tenant.status === 'ACTIVE' ? <PauseCircle size={15} /> : <PlayCircle size={15} />}
-              onClick={() => void handleToggleStatus()}
-            >
-              {tenant.status === 'ACTIVE' ? 'Suspender negocio' : 'Reactivar negocio'}
-            </Button>
+
+            <div className="card">
+              <div className="card-header">
+                <div>
+                  <h2 className="card-title">Estado operativo del negocio</h2>
+                  <p className="card-subtitle">
+                    {isOwnTenant
+                      ? 'Este es tu negocio activo actual. Por seguridad no puedes suspenderlo desde tu propia sesión.'
+                      : isActive
+                        ? 'Suspender el negocio bloquea el acceso de sus usuarios y API Keys sin eliminar sus datos.'
+                        : 'Este negocio se encuentra suspendido. Reactívalo para restablecer el acceso inmediatamente.'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="row-between row-wrap">
+                <StatusBadge
+                  label={isActive ? 'Operativo (Activo)' : 'Acceso bloqueado (Suspendido)'}
+                  tone={isActive ? 'emerald' : 'red'}
+                />
+                <Button
+                  type="button"
+                  variant={isActive ? 'danger' : 'primary'}
+                  size="sm"
+                  disabled={isOwnTenant}
+                  isLoading={togglingStatus}
+                  icon={isActive ? <PauseCircle size={15} /> : <PlayCircle size={15} />}
+                  onClick={() => void handleToggleStatus()}
+                >
+                  {isActive ? 'Suspender negocio' : 'Reactivar negocio'}
+                </Button>
+              </div>
+            </div>
           </div>
         </div>
       )}
@@ -707,9 +870,21 @@ export function ManageTenantDrawer({
       {/* TAB 2: Modules & Branding */}
       {tab === 'modules' && (
         <form className="stack-lg" onSubmit={handleSaveModules}>
-          <div className="stack-sm">
-            <h4 className="platform-section-title">Módulos habilitados</h4>
-            <div className="platform-toggle-grid">
+          <div className="card">
+            <div className="card-header">
+              <div>
+                <h2 className="card-title">Módulos habilitados</h2>
+                <p className="card-subtitle">
+                  Activa o desactiva los módulos comerciales contratados por este negocio.
+                </p>
+              </div>
+              <StatusBadge
+                label={`${activeModulesCount} de ${MODULE_OPTIONS.length} activos`}
+                tone="blue"
+              />
+            </div>
+
+            <div className="platform-toggle-grid-wide">
               {MODULE_OPTIONS.map((mod) => (
                 <Checkbox
                   key={mod.key}
@@ -726,8 +901,16 @@ export function ManageTenantDrawer({
             </div>
           </div>
 
-          <div className="stack-sm">
-            <h4 className="platform-section-title">Branding</h4>
+          <div className="card">
+            <div className="card-header">
+              <div>
+                <h2 className="card-title">Branding del negocio</h2>
+                <p className="card-subtitle">
+                  Colores de identidad visual y logotipo aplicados al portal del tenant.
+                </p>
+              </div>
+            </div>
+
             <div className="form-grid-2">
               <div className="stack-xs">
                 <label className="field-label" htmlFor="manage-primary-color">
@@ -782,32 +965,44 @@ export function ManageTenantDrawer({
               </div>
             </div>
 
-            <Input
-              label="URL del logo (opcional)"
-              placeholder="https://cdn.negocio.cl/logo.webp"
-              value={logoUrl}
-              onChange={(e) => {
-                setLogoUrl(e.target.value);
-                onDirtyChange(true);
-              }}
-            />
-          </div>
+            <div className="platform-logo-field-row">
+              <div className="min-w-0">
+                <Input
+                  label="URL del logo (opcional)"
+                  placeholder="https://cdn.negocio.cl/logo.webp"
+                  value={logoUrl}
+                  onChange={(e) => {
+                    setLogoUrl(e.target.value);
+                    onDirtyChange(true);
+                  }}
+                />
+              </div>
+              {isSafePreviewUrl(logoUrl) && (
+                <div className="platform-logo-preview">
+                  <img src={logoUrl.trim()} alt="Vista previa del logo" />
+                </div>
+              )}
+            </div>
 
-          <div className="row-end">
-            <Button type="submit" variant="primary" isLoading={savingModules}>
-              Guardar módulos y branding
-            </Button>
+            <div className="row-end">
+              <Button type="submit" variant="primary" isLoading={savingModules}>
+                Guardar módulos y branding
+              </Button>
+            </div>
           </div>
         </form>
       )}
 
       {/* TAB 3: Users */}
       {tab === 'users' && (
-        <div className="stack-md">
-          <div className="row-between row-wrap">
-            <span className="text-sm text-muted">
-              Usuarios registrados en <strong>{tenant.name}</strong> ({users.length})
-            </span>
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Usuarios de {tenant.name}</h2>
+              <p className="card-subtitle">
+                Administra los administradores y colaboradores con acceso a este negocio ({users.length}).
+              </p>
+            </div>
             <Button
               type="button"
               variant="primary"
@@ -888,11 +1083,27 @@ export function ManageTenantDrawer({
             <div className="stack-sm">
               <Skeleton variant="line-lg" />
               <Skeleton variant="line-lg" />
+              <Skeleton variant="line-lg" />
             </div>
           ) : users.length === 0 ? (
-            <div className="platform-empty-box text-sm text-muted">
-              Aún no hay usuarios activos en este negocio.
-            </div>
+            <EmptyState
+              icon={<Users size={28} />}
+              title="Sin usuarios activos"
+              description="Aún no hay usuarios registrados en este negocio."
+              action={
+                !showNewUserForm ? (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    icon={<UserPlus size={14} />}
+                    onClick={() => setShowNewUserForm(true)}
+                  >
+                    Crear primer usuario
+                  </Button>
+                ) : undefined
+              }
+            />
           ) : (
             <div className="stack-xs">
               {users.map((u) => (
@@ -908,7 +1119,11 @@ export function ManageTenantDrawer({
                               ? 'Admin'
                               : 'Staff'
                         }
-                        tone={u.roles.includes('tenant:admin') || u.roles.includes('platform:admin') ? 'emerald' : 'gray'}
+                        tone={
+                          u.roles.includes('tenant:admin') || u.roles.includes('platform:admin')
+                            ? 'emerald'
+                            : 'gray'
+                        }
                       />
                     </div>
                     <div className="text-xs text-muted truncate">{u.email}</div>
@@ -917,6 +1132,7 @@ export function ManageTenantDrawer({
                     type="button"
                     variant="ghost"
                     size="sm"
+                    className="table-action-danger"
                     icon={<Trash2 size={14} />}
                     isLoading={busyUserId === u.id}
                     disabled={busyUserId !== null}
@@ -933,11 +1149,14 @@ export function ManageTenantDrawer({
 
       {/* TAB 4: API Keys */}
       {tab === 'api-keys' && (
-        <div className="stack-md">
-          <div className="row-between row-wrap">
-            <span className="text-sm text-muted">
-              Llaves M2M de <strong>{tenant.name}</strong> ({apiKeys.length})
-            </span>
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">API Keys M2M de {tenant.name}</h2>
+              <p className="card-subtitle">
+                Llaves de integración servidor-a-servidor con permisos acotados a los módulos activos ({apiKeys.length}).
+              </p>
+            </div>
             <Button
               type="button"
               variant="primary"
@@ -977,11 +1196,27 @@ export function ManageTenantDrawer({
             <div className="stack-sm">
               <Skeleton variant="line-lg" />
               <Skeleton variant="line-lg" />
+              <Skeleton variant="line-lg" />
             </div>
           ) : apiKeys.length === 0 ? (
-            <div className="platform-empty-box text-sm text-muted">
-              Este negocio aún no tiene API Keys emitidas.
-            </div>
+            <EmptyState
+              icon={<KeyRound size={28} />}
+              title="Sin API Keys emitidas"
+              description="Este negocio aún no tiene llaves M2M configuradas para integraciones externas."
+              action={
+                !showNewKeyForm ? (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    icon={<Plus size={14} />}
+                    onClick={() => setShowNewKeyForm(true)}
+                  >
+                    Generar primera API Key
+                  </Button>
+                ) : undefined
+              }
+            />
           ) : (
             <div className="stack-xs">
               {apiKeys.map((k) => {
@@ -1007,6 +1242,7 @@ export function ManageTenantDrawer({
                         type="button"
                         variant="ghost"
                         size="sm"
+                        className="table-action-danger"
                         icon={<Trash2 size={14} />}
                         isLoading={busyKeyId === k.id}
                         disabled={busyKeyId !== null}
@@ -1025,31 +1261,35 @@ export function ManageTenantDrawer({
 
       {/* TAB 5: Tenant Lifecycle Deploy Hooks (Site Rebuild) */}
       {tab === 'webhooks' && (
-        <DeployHooksPanel
-          title="Deploy Hooks del Sitio (Plan y Estado)"
-          subtitle="Reconstruye automáticamente el sitio web (Astro / Cloudflare Pages / Vercel / Netlify) cuando cambian los módulos contratados o el estado del negocio."
-          scopeLabel="de configuración del negocio"
-          infoBanner="Cuando activas o desactivas módulos comerciales (por ejemplo Blog o Catálogo), el Deploy Hook se agendará con una espera mínima de 70 segundos (90 s por defecto) para asegurar que la caché de API Keys haya expirado antes de iniciar el build del sitio."
-          availableEvents={TENANT_WEBHOOK_EVENTS}
-          allowedTriggerModes={TENANT_WEBHOOK_MODES}
-          minCooldownSeconds={70}
-          defaultCooldownSeconds={90}
-          webhooks={webhooks}
-          loading={webhooksLoading}
-          canWrite={true}
-          onRefresh={() => void loadWebhooks()}
-          onCreate={(payload) => bffClient.createPlatformTenantWebhook(tenant.id, payload)}
-          onUpdate={(id, payload) => bffClient.updatePlatformTenantWebhook(tenant.id, id, payload)}
-          onDelete={(id) => bffClient.deletePlatformTenantWebhook(tenant.id, id)}
-          onTest={(id) => bffClient.testPlatformTenantWebhook(tenant.id, id)}
-          onFlushAll={() => bffClient.flushPlatformTenantWebhooks(tenant.id)}
-          onFlushOne={(id) => bffClient.flushPlatformTenantWebhook(tenant.id, id)}
-        />
+        <div className="card">
+          <DeployHooksPanel
+            title="Deploy Hooks del Sitio (Plan y Estado)"
+            subtitle="Reconstruye automáticamente el sitio web (Astro / Cloudflare Pages / Vercel / Netlify) cuando cambian los módulos contratados o el estado del negocio."
+            scopeLabel="de configuración del negocio"
+            infoBanner="Cuando activas o desactivas módulos comerciales (por ejemplo Blog o Catálogo), el Deploy Hook se agendará con una espera mínima de 70 segundos (90 s por defecto) para asegurar que la caché de API Keys haya expirado antes de iniciar el build del sitio."
+            availableEvents={TENANT_WEBHOOK_EVENTS}
+            allowedTriggerModes={TENANT_WEBHOOK_MODES}
+            minCooldownSeconds={70}
+            defaultCooldownSeconds={90}
+            webhooks={webhooks}
+            loading={webhooksLoading}
+            canWrite={true}
+            onRefresh={() => void loadWebhooks()}
+            onCreate={(payload) => bffClient.createPlatformTenantWebhook(tenant.id, payload)}
+            onUpdate={(id, payload) => bffClient.updatePlatformTenantWebhook(tenant.id, id, payload)}
+            onDelete={(id) => bffClient.deletePlatformTenantWebhook(tenant.id, id)}
+            onTest={(id) => bffClient.testPlatformTenantWebhook(tenant.id, id)}
+            onFlushAll={() => bffClient.flushPlatformTenantWebhooks(tenant.id)}
+            onFlushOne={(id) => bffClient.flushPlatformTenantWebhook(tenant.id, id)}
+          />
+        </div>
       )}
 
       {/* TAB 6: Platform SaaS Subscription & Suspension Billing Webhooks (platform:admin only) */}
       {tab === 'billing' && (
-        <PlatformBillingTab tenant={tenant} onDirtyChange={onDirtyChange} />
+        <div className="card">
+          <PlatformBillingTab tenant={tenant} onDirtyChange={onDirtyChange} />
+        </div>
       )}
     </div>
   );

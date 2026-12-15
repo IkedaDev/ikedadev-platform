@@ -17,8 +17,8 @@ use ikeda_core::{RouterOptions, SharedAuth};
 use infrastructure::{
     Argon2PasswordHasher, DatabaseConfig, InMemoryAuthRateLimiter, JwtIssuerConfig, KeyRingConfig,
     NativeIdentityProvider, Rs256TokenIssuer, RsaKeyRing, SqlxApiKeyRepository,
-    SqlxCredentialRepository, SqlxRefreshTokenRepository, SqlxTenantRepository,
-    SqlxTenantUserRepository, SqlxTenantWebhookRepository,
+    SqlxCredentialRepository, SqlxPasswordResetTokenRepository, SqlxRefreshTokenRepository,
+    SqlxTenantRepository, SqlxTenantUserRepository, SqlxTenantWebhookRepository,
 };
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -102,6 +102,7 @@ pub fn build_with_pool(
     let api_key_repo = Arc::new(SqlxApiKeyRepository::new(pool.clone()));
     let cred_repo = Arc::new(SqlxCredentialRepository::new(pool.clone()));
     let refresh_repo = Arc::new(SqlxRefreshTokenRepository::new(pool.clone()));
+    let password_reset_repo = Arc::new(SqlxPasswordResetTokenRepository::new(pool.clone()));
     let webhook_repo = Arc::new(SqlxTenantWebhookRepository::new(pool.clone()));
 
     let webhook_scheduler: Arc<dyn WebhookDelayScheduler> = match (
@@ -168,15 +169,18 @@ pub fn build_with_pool(
     let hasher = Arc::new(Argon2PasswordHasher::new()?);
     let rate_limiter = Arc::new(InMemoryAuthRateLimiter::default());
 
-    let idp = Arc::new(NativeIdentityProvider::new(
-        cred_repo,
-        refresh_repo,
-        user_repo.clone(),
-        tenant_repo.clone(),
-        hasher,
-        token_issuer,
-        rate_limiter,
-    ));
+    let idp = Arc::new(
+        NativeIdentityProvider::new(
+            cred_repo,
+            refresh_repo,
+            user_repo.clone(),
+            tenant_repo.clone(),
+            hasher,
+            token_issuer,
+            rate_limiter,
+        )
+        .with_password_reset_repo(password_reset_repo),
+    );
 
     let api_key_validator: Arc<dyn ApiKeyValidator> = match auth.as_ref() {
         Some(shared) => shared.api_key_validator.clone(),

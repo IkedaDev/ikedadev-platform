@@ -43,11 +43,14 @@
 | `GET /.well-known/jwks.json` | Pública | — (`Cache-Control: public, max-age=300`) | RFC 7517 `JwkSet` crudo (sin `ApiResponse`) |
 | `POST /v1/auth/change-password` | JWT (`user_id` req) | `{ current_password, new_password (8..128), current_refresh_token? }` | `ApiResponse<()>` |
 | `POST /v1/auth/switch-tenant` | JWT + `platform:admin` | `{ target_tenant_id: Uuid }` | `ApiResponse<SwitchTenantTokenResponse>` |
+| `POST /v1/auth/password-reset/request` | `platform:admin` (server-to-server) | `{ email, tenant_slug? }` | `ApiResponse<PasswordResetRequestResponse>` |
+| `POST /v1/auth/reset-password` | Pública (rate-limited) | `{ token, new_password (8..128) }` | `ApiResponse<()>` |
 
 - **`AuthTokenResponse`:** `{ access_token, refresh_token, token_type, expires_in, refresh_expires_in, user: { id, tenant_id, email, full_name, roles[], features[], must_change_password } }`.
 - **`SwitchTenantTokenResponse`:** `{ access_token, token_type:"Bearer", expires_in, tenant_id, tenant_slug, tenant_name }`.
+- **`PasswordResetRequestResponse`:** `{ tokens: [{ tenant_id, tenant_slug, tenant_name, email, full_name, reset_token, expires_in_secs }] }` (solo cuentas activas en tenants `ACTIVE`; invalida tokens previos sin usar del usuario; nunca exponer a clientes públicos).
 - **Errores Auth especiales:**
-  - `401`: `{ success:false, message:"Invalid email or password"|"Invalid or expired refresh token", data:null }`.
+  - `401`: `{ success:false, message:"Invalid email or password"|"Invalid or expired refresh token"|"Invalid or expired password reset token", data:null }`.
   - `409 TENANT_SELECTION_REQUIRED`: `{ success:false, message:"...", data:{ code:"TENANT_SELECTION_REQUIRED", tenants:[{ slug, name }] } }`.
   - `429`: header `Retry-After: <secs>`, `data: { retry_after_secs }`.
 

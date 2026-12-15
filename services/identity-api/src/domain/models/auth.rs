@@ -24,6 +24,37 @@ pub struct LoginCandidate {
     pub must_change_password: bool,
 }
 
+/// Candidate account returned by pre-RLS password reset lookup (internal only; never serialized).
+#[derive(Debug, Clone)]
+pub struct PasswordResetCandidate {
+    pub user_id: Uuid,
+    pub tenant_id: Uuid,
+    pub tenant_slug: String,
+    pub tenant_name: String,
+    pub email: String,
+    pub full_name: String,
+}
+
+/// Single issued password reset token returned ONLY to a trusted `platform:admin` server caller
+/// (such as `portal/bff`) so it can dispatch the reset email via `notifications-api`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct IssuedPasswordResetToken {
+    pub tenant_id: Uuid,
+    pub tenant_slug: String,
+    pub tenant_name: String,
+    pub email: String,
+    pub full_name: String,
+    pub reset_token: String,
+    pub expires_in_secs: u64,
+}
+
+/// Server-to-server response for `POST /v1/auth/password-reset/request` (`platform:admin` only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PasswordResetRequestResponse {
+    /// Zero, one, or multiple issued reset tokens (one per active matching tenant account).
+    pub tokens: Vec<IssuedPasswordResetToken>,
+}
+
 /// Public tenant choice returned when an email+password matches multiple active tenants.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct TenantSelectionOption {
