@@ -4,6 +4,81 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Kropy — SaaS Portal</title>
+    <script>
+      (function () {
+        try {
+          var root = document.documentElement;
+          var override = localStorage.getItem('kropy_theme_override');
+          var raw = localStorage.getItem('kropy_tenant_branding_cache');
+          var cached = raw ? JSON.parse(raw) : null;
+          var params = new URLSearchParams(window.location.search);
+          var queryTenant = (params.get('tenant') || '').trim().toLowerCase();
+          var host = window.location.hostname.toLowerCase();
+          var hostSlug = null;
+          if (host !== 'localhost' && host !== '127.0.0.1' && !/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+            var parts = host.split('.');
+            if (
+              parts.length >= 3 &&
+              parts[0] &&
+              ['www', 'app', 'portal', 'platform', 'platform-qa'].indexOf(parts[0]) === -1
+            ) {
+              hostSlug = parts[0];
+            }
+          }
+          var currentSlug = queryTenant || hostSlug;
+          var canUseCache =
+            cached &&
+            cached.branding &&
+            cached.cssVars &&
+            (cached.publicSlug ? cached.publicSlug === currentSlug : !queryTenant);
+
+          var mode =
+            override === 'dark' || override === 'light'
+              ? override
+              : canUseCache && cached.branding.themeMode
+                ? cached.branding.themeMode
+                : 'light';
+          var isDark =
+            mode === 'dark' ||
+            (mode === 'system' &&
+              window.matchMedia &&
+              window.matchMedia('(prefers-color-scheme: dark)').matches);
+
+          if (isDark) {
+            root.classList.add('dark');
+          }
+
+          if (!canUseCache) return;
+
+          var palette = isDark ? cached.cssVars.dark : cached.cssVars.light;
+          var hexRe = /^#[0-9a-fA-F]{6}$/;
+          var rgbaRe = /^rgba\(\d{1,3},\s*\d{1,3},\s*\d{1,3},\s*0?\.\d+\)$/;
+          if (palette && typeof palette.primary === 'string' && hexRe.test(palette.primary)) {
+            root.style.setProperty('--color-primary', palette.primary);
+            if (typeof palette.primaryHover === 'string' && hexRe.test(palette.primaryHover)) {
+              root.style.setProperty('--color-primary-hover', palette.primaryHover);
+            }
+            if (typeof palette.primarySoft === 'string' && rgbaRe.test(palette.primarySoft)) {
+              root.style.setProperty('--color-primary-soft', palette.primarySoft);
+            }
+            if (typeof palette.primaryContrast === 'string' && hexRe.test(palette.primaryContrast)) {
+              root.style.setProperty('--color-primary-contrast', palette.primaryContrast);
+            }
+            if (typeof palette.primaryText === 'string' && hexRe.test(palette.primaryText)) {
+              root.style.setProperty('--color-primary-text', palette.primaryText);
+            }
+          }
+          if (palette && typeof palette.accent === 'string' && hexRe.test(palette.accent)) {
+            root.style.setProperty('--color-accent', palette.accent);
+          }
+          if (typeof cached.branding.displayName === 'string' && cached.branding.displayName.trim()) {
+            document.title = cached.branding.displayName.trim() + ' — SaaS Portal';
+          }
+        } catch (e) {
+          // ignore storage/parse errors
+        }
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
