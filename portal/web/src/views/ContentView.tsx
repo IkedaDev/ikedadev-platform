@@ -74,6 +74,18 @@ export function ContentView({ user }: ContentViewProps) {
   const [webhooksLoading, setWebhooksLoading] = useState(false);
 
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
+  const webhookRetryTimersRef = useRef<number[]>([]);
+
+  const clearWebhookRetryTimers = useCallback(() => {
+    for (const timerId of webhookRetryTimersRef.current) {
+      window.clearTimeout(timerId);
+    }
+    webhookRetryTimersRef.current = [];
+  }, []);
+
+  useEffect(() => {
+    return () => clearWebhookRetryTimers();
+  }, [clearWebhookRetryTimers]);
 
   const loadArticles = useCallback(async () => {
     setArticlesLoading(true);
@@ -107,18 +119,31 @@ export function ContentView({ user }: ContentViewProps) {
     }
   }, []);
 
-  const loadWebhooks = useCallback(async () => {
+  const loadWebhooks = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (!canReadWebhooks) return;
+      if (!opts?.silent) setWebhooksLoading(true);
+      try {
+        const list = await bffClient.listContentWebhooks();
+        setWebhooks(list);
+      } catch {
+        // handled
+      } finally {
+        if (!opts?.silent) setWebhooksLoading(false);
+      }
+    },
+    [canReadWebhooks],
+  );
+
+  const refreshWebhooksAfterMutation = useCallback(() => {
     if (!canReadWebhooks) return;
-    setWebhooksLoading(true);
-    try {
-      const list = await bffClient.listContentWebhooks();
-      setWebhooks(list);
-    } catch {
-      // handled
-    } finally {
-      setWebhooksLoading(false);
-    }
-  }, [canReadWebhooks]);
+    clearWebhookRetryTimers();
+    void loadWebhooks({ silent: true });
+    webhookRetryTimersRef.current = [
+      window.setTimeout(() => void loadWebhooks({ silent: true }), 450),
+      window.setTimeout(() => void loadWebhooks({ silent: true }), 1400),
+    ];
+  }, [canReadWebhooks, clearWebhookRetryTimers, loadWebhooks]);
 
   useEffect(() => {
     void loadArticles();
@@ -159,6 +184,7 @@ export function ContentView({ user }: ContentViewProps) {
           onSaved={() => {
             editorDirtyRef.current = false;
             void loadArticles();
+            refreshWebhooksAfterMutation();
           }}
           onClose={() => closeDrawer(true)}
         />
@@ -179,6 +205,7 @@ export function ContentView({ user }: ContentViewProps) {
             : 'Estado actualizado',
       );
       await loadArticles();
+      refreshWebhooksAfterMutation();
     } catch {
       // handled globally
     } finally {
@@ -216,6 +243,7 @@ export function ContentView({ user }: ContentViewProps) {
       await bffClient.deleteArticle(article.id);
       toast.success('Artículo eliminado');
       await loadArticles();
+      refreshWebhooksAfterMutation();
     } catch {
       // handled globally
     } finally {

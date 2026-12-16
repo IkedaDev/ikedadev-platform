@@ -49,6 +49,7 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
   const { confirm } = useModal();
   const { toast } = useToast();
   const drawerDirtyRef = useRef(false);
+  const webhookRetryTimersRef = useRef<number[]>([]);
 
   const [tab, setTab] = useState<SectionsTab>('sections');
   const [sections, setSections] = useState<SiteSection[]>([]);
@@ -59,33 +60,64 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  const loadWebhooks = useCallback(async () => {
-    if (!canReadWebhooks) return;
-    setWebhooksLoading(true);
-    try {
-      const data = await bffClient.listContentWebhooks();
-      setWebhooks(data);
-    } catch {
-      // handled globally
-    } finally {
-      setWebhooksLoading(false);
+  const clearWebhookRetryTimers = useCallback(() => {
+    for (const timerId of webhookRetryTimersRef.current) {
+      window.clearTimeout(timerId);
     }
-  }, [canReadWebhooks]);
+    webhookRetryTimersRef.current = [];
+  }, []);
 
-  const loadSections = useCallback(async () => {
-    setLoading(true);
-    try {
-      const data = await bffClient.listSiteSections();
-      setSections(data);
-      if (canReadWebhooks) {
-        void loadWebhooks();
+  useEffect(() => {
+    return () => clearWebhookRetryTimers();
+  }, [clearWebhookRetryTimers]);
+
+  const loadWebhooks = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (!canReadWebhooks) return;
+      if (!opts?.silent) setWebhooksLoading(true);
+      try {
+        const data = await bffClient.listContentWebhooks();
+        setWebhooks(data);
+      } catch {
+        // handled globally
+      } finally {
+        if (!opts?.silent) setWebhooksLoading(false);
       }
-    } catch {
-      // handled globally
-    } finally {
-      setLoading(false);
-    }
-  }, [canReadWebhooks, loadWebhooks]);
+    },
+    [canReadWebhooks],
+  );
+
+  const refreshWebhooksAfterMutation = useCallback(() => {
+    if (!canReadWebhooks) return;
+    clearWebhookRetryTimers();
+    void loadWebhooks({ silent: true });
+    webhookRetryTimersRef.current = [
+      window.setTimeout(() => void loadWebhooks({ silent: true }), 450),
+      window.setTimeout(() => void loadWebhooks({ silent: true }), 1400),
+    ];
+  }, [canReadWebhooks, clearWebhookRetryTimers, loadWebhooks]);
+
+  const loadSections = useCallback(
+    async (opts?: { afterMutation?: boolean }) => {
+      setLoading(true);
+      try {
+        const data = await bffClient.listSiteSections();
+        setSections(data);
+        if (canReadWebhooks) {
+          if (opts?.afterMutation) {
+            refreshWebhooksAfterMutation();
+          } else {
+            void loadWebhooks();
+          }
+        }
+      } catch {
+        // handled globally
+      } finally {
+        setLoading(false);
+      }
+    },
+    [canReadWebhooks, loadWebhooks, refreshWebhooksAfterMutation],
+  );
 
   useEffect(() => {
     void loadSections();
@@ -128,7 +160,7 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
       content: (
         <SectionSchemaDrawer
           isPlatformAdmin={isPlatformAdmin}
-          onSaved={() => void loadSections()}
+          onSaved={() => void loadSections({ afterMutation: true })}
           onClose={() => closeDrawer(true)}
           onDirtyChange={(d) => {
             drawerDirtyRef.current = d;
@@ -149,7 +181,7 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
         <SectionSchemaDrawer
           section={section}
           isPlatformAdmin={isPlatformAdmin}
-          onSaved={() => void loadSections()}
+          onSaved={() => void loadSections({ afterMutation: true })}
           onClose={() => closeDrawer(true)}
           onDirtyChange={(d) => {
             drawerDirtyRef.current = d;
@@ -171,7 +203,7 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
           section={section}
           canWrite={canWrite}
           canPublish={canPublish}
-          onSaved={() => void loadSections()}
+          onSaved={() => void loadSections({ afterMutation: true })}
           onClose={() => closeDrawer(true)}
           onDirtyChange={(d) => {
             drawerDirtyRef.current = d;
@@ -204,7 +236,7 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
           ? 'Sección publicada. Se sincronizará la web vía Deploy Hook si está configurado.'
           : 'Sección movida a borrador.',
       );
-      await loadSections();
+      await loadSections({ afterMutation: true });
     } catch {
       // handled globally
     } finally {
@@ -229,7 +261,7 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
     try {
       await bffClient.deleteSiteSection(section.id);
       toast.success('Sección eliminada');
-      await loadSections();
+      await loadSections({ afterMutation: true });
     } catch {
       // handled globally
     } finally {

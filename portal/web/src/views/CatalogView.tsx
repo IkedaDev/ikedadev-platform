@@ -608,49 +608,81 @@ export function CatalogView({ user }: CatalogViewProps) {
   const [error, setError] = useState<string | null>(null);
 
   const dirtyRef = useRef(false);
+  const webhookRetryTimersRef = useRef<number[]>([]);
 
-  const loadWebhooks = useCallback(async () => {
+  const clearWebhookRetryTimers = useCallback(() => {
+    for (const timerId of webhookRetryTimersRef.current) {
+      window.clearTimeout(timerId);
+    }
+    webhookRetryTimersRef.current = [];
+  }, []);
+
+  useEffect(() => {
+    return () => clearWebhookRetryTimers();
+  }, [clearWebhookRetryTimers]);
+
+  const loadWebhooks = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (!canReadWebhooks) return;
+      if (!opts?.silent) setWebhooksLoading(true);
+      try {
+        const data = await bffClient.listCatalogWebhooks();
+        setWebhooks(data);
+      } catch {
+        // handled globally
+      } finally {
+        if (!opts?.silent) setWebhooksLoading(false);
+      }
+    },
+    [canReadWebhooks],
+  );
+
+  const refreshWebhooksAfterMutation = useCallback(() => {
     if (!canReadWebhooks) return;
-    setWebhooksLoading(true);
-    try {
-      const data = await bffClient.listCatalogWebhooks();
-      setWebhooks(data);
-    } catch {
-      // handled globally
-    } finally {
-      setWebhooksLoading(false);
-    }
-  }, [canReadWebhooks]);
+    clearWebhookRetryTimers();
+    void loadWebhooks({ silent: true });
+    webhookRetryTimersRef.current = [
+      window.setTimeout(() => void loadWebhooks({ silent: true }), 450),
+      window.setTimeout(() => void loadWebhooks({ silent: true }), 1400),
+    ];
+  }, [canReadWebhooks, clearWebhookRetryTimers, loadWebhooks]);
 
-  const loadData = useCallback(async (filter: TypeFilter) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const criteria: Criteria = {
-        orderBy: [{ field: 'created_at', direction: 'desc' }],
-        pagination: { page: 1, limit: 100 },
-      };
-      if (filter !== 'ALL') {
-        criteria.filter = {
-          and: [{ field: 'item_type', operator: 'eq', value: filter }],
+  const loadData = useCallback(
+    async (filter: TypeFilter, opts?: { afterMutation?: boolean }) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const criteria: Criteria = {
+          orderBy: [{ field: 'created_at', direction: 'desc' }],
+          pagination: { page: 1, limit: 100 },
         };
-      }
+        if (filter !== 'ALL') {
+          criteria.filter = {
+            and: [{ field: 'item_type', operator: 'eq', value: filter }],
+          };
+        }
 
-      const [cats, itemsPage] = await Promise.all([
-        bffClient.listCategories(),
-        bffClient.searchItems(criteria),
-      ]);
-      setCategories(cats);
-      setItems(itemsPage.data);
-      if (canReadWebhooks) {
-        void loadWebhooks();
+        const [cats, itemsPage] = await Promise.all([
+          bffClient.listCategories(),
+          bffClient.searchItems(criteria),
+        ]);
+        setCategories(cats);
+        setItems(itemsPage.data);
+        if (canReadWebhooks) {
+          if (opts?.afterMutation) {
+            refreshWebhooksAfterMutation();
+          } else {
+            void loadWebhooks();
+          }
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'No pudimos cargar el catálogo.');
+      } finally {
+        setLoading(false);
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'No pudimos cargar el catálogo.');
-    } finally {
-      setLoading(false);
-    }
-  }, [canReadWebhooks, loadWebhooks]);
+    },
+    [canReadWebhooks, loadWebhooks, refreshWebhooksAfterMutation],
+  );
 
   useEffect(() => {
     void loadData(typeFilter);
@@ -692,7 +724,7 @@ export function CatalogView({ user }: CatalogViewProps) {
             onCancel={() => closeDrawer(false)}
             onSaved={() => {
               closeDrawer(true);
-              void loadData(typeFilter);
+              void loadData(typeFilter, { afterMutation: true });
             }}
           />
         ),
@@ -728,7 +760,7 @@ export function CatalogView({ user }: CatalogViewProps) {
             onCancel={() => closeDrawer(false)}
             onSaved={() => {
               closeDrawer(true);
-              void loadData(typeFilter);
+              void loadData(typeFilter, { afterMutation: true });
             }}
           />
         ),
@@ -752,7 +784,7 @@ export function CatalogView({ user }: CatalogViewProps) {
       try {
         await bffClient.deleteItem(item.id);
         toast.success(`"${item.name}" eliminado del catálogo.`);
-        await loadData(typeFilter);
+        await loadData(typeFilter, { afterMutation: true });
       } catch (err) {
         if (!(err instanceof BffApiError && err.notified)) {
           toast.error(err instanceof Error ? err.message : 'Error eliminando ítem');
@@ -779,7 +811,7 @@ export function CatalogView({ user }: CatalogViewProps) {
       try {
         await bffClient.deleteCategory(cat.id);
         toast.success(`Categoría "${cat.name}" eliminada.`);
-        await loadData(typeFilter);
+        await loadData(typeFilter, { afterMutation: true });
       } catch (err) {
         if (!(err instanceof BffApiError && err.notified)) {
           toast.error(err instanceof Error ? err.message : 'Error eliminando categoría');
@@ -1191,7 +1223,7 @@ export function CatalogView({ user }: CatalogViewProps) {
             dirtyRef.current = dirty;
           }}
           onCompleted={() => {
-            void loadData(typeFilter);
+            void loadData(typeFilter, { afterMutation: true });
           }}
           onClose={() => closeDrawer(true)}
         />

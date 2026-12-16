@@ -70,7 +70,26 @@ export interface ThemeContextValue {
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 const LOCAL_THEME_KEY = 'kropy_theme_override';
+const LOCAL_BRANDING_CACHE_KEY = 'kropy_tenant_branding_cache';
 const HEX_REGEX = /^#[0-9a-fA-F]{6}$/;
+
+interface CachedCssPalette {
+  primary?: string;
+  primaryHover?: string;
+  primarySoft?: string;
+  primaryContrast?: string;
+  primaryText?: string;
+  accent?: string;
+}
+
+interface CachedTenantBranding {
+  branding: TenantBranding;
+  publicSlug: string | null;
+  cssVars: {
+    light: CachedCssPalette;
+    dark: CachedCssPalette;
+  };
+}
 
 function isValidHex(value: string | undefined): value is string {
   return typeof value === 'string' && HEX_REGEX.test(value);
@@ -209,15 +228,11 @@ function mergeSettings(raw?: Partial<TenantSettings>): TenantSettings {
   };
 }
 
-function applyCssVariables(branding: TenantBranding, resolvedTheme: 'light' | 'dark'): void {
-  if (typeof document === 'undefined') return;
-  const root = document.documentElement;
-
-  if (resolvedTheme === 'dark') {
-    root.classList.add('dark');
-  } else {
-    root.classList.remove('dark');
-  }
+function computeCssPalette(
+  branding: TenantBranding,
+  resolvedTheme: 'light' | 'dark',
+): CachedCssPalette {
+  const palette: CachedCssPalette = {};
 
   const primary = isValidHex(branding.primaryColor)
     ? branding.primaryColor
@@ -229,33 +244,123 @@ function applyCssVariables(branding: TenantBranding, resolvedTheme: 'light' | 'd
   const isDefaultPrimary = primary.toLowerCase() === KROPY_DEFAULT_BRANDING.primaryColor;
   const isDefaultAccent = accent.toLowerCase() === KROPY_DEFAULT_BRANDING.accentColor;
 
-  if (isDefaultPrimary) {
+  if (!isDefaultPrimary) {
+    const { r, g, b } = hexToRgb(primary);
+    palette.primary = primary;
+    palette.primaryHover = darkenHex(primary, 0.85);
+    palette.primarySoft =
+      resolvedTheme === 'dark'
+        ? `rgba(${r}, ${g}, ${b}, 0.16)`
+        : `rgba(${r}, ${g}, ${b}, 0.10)`;
+    palette.primaryContrast = getContrastColor(primary);
+    palette.primaryText = getReadablePrimaryText(primary, resolvedTheme);
+  }
+
+  if (!isDefaultAccent) {
+    palette.accent = accent;
+  }
+
+  return palette;
+}
+
+function readCachedBranding(): Partial<TenantBranding> | undefined {
+  if (typeof window === 'undefined') return undefined;
+  try {
+    const raw = window.localStorage.getItem(LOCAL_BRANDING_CACHE_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as Partial<CachedTenantBranding> | null;
+    if (!parsed || !parsed.branding || typeof parsed.branding !== 'object') return undefined;
+
+    const currentSlug = resolveSlugFromLocation();
+    if (parsed.publicSlug) {
+      if (parsed.publicSlug !== currentSlug) return undefined;
+    } else if (currentSlug) {
+      const queryTenant = new URLSearchParams(window.location.search).get('tenant')?.trim();
+      if (queryTenant) return undefined;
+    }
+
+    const b = parsed.branding;
+    return {
+      displayName: typeof b.displayName === 'string' ? b.displayName : undefined,
+      logoUrl: typeof b.logoUrl === 'string' ? b.logoUrl : undefined,
+      primaryColor: isValidHex(b.primaryColor) ? b.primaryColor : undefined,
+      accentColor: isValidHex(b.accentColor) ? b.accentColor : undefined,
+      themeMode:
+        b.themeMode === 'light' || b.themeMode === 'dark' || b.themeMode === 'system'
+          ? b.themeMode
+          : undefined,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function writeCachedBranding(branding: TenantBranding, publicSlug: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const payload: CachedTenantBranding = {
+      branding: {
+        displayName: branding.displayName,
+        logoUrl: branding.logoUrl,
+        primaryColor: isValidHex(branding.primaryColor)
+          ? branding.primaryColor
+          : KROPY_DEFAULT_BRANDING.primaryColor,
+        accentColor: isValidHex(branding.accentColor)
+          ? branding.accentColor
+          : KROPY_DEFAULT_BRANDING.accentColor,
+        themeMode: branding.themeMode ?? 'light',
+      },
+      publicSlug,
+      cssVars: {
+        light: computeCssPalette(branding, 'light'),
+        dark: computeCssPalette(branding, 'dark'),
+      },
+    };
+    window.localStorage.setItem(LOCAL_BRANDING_CACHE_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearCachedBranding(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(LOCAL_BRANDING_CACHE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function applyCssVariables(branding: TenantBranding, resolvedTheme: 'light' | 'dark'): void {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+
+  if (resolvedTheme === 'dark') {
+    root.classList.add('dark');
+  } else {
+    root.classList.remove('dark');
+  }
+
+  const palette = computeCssPalette(branding, resolvedTheme);
+
+  if (!palette.primary) {
     root.style.removeProperty('--color-primary');
     root.style.removeProperty('--color-primary-hover');
     root.style.removeProperty('--color-primary-soft');
     root.style.removeProperty('--color-primary-contrast');
     root.style.removeProperty('--color-primary-text');
   } else {
-    const { r, g, b } = hexToRgb(primary);
-    root.style.setProperty('--color-primary', primary);
-    root.style.setProperty('--color-primary-hover', darkenHex(primary, 0.85));
-    root.style.setProperty(
-      '--color-primary-soft',
-      resolvedTheme === 'dark'
-        ? `rgba(${r}, ${g}, ${b}, 0.16)`
-        : `rgba(${r}, ${g}, ${b}, 0.10)`,
-    );
-    root.style.setProperty('--color-primary-contrast', getContrastColor(primary));
-    root.style.setProperty(
-      '--color-primary-text',
-      getReadablePrimaryText(primary, resolvedTheme),
-    );
+    root.style.setProperty('--color-primary', palette.primary);
+    root.style.setProperty('--color-primary-hover', palette.primaryHover ?? palette.primary);
+    root.style.setProperty('--color-primary-soft', palette.primarySoft ?? '');
+    root.style.setProperty('--color-primary-contrast', palette.primaryContrast ?? '#ffffff');
+    root.style.setProperty('--color-primary-text', palette.primaryText ?? palette.primary);
   }
 
-  if (isDefaultAccent) {
+  if (!palette.accent) {
     root.style.removeProperty('--color-accent');
   } else {
-    root.style.setProperty('--color-accent', accent);
+    root.style.setProperty('--color-accent', palette.accent);
   }
 
   const titleName = branding.displayName?.trim() || 'Kropy';
@@ -263,7 +368,12 @@ function applyCssVariables(branding: TenantBranding, resolvedTheme: 'light' | 'd
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const [settings, setSettings] = useState<TenantSettings>(() => mergeSettings());
+  const [settings, setSettings] = useState<TenantSettings>(() => {
+    const cached = readCachedBranding();
+    return cached
+      ? mergeSettings({ branding: { ...KROPY_DEFAULT_BRANDING, ...cached } })
+      : mergeSettings();
+  });
   const [previewBranding, setPreviewBranding] = useState<Partial<TenantBranding> | null>(null);
   const [tenantMeta, setTenantMeta] = useState<TenantMeta | null>(null);
   const [canEditSettings, setCanEditSettings] = useState<boolean>(false);
@@ -296,6 +406,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       });
       const merged = mergeSettings(res.settings);
       setSettings(merged);
+      writeCachedBranding(merged.branding, null);
       setTenantMeta({
         tenantId: res.tenantId,
         slug: res.slug,
@@ -312,15 +423,17 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       if (slug) {
         try {
           const pub = await bffClient.getPublicBranding(slug);
-          setSettings(
-            mergeSettings({
-              branding: { ...KROPY_DEFAULT_BRANDING, ...pub.branding },
-            }),
-          );
+          const mergedPublic = mergeSettings({
+            branding: { ...KROPY_DEFAULT_BRANDING, ...pub.branding },
+          });
+          setSettings(mergedPublic);
+          writeCachedBranding(mergedPublic.branding, slug);
         } catch {
+          clearCachedBranding();
           setSettings(mergeSettings());
         }
       } else {
+        clearCachedBranding();
         setSettings(mergeSettings());
       }
     } finally {
@@ -452,6 +565,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     } catch {
       // ignore
     }
+    clearCachedBranding();
     applyCssVariables(defaults.branding, 'light');
   }, []);
 
@@ -460,6 +574,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       const res = await bffClient.updateSettings(patch);
       const merged = mergeSettings(res.settings);
       setSettings(merged);
+      writeCachedBranding(merged.branding, null);
       setPreviewBranding(null);
       if (patch.branding?.themeMode) {
         setLocalThemeOverride(null);

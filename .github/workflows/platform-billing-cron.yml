@@ -35,9 +35,14 @@ jobs:
     name: Process Due SaaS Subscriptions & Expiring Reminders
     runs-on: ubuntu-latest
     environment: ${{ github.event.inputs.environment || 'prod' }}
-    if: ${{ vars.PLATFORM_BILLING_CRON_ENABLED == 'true' }}
     steps:
+      - name: Check cron enabled for target environment
+        if: ${{ vars.PLATFORM_BILLING_CRON_ENABLED != 'true' }}
+        run: |
+          echo "PLATFORM_BILLING_CRON_ENABLED is not 'true' for environment '${{ github.event.inputs.environment || 'prod' }}'; skipping."
+
       - name: Invoke billing-api POST /v1/platform-subscriptions/process-due
+        if: ${{ vars.PLATFORM_BILLING_CRON_ENABLED == 'true' }}
         env:
           BILLING_API_URL: ${{ vars.BILLING_API_URL }}
           PLATFORM_ADMIN_API_KEY: ${{ secrets.PLATFORM_ADMIN_API_KEY }}
@@ -60,6 +65,7 @@ jobs:
           fi
 
       - name: Invoke portal-bff POST /internal/cron/notify-expiring
+        if: ${{ vars.PLATFORM_BILLING_CRON_ENABLED == 'true' }}
         env:
           BFF_PUBLIC_URL: ${{ vars.BFF_PUBLIC_URL }}
           PLATFORM_ADMIN_API_KEY: ${{ secrets.PLATFORM_ADMIN_API_KEY }}
