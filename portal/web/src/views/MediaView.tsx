@@ -1,7 +1,15 @@
 import { Check, Copy, HardDrive, ImagePlus, Trash2, Upload } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type KeyboardEvent,
+} from 'react';
 import { BffApiError, bffClient } from '../api/bffClient';
 import { usePermissions } from '../auth/permissions';
+import { MediaDropzone } from '../components/shared/MediaDropzone';
 import type { AuthUser, MediaAsset, MediaContext, MediaQuotaUsage } from '../types/api';
 import {
   Button,
@@ -13,7 +21,12 @@ import {
   useModal,
   useToast,
 } from '../ui';
-import { formatMediaBytes, prepareFileForUpload } from '../utils/mediaProcessor';
+import { formatMediaBytes } from '../utils/mediaProcessor';
+import {
+  filterDroppedFiles,
+  uploadPreparedMediaFile,
+  type MediaUploadStage,
+} from '../utils/mediaUpload';
 
 const CONTEXT_LABELS: Record<MediaContext | '', string> = {
   '': 'Todos',
@@ -49,7 +62,8 @@ export function MediaView({ user }: MediaViewProps) {
   const [quota, setQuota] = useState<MediaQuotaUsage | null>(null);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
-  const [uploadStage, setUploadStage] = useState<'optimizing' | 'uploading' | null>(null);
+  const [uploadStage, setUploadStage] = useState<MediaUploadStage | null>(null);
+  const [uploadFailures, setUploadFailures] = useState<string[]>([]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [editingAltId, setEditingAltId] = useState<string | null>(null);
   const [altDraft, setAltDraft] = useState('');
@@ -76,62 +90,99 @@ export function MediaView({ user }: MediaViewProps) {
     void loadAll();
   }, [loadAll]);
 
-  const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
+  const canUploadToActiveContext =
+    canWrite && (uploadContext !== 'branding' || isTenantAdmin);
+
+  const processUploadFiles = async (rawFiles: File[]) => {
+    if (rawFiles.length === 0 || !canUploadToActiveContext || uploading) return;
+
+    const filtered = filterDroppedFiles(rawFiles, {
+      multiple: true,
+      maxFiles: 20,
+      disabled: !canUploadToActiveContext,
+      isUploading: uploading,
+    });
+
+    if (filtered.ignoredExtraCount > 0) {
+      toast.info('Se subirán las primeras 20 imágenes del lote.');
+    }
+
+    if (filtered.accepted.length === 0) {
+      const msg = filtered.rejected[0]?.reason ?? 'No se seleccionó ninguna imagen válida.';
+      toast.error(msg, { title: 'Formato no soportado' });
+      return;
+    }
 
     const maxFile = quota?.max_file_size_bytes ?? 5 * 1024 * 1024;
+    const failures: string[] = filtered.rejected.map((r) => r.reason);
+    let uploadedCount = 0;
+    let totalOriginalBytes = 0;
+    let totalProcessedBytes = 0;
+    let totalSavedBytes = 0;
 
     setUploading(true);
-    setUploadStage('optimizing');
+    setUploadFailures([]);
     try {
-      const prepared = await prepareFileForUpload(file, uploadContext, {
-        maxFileSizeBytes: maxFile,
-      });
-
-      setUploadStage('uploading');
-      const presigned = await bffClient.presignMediaUpload({
-        file_name: prepared.file.name,
-        mime_type: prepared.file.type,
-        size_bytes: prepared.file.size,
-        context: uploadContext,
-      });
-
-      const uploadRes = await fetch(presigned.upload_url, {
-        method: 'PUT',
-        headers: { 'Content-Type': prepared.file.type },
-        body: prepared.file,
-      });
-      if (!uploadRes.ok) {
-        throw new Error(`Error al subir archivo al almacenamiento (${uploadRes.status})`);
+      for (const file of filtered.accepted) {
+        try {
+          const result = await uploadPreparedMediaFile(file, uploadContext, {
+            maxFileSizeBytes: maxFile,
+            onStageChange: setUploadStage,
+          });
+          uploadedCount += 1;
+          totalOriginalBytes += result.prepared.originalSizeBytes;
+          totalProcessedBytes += result.prepared.processedSizeBytes;
+          totalSavedBytes += result.savedBytes;
+        } catch (err) {
+          if (!(err instanceof BffApiError && err.notified)) {
+            failures.push(err instanceof Error ? err.message : `${file.name}: error inesperado.`);
+          } else {
+            failures.push(err.message);
+          }
+        }
       }
 
-      await bffClient.confirmMediaUpload({
-        asset_id: presigned.asset_id,
-        alt_text: file.name.replace(/\.[^.]+$/, ''),
-        width: prepared.width,
-        height: prepared.height,
-      });
+      if (uploadedCount > 0) {
+        if (uploadedCount === 1 && totalSavedBytes > 0) {
+          toast.success(
+            `Imagen optimizada y agregada (${formatMediaBytes(totalOriginalBytes)} → ${formatMediaBytes(totalProcessedBytes)})`,
+          );
+        } else if (uploadedCount === 1) {
+          toast.success('Imagen agregada a la Biblioteca de Medios');
+        } else {
+          const savedSuffix =
+            totalSavedBytes > 0 ? ` (${formatMediaBytes(totalSavedBytes)} ahorrados)` : '';
+          toast.success(`${uploadedCount} imágenes agregadas a la Biblioteca de Medios${savedSuffix}.`);
+        }
+        await loadAll();
+      }
 
-      const savedBytes = prepared.wasProcessed
-        ? Math.max(0, prepared.originalSizeBytes - prepared.processedSizeBytes)
-        : 0;
-      toast.success(
-        savedBytes > 0
-          ? `Imagen optimizada y agregada (${formatMediaBytes(prepared.originalSizeBytes)} → ${formatMediaBytes(prepared.processedSizeBytes)})`
-          : 'Imagen agregada a la Biblioteca de Medios',
-      );
-      await loadAll();
-    } catch (err) {
-      if (!(err instanceof BffApiError && err.notified)) {
-        toast.error(err instanceof Error ? err.message : 'Error inesperado', {
-          title: 'No se pudo subir la imagen',
-        });
+      if (failures.length > 0) {
+        setUploadFailures(failures);
+        if (uploadedCount === 0) {
+          toast.error(failures[0], { title: 'No se pudo subir la imagen' });
+        } else {
+          toast.info(`Se subieron ${uploadedCount} imágenes con ${failures.length} aviso(s).`);
+        }
       }
     } finally {
       setUploading(false);
       setUploadStage(null);
+    }
+  };
+
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (files.length === 0) return;
+    void processUploadFiles(files);
+  };
+
+  const handleDropzoneTriggerKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (!canUploadToActiveContext || uploading) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      fileInputRef.current?.click();
     }
   };
 
@@ -187,52 +238,107 @@ export function MediaView({ user }: MediaViewProps) {
     : ['general', 'content', 'catalog', 'avatars'];
 
   return (
-    <div className="stack-lg">
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">Biblioteca de Medios</h1>
-          <p className="page-subtitle">
-            Almacenamiento transversal multi-tenant para Blog, Catálogo, Branding y Avatares.
-          </p>
+    <MediaDropzone
+      variant="overlay"
+      multiple
+      disabled={!canUploadToActiveContext}
+      isUploading={uploading}
+      uploadingLabel={
+        uploadStage === 'optimizing'
+          ? 'Optimizando imágenes...'
+          : 'Subiendo a la Biblioteca de Medios...'
+      }
+      overlayLabel={`Suelta aquí para subir a "${CONTEXT_LABELS[uploadContext]}"`}
+      onFilesSelected={(files) => {
+        void processUploadFiles(files);
+      }}
+    >
+      <div className="stack-lg">
+        <div className="page-header">
+          <div>
+            <h1 className="page-title">Biblioteca de Medios</h1>
+            <p className="page-subtitle">
+              Almacenamiento transversal multi-tenant para Blog, Catálogo, Branding y Avatares.
+            </p>
+          </div>
+
+          {canWrite && (
+            <div className="page-actions media-upload-controls">
+              <Select
+                value={uploadContext}
+                onChange={(e) => setUploadContext(e.target.value as MediaContext)}
+                aria-label="Contexto de subida"
+              >
+                {uploadContexts.map((ctx) => (
+                  <option key={ctx} value={ctx}>
+                    Subir a: {CONTEXT_LABELS[ctx]}
+                  </option>
+                ))}
+              </Select>
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/webp,image/jpeg,image/png,image/avif"
+                multiple
+                className="visually-hidden"
+                onChange={handleFileChange}
+              />
+              <Button
+                variant="primary"
+                icon={<Upload size={15} />}
+                disabled={uploading}
+                isLoading={uploading}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                {uploading
+                  ? uploadStage === 'optimizing'
+                    ? 'Optimizando...'
+                    : 'Subiendo...'
+                  : 'Subir imagen'}
+              </Button>
+            </div>
+          )}
         </div>
 
-        {canWrite && (
-          <div className="page-actions media-upload-controls">
-            <Select
-              value={uploadContext}
-              onChange={(e) => setUploadContext(e.target.value as MediaContext)}
-              aria-label="Contexto de subida"
-            >
-              {uploadContexts.map((ctx) => (
-                <option key={ctx} value={ctx}>
-                  Subir a: {CONTEXT_LABELS[ctx]}
-                </option>
-              ))}
-            </Select>
-
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/webp,image/jpeg,image/png,image/avif"
-              className="visually-hidden"
-              onChange={handleFileChange}
-            />
-            <Button
-              variant="primary"
-              icon={<Upload size={15} />}
-              disabled={uploading}
-              isLoading={uploading}
-              onClick={() => fileInputRef.current?.click()}
-            >
-              {uploading
-                ? uploadStage === 'optimizing'
-                  ? 'Optimizando...'
-                  : 'Subiendo...'
-                : 'Subir imagen'}
-            </Button>
+        {canUploadToActiveContext && (
+          <div
+            role="button"
+            tabIndex={uploading ? -1 : 0}
+            aria-disabled={uploading}
+            aria-busy={uploading || undefined}
+            className={`media-dropzone ${uploading ? 'is-uploading' : ''}`.trim()}
+            onClick={() => {
+              if (!uploading) fileInputRef.current?.click();
+            }}
+            onKeyDown={handleDropzoneTriggerKeyDown}
+          >
+            <span className="media-dropzone-icon" aria-hidden="true">
+              <Upload size={18} />
+            </span>
+            <div className="media-dropzone-copy">
+              <span className="media-dropzone-title">
+                Arrastra una o más imágenes aquí o haz clic para subir a {CONTEXT_LABELS[uploadContext]}
+              </span>
+              <span className="media-dropzone-hint">
+                WebP, JPEG, PNG o AVIF · Limpieza EXIF y compresión automática
+              </span>
+            </div>
           </div>
         )}
-      </div>
+
+        {uploadFailures.length > 0 && (
+          <div className="media-upload-errors" role="alert">
+            <strong className="text-xs">
+              Algunas imágenes no se pudieron subir ({uploadFailures.length}):
+            </strong>
+            <ul className="media-upload-errors-list">
+              {uploadFailures.map((msg, idx) => (
+                <li key={idx}>{msg}</li>
+              ))}
+            </ul>
+          </div>
+        )}
 
       {/* Quota Card */}
       {quota && (
@@ -392,6 +498,7 @@ export function MediaView({ user }: MediaViewProps) {
           })}
         </div>
       )}
-    </div>
+      </div>
+    </MediaDropzone>
   );
 }

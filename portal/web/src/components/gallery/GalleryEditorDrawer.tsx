@@ -39,6 +39,8 @@ import {
 } from '../../ui';
 import { sanitizeImageUrl } from '../../utils/url';
 import { useMediaPicker } from '../shared/MediaPickerModal';
+import { MediaDropzone } from '../shared/MediaDropzone';
+import { filterDroppedFiles, uploadPreparedMediaFile } from '../../utils/mediaUpload';
 
 export interface GalleryEditorDrawerProps {
   user: AuthUser;
@@ -116,6 +118,8 @@ export function GalleryEditorDrawer({
   const [itemBusyId, setItemBusyId] = useState<string | null>(null);
   const [addingItem, setAddingItem] = useState(false);
   const [reordering, setReordering] = useState(false);
+  const [uploadingCover, setUploadingCover] = useState(false);
+  const [uploadingOg, setUploadingOg] = useState(false);
 
   // Inline item editor
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
@@ -345,6 +349,147 @@ export function GalleryEditorDrawer({
       }
     } finally {
       setStatusBusy(false);
+    }
+  };
+
+  const canDropMedia = !isReadOnly && canUploadMedia;
+
+  const handleDropCover = async (files: File[]) => {
+    if (!canDropMedia || saving || uploadingCover) return;
+    const filtered = filterDroppedFiles(files, {
+      multiple: false,
+      disabled: !canDropMedia,
+      isUploading: uploadingCover,
+    });
+    if (filtered.ignoredExtraCount > 0) {
+      toast.info('La portada acepta 1 sola imagen; se subirá la primera imagen válida.');
+    }
+    if (filtered.accepted.length === 0) {
+      toast.error(filtered.rejected[0]?.reason ?? 'Archivo no válido.');
+      return;
+    }
+
+    setUploadingCover(true);
+    try {
+      const { asset } = await uploadPreparedMediaFile(filtered.accepted[0], 'content');
+      setCoverImageUrl(asset.public_url);
+      setCoverBroken(false);
+      setDirty(true);
+      toast.success('Portada del álbum subida correctamente.');
+    } catch (err) {
+      if (!(err instanceof BffApiError && err.notified)) {
+        toast.error(err instanceof Error ? err.message : 'No se pudo subir la portada.');
+      }
+    } finally {
+      setUploadingCover(false);
+    }
+  };
+
+  const handleDropOgImage = async (files: File[]) => {
+    if (!canDropMedia || saving || uploadingOg) return;
+    const filtered = filterDroppedFiles(files, {
+      multiple: false,
+      disabled: !canDropMedia,
+      isUploading: uploadingOg,
+    });
+    if (filtered.ignoredExtraCount > 0) {
+      toast.info('La imagen Open Graph acepta 1 sola imagen; se subirá la primera imagen válida.');
+    }
+    if (filtered.accepted.length === 0) {
+      toast.error(filtered.rejected[0]?.reason ?? 'Archivo no válido.');
+      return;
+    }
+
+    setUploadingOg(true);
+    try {
+      const { asset } = await uploadPreparedMediaFile(filtered.accepted[0], 'content');
+      setOgImageUrl(asset.public_url);
+      setDirty(true);
+      toast.success('Imagen Open Graph subida correctamente.');
+    } catch (err) {
+      if (!(err instanceof BffApiError && err.notified)) {
+        toast.error(err instanceof Error ? err.message : 'No se pudo subir la imagen Open Graph.');
+      }
+    } finally {
+      setUploadingOg(false);
+    }
+  };
+
+  const handleDropAlbumItems = async (files: File[]) => {
+    if (!gallery || !canDropMedia || addingItem || reordering) return;
+    const filtered = filterDroppedFiles(files, {
+      multiple: true,
+      maxFiles: 50,
+      disabled: !canDropMedia,
+      isUploading: addingItem,
+    });
+    if (filtered.ignoredExtraCount > 0) {
+      toast.info('Se subirán las primeras 50 imágenes del lote.');
+    }
+    if (filtered.accepted.length === 0) {
+      toast.error(filtered.rejected[0]?.reason ?? 'No se detectaron imágenes válidas.');
+      return;
+    }
+
+    setAddingItem(true);
+    const failures: string[] = filtered.rejected.map((r) => r.reason);
+    const uploadedPayload: Array<{
+      image_url: string;
+      title: string | null;
+      alt_text: string | null;
+    }> = [];
+
+    try {
+      for (const file of filtered.accepted) {
+        try {
+          const { asset } = await uploadPreparedMediaFile(file, 'content');
+          uploadedPayload.push({
+            image_url: asset.public_url,
+            title: asset.file_name.replace(/\.[^.]+$/, '') || null,
+            alt_text: asset.alt_text ?? null,
+          });
+        } catch (err) {
+          if (!(err instanceof BffApiError && err.notified)) {
+            failures.push(err instanceof Error ? err.message : `${file.name}: error al subir.`);
+          } else {
+            failures.push(err.message);
+          }
+        }
+      }
+
+      if (uploadedPayload.length > 0) {
+        const added = await bffClient.addGalleryItemsBatch(gallery.id, uploadedPayload);
+        setItems((prev) => [...prev, ...added]);
+        if (!coverImageUrl.trim() && added.length > 0) {
+          setCoverImageUrl(added[0].image_url);
+          setCoverBroken(false);
+          setGallery((prev) =>
+            prev ? { ...prev, cover_image_url: added[0].image_url } : prev,
+          );
+        }
+        if (failures.length === 0) {
+          toast.success(
+            added.length === 1
+              ? '1 imagen subida y agregada a la galería.'
+              : `${added.length} imágenes subidas y agregadas a la galería.`,
+          );
+        } else {
+          toast.info(
+            `Se agregaron ${added.length} imagen(es) y ${failures.length} fallaron: ${failures[0]}`,
+          );
+        }
+        onSaved();
+      } else if (failures.length > 0) {
+        toast.error(failures[0]);
+      }
+    } catch (err) {
+      if (!(err instanceof BffApiError && err.notified)) {
+        toast.error(
+          err instanceof Error ? err.message : 'No se pudieron agregar las imágenes al álbum.',
+        );
+      }
+    } finally {
+      setAddingItem(false);
     }
   };
 
@@ -627,7 +772,18 @@ export function GalleryEditorDrawer({
             />
           </section>
 
-          <section className="editor-workspace-card stack-md">
+          <MediaDropzone
+            variant="overlay"
+            multiple
+            disabled={!gallery || !canDropMedia || reordering}
+            isUploading={addingItem}
+            uploadingLabel="Optimizando y agregando imágenes al álbum..."
+            overlayLabel="Suelta imágenes aquí para agregarlas al álbum"
+            onFilesSelected={(files) => {
+              void handleDropAlbumItems(files);
+            }}
+          >
+            <section className="editor-workspace-card stack-md">
             <div className="row-between row-wrap gap-sm">
               <div className="stack-2xs">
                 <h2 className="text-base font-semibold">Imágenes del álbum ({items.length})</h2>
@@ -861,56 +1017,73 @@ export function GalleryEditorDrawer({
                 })}
               </div>
             )}
-          </section>
+            </section>
+          </MediaDropzone>
         </div>
 
         {/* Right Sidebar: Properties, Cover, Tags & SEO */}
         <aside className="editor-workspace-sidebar stack-md">
-          <section className="editor-workspace-card stack-sm">
-            <h2 className="text-sm font-semibold">Portada del álbum</h2>
-            {safeCover && !coverBroken ? (
-              <div className="gallery-cover-preview">
-                <img
-                  src={safeCover}
-                  alt={title || 'Portada de galería'}
-                  referrerPolicy="no-referrer"
-                  loading="lazy"
-                  onError={() => setCoverBroken(true)}
-                />
-              </div>
-            ) : (
-              <div className="gallery-cover-empty">
-                <ImageIcon size={20} />
-                <span>Sin portada manual (usará la 1.ª foto)</span>
-              </div>
-            )}
-            <div className="input-action-row">
-              <Input
-                label="URL de portada (HTTPS)"
-                value={coverImageUrl}
-                onChange={(e) => {
-                  setCoverImageUrl(e.target.value);
-                  setCoverBroken(false);
-                  setDirty(true);
-                }}
-                placeholder="https://..."
-                disabled={isReadOnly || saving}
-              />
-              {!isReadOnly && (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  className="input-action-btn"
-                  icon={<ImageIcon size={14} />}
-                  onClick={handlePickCover}
-                  disabled={saving}
-                >
-                  Elegir
-                </Button>
+          <MediaDropzone
+            variant="overlay"
+            multiple={false}
+            disabled={!canDropMedia || saving}
+            isUploading={uploadingCover}
+            uploadingLabel="Optimizando y subiendo portada..."
+            overlayLabel="Suelta aquí la portada del álbum"
+            onFilesSelected={(files) => {
+              void handleDropCover(files);
+            }}
+          >
+            <section className="editor-workspace-card stack-sm">
+              <h2 className="text-sm font-semibold">Portada del álbum</h2>
+              {safeCover && !coverBroken ? (
+                <div className="gallery-cover-preview">
+                  <img
+                    src={safeCover}
+                    alt={title || 'Portada de galería'}
+                    referrerPolicy="no-referrer"
+                    loading="lazy"
+                    onError={() => setCoverBroken(true)}
+                  />
+                </div>
+              ) : (
+                <div className="gallery-cover-empty">
+                  <ImageIcon size={20} />
+                  <span>
+                    {canDropMedia
+                      ? 'Arrastra una portada aquí o usa la 1.ª foto'
+                      : 'Sin portada manual (usará la 1.ª foto)'}
+                  </span>
+                </div>
               )}
-            </div>
-          </section>
+              <div className="input-action-row">
+                <Input
+                  label="URL de portada (HTTPS)"
+                  value={coverImageUrl}
+                  onChange={(e) => {
+                    setCoverImageUrl(e.target.value);
+                    setCoverBroken(false);
+                    setDirty(true);
+                  }}
+                  placeholder="https://..."
+                  disabled={isReadOnly || saving}
+                />
+                {!isReadOnly && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    className="input-action-btn"
+                    icon={<ImageIcon size={14} />}
+                    onClick={handlePickCover}
+                    disabled={saving || uploadingCover}
+                  >
+                    Elegir
+                  </Button>
+                )}
+              </div>
+            </section>
+          </MediaDropzone>
 
           <section className="editor-workspace-card stack-sm">
             <h2 className="text-sm font-semibold">Organización y detalles</h2>
@@ -1066,31 +1239,43 @@ export function GalleryEditorDrawer({
                   rows={2}
                   disabled={isReadOnly || saving}
                 />
-                <div className="input-action-row">
-                  <Input
-                    label="Imagen Open Graph"
-                    value={ogImageUrl}
-                    onChange={(e) => {
-                      setOgImageUrl(e.target.value);
-                      setDirty(true);
-                    }}
-                    placeholder="https://..."
-                    disabled={isReadOnly || saving}
-                  />
-                  {!isReadOnly && (
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      className="input-action-btn"
-                      icon={<ImageIcon size={14} />}
-                      onClick={handlePickOgImage}
-                      disabled={saving}
-                    >
-                      Elegir
-                    </Button>
-                  )}
-                </div>
+                <MediaDropzone
+                  variant="overlay"
+                  multiple={false}
+                  disabled={!canDropMedia || saving}
+                  isUploading={uploadingOg}
+                  uploadingLabel="Subiendo imagen Open Graph..."
+                  overlayLabel="Suelta aquí la imagen Open Graph"
+                  onFilesSelected={(files) => {
+                    void handleDropOgImage(files);
+                  }}
+                >
+                  <div className="input-action-row">
+                    <Input
+                      label="Imagen Open Graph"
+                      value={ogImageUrl}
+                      onChange={(e) => {
+                        setOgImageUrl(e.target.value);
+                        setDirty(true);
+                      }}
+                      placeholder="https://..."
+                      disabled={isReadOnly || saving}
+                    />
+                    {!isReadOnly && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        className="input-action-btn"
+                        icon={<ImageIcon size={14} />}
+                        onClick={handlePickOgImage}
+                        disabled={saving || uploadingOg}
+                      >
+                        Elegir
+                      </Button>
+                    )}
+                  </div>
+                </MediaDropzone>
                 <Input
                   label="URL canónica"
                   value={canonicalUrl}

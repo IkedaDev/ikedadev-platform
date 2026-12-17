@@ -31,6 +31,8 @@ import {
 } from '../../ui';
 import { sanitizeImageUrl } from '../../utils/url';
 import { useMediaPicker } from '../shared/MediaPickerModal';
+import { MediaDropzone } from '../shared/MediaDropzone';
+import { filterDroppedFiles, uploadPreparedMediaFile } from '../../utils/mediaUpload';
 import { OptionSchemaEditor } from './OptionSchemaEditor';
 import { VariantsManager } from './VariantsManager';
 
@@ -155,8 +157,109 @@ export function CatalogItemEditor({
   const [deleting, setDeleting] = useState(false);
   const [coverBroken, setCoverBroken] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [uploadingCover, setUploadingCover] = useState(false);
+  const [uploadingGallery, setUploadingGallery] = useState(false);
 
   const safeCover = sanitizeImageUrl(form.image_url);
+  const canDropImages = canWrite && canUploadMedia;
+
+  const handleCoverDrop = async (files: File[]) => {
+    if (!canDropImages || isBusy || uploadingCover) return;
+    const filtered = filterDroppedFiles(files, {
+      multiple: false,
+      disabled: !canDropImages,
+      isUploading: uploadingCover,
+    });
+    if (filtered.ignoredExtraCount > 0) {
+      toast.info('Solo se puede usar 1 imagen principal; se subirá la primera imagen válida.');
+    }
+    if (filtered.accepted.length === 0) {
+      toast.error(filtered.rejected[0]?.reason ?? 'Archivo no válido.');
+      return;
+    }
+
+    setUploadingCover(true);
+    try {
+      const { asset } = await uploadPreparedMediaFile(filtered.accepted[0], 'catalog');
+      updateField('image_url', asset.public_url);
+      toast.success('Imagen principal subida correctamente.');
+    } catch (err) {
+      if (!(err instanceof BffApiError && err.notified)) {
+        toast.error(err instanceof Error ? err.message : 'No se pudo subir la imagen principal.');
+      }
+    } finally {
+      setUploadingCover(false);
+    }
+  };
+
+  const handleGalleryDrop = async (files: File[]) => {
+    if (!canDropImages || isBusy || uploadingGallery) return;
+    const remainingSlots = Math.max(0, MAX_GALLERY_IMAGES - form.gallery_urls.length);
+    const filtered = filterDroppedFiles(files, {
+      multiple: true,
+      maxFiles: remainingSlots,
+      disabled: !canDropImages,
+      isUploading: uploadingGallery,
+    });
+
+    if (filtered.blockedReason === 'limit_reached') {
+      toast.error(`Máximo ${MAX_GALLERY_IMAGES} imágenes en la galería.`);
+      return;
+    }
+    if (filtered.ignoredExtraCount > 0) {
+      toast.info(
+        `Solo quedan ${remainingSlots} cupo(s) en la galería; se subirán las primeras ${remainingSlots} imágenes.`,
+      );
+    }
+    if (filtered.accepted.length === 0) {
+      toast.error(filtered.rejected[0]?.reason ?? 'No se detectaron imágenes válidas.');
+      return;
+    }
+
+    setUploadingGallery(true);
+    const failures: string[] = filtered.rejected.map((r) => r.reason);
+    let addedCount = 0;
+
+    try {
+      for (const file of filtered.accepted) {
+        try {
+          const { asset } = await uploadPreparedMediaFile(file, 'catalog');
+          const url = asset.public_url.trim();
+          if (url) {
+            setForm((prev) => {
+              if (
+                prev.gallery_urls.includes(url) ||
+                prev.gallery_urls.length >= MAX_GALLERY_IMAGES
+              ) {
+                return prev;
+              }
+              return { ...prev, gallery_urls: [...prev.gallery_urls, url] };
+            });
+            setIsDirty(true);
+            addedCount += 1;
+          }
+        } catch (err) {
+          failures.push(err instanceof Error ? err.message : `${file.name}: error al subir.`);
+        }
+      }
+
+      if (addedCount > 0 && failures.length === 0) {
+        toast.success(
+          addedCount === 1
+            ? '1 imagen agregada a la galería.'
+            : `${addedCount} imágenes agregadas a la galería.`,
+        );
+      } else if (addedCount > 0) {
+        toast.info(
+          `Se agregaron ${addedCount} imagen(es) y ${failures.length} fallaron: ${failures[0]}`,
+        );
+      } else if (failures.length > 0) {
+        toast.error(failures[0]);
+      }
+    } finally {
+      setUploadingGallery(false);
+    }
+  };
 
   useEffect(() => {
     setCoverBroken(false);
@@ -525,61 +628,88 @@ export function CatalogItemEditor({
         {/* Right Sidebar: Media & Organization */}
         <aside className="editor-workspace-sidebar stack-md">
           {/* Imagen principal */}
-          <section className="editor-workspace-card stack-sm">
-            <h2 className="text-sm font-semibold">Imagen principal</h2>
-            {safeCover && !coverBroken ? (
-              <div className="gallery-cover-preview">
-                <img
-                  src={safeCover}
-                  alt={form.name.trim() || 'Imagen principal del ítem'}
-                  referrerPolicy="no-referrer"
-                  loading="lazy"
-                  onError={() => setCoverBroken(true)}
-                />
-              </div>
-            ) : (
-              <div className="gallery-cover-empty">
-                <ImageIcon size={20} />
-                <span>Sin imagen principal</span>
-              </div>
-            )}
-            {canWrite && (
-              <div className="row-xs row-wrap">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  icon={<ImageIcon size={14} />}
-                  disabled={isBusy}
-                  onClick={() =>
-                    openMediaPicker({
-                      context: 'catalog',
-                      title: 'Imagen principal del ítem',
-                      allowUpload: canUploadMedia,
-                      onSelect: (url) => updateField('image_url', url),
-                    })
-                  }
-                >
-                  {canUploadMedia ? 'Elegir / Subir' : 'Elegir imagen'}
-                </Button>
-                {form.image_url && (
+          <MediaDropzone
+            variant="overlay"
+            multiple={false}
+            disabled={!canDropImages || isBusy}
+            isUploading={uploadingCover}
+            uploadingLabel="Optimizando y subiendo imagen principal..."
+            overlayLabel="Suelta aquí la imagen principal"
+            onFilesSelected={(files) => {
+              void handleCoverDrop(files);
+            }}
+          >
+            <section className="editor-workspace-card stack-sm">
+              <h2 className="text-sm font-semibold">Imagen principal</h2>
+              {safeCover && !coverBroken ? (
+                <div className="gallery-cover-preview">
+                  <img
+                    src={safeCover}
+                    alt={form.name.trim() || 'Imagen principal del ítem'}
+                    referrerPolicy="no-referrer"
+                    loading="lazy"
+                    onError={() => setCoverBroken(true)}
+                  />
+                </div>
+              ) : (
+                <div className="gallery-cover-empty">
+                  <ImageIcon size={20} />
+                  <span>
+                    {canDropImages
+                      ? 'Arrastra una imagen aquí o elige una de la biblioteca'
+                      : 'Sin imagen principal'}
+                  </span>
+                </div>
+              )}
+              {canWrite && (
+                <div className="row-xs row-wrap">
                   <Button
                     type="button"
-                    variant="ghost"
+                    variant="secondary"
                     size="sm"
-                    icon={<Trash2 size={14} />}
-                    disabled={isBusy}
-                    onClick={() => updateField('image_url', '')}
+                    icon={<ImageIcon size={14} />}
+                    disabled={isBusy || uploadingCover}
+                    onClick={() =>
+                      openMediaPicker({
+                        context: 'catalog',
+                        title: 'Imagen principal del ítem',
+                        allowUpload: canUploadMedia,
+                        onSelect: (url) => updateField('image_url', url),
+                      })
+                    }
                   >
-                    Quitar
+                    {canUploadMedia ? 'Elegir / Subir' : 'Elegir imagen'}
                   </Button>
-                )}
-              </div>
-            )}
-          </section>
+                  {form.image_url && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      icon={<Trash2 size={14} />}
+                      disabled={isBusy || uploadingCover}
+                      onClick={() => updateField('image_url', '')}
+                    >
+                      Quitar
+                    </Button>
+                  )}
+                </div>
+              )}
+            </section>
+          </MediaDropzone>
 
           {/* Galería adicional */}
-          <section className="editor-workspace-card stack-sm">
+          <MediaDropzone
+            variant="overlay"
+            multiple
+            disabled={!canDropImages || isBusy || form.gallery_urls.length >= MAX_GALLERY_IMAGES}
+            isUploading={uploadingGallery}
+            uploadingLabel="Optimizando y subiendo a la galería..."
+            overlayLabel="Suelta imágenes aquí para añadirlas a la galería"
+            onFilesSelected={(files) => {
+              void handleGalleryDrop(files);
+            }}
+          >
+            <section className="editor-workspace-card stack-sm">
             <div className="row-between row-wrap gap-sm">
               <h2 className="text-sm font-semibold">
                 Galería ({form.gallery_urls.length} / {MAX_GALLERY_IMAGES})
@@ -656,10 +786,13 @@ export function CatalogItemEditor({
               </div>
             ) : (
               <span className="text-xs text-muted">
-                Opcional. Agrega hasta {MAX_GALLERY_IMAGES} fotos secundarias.
+                {canDropImages
+                  ? `Opcional. Arrastra imágenes aquí o añade hasta ${MAX_GALLERY_IMAGES} fotos secundarias.`
+                  : `Opcional. Agrega hasta ${MAX_GALLERY_IMAGES} fotos secundarias.`}
               </span>
             )}
-          </section>
+            </section>
+          </MediaDropzone>
 
           {/* Organización */}
           <section className="editor-workspace-card stack-sm">

@@ -1,10 +1,23 @@
 import { Check, Image as ImageIcon, Link2, Upload } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type KeyboardEvent,
+} from 'react';
 import { BffApiError, bffClient } from '../../api/bffClient';
 import type { MediaAsset, MediaContext } from '../../types/api';
 import { Button, EmptyState, Input, Skeleton, useModal, useToast } from '../../ui';
-import { formatMediaBytes, prepareFileForUpload } from '../../utils/mediaProcessor';
+import { formatMediaBytes } from '../../utils/mediaProcessor';
+import {
+  filterDroppedFiles,
+  uploadPreparedMediaFile,
+  type MediaUploadStage,
+} from '../../utils/mediaUpload';
 import { sanitizeImageUrl } from '../../utils/url';
+import { MediaDropzone } from './MediaDropzone';
 
 const MAX_BATCH_SELECT = 50;
 
@@ -41,7 +54,7 @@ function MediaPickerBody({
   const [assets, setAssets] = useState<MediaAsset[]>([]);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
-  const [uploadStage, setUploadStage] = useState<'optimizing' | 'uploading' | null>(null);
+  const [uploadStage, setUploadStage] = useState<MediaUploadStage | null>(null);
   const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(null);
   const [uploadFailures, setUploadFailures] = useState<string[]>([]);
   const [externalUrl, setExternalUrl] = useState('');
@@ -69,62 +82,44 @@ function MediaPickerBody({
     void loadAssets();
   }, [loadAssets]);
 
-  const uploadSingleFile = async (
-    file: File,
-  ): Promise<{ asset: MediaAsset; savedBytes: number; originalSizeBytes: number; processedSizeBytes: number }> => {
-    setUploadStage('optimizing');
-    const prepared = await prepareFileForUpload(file, context);
+  const processFiles = async (rawFiles: File[]) => {
+    if (rawFiles.length === 0 || !allowUpload || uploading) return;
 
-    setUploadStage('uploading');
-    const presigned = await bffClient.presignMediaUpload({
-      file_name: prepared.file.name,
-      mime_type: prepared.file.type,
-      size_bytes: prepared.file.size,
-      context,
+    const filtered = filterDroppedFiles(rawFiles, {
+      multiple,
+      maxFiles: multiple ? MAX_BATCH_SELECT : 1,
+      disabled: !allowUpload,
+      isUploading: uploading,
     });
 
-    const uploadRes = await fetch(presigned.upload_url, {
-      method: 'PUT',
-      headers: { 'Content-Type': prepared.file.type },
-      body: prepared.file,
-    });
-    if (!uploadRes.ok) {
-      throw new Error(`${file.name}: error al subir archivo (${uploadRes.status}).`);
+    if (filtered.ignoredExtraCount > 0) {
+      toast.info(
+        multiple
+          ? `Se subirán las primeras ${MAX_BATCH_SELECT} imágenes del lote.`
+          : 'Solo se puede subir 1 imagen a la vez; se procesará la primera imagen válida.',
+      );
     }
 
-    const asset = await bffClient.confirmMediaUpload({
-      asset_id: presigned.asset_id,
-      alt_text: file.name.replace(/\.[^.]+$/, ''),
-      width: prepared.width,
-      height: prepared.height,
-    });
-
-    const savedBytes = prepared.wasProcessed
-      ? Math.max(0, prepared.originalSizeBytes - prepared.processedSizeBytes)
-      : 0;
-
-    return {
-      asset,
-      savedBytes,
-      originalSizeBytes: prepared.originalSizeBytes,
-      processedSizeBytes: prepared.processedSizeBytes,
-    };
-  };
-
-  const handleUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const fileList = e.target.files ? Array.from(e.target.files) : [];
-    e.target.value = '';
-    if (fileList.length === 0) return;
+    if (filtered.accepted.length === 0) {
+      const firstError = filtered.rejected[0]?.reason ?? 'No se seleccionó ninguna imagen válida.';
+      toast.error(firstError);
+      if (filtered.rejected.length > 1) {
+        setUploadFailures(filtered.rejected.map((r) => r.reason));
+      }
+      return;
+    }
 
     if (!multiple) {
-      const file = fileList[0];
+      const file = filtered.accepted[0];
       setUploading(true);
       setUploadFailures([]);
       try {
-        const result = await uploadSingleFile(file);
+        const result = await uploadPreparedMediaFile(file, context, {
+          onStageChange: setUploadStage,
+        });
         const message =
           result.savedBytes > 0
-            ? `Imagen optimizada y seleccionada (${formatMediaBytes(result.originalSizeBytes)} → ${formatMediaBytes(result.processedSizeBytes)})`
+            ? `Imagen optimizada y seleccionada (${formatMediaBytes(result.prepared.originalSizeBytes)} → ${formatMediaBytes(result.prepared.processedSizeBytes)})`
             : 'Imagen subida y seleccionada';
         toast.success(message);
         onSelect?.(result.asset.public_url, result.asset);
@@ -140,23 +135,22 @@ function MediaPickerBody({
       return;
     }
 
-    const batch = fileList.slice(0, MAX_BATCH_SELECT);
-    if (fileList.length > MAX_BATCH_SELECT) {
-      toast.info(`Se subirán las primeras ${MAX_BATCH_SELECT} imágenes del lote.`);
-    }
+    const batch = filtered.accepted;
+    const failures: string[] = filtered.rejected.map((r) => r.reason);
 
     setUploading(true);
     setUploadFailures([]);
     setUploadProgress({ done: 0, total: batch.length });
 
     const uploaded: MediaAsset[] = [];
-    const failures: string[] = [];
     let totalSavedBytes = 0;
 
     for (let i = 0; i < batch.length; i += 1) {
       const file = batch[i];
       try {
-        const result = await uploadSingleFile(file);
+        const result = await uploadPreparedMediaFile(file, context, {
+          onStageChange: setUploadStage,
+        });
         uploaded.push(result.asset);
         totalSavedBytes += result.savedBytes;
       } catch (err) {
@@ -208,6 +202,21 @@ function MediaPickerBody({
     }
   };
 
+  const handleUpload = (e: ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (fileList.length === 0) return;
+    void processFiles(fileList);
+  };
+
+  const handleTriggerKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (!allowUpload || uploading) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      fileInputRef.current?.click();
+    }
+  };
+
   const handleUseExternalUrl = () => {
     const trimmed = externalUrl.trim();
     if (!isSafeMediaUrl(trimmed)) {
@@ -244,8 +253,59 @@ function MediaPickerBody({
   };
 
   return (
-    <div className="stack-md">
-      {/* External URL */}
+    <MediaDropzone
+      variant="overlay"
+      multiple={multiple}
+      disabled={!allowUpload}
+      isUploading={uploading}
+      uploadingLabel={
+        uploadStage === 'optimizing'
+          ? 'Optimizando imagen...'
+          : 'Subiendo a la biblioteca...'
+      }
+      overlayLabel={
+        multiple
+          ? 'Suelta las imágenes aquí para subirlas'
+          : 'Suelta la imagen aquí para subirla y seleccionarla'
+      }
+      onFilesSelected={(files) => {
+        void processFiles(files);
+      }}
+    >
+      <div className="stack-md">
+        {allowUpload && (
+          <div
+            role="button"
+            tabIndex={uploading ? -1 : 0}
+            aria-disabled={uploading}
+            aria-busy={uploading || undefined}
+            className={`media-dropzone ${uploading ? 'is-uploading' : ''}`.trim()}
+            onClick={() => {
+              if (!uploading) fileInputRef.current?.click();
+            }}
+            onKeyDown={handleTriggerKeyDown}
+          >
+            <span className="media-dropzone-icon" aria-hidden="true">
+              <Upload size={18} />
+            </span>
+            <div className="media-dropzone-copy">
+              <span className="media-dropzone-title">
+                {uploading
+                  ? uploadStage === 'optimizing'
+                    ? 'Optimizando imagen...'
+                    : 'Subiendo imagen...'
+                  : multiple
+                    ? 'Arrastra imágenes aquí o haz clic para subirlas'
+                    : 'Arrastra una imagen aquí o haz clic para subirla'}
+              </span>
+              <span className="media-dropzone-hint">
+                WebP, JPEG, PNG o AVIF · Se optimizan automáticamente antes de subir
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* External URL */}
       <div className="row-sm">
         <Input
           placeholder="Pegar URL externa (https://...)"
@@ -446,7 +506,8 @@ function MediaPickerBody({
           </div>
         </div>
       )}
-    </div>
+      </div>
+    </MediaDropzone>
   );
 }
 

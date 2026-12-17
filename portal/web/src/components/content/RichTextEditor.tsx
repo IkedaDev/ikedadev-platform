@@ -16,13 +16,22 @@ import {
   Quote,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { Button, Input } from '../../ui';
+import { BffApiError } from '../../api/bffClient';
+import { Button, Input, useToast } from '../../ui';
+import {
+  filterDroppedFiles,
+  hasTransferFiles,
+  uploadPreparedMediaFile,
+} from '../../utils/mediaUpload';
+import { MediaDropzone } from '../shared/MediaDropzone';
 import { isSafeMediaUrl, useMediaPicker } from '../shared/MediaPickerModal';
 
 export interface RichTextEditorProps {
   initialContentJson?: Record<string, unknown>;
   initialContentHtml?: string;
   disabled?: boolean;
+  /** Fail-closed: must be explicitly enabled by callers with `media:write`. */
+  allowImageUpload?: boolean;
   onChange: (payload: { json: Record<string, unknown>; html: string }) => void;
 }
 
@@ -30,11 +39,15 @@ export function RichTextEditor({
   initialContentJson,
   initialContentHtml,
   disabled = false,
+  allowImageUpload = false,
   onChange,
 }: RichTextEditorProps) {
+  const { toast } = useToast();
   const { openMediaPicker } = useMediaPicker();
   const [linkPanelOpen, setLinkPanelOpen] = useState(false);
   const [linkUrl, setLinkUrl] = useState('');
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const canDropImages = !disabled && allowImageUpload;
 
   const hasInitialJson =
     initialContentJson &&
@@ -63,6 +76,17 @@ export function RichTextEditor({
     ],
     content: hasInitialJson ? initialContentJson : initialContentHtml || '',
     editable: !disabled,
+    editorProps: {
+      handleDrop: (_view, event) => {
+        // Intercept OS file drops before ProseMirror's default handler so it never inserts
+        // raw data URIs or lets the browser navigate away, while preserving internal text drags.
+        if (hasTransferFiles(event.dataTransfer?.types)) {
+          event.preventDefault();
+          return true;
+        }
+        return false;
+      },
+    },
     onUpdate: ({ editor: ed }) => {
       onChange({
         json: ed.getJSON() as Record<string, unknown>,
@@ -86,6 +110,7 @@ export function RichTextEditor({
     openMediaPicker({
       context: 'content',
       title: 'Insertar imagen en el artículo',
+      allowUpload: allowImageUpload,
       onSelect: (url, asset) => {
         editor
           .chain()
@@ -94,6 +119,64 @@ export function RichTextEditor({
           .run();
       },
     });
+  };
+
+  const handleImageDrop = async (files: File[]) => {
+    if (!canDropImages || uploadingImage) return;
+    const filtered = filterDroppedFiles(files, {
+      multiple: true,
+      maxFiles: 10,
+      disabled: !canDropImages,
+      isUploading: uploadingImage,
+    });
+    if (filtered.ignoredExtraCount > 0) {
+      toast.info('Se insertarán las primeras 10 imágenes del lote.');
+    }
+    if (filtered.accepted.length === 0) {
+      toast.error(filtered.rejected[0]?.reason ?? 'Formato de imagen no permitido.');
+      return;
+    }
+
+    setUploadingImage(true);
+    const failures: string[] = filtered.rejected.map((r) => r.reason);
+    let inserted = 0;
+
+    try {
+      for (const file of filtered.accepted) {
+        try {
+          const { asset } = await uploadPreparedMediaFile(file, 'content');
+          editor
+            .chain()
+            .focus()
+            .setImage({
+              src: asset.public_url,
+              alt: asset.alt_text || asset.file_name || '',
+            })
+            .run();
+          inserted += 1;
+        } catch (err) {
+          if (!(err instanceof BffApiError && err.notified)) {
+            failures.push(err instanceof Error ? err.message : `${file.name}: error al subir.`);
+          } else {
+            failures.push(err.message);
+          }
+        }
+      }
+
+      if (inserted > 0 && failures.length === 0) {
+        toast.success(
+          inserted === 1
+            ? 'Imagen subida e insertada en el editor.'
+            : `${inserted} imágenes subidas e insertadas en el editor.`,
+        );
+      } else if (inserted > 0) {
+        toast.info(`Se insertaron ${inserted} imagen(es) y ${failures.length} fallaron.`);
+      } else if (failures.length > 0) {
+        toast.error(failures[0]);
+      }
+    } finally {
+      setUploadingImage(false);
+    }
   };
 
   const handleApplyLink = () => {
@@ -110,7 +193,18 @@ export function RichTextEditor({
   };
 
   return (
-    <div className={`tiptap-shell ${disabled ? 'is-disabled' : ''}`}>
+    <MediaDropzone
+      variant="overlay"
+      multiple
+      disabled={!canDropImages}
+      isUploading={uploadingImage}
+      uploadingLabel="Optimizando e insertando imagen..."
+      overlayLabel="Suelta aquí para insertar la imagen en el texto"
+      onFilesSelected={(files) => {
+        void handleImageDrop(files);
+      }}
+    >
+      <div className={`tiptap-shell ${disabled ? 'is-disabled' : ''}`}>
       {!disabled && (
         <div className="tiptap-toolbar" role="toolbar" aria-label="Formato de texto">
           <button
@@ -221,6 +315,7 @@ export function RichTextEditor({
       )}
 
       <EditorContent editor={editor} className="tiptap-content" />
-    </div>
+      </div>
+    </MediaDropzone>
   );
 }

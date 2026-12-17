@@ -11,7 +11,7 @@ import {
   Send,
 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
-import { bffClient } from '../../api/bffClient';
+import { BffApiError, bffClient } from '../../api/bffClient';
 import type {
   Article,
   ArticleRevision,
@@ -32,6 +32,8 @@ import {
 } from '../../ui';
 import { sanitizeImageUrl } from '../../utils/url';
 import { useMediaPicker } from '../shared/MediaPickerModal';
+import { MediaDropzone } from '../shared/MediaDropzone';
+import { filterDroppedFiles, uploadPreparedMediaFile } from '../../utils/mediaUpload';
 import { RichTextEditor } from './RichTextEditor';
 
 export interface ArticleEditorDrawerProps {
@@ -41,6 +43,7 @@ export interface ArticleEditorDrawerProps {
   authorName: string;
   canWrite: boolean;
   canPublish: boolean;
+  canUploadMedia?: boolean;
   onDirtyChange?: (dirty: boolean) => void;
   onSaved: () => void;
   onClose: (force?: boolean) => void;
@@ -60,6 +63,7 @@ export function ArticleEditorDrawer({
   authorName,
   canWrite,
   canPublish,
+  canUploadMedia = false,
   onDirtyChange,
   onSaved,
   onClose,
@@ -78,6 +82,38 @@ export function ArticleEditorDrawer({
   );
   const [coverImageUrl, setCoverImageUrl] = useState(article?.cover_image_url ?? '');
   const [coverBroken, setCoverBroken] = useState(false);
+  const [uploadingCover, setUploadingCover] = useState(false);
+  const canDropImages = !isLockedForStaff && canUploadMedia;
+
+  const handleCoverDrop = async (files: File[]) => {
+    if (!canDropImages || uploadingCover) return;
+    const filtered = filterDroppedFiles(files, {
+      multiple: false,
+      disabled: !canDropImages,
+      isUploading: uploadingCover,
+    });
+    if (filtered.ignoredExtraCount > 0) {
+      toast.info('La portada acepta 1 sola imagen; se subirá la primera imagen válida.');
+    }
+    if (filtered.accepted.length === 0) {
+      toast.error(filtered.rejected[0]?.reason ?? 'Archivo no válido.');
+      return;
+    }
+
+    setUploadingCover(true);
+    try {
+      const { asset } = await uploadPreparedMediaFile(filtered.accepted[0], 'content');
+      setCoverImageUrl(asset.public_url);
+      setCoverBroken(false);
+      toast.success('Imagen de portada subida correctamente.');
+    } catch (err) {
+      if (!(err instanceof BffApiError && err.notified)) {
+        toast.error(err instanceof Error ? err.message : 'No se pudo subir la imagen de portada.');
+      }
+    } finally {
+      setUploadingCover(false);
+    }
+  };
   const [contentJson, setContentJson] = useState<Record<string, unknown>>(
     article?.content_json ?? { type: 'doc', content: [] },
   );
@@ -388,6 +424,7 @@ export function ArticleEditorDrawer({
                 initialContentJson={article?.content_json}
                 initialContentHtml={article?.content_html}
                 disabled={isLockedForStaff}
+                allowImageUpload={canDropImages}
                 onChange={({ json, html }) => {
                   setContentJson(json);
                   setContentHtml(html);
@@ -399,58 +436,76 @@ export function ArticleEditorDrawer({
 
         {/* Right Sidebar: Cover, Organization, Scheduling, SEO & Revisions */}
         <aside className="editor-workspace-sidebar stack-md">
-          <section className="editor-workspace-card stack-sm">
-            <h2 className="text-sm font-semibold">Imagen de portada</h2>
-            {safeCover && !coverBroken ? (
-              <div className="gallery-cover-preview">
-                <img
-                  src={safeCover}
-                  alt={title || 'Portada del artículo'}
-                  referrerPolicy="no-referrer"
-                  loading="lazy"
-                  onError={() => setCoverBroken(true)}
-                />
-              </div>
-            ) : (
-              <div className="gallery-cover-empty">
-                <ImageIcon size={20} />
-                <span>Sin imagen de portada</span>
-              </div>
-            )}
-            <div className="input-action-row">
-              <Input
-                label="URL de portada"
-                disabled={isLockedForStaff}
-                value={coverImageUrl}
-                onChange={(e) => {
-                  setCoverImageUrl(e.target.value);
-                  setCoverBroken(false);
-                }}
-                placeholder="https://media.ejemplo.com/portada.webp"
-              />
-              {!isLockedForStaff && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  className="input-action-btn"
-                  icon={<ImageIcon size={14} />}
-                  onClick={() =>
-                    openMediaPicker({
-                      context: 'content',
-                      title: 'Elegir imagen de portada',
-                      onSelect: (url) => {
-                        setCoverImageUrl(url);
-                        setCoverBroken(false);
-                      },
-                    })
-                  }
-                >
-                  Elegir
-                </Button>
+          <MediaDropzone
+            variant="overlay"
+            multiple={false}
+            disabled={!canDropImages}
+            isUploading={uploadingCover}
+            uploadingLabel="Optimizando y subiendo portada..."
+            overlayLabel="Suelta aquí la imagen de portada"
+            onFilesSelected={(files) => {
+              void handleCoverDrop(files);
+            }}
+          >
+            <section className="editor-workspace-card stack-sm">
+              <h2 className="text-sm font-semibold">Imagen de portada</h2>
+              {safeCover && !coverBroken ? (
+                <div className="gallery-cover-preview">
+                  <img
+                    src={safeCover}
+                    alt={title || 'Portada del artículo'}
+                    referrerPolicy="no-referrer"
+                    loading="lazy"
+                    onError={() => setCoverBroken(true)}
+                  />
+                </div>
+              ) : (
+                <div className="gallery-cover-empty">
+                  <ImageIcon size={20} />
+                  <span>
+                    {canDropImages
+                      ? 'Arrastra una imagen aquí o elige una portada'
+                      : 'Sin imagen de portada'}
+                  </span>
+                </div>
               )}
-            </div>
-          </section>
+              <div className="input-action-row">
+                <Input
+                  label="URL de portada"
+                  disabled={isLockedForStaff}
+                  value={coverImageUrl}
+                  onChange={(e) => {
+                    setCoverImageUrl(e.target.value);
+                    setCoverBroken(false);
+                  }}
+                  placeholder="https://media.ejemplo.com/portada.webp"
+                />
+                {!isLockedForStaff && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    className="input-action-btn"
+                    icon={<ImageIcon size={14} />}
+                    disabled={uploadingCover}
+                    onClick={() =>
+                      openMediaPicker({
+                        context: 'content',
+                        title: 'Elegir imagen de portada',
+                        allowUpload: canUploadMedia,
+                        onSelect: (url) => {
+                          setCoverImageUrl(url);
+                          setCoverBroken(false);
+                        },
+                      })
+                    }
+                  >
+                    Elegir
+                  </Button>
+                )}
+              </div>
+            </section>
+          </MediaDropzone>
 
           <section className="editor-workspace-card stack-sm">
             <h2 className="text-sm font-semibold">Organización y publicación</h2>

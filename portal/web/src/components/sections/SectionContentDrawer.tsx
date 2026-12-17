@@ -1,16 +1,19 @@
 import { ArrowDown, ArrowUp, Image as ImageIcon, Plus, Send, Save, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { bffClient } from '../../api/bffClient';
+import { BffApiError, bffClient } from '../../api/bffClient';
 import type { SectionFieldDefinition, SiteSection } from '../../types/api';
 import { Button, Checkbox, Input, StatusBadge, Textarea, useToast } from '../../ui';
+import { filterDroppedFiles, uploadPreparedMediaFile } from '../../utils/mediaUpload';
 import { sanitizeImageUrl } from '../../utils/url';
 import { RichTextEditor } from '../content/RichTextEditor';
+import { MediaDropzone } from '../shared/MediaDropzone';
 import { useMediaPicker } from '../shared/MediaPickerModal';
 
 export interface SectionContentDrawerProps {
   section: SiteSection;
   canWrite: boolean;
   canPublish: boolean;
+  canUploadMedia?: boolean;
   onSaved: (section: SiteSection) => void;
   onClose: () => void;
   onDirtyChange?: (dirty: boolean) => void;
@@ -57,6 +60,7 @@ export function SectionContentDrawer({
   section,
   canWrite,
   canPublish,
+  canUploadMedia = false,
   onSaved,
   onClose,
   onDirtyChange,
@@ -71,6 +75,41 @@ export function SectionContentDrawer({
   }));
   const [savingMode, setSavingMode] = useState<'draft' | 'publish' | null>(null);
   const [dirty, setDirty] = useState(false);
+  const [uploadingFieldKey, setUploadingFieldKey] = useState<string | null>(null);
+  const canDropImages = !readOnly && canUploadMedia;
+
+  const handleFieldImageDrop = async (
+    fieldId: string,
+    files: File[],
+    onChange: (next: unknown) => void,
+  ) => {
+    if (!canDropImages || uploadingFieldKey !== null) return;
+    const filtered = filterDroppedFiles(files, {
+      multiple: false,
+      disabled: !canDropImages,
+      isUploading: uploadingFieldKey !== null,
+    });
+    if (filtered.ignoredExtraCount > 0) {
+      toast.info('Este campo acepta 1 sola imagen; se subirá la primera imagen válida.');
+    }
+    if (filtered.accepted.length === 0) {
+      toast.error(filtered.rejected[0]?.reason ?? 'Archivo no válido.');
+      return;
+    }
+
+    setUploadingFieldKey(fieldId);
+    try {
+      const { asset } = await uploadPreparedMediaFile(filtered.accepted[0], 'content');
+      onChange(asset.public_url);
+      toast.success('Imagen subida correctamente.');
+    } catch (err) {
+      if (!(err instanceof BffApiError && err.notified)) {
+        toast.error(err instanceof Error ? err.message : 'No se pudo subir la imagen.');
+      }
+    } finally {
+      setUploadingFieldKey(null);
+    }
+  };
 
   useEffect(() => {
     onDirtyChange?.(dirty);
@@ -294,48 +333,68 @@ export function SectionContentDrawer({
       case 'image': {
         const strVal = typeof currentVal === 'string' ? currentVal : '';
         const safePreview = sanitizeImageUrl(strVal);
+        const dropKey = `${editorKey}-${field.key}`;
         return (
-          <div className="stack-xs">
-            <div className="input-action-row">
-              <Input
-                label={labelText}
-                type="url"
-                disabled={readOnly}
-                value={strVal}
-                onChange={(e) => onChange(e.target.value)}
-                placeholder={field.placeholder ?? 'https://media.ejemplo.com/imagen.webp'}
-                hint={field.help_text ?? undefined}
-              />
-              {!readOnly && (
-                <Button
-                  type="button"
-                  size="md"
-                  variant="secondary"
-                  className="input-action-btn"
-                  icon={<ImageIcon size={15} />}
-                  onClick={() =>
-                    openMediaPicker({
-                      context: 'content',
-                      title: `Elegir imagen: ${field.label}`,
-                      onSelect: (url) => onChange(url),
-                    })
+          <MediaDropzone
+            variant="overlay"
+            multiple={false}
+            disabled={!canDropImages}
+            isUploading={uploadingFieldKey === dropKey}
+            uploadingLabel="Optimizando y subiendo imagen..."
+            overlayLabel={`Suelta aquí la imagen para ${field.label}`}
+            onFilesSelected={(files) => {
+              void handleFieldImageDrop(dropKey, files, onChange);
+            }}
+          >
+            <div className="stack-xs">
+              <div className="input-action-row">
+                <Input
+                  label={labelText}
+                  type="url"
+                  disabled={readOnly}
+                  value={strVal}
+                  onChange={(e) => onChange(e.target.value)}
+                  placeholder={field.placeholder ?? 'https://media.ejemplo.com/imagen.webp'}
+                  hint={
+                    field.help_text ??
+                    (canDropImages
+                      ? 'Arrastra una imagen aquí, elige de la galería o pega una URL.'
+                      : undefined)
                   }
-                >
-                  Galería
-                </Button>
+                />
+                {!readOnly && (
+                  <Button
+                    type="button"
+                    size="md"
+                    variant="secondary"
+                    className="input-action-btn"
+                    icon={<ImageIcon size={15} />}
+                    disabled={uploadingFieldKey === dropKey}
+                    onClick={() =>
+                      openMediaPicker({
+                        context: 'content',
+                        title: `Elegir imagen: ${field.label}`,
+                        allowUpload: canUploadMedia,
+                        onSelect: (url) => onChange(url),
+                      })
+                    }
+                  >
+                    Galería
+                  </Button>
+                )}
+              </div>
+              {safePreview && (
+                <div className="section-image-preview">
+                  <img
+                    src={safePreview}
+                    alt={field.label}
+                    referrerPolicy="no-referrer"
+                    loading="lazy"
+                  />
+                </div>
               )}
             </div>
-            {safePreview && (
-              <div className="section-image-preview">
-                <img
-                  src={safePreview}
-                  alt={field.label}
-                  referrerPolicy="no-referrer"
-                  loading="lazy"
-                />
-              </div>
-            )}
-          </div>
+          </MediaDropzone>
         );
       }
       case 'richtext': {
@@ -348,6 +407,7 @@ export function SectionContentDrawer({
               initialContentJson={rt.json}
               initialContentHtml={rt.html}
               disabled={readOnly}
+              allowImageUpload={canDropImages}
               onChange={(next) => onChange(next)}
             />
             {field.help_text && <span className="field-hint">{field.help_text}</span>}

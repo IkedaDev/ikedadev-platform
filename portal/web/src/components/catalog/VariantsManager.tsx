@@ -18,6 +18,8 @@ import {
   useToast,
 } from '../../ui';
 import { useMediaPicker } from '../shared/MediaPickerModal';
+import { MediaDropzone } from '../shared/MediaDropzone';
+import { filterDroppedFiles, uploadPreparedMediaFile } from '../../utils/mediaUpload';
 import { sanitizeImageUrl } from '../../utils/url';
 import { normalizeOptionKey } from './OptionSchemaEditor';
 
@@ -135,6 +137,36 @@ export function VariantsManager({
   const [customAttrInputs, setCustomAttrInputs] = useState<
     Record<string, { key: string; value: string }>
   >({});
+  const [uploadingVariantId, setUploadingVariantId] = useState<string | null>(null);
+
+  const handleVariantImageDrop = async (variantId: string, files: File[]) => {
+    if (!canWrite || !canUploadMedia || uploadingVariantId !== null) return;
+    const filtered = filterDroppedFiles(files, {
+      multiple: false,
+      disabled: !canWrite || !canUploadMedia,
+      isUploading: uploadingVariantId !== null,
+    });
+    if (filtered.ignoredExtraCount > 0) {
+      toast.info('Cada variante acepta 1 imagen; se subirá la primera imagen válida.');
+    }
+    if (filtered.accepted.length === 0) {
+      toast.error(filtered.rejected[0]?.reason ?? 'Archivo no válido.');
+      return;
+    }
+
+    setUploadingVariantId(variantId);
+    try {
+      const { asset } = await uploadPreparedMediaFile(filtered.accepted[0], 'catalog');
+      updateDraft(variantId, 'image_url', asset.public_url);
+      toast.success('Foto de variante subida. Recuerda guardar la variante.');
+    } catch (err) {
+      if (!(err instanceof BffApiError && err.notified)) {
+        toast.error(err instanceof Error ? err.message : 'No se pudo subir la foto de variante.');
+      }
+    } finally {
+      setUploadingVariantId(null);
+    }
+  };
 
   const loadVariants = useCallback(async () => {
     setLoading(true);
@@ -402,7 +434,18 @@ export function VariantsManager({
 
             return (
               <div key={draft.id} className="catalog-variant-card">
-                <div className="catalog-variant-header">
+                <MediaDropzone
+                  variant="overlay"
+                  multiple={false}
+                  disabled={!canWrite || !canUploadMedia || isBusy}
+                  isUploading={uploadingVariantId === draft.id}
+                  uploadingLabel="Subiendo foto de variante..."
+                  overlayLabel="Suelta aquí la foto de esta variante"
+                  onFilesSelected={(files) => {
+                    void handleVariantImageDrop(draft.id, files);
+                  }}
+                >
+                  <div className="catalog-variant-header">
                   <div className="row-sm min-w-0">
                     <div className="catalog-variant-thumb">
                       <SafeVariantThumb src={draft.image_url} alt={draft.name} />
@@ -444,7 +487,8 @@ export function VariantsManager({
                       />
                     </div>
                   )}
-                </div>
+                  </div>
+                </MediaDropzone>
 
                 <div className="form-grid-2">
                   <Input

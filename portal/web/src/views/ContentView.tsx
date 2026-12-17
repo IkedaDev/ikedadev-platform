@@ -52,6 +52,7 @@ export function ContentView({ user }: ContentViewProps) {
   const { can } = usePermissions(user);
   const canWrite = can('content:blog:write');
   const canPublish = can('content:blog:publish');
+  const canUploadMedia = can('media:write');
   const canReadWebhooks = can('content:webhooks:read');
   const canWriteWebhooks = can('content:webhooks:write');
   const { confirm } = useModal();
@@ -346,6 +347,7 @@ export function ContentView({ user }: ContentViewProps) {
         authorName={user.name || user.email}
         canWrite={canWrite}
         canPublish={canPublish}
+        canUploadMedia={canUploadMedia}
         onDirtyChange={(dirty) => {
           editorDirtyRef.current = dirty;
         }}

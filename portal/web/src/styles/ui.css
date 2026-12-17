@@ -6241,6 +6241,150 @@ textarea {
   border-top: 1px solid var(--color-border);
 }
 
+/* ============================================================================
+ * Media Drag & Drop Primitives (`MediaDropzone` — Kropy Light/Dark + 375px)
+ * ============================================================================ */
+
+@keyframes media-drop-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.media-drop-spin {
+  animation: media-drop-spin 0.9s linear infinite;
+}
+
+.media-dropzone {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1.5px dashed var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background-color: var(--color-bg-subtle);
+  color: var(--color-text);
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+  text-align: left;
+  min-width: 0;
+}
+
+.media-dropzone:hover:not(.is-disabled):not(.is-uploading) {
+  border-color: var(--color-primary);
+  background-color: var(--color-primary-soft);
+}
+
+.media-dropzone:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.media-dropzone.is-dragging {
+  border-color: var(--color-primary);
+  border-style: solid;
+  background-color: var(--color-primary-soft);
+  box-shadow: 0 0 0 3px var(--color-primary-soft);
+}
+
+.media-dropzone.is-uploading {
+  cursor: progress;
+  opacity: 0.85;
+}
+
+.media-dropzone.is-disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.media-dropzone-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-sm);
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  color: var(--color-primary-text);
+  flex-shrink: 0;
+}
+
+.media-dropzone-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.media-dropzone-title {
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+
+.media-dropzone-hint {
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.media-drop-overlay-host {
+  position: relative;
+  border-radius: var(--radius-md);
+  min-width: 0;
+}
+
+.media-drop-overlay-host.is-dragging {
+  outline: 2px dashed var(--color-primary);
+  outline-offset: 2px;
+}
+
+.media-drop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--color-surface) 84%, transparent);
+  backdrop-filter: blur(2px);
+  pointer-events: none;
+}
+
+.media-drop-overlay-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-radius: var(--radius-md);
+  border: 1.5px solid var(--color-primary);
+  background-color: var(--color-surface);
+  color: var(--color-primary-text);
+  box-shadow: var(--shadow-lg);
+  max-width: 100%;
+  text-align: center;
+}
+
+@media (max-width: 640px) {
+  .media-dropzone {
+    padding: 12px;
+    gap: 10px;
+  }
+
+  .media-drop-overlay-card {
+    padding: 8px 12px;
+    font-size: 0.8125rem;
+  }
+}
+
 .gallery-item-body {
   padding: 10px 12px;
   display: flex;
