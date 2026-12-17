@@ -1,4 +1,4 @@
-import { Check, Copy, HardDrive, ImagePlus, Trash2, Upload } from 'lucide-react';
+import { Check, Copy, ExternalLink, HardDrive, ImagePlus, Trash2, Upload } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -49,7 +49,7 @@ export interface MediaViewProps {
 
 export function MediaView({ user }: MediaViewProps) {
   const { toast } = useToast();
-  const { confirm } = useModal();
+  const { confirm, openModal } = useModal();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const { isAdmin: isTenantAdmin, can } = usePermissions(user);
@@ -191,6 +191,65 @@ export function MediaView({ user }: MediaViewProps) {
     setCopiedId(asset.id);
     toast.info('URL copiada al portapapeles');
     setTimeout(() => setCopiedId((prev) => (prev === asset.id ? null : prev)), 1500);
+  };
+
+  const handlePreviewAsset = (asset: MediaAsset) => {
+    const dimensions =
+      asset.width && asset.height ? `${asset.width} × ${asset.height} px` : null;
+    const metaParts = [
+      CONTEXT_LABELS[asset.context],
+      formatBytes(asset.size_bytes),
+      dimensions,
+      asset.mime_type,
+    ].filter(Boolean);
+
+    openModal({
+      title: asset.file_name,
+      subtitle: metaParts.join(' · '),
+      size: 'lg',
+      content: (
+        <div className="stack-md">
+          <div className="media-lightbox-stage">
+            <img
+              src={asset.public_url}
+              alt={asset.alt_text || asset.file_name}
+              className="media-lightbox-img"
+              referrerPolicy="no-referrer"
+            />
+          </div>
+          {asset.alt_text && (
+            <p className="text-sm text-muted">
+              <strong>Texto alternativo:</strong> {asset.alt_text}
+            </p>
+          )}
+          <div className="row-between row-wrap gap-sm">
+            <span className="text-xs text-muted">
+              {asset.storage_provider} · {asset.visibility}
+            </span>
+            <div className="row-xs row-wrap">
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                icon={<Copy size={14} />}
+                onClick={() => void handleCopyUrl(asset)}
+              >
+                Copiar URL
+              </Button>
+              <a
+                href={asset.public_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-ghost btn-sm"
+              >
+                <ExternalLink size={14} aria-hidden="true" />
+                Abrir original
+              </a>
+            </div>
+          </div>
+        </div>
+      ),
+    });
   };
 
   const handleSaveAlt = async (asset: MediaAsset) => {
@@ -407,14 +466,20 @@ export function MediaView({ user }: MediaViewProps) {
             const isBusy = busyRowId === asset.id;
             return (
               <div key={asset.id} className="media-card">
-                <div className="media-card-preview">
+                <button
+                  type="button"
+                  className="media-card-preview media-card-preview-btn"
+                  onClick={() => handlePreviewAsset(asset)}
+                  aria-label={`Ver ${asset.file_name} en grande`}
+                  title="Ver imagen en grande"
+                >
                   <img
                     src={asset.public_url}
                     alt={asset.alt_text || asset.file_name}
                     loading="lazy"
                     referrerPolicy="no-referrer"
                   />
-                </div>
+                </button>
                 <div className="media-card-body stack-xs">
                   <div className="row-between gap-xs">
                     <strong className="text-sm truncate" title={asset.file_name}>

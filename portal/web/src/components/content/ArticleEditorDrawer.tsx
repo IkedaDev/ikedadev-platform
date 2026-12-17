@@ -3,7 +3,6 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
-  Eye,
   History,
   Image as ImageIcon,
   RotateCcw,
@@ -273,22 +272,6 @@ export function ArticleEditorDrawer({
     }
   };
 
-  const handlePreview = async () => {
-    if (!article) return;
-    setBusyAction('preview');
-    try {
-      const res = await bffClient.generateArticlePreviewToken(article.id);
-      await navigator.clipboard.writeText(res.token).catch(() => {});
-      toast.info(`Ruta: ${res.preview_path} (token copiado al portapapeles)`, {
-        title: 'Vista previa generada (30 min)',
-      });
-    } catch {
-      // handled
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
   const handleRestoreRevision = async (revisionId: string) => {
     if (!article || !canPublish) return;
     setBusyAction(revisionId);
@@ -344,19 +327,6 @@ export function ArticleEditorDrawer({
         </div>
 
         <div className="editor-workspace-bar-actions">
-          {article && canWrite && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              icon={<Eye size={14} />}
-              isLoading={busyAction === 'preview'}
-              disabled={isBusy}
-              onClick={handlePreview}
-            >
-              Vista previa
-            </Button>
-          )}
           {article && canPublish && article.status !== 'PUBLISHED' && (
             <Button
               type="button"

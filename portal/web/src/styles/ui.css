@@ -6373,6 +6373,50 @@ textarea {
   text-align: center;
 }
 
+.media-card-preview-btn {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  cursor: zoom-in;
+  overflow: hidden;
+}
+
+.media-card-preview-btn img {
+  transition: transform 160ms ease;
+}
+
+.media-card-preview-btn:hover img {
+  transform: scale(1.03);
+}
+
+.media-card-preview-btn:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+}
+
+.media-lightbox-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background-color: var(--color-bg-subtle);
+  max-height: 70vh;
+  overflow: hidden;
+}
+
+.media-lightbox-img {
+  display: block;
+  max-width: 100%;
+  max-height: calc(70vh - 24px);
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+}
+
 @media (max-width: 640px) {
   .media-dropzone {
     padding: 12px;
