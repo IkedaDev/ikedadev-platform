@@ -3782,3 +3782,84 @@ describe('itemsRoutes — Structured Variants RBAC, Feature Guard, URL Validatio
     }
   });
 });
+
+describe('contentRoutes — Blog Tags RBAC (publish/admin required for create & delete)', () => {
+  it('blocks staff with content:blog:write from POST/DELETE /api/content/tags with 403 while allowing GET', async () => {
+    let fetchCount = 0;
+    globalThis.fetch = (async () => {
+      fetchCount += 1;
+      return new Response(JSON.stringify({ success: true, data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const app = new Hono();
+    app.use('/api/content/*', async (c, next) => {
+      c.set('tenantId' as never, TENANT_A_ID as never);
+      c.set(
+        'roles' as never,
+        ['tenant:member', 'content:blog:read', 'content:blog:write'] as never,
+      );
+      c.set('features' as never, ['blog'] as never);
+      c.set('authMethod' as never, 'session' as never);
+      c.set('authorization' as never, 'Bearer staff-blog-jwt' as never);
+      await next();
+    });
+    app.route('/api/content', contentRoutes);
+
+    const resPost = await app.request('/api/content/tags', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Guías' }),
+    });
+    assert.equal(resPost.status, 403);
+
+    const resDel = await app.request(`/api/content/tags/${TENANT_A_ID}`, {
+      method: 'DELETE',
+    });
+    assert.equal(resDel.status, 403);
+    assert.equal(fetchCount, 0);
+
+    const resGet = await app.request('/api/content/tags');
+    assert.equal(resGet.status, 200);
+    assert.equal(fetchCount, 1);
+  });
+
+  it('allows tenant:admin, content:blog:publish, and legacy content:publish to POST /api/content/tags', async () => {
+    for (const roles of [['tenant:admin'], ['content:blog:publish'], ['content:publish']]) {
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              id: TENANT_B_ID,
+              tenant_id: TENANT_A_ID,
+              name: 'Guías',
+              slug: 'guias',
+              created_at: new Date().toISOString(),
+            },
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        )) as typeof fetch;
+
+      const app = new Hono();
+      app.use('/api/content/*', async (c, next) => {
+        c.set('tenantId' as never, TENANT_A_ID as never);
+        c.set('roles' as never, roles as never);
+        c.set('features' as never, ['blog'] as never);
+        c.set('authMethod' as never, 'session' as never);
+        c.set('authorization' as never, 'Bearer publisher-blog-jwt' as never);
+        await next();
+      });
+      app.route('/api/content', contentRoutes);
+
+      const res = await app.request('/api/content/tags', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Guías' }),
+      });
+      assert.equal(res.status, 201, `Expected 201 for roles ${roles.join(',')}`);
+    }
+  });
+});

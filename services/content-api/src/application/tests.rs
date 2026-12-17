@@ -2534,3 +2534,168 @@ async fn test_gallery_batch_auto_cover_filters_and_seo_validation() {
     .unwrap();
     assert!(wrong_year.is_empty());
 }
+
+#[tokio::test]
+async fn test_blog_tags_rbac_enforces_publish_scope_and_duplicate_conflict() {
+    use crate::application::use_cases::taxonomy_use_cases::{create_tag, delete_tag, list_tags};
+    use crate::application::use_cases::CreateTagCommand;
+    use crate::domain::models::{ContentCategory, ContentTag};
+    use crate::domain::ports::{
+        CreateCategoryData, CreateTagData, TaxonomyRepository, UpdateCategoryData,
+    };
+
+    struct InMemoryTagTaxonomyRepo {
+        tags: Mutex<Vec<ContentTag>>,
+    }
+
+    #[async_trait]
+    impl TaxonomyRepository for InMemoryTagTaxonomyRepo {
+        async fn create_category(
+            &self,
+            _data: CreateCategoryData,
+        ) -> Result<ContentCategory, AppError> {
+            unimplemented!()
+        }
+        async fn list_categories(
+            &self,
+            _tenant_id: Uuid,
+        ) -> Result<Vec<ContentCategory>, AppError> {
+            Ok(vec![])
+        }
+        async fn update_category(
+            &self,
+            _tenant_id: Uuid,
+            _id: Uuid,
+            _data: UpdateCategoryData,
+        ) -> Result<ContentCategory, AppError> {
+            unimplemented!()
+        }
+        async fn soft_delete_category(&self, _tenant_id: Uuid, _id: Uuid) -> Result<(), AppError> {
+            unimplemented!()
+        }
+        async fn create_tag(&self, data: CreateTagData) -> Result<ContentTag, AppError> {
+            let mut guard = self.tags.lock().unwrap();
+            if guard
+                .iter()
+                .any(|t| t.tenant_id == data.tenant_id && t.slug == data.slug)
+            {
+                return Err(AppError::Conflict(format!(
+                    "Tag with slug '{}' already exists",
+                    data.slug
+                )));
+            }
+            let tag = ContentTag {
+                id: Uuid::new_v4(),
+                tenant_id: data.tenant_id,
+                name: data.name,
+                slug: data.slug,
+                created_at: Utc::now(),
+                deleted_at: None,
+            };
+            guard.push(tag.clone());
+            Ok(tag)
+        }
+        async fn list_tags(&self, tenant_id: Uuid) -> Result<Vec<ContentTag>, AppError> {
+            let guard = self.tags.lock().unwrap();
+            Ok(guard
+                .iter()
+                .filter(|t| t.tenant_id == tenant_id)
+                .cloned()
+                .collect())
+        }
+        async fn soft_delete_tag(&self, tenant_id: Uuid, id: Uuid) -> Result<(), AppError> {
+            let mut guard = self.tags.lock().unwrap();
+            let before = guard.len();
+            guard.retain(|t| !(t.tenant_id == tenant_id && t.id == id));
+            if guard.len() == before {
+                return Err(AppError::NotFound("Tag not found".to_string()));
+            }
+            Ok(())
+        }
+    }
+
+    let tid = Uuid::new_v4();
+    let repo = InMemoryTagTaxonomyRepo {
+        tags: Mutex::new(Vec::new()),
+    };
+
+    let staff_write = TenantContext::new(tid)
+        .with_scopes(vec![
+            "tenant:member".to_string(),
+            "content:blog:read".to_string(),
+            "content:blog:write".to_string(),
+        ])
+        .with_enabled_features(["blog"]);
+
+    let blog_publisher = TenantContext::new(tid)
+        .with_scopes(vec!["content:blog:publish".to_string()])
+        .with_enabled_features(["blog"]);
+
+    let legacy_publisher = TenantContext::new(tid)
+        .with_scopes(vec!["content:publish".to_string()])
+        .with_enabled_features(["blog"]);
+
+    let tenant_admin = TenantContext::new(tid)
+        .with_scopes(vec!["tenant:admin".to_string()])
+        .with_enabled_features(["blog"]);
+
+    // 1. Staff with content:blog:write CANNOT create tags -> 403
+    let err_staff_create = create_tag(
+        &repo,
+        &staff_write,
+        CreateTagCommand {
+            name: "Guías".to_string(),
+            slug: None,
+        },
+    )
+    .await;
+    assert!(matches!(err_staff_create, Err(AppError::Forbidden(_))));
+
+    // 2. content:blog:publish, legacy content:publish, and tenant:admin CAN create tags
+    let t1 = create_tag(
+        &repo,
+        &blog_publisher,
+        CreateTagCommand {
+            name: "Guías".to_string(),
+            slug: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(t1.slug, "guias");
+
+    let t2 = create_tag(
+        &repo,
+        &legacy_publisher,
+        CreateTagCommand {
+            name: "Novedades".to_string(),
+            slug: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(t2.slug, "novedades");
+
+    // 3. Duplicate slug returns 409 Conflict
+    let dup = create_tag(
+        &repo,
+        &tenant_admin,
+        CreateTagCommand {
+            name: "Guias".to_string(),
+            slug: None,
+        },
+    )
+    .await;
+    assert!(matches!(dup, Err(AppError::Conflict(_))));
+
+    // 4. Staff CAN list tags (GET /v1/tags), CANNOT delete tags -> 403
+    let visible = list_tags(&repo, &staff_write).await.unwrap();
+    assert_eq!(visible.len(), 2);
+
+    let err_staff_del = delete_tag(&repo, &staff_write, t1.id).await;
+    assert!(matches!(err_staff_del, Err(AppError::Forbidden(_))));
+
+    // 5. tenant:admin CAN delete tag
+    delete_tag(&repo, &tenant_admin, t2.id).await.unwrap();
+    assert_eq!(list_tags(&repo, &staff_write).await.unwrap().len(), 1);
+}

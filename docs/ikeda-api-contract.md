@@ -356,7 +356,7 @@ Jerarquía RBAC: `admin` (`tenant:admin|platform:admin`) o `content:publish` hab
 | `POST /v1/articles/{id}/preview-token` | `blog:read` | — | `200` `Api<{token,expires_at,preview_path}>` |
 | `POST /v1/internal/qstash/publish` | `Upstash-Signature` | `ScheduledPublishPayload` | `200` `Api<Article>` |
 | `GET /v1/categories` / `POST` / `PATCH /{id}` / `DELETE /{id}` | `blog:read` / `blog:write` | `Create`: `{ name, slug?, description?, display_order?: 0 }`; `PATCH`: `{ name?, slug?, description??, display_order? }` | `200`/`201`/`204` `ContentCategory` |
-| `GET /v1/tags` / `POST` / `DELETE /{id}` | `blog:read` / `blog:write` | `Create`: `{ name, slug? }` | `200`/`201`/`204` `ContentTag` |
+| `GET /v1/tags` / `POST` / `DELETE /{id}` | `blog:read` / `blog:publish` *(POST/DELETE exigen `content:blog:publish`, `content:publish` o `tenant:admin`)* | `Create`: `{ name, slug? }` | `200`/`201`/`204` `ContentTag` (`403` si `staff`, `409` slug duplicado) |
 
 - `ArticleStatus`: `"DRAFT" | "SCHEDULED" | "PUBLISHED" | "ARCHIVED"` (`PUBLISHED`/`ARCHIVED` no pasan a `SCHEDULED`).
 - `CreateArticleCommand`: `{ title, category_id?, slug?, excerpt?, content_json?, content_html?, cover_image_url?, author_name_snapshot?, seo?: ArticleSeo, metadata?: {}, tag_ids?: Uuid[] }`. `UpdateArticleCommand`: todos opcionales (`category_id??`, `excerpt??`, `cover_image_url??`). `ArticleSeo`: `{ meta_title?, meta_description?, canonical_url?, og_image_url?, noindex?: false }`.

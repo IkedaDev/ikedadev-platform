@@ -5,11 +5,13 @@ import {
   Clock,
   History,
   Image as ImageIcon,
+  Plus,
   RotateCcw,
   Save,
   Send,
+  Tag,
 } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { BffApiError, bffClient } from '../../api/bffClient';
 import type {
   Article,
@@ -33,6 +35,7 @@ import { sanitizeImageUrl } from '../../utils/url';
 import { useMediaPicker } from '../shared/MediaPickerModal';
 import { MediaDropzone } from '../shared/MediaDropzone';
 import { filterDroppedFiles, uploadPreparedMediaFile } from '../../utils/mediaUpload';
+import { filterMatchingTags, findExactNormalizedTag } from '../../utils/tagMatcher';
 import { RichTextEditor } from './RichTextEditor';
 
 export interface ArticleEditorDrawerProps {
@@ -42,7 +45,10 @@ export interface ArticleEditorDrawerProps {
   authorName: string;
   canWrite: boolean;
   canPublish: boolean;
+  canManageTags?: boolean;
   canUploadMedia?: boolean;
+  onTagCreated?: (tag: ContentTag) => void;
+  onRefreshTags?: () => Promise<ContentTag[]>;
   onDirtyChange?: (dirty: boolean) => void;
   onSaved: () => void;
   onClose: (force?: boolean) => void;
@@ -62,7 +68,10 @@ export function ArticleEditorDrawer({
   authorName,
   canWrite,
   canPublish,
+  canManageTags = false,
   canUploadMedia = false,
+  onTagCreated,
+  onRefreshTags,
   onDirtyChange,
   onSaved,
   onClose,
@@ -79,6 +88,9 @@ export function ArticleEditorDrawer({
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>(
     article?.tags?.map((t) => t.id) ?? [],
   );
+  const [tagQuery, setTagQuery] = useState('');
+  const [tagDropdownOpen, setTagDropdownOpen] = useState(false);
+  const [isCreatingTag, setIsCreatingTag] = useState(false);
   const [coverImageUrl, setCoverImageUrl] = useState(article?.cover_image_url ?? '');
   const [coverBroken, setCoverBroken] = useState(false);
   const [uploadingCover, setUploadingCover] = useState(false);
@@ -191,10 +203,97 @@ export function ArticleEditorDrawer({
     };
   }, [article, revisionsOpen]);
 
-  const toggleTag = (tagId: string) => {
-    setSelectedTagIds((prev) =>
-      prev.includes(tagId) ? prev.filter((id) => id !== tagId) : [...prev, tagId],
-    );
+  const canCreateInlineTag = canManageTags && !isLockedForStaff;
+
+  const selectedTags = useMemo(() => {
+    const byId = new Map(tags.map((t) => [t.id, t]));
+    return selectedTagIds
+      .map((id) => byId.get(id))
+      .filter((t): t is ContentTag => Boolean(t));
+  }, [tags, selectedTagIds]);
+
+  const matchingTags = useMemo(
+    () => filterMatchingTags(tags, tagQuery, selectedTagIds),
+    [tags, tagQuery, selectedTagIds],
+  );
+
+  const trimmedTagQuery = tagQuery.trim();
+  const exactTagMatch = useMemo(
+    () => findExactNormalizedTag(tags, trimmedTagQuery),
+    [tags, trimmedTagQuery],
+  );
+  const canOfferInlineCreate =
+    canCreateInlineTag &&
+    trimmedTagQuery.length > 0 &&
+    trimmedTagQuery.length <= 100 &&
+    !exactTagMatch;
+
+  const selectTagById = (tagId: string) => {
+    setSelectedTagIds((prev) => (prev.includes(tagId) ? prev : [...prev, tagId]));
+    setTagQuery('');
+    setTagDropdownOpen(false);
+  };
+
+  const removeTagById = (tagId: string) => {
+    setSelectedTagIds((prev) => prev.filter((id) => id !== tagId));
+  };
+
+  const handleCreateTagInline = async (rawName: string) => {
+    const cleanName = rawName.trim();
+    if (!canCreateInlineTag || !cleanName || isCreatingTag) return;
+
+    const existing = findExactNormalizedTag(tags, cleanName);
+    if (existing) {
+      selectTagById(existing.id);
+      return;
+    }
+
+    setIsCreatingTag(true);
+    try {
+      const created = await bffClient.createContentTag({ name: cleanName });
+      onTagCreated?.(created);
+      selectTagById(created.id);
+      toast.success(`Etiqueta "#${created.name}" creada y asignada.`);
+    } catch (err) {
+      if (err instanceof BffApiError && err.status === 409) {
+        const refreshed = onRefreshTags ? await onRefreshTags().catch(() => tags) : tags;
+        const collided = findExactNormalizedTag(refreshed, cleanName);
+        if (collided) {
+          selectTagById(collided.id);
+          toast.info(`La etiqueta "#${collided.name}" ya existía y fue seleccionada.`);
+        } else if (!err.notified) {
+          toast.error('Ya existe una etiqueta con un nombre o slug equivalente.');
+        }
+      } else if (!(err instanceof BffApiError && err.notified)) {
+        toast.error(err instanceof Error ? err.message : 'No se pudo crear la etiqueta.');
+      }
+    } finally {
+      setIsCreatingTag(false);
+    }
+  };
+
+  const handleTagInputKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape') {
+      setTagDropdownOpen(false);
+      return;
+    }
+    if (e.key !== 'Enter') return;
+
+    // Always prevent Enter inside the tag combobox from submitting the article form.
+    e.preventDefault();
+    if (isLockedForStaff || isCreatingTag) return;
+
+    if (exactTagMatch) {
+      selectTagById(exactTagMatch.id);
+      return;
+    }
+    if (matchingTags.length > 0 && trimmedTagQuery.length > 0) {
+      selectTagById(matchingTags[0].id);
+      return;
+    }
+    if (canOfferInlineCreate) {
+      void handleCreateTagInline(trimmedTagQuery);
+    }
   };
 
   const buildPayload = () => ({
@@ -500,27 +599,127 @@ export function ArticleEditorDrawer({
               ))}
             </Select>
 
-            {tags.length > 0 && (
-              <div className="field">
-                <span className="field-label">Etiquetas</span>
-                <div className="filter-pills">
-                  {tags.map((tag) => {
-                    const active = selectedTagIds.includes(tag.id);
-                    return (
-                      <button
-                        key={tag.id}
-                        type="button"
-                        disabled={isLockedForStaff}
-                        className={`pill-btn ${active ? 'active' : ''}`}
-                        onClick={() => toggleTag(tag.id)}
-                      >
-                        #{tag.name}
-                      </button>
-                    );
-                  })}
+            <div className="field">
+              <span className="field-label">Etiquetas</span>
+
+              {selectedTags.length > 0 && (
+                <div className="chip-list">
+                  {selectedTags.map((tag) => (
+                    <span key={tag.id} className="tag-chip">
+                      <Tag size={12} aria-hidden="true" />
+                      <span>{tag.name}</span>
+                      {!isLockedForStaff && (
+                        <button
+                          type="button"
+                          className="tag-chip-del"
+                          onClick={() => removeTagById(tag.id)}
+                          aria-label={`Quitar etiqueta ${tag.name}`}
+                        >
+                          ×
+                        </button>
+                      )}
+                    </span>
+                  ))}
                 </div>
-              </div>
-            )}
+              )}
+
+              {tags.length === 0 && !canCreateInlineTag ? (
+                <p className="text-xs text-muted">
+                  Aún no hay etiquetas creadas. Un administrador puede crear etiquetas para el blog.
+                </p>
+              ) : !isLockedForStaff ? (
+                <div className="tag-combobox">
+                  <Input
+                    value={tagQuery}
+                    disabled={isCreatingTag}
+                    onFocus={() => setTagDropdownOpen(true)}
+                    onBlur={() => {
+                      window.setTimeout(() => setTagDropdownOpen(false), 150);
+                    }}
+                    onChange={(e) => {
+                      setTagQuery(e.target.value);
+                      setTagDropdownOpen(true);
+                    }}
+                    onKeyDown={handleTagInputKeyDown}
+                    placeholder={
+                      canCreateInlineTag
+                        ? tags.length === 0
+                          ? 'Escribe para crear la primera etiqueta...'
+                          : 'Buscar o crear etiqueta...'
+                        : 'Buscar etiqueta existente...'
+                    }
+                    hint={
+                      canCreateInlineTag
+                        ? 'Escribe para buscar o presiona Enter para crear una etiqueta nueva.'
+                        : undefined
+                    }
+                    aria-label="Buscar o agregar etiquetas del artículo"
+                  />
+
+                  {tagDropdownOpen &&
+                    (matchingTags.length > 0 ||
+                      canOfferInlineCreate ||
+                      trimmedTagQuery.length > 0) && (
+                      <div
+                        className="tag-suggestions"
+                        role="listbox"
+                        aria-label="Sugerencias de etiquetas"
+                      >
+                        {matchingTags.slice(0, 8).map((tag) => (
+                          <button
+                            key={tag.id}
+                            type="button"
+                            role="option"
+                            aria-selected={false}
+                            className="tag-suggestion-item"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              selectTagById(tag.id);
+                            }}
+                          >
+                            <Tag size={12} aria-hidden="true" />
+                            <span className="truncate">{tag.name}</span>
+                            <span className="text-xs text-muted">/{tag.slug}</span>
+                          </button>
+                        ))}
+
+                        {canOfferInlineCreate && (
+                          <button
+                            type="button"
+                            className="tag-suggestion-item tag-suggestion-create"
+                            disabled={isCreatingTag}
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              void handleCreateTagInline(trimmedTagQuery);
+                            }}
+                          >
+                            <Plus size={13} aria-hidden="true" />
+                            <span className="truncate">
+                              {isCreatingTag
+                                ? 'Creando etiqueta...'
+                                : `Crear "${trimmedTagQuery}"`}
+                            </span>
+                          </button>
+                        )}
+
+                        {matchingTags.length === 0 &&
+                          !canOfferInlineCreate &&
+                          trimmedTagQuery.length > 0 && (
+                            <div className="tag-suggestion-empty">
+                              {exactTagMatch && selectedTagIds.includes(exactTagMatch.id)
+                                ? `La etiqueta "#${exactTagMatch.name}" ya está asignada.`
+                                : 'No se encontraron etiquetas coincidentes.'}
+                            </div>
+                          )}
+                      </div>
+                    )}
+                </div>
+              ) : (
+                selectedTags.length === 0 && (
+                  <p className="text-xs text-muted">Sin etiquetas asignadas.</p>
+                )
+              )}
+            </div>
 
             {article && canPublish && (
               <div className="input-action-row">

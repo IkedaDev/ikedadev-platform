@@ -1,4 +1,4 @@
-use crate::application::rbac::{require_blog_read, require_blog_write};
+use crate::application::rbac::{require_blog_publish, require_blog_read, require_blog_write};
 use crate::domain::models::{ContentCategory, ContentTag};
 use crate::domain::ports::{
     CreateCategoryData, CreateTagData, TaxonomyRepository, UpdateCategoryData,
@@ -148,7 +148,7 @@ pub async fn create_tag(
     ctx: &TenantContext,
     cmd: CreateTagCommand,
 ) -> Result<ContentTag, AppError> {
-    require_blog_write(ctx)?;
+    require_blog_publish(ctx)?;
 
     let name = cmd.name.trim().to_string();
     if name.is_empty() || name.len() > 100 {
@@ -189,6 +189,6 @@ pub async fn delete_tag(
     ctx: &TenantContext,
     id: Uuid,
 ) -> Result<(), AppError> {
-    require_blog_write(ctx)?;
+    require_blog_publish(ctx)?;
     repo.soft_delete_tag(ctx.tenant_id, id).await
 }

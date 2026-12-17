@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "test": "node --import tsx --test src/utils/__tests__/spreadsheet.test.ts src/utils/__tests__/mediaProcessor.test.ts src/utils/__tests__/mediaUpload.test.ts"
+    "test": "node --import tsx --test src/utils/__tests__/spreadsheet.test.ts src/utils/__tests__/mediaProcessor.test.ts src/utils/__tests__/mediaUpload.test.ts src/utils/__tests__/tagMatcher.test.ts"
   },
   "dependencies": {
     "@tiptap/extension-image": "^3.35.0",

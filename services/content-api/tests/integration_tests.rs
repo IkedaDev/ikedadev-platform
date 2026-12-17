@@ -96,11 +96,18 @@ async fn test_content_rls_isolation_lifecycle_criteria_and_signed_endpoints() {
     let tenant_a = Uuid::new_v4();
     let tenant_b = Uuid::new_v4();
     let key_a = format!("ik_cnt_a_{}", Uuid::new_v4().simple());
+    let key_a_staff_blog_write = format!("ik_cnt_a_stf_{}", Uuid::new_v4().simple());
     let key_b = format!("ik_cnt_b_{}", Uuid::new_v4().simple());
 
-    for (tid, name, raw_key) in [
-        (tenant_a, "Tenant A Content Key", &key_a),
-        (tenant_b, "Tenant B Content Key", &key_b),
+    for (tid, name, raw_key, scopes) in [
+        (tenant_a, "Tenant A Content Key", &key_a, vec!["*"]),
+        (
+            tenant_a,
+            "Tenant A Staff Blog Writer",
+            &key_a_staff_blog_write,
+            vec!["tenant:member", "content:blog:read", "content:blog:write"],
+        ),
+        (tenant_b, "Tenant B Content Key", &key_b, vec!["*"]),
     ] {
         let mut tx = pool.begin().await.expect("Failed to begin content key tx");
         sqlx::query("SELECT set_config('app.current_tenant', $1, true)")
@@ -111,12 +118,13 @@ async fn test_content_rls_isolation_lifecycle_criteria_and_signed_endpoints() {
         sqlx::query(
             r#"
             INSERT INTO api_keys (tenant_id, name, key_prefix, key_hash, scopes, is_active)
-            VALUES ($1, $2, 'ik_cnt_key', $3, '{"*"}', true)
+            VALUES ($1, $2, 'ik_cnt_key', $3, $4, true)
             "#,
         )
         .bind(tid)
         .bind(name)
         .bind(hash_api_key(raw_key))
+        .bind(&scopes)
         .execute(&mut *tx)
         .await
         .expect("Failed to insert content API key");
@@ -209,6 +217,110 @@ async fn test_content_rls_isolation_lifecycle_criteria_and_signed_endpoints() {
     )
     .unwrap();
     let tag_id = Uuid::parse_str(tag_json["data"]["id"].as_str().unwrap()).unwrap();
+
+    // 1b. Blog Tags RBAC & Duplicate Conflict:
+    // - Duplicate tag slug returns 409 Conflict
+    let res_dup_tag = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/tags")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_a)
+                .body(Body::from(
+                    serde_json::to_string(&CreateTagCommand {
+                        name: "rust".to_string(),
+                        slug: None,
+                    })
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_dup_tag.status(), StatusCode::CONFLICT);
+
+    // - Staff with content:blog:write gets 403 on POST /v1/tags and DELETE /v1/tags/{id},
+    //   but CAN GET /v1/tags and assign existing tags to a DRAFT article.
+    let res_staff_create_tag = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/tags")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_a_staff_blog_write)
+                .body(Body::from(
+                    serde_json::to_string(&CreateTagCommand {
+                        name: "NoPermitida".to_string(),
+                        slug: None,
+                    })
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_staff_create_tag.status(), StatusCode::FORBIDDEN);
+
+    let res_staff_del_tag = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/v1/tags/{tag_id}"))
+                .header(HEADER_API_KEY, &key_a_staff_blog_write)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_staff_del_tag.status(), StatusCode::FORBIDDEN);
+
+    let res_staff_list_tags = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/tags")
+                .header(HEADER_API_KEY, &key_a_staff_blog_write)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_staff_list_tags.status(), StatusCode::OK);
+
+    let res_staff_draft_with_tag = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/articles")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_a_staff_blog_write)
+                .body(Body::from(
+                    serde_json::to_string(&CreateArticleCommand {
+                        title: "Borrador Staff con Etiqueta".to_string(),
+                        category_id: Some(cat_id),
+                        slug: None,
+                        excerpt: None,
+                        content_json: None,
+                        content_html: Some("<p>Contenido borrador</p>".to_string()),
+                        cover_image_url: None,
+                        author_name_snapshot: None,
+                        seo: None,
+                        metadata: None,
+                        tag_ids: vec![tag_id],
+                    })
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_staff_draft_with_tag.status(), StatusCode::CREATED);
 
     let res_wh = app
         .clone()

@@ -94,6 +94,7 @@ pub async fn delete_category(
     request_body = CreateTagCommand,
     responses(
         (status = 201, description = "Tag created", body = ApiResponse<ContentTag>),
+        (status = 403, description = "Forbidden (requires content:blog:publish, content:publish, or tenant:admin)"),
         (status = 409, description = "Duplicate tag slug")
     )
 )]
@@ -129,6 +130,7 @@ pub async fn list_tags(
     params(("id" = Uuid, Path, description = "Tag UUID")),
     responses(
         (status = 204, description = "Tag soft-deleted"),
+        (status = 403, description = "Forbidden (requires content:blog:publish, content:publish, or tenant:admin)"),
         (status = 404, description = "Tag not found")
     )
 )]

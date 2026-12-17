@@ -703,8 +703,11 @@ contentRoutes.get('/tags', async (c) => {
 
 contentRoutes.post('/tags', async (c) => {
   const ctx = getCtx(c);
-  if (!canWriteBlog(ctx.roles)) {
-    return forbiddenResponse(c, 'No tienes permisos para crear etiquetas.');
+  if (!canPublishBlog(ctx.roles)) {
+    return forbiddenResponse(
+      c,
+      'Solo administradores o usuarios con permiso de publicación pueden crear etiquetas del blog.',
+    );
   }
   const raw = await c.req.json().catch(() => null);
   const parsed = createTagSchema.safeParse(raw);
@@ -725,8 +728,11 @@ contentRoutes.post('/tags', async (c) => {
 
 contentRoutes.delete('/tags/:id', async (c) => {
   const ctx = getCtx(c);
-  if (!canWriteBlog(ctx.roles)) {
-    return forbiddenResponse(c, 'No tienes permisos para eliminar etiquetas.');
+  if (!canPublishBlog(ctx.roles)) {
+    return forbiddenResponse(
+      c,
+      'Solo administradores o usuarios con permiso de publicación pueden eliminar etiquetas del blog.',
+    );
   }
   const id = c.req.param('id');
   if (!isValidUuid(id)) {

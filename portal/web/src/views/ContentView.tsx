@@ -15,6 +15,7 @@ import { usePermissions } from '../auth/permissions';
 import { ArticleEditorDrawer } from '../components/content/ArticleEditorDrawer';
 import { TaxonomyTab } from '../components/content/TaxonomyTab';
 import { WebhooksTab } from '../components/content/WebhooksTab';
+import { upsertSortedTag } from '../utils/tagMatcher';
 import { PendingPublishBanner } from '../components/shared/PendingPublishBanner';
 import type {
   Article,
@@ -347,7 +348,16 @@ export function ContentView({ user }: ContentViewProps) {
         authorName={user.name || user.email}
         canWrite={canWrite}
         canPublish={canPublish}
+        canManageTags={canPublish}
         canUploadMedia={canUploadMedia}
+        onTagCreated={(created) => {
+          setTags((prev) => upsertSortedTag(prev, created));
+        }}
+        onRefreshTags={async () => {
+          const fresh = await bffClient.listContentTags();
+          setTags(fresh);
+          return fresh;
+        }}
         onDirtyChange={(dirty) => {
           editorDirtyRef.current = dirty;
         }}
@@ -473,6 +483,7 @@ export function ContentView({ user }: ContentViewProps) {
           categories={categories}
           tags={tags}
           canWrite={canWrite}
+          canManageTags={canPublish}
           onRefresh={() => void loadTaxonomy()}
         />
       )}
