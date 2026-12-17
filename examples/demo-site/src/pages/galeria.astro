@@ -1,0 +1,149 @@
+---
+import Layout from '../layouts/Layout.astro';
+import { getPublishedGalleries, getSiteAvailabilityStatus, isAllowHttpUrls } from '../lib/ikeda';
+import { sanitizeImageUrl } from '../lib/url';
+
+const siteStatus = await getSiteAvailabilityStatus();
+const allowHttp = isAllowHttpUrls();
+const { galleries, moduleDisabled } = siteStatus.suspended
+  ? { galleries: [], moduleDisabled: false }
+  : await getPublishedGalleries();
+
+function formatEventDate(isoDate: string | null): string | null {
+  if (!isoDate) return null;
+  const parts = isoDate.split('-');
+  if (parts.length !== 3) return isoDate;
+  return `${parts[2]}/${parts[1]}/${parts[0]}`;
+}
+---
+
+<Layout title="Galería | Kōan Studio" activePath="/galeria">
+  <section class="section">
+    <div class="container">
+      <span class="eyebrow">Galería Fotográfica</span>
+      <h1 class="h1">Álbumes y momentos</h1>
+      <p class="lead">
+        Explora nuestros espacios, talleres y rituales gestionados desde el módulo comercial{' '}
+        <code>gallery</code> de <code>content-api</code>.
+      </p>
+
+      {moduleDisabled || galleries.length === 0 ? (
+        <div class="alert">No hay galerías públicas disponibles en este momento.</div>
+      ) : (
+        <div class="grid-2 gallery-albums-grid">
+          {galleries.map((gal) => {
+            const cover = sanitizeImageUrl(
+              gal.cover_image_url ?? gal.items?.[0]?.image_url ?? null,
+              allowHttp,
+            );
+            const eventDate = formatEventDate(gal.event_date);
+            const photoCount = gal.items_count || gal.items?.length || 0;
+            return (
+              <article class="card gallery-album-card">
+                <a href={`/galeria/${encodeURIComponent(gal.slug)}`} class="card-media">
+                  {cover ? (
+                    <img
+                      src={cover}
+                      alt={gal.title}
+                      referrerpolicy="no-referrer"
+                      loading="lazy"
+                    />
+                  ) : (
+                    <div class="gallery-placeholder">Sin portada</div>
+                  )}
+                </a>
+                <div class="card-body">
+                  <div class="gallery-album-badges">
+                    {gal.is_featured && <span class="badge badge-accent">Destacado</span>}
+                    {gal.category && <span class="badge">{gal.category}</span>}
+                    <span class="muted-small">
+                      {photoCount} {photoCount === 1 ? 'foto' : 'fotos'}
+                    </span>
+                  </div>
+                  <h2 class="card-title">
+                    <a href={`/galeria/${encodeURIComponent(gal.slug)}`}>{gal.title}</a>
+                  </h2>
+                  {gal.description && <p class="card-desc">{gal.description}</p>}
+                  {(eventDate || gal.location || gal.credit) && (
+                    <p class="muted-small">
+                      {[eventDate, gal.location, gal.credit].filter(Boolean).join(' · ')}
+                    </p>
+                  )}
+                  {gal.tags && gal.tags.length > 0 && (
+                    <div class="gallery-tags">
+                      {gal.tags.slice(0, 5).map((tag) => (
+                        <span class="tag-pill">#{tag}</span>
+                      ))}
+                    </div>
+                  )}
+                  <div class="gallery-album-cta">
+                    <a class="btn btn-secondary" href={`/galeria/${encodeURIComponent(gal.slug)}`}>
+                      Ver álbum completo
+                    </a>
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  </section>
+</Layout>
+
+<style>
+  .gallery-albums-grid {
+    margin-top: 2rem;
+  }
+  .gallery-album-badges {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 0.5rem;
+  }
+  .badge {
+    display: inline-block;
+    padding: 0.2rem 0.6rem;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    background: var(--surface-alt, #f1f5f9);
+    color: var(--ink, #1e293b);
+  }
+  .badge-accent {
+    background: var(--accent, #2f5d50);
+    color: #ffffff;
+  }
+  .muted-small {
+    font-size: 0.82rem;
+    color: var(--muted, #64748b);
+  }
+  .gallery-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    margin-top: 0.5rem;
+  }
+  .tag-pill {
+    font-size: 0.75rem;
+    padding: 0.15rem 0.5rem;
+    border-radius: 999px;
+    border: 1px solid var(--border, #e2e8f0);
+    color: var(--muted, #475569);
+  }
+  .gallery-album-cta {
+    margin-top: 1rem;
+  }
+  .gallery-placeholder {
+    width: 100%;
+    height: 100%;
+    min-height: 200px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--surface-alt, #f1f5f9);
+    color: var(--muted, #64748b);
+    font-size: 0.875rem;
+  }
+</style>

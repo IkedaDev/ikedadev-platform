@@ -1,4 +1,4 @@
-import { Image as ImageIcon, Link2, Upload } from 'lucide-react';
+import { Check, Image as ImageIcon, Link2, Upload } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { BffApiError, bffClient } from '../../api/bffClient';
 import type { MediaAsset, MediaContext } from '../../types/api';
@@ -6,6 +6,12 @@ import { Button, EmptyState, Input, Skeleton, useModal, useToast } from '../../u
 import { sanitizeImageUrl } from '../../utils/url';
 
 const ALLOWED_MIME = ['image/webp', 'image/jpeg', 'image/png', 'image/avif'];
+const MAX_BATCH_SELECT = 50;
+
+export interface SelectedMediaItem {
+  url: string;
+  asset?: MediaAsset;
+}
 
 export function isSafeMediaUrl(raw: string): boolean {
   return Boolean(sanitizeImageUrl(raw));
@@ -14,11 +20,20 @@ export function isSafeMediaUrl(raw: string): boolean {
 interface MediaPickerBodyProps {
   context: MediaContext;
   allowUpload: boolean;
-  onSelect: (url: string, asset?: MediaAsset) => void;
+  multiple: boolean;
+  onSelect?: (url: string, asset?: MediaAsset) => void;
+  onSelectMultiple?: (items: SelectedMediaItem[]) => void;
   onClose: () => void;
 }
 
-function MediaPickerBody({ context, allowUpload, onSelect, onClose }: MediaPickerBodyProps) {
+function MediaPickerBody({
+  context,
+  allowUpload,
+  multiple,
+  onSelect,
+  onSelectMultiple,
+  onClose,
+}: MediaPickerBodyProps) {
   const { toast } = useToast();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -26,7 +41,12 @@ function MediaPickerBody({ context, allowUpload, onSelect, onClose }: MediaPicke
   const [assets, setAssets] = useState<MediaAsset[]>([]);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(null);
+  const [uploadFailures, setUploadFailures] = useState<string[]>([]);
   const [externalUrl, setExternalUrl] = useState('');
+  const [selectedMap, setSelectedMap] = useState<Record<string, MediaAsset>>({});
+
+  const selectedItems = Object.values(selectedMap);
 
   const loadAssets = useCallback(async () => {
     setLoading(true);
@@ -34,7 +54,7 @@ function MediaPickerBody({ context, allowUpload, onSelect, onClose }: MediaPicke
       const res = await bffClient.listMediaAssets({
         context: scopeFilter === 'context' ? context : '',
         page: 1,
-        page_size: 36,
+        page_size: 48,
       });
       setAssets(res.data);
     } catch {
@@ -48,52 +68,120 @@ function MediaPickerBody({ context, allowUpload, onSelect, onClose }: MediaPicke
     void loadAssets();
   }, [loadAssets]);
 
-  const handleUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-
+  const uploadSingleFile = async (file: File): Promise<MediaAsset> => {
     if (!ALLOWED_MIME.includes(file.type)) {
-      toast.error('Solo se permiten imágenes WebP, JPEG, PNG o AVIF.');
-      return;
+      throw new Error(`${file.name}: formato no permitido (solo WebP, JPEG, PNG o AVIF).`);
     }
     if (file.size > 5 * 1024 * 1024) {
-      toast.error('El tamaño máximo por imagen es 5 MB.');
+      throw new Error(`${file.name}: supera el límite de 5 MB.`);
+    }
+
+    const presigned = await bffClient.presignMediaUpload({
+      file_name: file.name,
+      mime_type: file.type,
+      size_bytes: file.size,
+      context,
+    });
+
+    const uploadRes = await fetch(presigned.upload_url, {
+      method: 'PUT',
+      headers: { 'Content-Type': file.type },
+      body: file,
+    });
+    if (!uploadRes.ok) {
+      throw new Error(`${file.name}: error al subir archivo (${uploadRes.status}).`);
+    }
+
+    return bffClient.confirmMediaUpload({
+      asset_id: presigned.asset_id,
+      alt_text: file.name.replace(/\.[^.]+$/, ''),
+    });
+  };
+
+  const handleUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (fileList.length === 0) return;
+
+    if (!multiple) {
+      const file = fileList[0];
+      setUploading(true);
+      setUploadFailures([]);
+      try {
+        const asset = await uploadSingleFile(file);
+        toast.success('Imagen subida y seleccionada');
+        onSelect?.(asset.public_url, asset);
+        onClose();
+      } catch (err) {
+        if (!(err instanceof BffApiError && err.notified)) {
+          toast.error(err instanceof Error ? err.message : 'No se pudo subir la imagen');
+        }
+      } finally {
+        setUploading(false);
+      }
       return;
+    }
+
+    const batch = fileList.slice(0, MAX_BATCH_SELECT);
+    if (fileList.length > MAX_BATCH_SELECT) {
+      toast.info(`Se subirán las primeras ${MAX_BATCH_SELECT} imágenes del lote.`);
     }
 
     setUploading(true);
-    try {
-      const presigned = await bffClient.presignMediaUpload({
-        file_name: file.name,
-        mime_type: file.type,
-        size_bytes: file.size,
-        context,
-      });
+    setUploadFailures([]);
+    setUploadProgress({ done: 0, total: batch.length });
 
-      const uploadRes = await fetch(presigned.upload_url, {
-        method: 'PUT',
-        headers: { 'Content-Type': file.type },
-        body: file,
-      });
-      if (!uploadRes.ok) {
-        throw new Error(`Error al subir archivo (${uploadRes.status})`);
+    const uploaded: MediaAsset[] = [];
+    const failures: string[] = [];
+
+    for (let i = 0; i < batch.length; i += 1) {
+      const file = batch[i];
+      try {
+        const asset = await uploadSingleFile(file);
+        uploaded.push(asset);
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : `${file.name}: no se pudo subir la imagen.`;
+        failures.push(message);
+      } finally {
+        setUploadProgress({ done: i + 1, total: batch.length });
       }
+    }
 
-      const asset = await bffClient.confirmMediaUpload({
-        asset_id: presigned.asset_id,
-        alt_text: file.name.replace(/\.[^.]+$/, ''),
+    setUploading(false);
+    setUploadProgress(null);
+
+    if (uploaded.length > 0) {
+      setAssets((prev) => [...uploaded, ...prev]);
+      setSelectedMap((prev) => {
+        const next = { ...prev };
+        for (const asset of uploaded) {
+          if (Object.keys(next).length < MAX_BATCH_SELECT) {
+            next[asset.id] = asset;
+          }
+        }
+        return next;
       });
+    }
 
-      toast.success('Imagen subida y seleccionada');
-      onSelect(asset.public_url, asset);
+    if (failures.length === 0 && uploaded.length > 0) {
+      toast.success(
+        uploaded.length === 1
+          ? '1 imagen subida y agregada.'
+          : `${uploaded.length} imágenes subidas y agregadas.`,
+      );
+      onSelectMultiple?.(uploaded.map((asset) => ({ url: asset.public_url, asset })));
       onClose();
-    } catch (err) {
-      if (!(err instanceof BffApiError && err.notified)) {
-        toast.error(err instanceof Error ? err.message : 'No se pudo subir la imagen');
-      }
-    } finally {
-      setUploading(false);
+      return;
+    }
+
+    setUploadFailures(failures);
+    if (uploaded.length > 0) {
+      toast.info(
+        `Se subieron ${uploaded.length} de ${batch.length} imágenes. Revisa los avisos y confirma para agregarlas.`,
+      );
+    } else {
+      toast.error('No se pudo subir ninguna imagen del lote.');
     }
   };
 
@@ -103,7 +191,32 @@ function MediaPickerBody({ context, allowUpload, onSelect, onClose }: MediaPicke
       toast.error('Ingresa una URL https:// válida');
       return;
     }
-    onSelect(trimmed);
+    if (multiple) {
+      onSelectMultiple?.([{ url: trimmed }]);
+    } else {
+      onSelect?.(trimmed);
+    }
+    onClose();
+  };
+
+  const toggleAssetSelection = (asset: MediaAsset) => {
+    setSelectedMap((prev) => {
+      if (prev[asset.id]) {
+        const next = { ...prev };
+        delete next[asset.id];
+        return next;
+      }
+      if (Object.keys(prev).length >= MAX_BATCH_SELECT) {
+        toast.info(`Puedes seleccionar hasta ${MAX_BATCH_SELECT} imágenes a la vez.`);
+        return prev;
+      }
+      return { ...prev, [asset.id]: asset };
+    });
+  };
+
+  const handleConfirmMultiple = () => {
+    if (selectedItems.length === 0) return;
+    onSelectMultiple?.(selectedItems.map((asset) => ({ url: asset.public_url, asset })));
     onClose();
   };
 
@@ -121,7 +234,7 @@ function MediaPickerBody({ context, allowUpload, onSelect, onClose }: MediaPicke
           size="md"
           variant="secondary"
           icon={<Link2 size={14} />}
-          disabled={!isSafeMediaUrl(externalUrl)}
+          disabled={!isSafeMediaUrl(externalUrl) || uploading}
           onClick={handleUseExternalUrl}
         >
           Usar URL
@@ -135,6 +248,7 @@ function MediaPickerBody({ context, allowUpload, onSelect, onClose }: MediaPicke
             type="button"
             className={`pill-btn ${scopeFilter === 'context' ? 'active' : ''}`}
             onClick={() => setScopeFilter('context')}
+            disabled={uploading}
           >
             Contexto: {context}
           </button>
@@ -142,6 +256,7 @@ function MediaPickerBody({ context, allowUpload, onSelect, onClose }: MediaPicke
             type="button"
             className={`pill-btn ${scopeFilter === 'all' ? 'active' : ''}`}
             onClick={() => setScopeFilter('all')}
+            disabled={uploading}
           >
             Toda la galería
           </button>
@@ -153,6 +268,7 @@ function MediaPickerBody({ context, allowUpload, onSelect, onClose }: MediaPicke
               ref={fileInputRef}
               type="file"
               accept="image/webp,image/jpeg,image/png,image/avif"
+              multiple={multiple}
               className="visually-hidden"
               onChange={handleUpload}
             />
@@ -164,11 +280,39 @@ function MediaPickerBody({ context, allowUpload, onSelect, onClose }: MediaPicke
               isLoading={uploading}
               onClick={() => fileInputRef.current?.click()}
             >
-              Subir nueva
+              {multiple ? 'Subir imágenes' : 'Subir nueva'}
             </Button>
           </div>
         )}
       </div>
+
+      {/* Upload progress */}
+      {uploadProgress && (
+        <div className="media-upload-progress" role="status" aria-live="polite">
+          <span className="text-xs font-medium">
+            Subiendo {uploadProgress.done} de {uploadProgress.total} imágenes...
+          </span>
+          <progress
+            className="media-upload-progress-bar"
+            value={uploadProgress.done}
+            max={uploadProgress.total}
+          />
+        </div>
+      )}
+
+      {/* Resilient batch failures */}
+      {uploadFailures.length > 0 && (
+        <div className="media-upload-errors" role="alert">
+          <strong className="text-xs">
+            Algunas imágenes no se pudieron subir ({uploadFailures.length}):
+          </strong>
+          <ul className="media-upload-errors-list">
+            {uploadFailures.map((msg, idx) => (
+              <li key={idx}>{msg}</li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {/* Assets Grid */}
       {loading ? (
@@ -191,40 +335,84 @@ function MediaPickerBody({ context, allowUpload, onSelect, onClose }: MediaPicke
           title="No hay imágenes en este contexto"
           description={
             allowUpload
-              ? 'Sube una nueva imagen o pega una URL externa arriba.'
+              ? 'Sube una o más imágenes nuevas, o pega una URL externa arriba.'
               : 'No hay imágenes disponibles en este contexto.'
           }
         />
       ) : (
         <div className="media-grid">
-          {assets.map((asset) => (
-            <button
-              key={asset.id}
-              type="button"
-              className="media-card media-card-selectable"
-              onClick={() => {
-                onSelect(asset.public_url, asset);
-                onClose();
-              }}
-            >
-              <div className="media-card-preview">
-                <img
-                  src={asset.public_url}
-                  alt={asset.alt_text || asset.file_name}
-                  loading="lazy"
-                  referrerPolicy="no-referrer"
-                />
-              </div>
-              <div className="media-card-body">
-                <div className="text-xs truncate">
-                  <strong>{asset.file_name}</strong>
+          {assets.map((asset) => {
+            const isSelected = Boolean(selectedMap[asset.id]);
+            return (
+              <button
+                key={asset.id}
+                type="button"
+                aria-pressed={multiple ? isSelected : undefined}
+                className={`media-card media-card-selectable ${isSelected ? 'is-selected' : ''}`}
+                disabled={uploading}
+                onClick={() => {
+                  if (multiple) {
+                    toggleAssetSelection(asset);
+                  } else {
+                    onSelect?.(asset.public_url, asset);
+                    onClose();
+                  }
+                }}
+              >
+                <div className="media-card-preview">
+                  <img
+                    src={asset.public_url}
+                    alt={asset.alt_text || asset.file_name}
+                    loading="lazy"
+                    referrerPolicy="no-referrer"
+                  />
+                  {multiple && (
+                    <span
+                      className={`media-card-check ${isSelected ? 'is-selected' : ''}`}
+                      aria-hidden="true"
+                    >
+                      {isSelected && <Check size={13} />}
+                    </span>
+                  )}
                 </div>
-                <span className="text-xs text-muted">
-                  {asset.context} · {(asset.size_bytes / 1024).toFixed(0)} KB
-                </span>
-              </div>
-            </button>
-          ))}
+                <div className="media-card-body">
+                  <div className="text-xs truncate">
+                    <strong>{asset.file_name}</strong>
+                  </div>
+                  <span className="text-xs text-muted">
+                    {asset.context} · {(asset.size_bytes / 1024).toFixed(0)} KB
+                  </span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Multi-select confirmation footer */}
+      {multiple && (
+        <div className="media-picker-footer">
+          <span className="text-xs text-muted">
+            {selectedItems.length === 0
+              ? 'Haz clic en las imágenes que deseas agregar o sube archivos nuevos.'
+              : `${selectedItems.length} ${selectedItems.length === 1 ? 'imagen seleccionada' : 'imágenes seleccionadas'}`}
+          </span>
+          <div className="row-xs">
+            <Button type="button" variant="ghost" size="sm" onClick={onClose} disabled={uploading}>
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              disabled={selectedItems.length === 0 || uploading}
+              onClick={handleConfirmMultiple}
+            >
+              {selectedItems.length === 0
+                ? 'Agregar seleccionadas'
+                : `Agregar ${selectedItems.length} ${selectedItems.length === 1 ? 'imagen' : 'imágenes'}`}
+            </Button>
+          </div>
         </div>
       )}
     </div>
@@ -243,17 +431,24 @@ export function useMediaPicker() {
       context: MediaContext;
       title?: string;
       allowUpload?: boolean;
-      onSelect: (url: string, asset?: MediaAsset) => void;
+      multiple?: boolean;
+      onSelect?: (url: string, asset?: MediaAsset) => void;
+      onSelectMultiple?: (items: SelectedMediaItem[]) => void;
     }) => {
+      const isMultiple = Boolean(options.multiple);
       const modalId = openModal({
-        title: options.title ?? 'Seleccionar o subir imagen',
+        title:
+          options.title ??
+          (isMultiple ? 'Seleccionar o subir imágenes' : 'Seleccionar o subir imagen'),
         subtitle: `Biblioteca de Medios (contexto: ${options.context})`,
         size: 'lg',
         content: (
           <MediaPickerBody
             context={options.context}
             allowUpload={options.allowUpload ?? true}
+            multiple={isMultiple}
             onSelect={options.onSelect}
+            onSelectMultiple={options.onSelectMultiple}
             onClose={() => closeModal(modalId)}
           />
         ),

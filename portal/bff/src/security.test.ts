@@ -3497,4 +3497,77 @@ describe('[BFF-GALLERY] Gallery Commercial Module Security, RBAC & AppSec', () =
     assert.equal(capturedHeaders['Authorization'], 'Bearer user-gallery-jwt');
     assert.equal(headerKeysLower.includes('x-api-key'), false);
   });
+
+  it('validates items/batch limits (1..50), unsafe URLs in batch & SEO, and propagates gallery filters', async () => {
+    let capturedUrl = '';
+    globalThis.fetch = (async (url: unknown) => {
+      capturedUrl = String(url);
+      return new Response(JSON.stringify({ success: true, data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const writerApp = mountGalleryApp(['content:gallery:write'], ['gallery']);
+    const validId = '550e8400-e29b-41d4-a716-446655440099';
+
+    // 1. Rejects empty batch and >50 items with 422
+    const emptyBatch = await writerApp.request(`/api/content/galleries/${validId}/items/batch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [] }),
+    });
+    assert.equal(emptyBatch.status, 422);
+
+    const tooManyBatch = await writerApp.request(`/api/content/galleries/${validId}/items/batch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        items: Array.from({ length: 51 }, (_, i) => ({
+          image_url: `https://cdn.example.com/p${i}.webp`,
+        })),
+      }),
+    });
+    assert.equal(tooManyBatch.status, 422);
+
+    // 2. Rejects javascript: / data: URLs in batch and in seo.og_image_url / seo.canonical_url
+    const badBatchUrl = await writerApp.request(`/api/content/galleries/${validId}/items/batch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        items: [{ image_url: 'javascript:alert(1)' }],
+      }),
+    });
+    assert.equal(badBatchUrl.status, 422);
+
+    const badSeoOg = await writerApp.request('/api/content/galleries', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Álbum SEO',
+        seo: { og_image_url: 'data:image/svg+xml,<svg/>' },
+      }),
+    });
+    assert.equal(badSeoOg.status, 422);
+
+    const badSeoCanonical = await writerApp.request('/api/content/galleries', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Álbum SEO',
+        seo: { canonical_url: 'javascript:void(0)' },
+      }),
+    });
+    assert.equal(badSeoCanonical.status, 422);
+
+    // 3. Propagates category, tag, featured, year filters to content-api
+    const filteredRes = await writerApp.request(
+      '/api/content/galleries?status=PUBLISHED&category=Actos&tag=2026&featured=true&year=2026',
+    );
+    assert.equal(filteredRes.status, 200);
+    assert.ok(capturedUrl.includes('category=Actos'));
+    assert.ok(capturedUrl.includes('tag=2026'));
+    assert.ok(capturedUrl.includes('featured=true'));
+    assert.ok(capturedUrl.includes('year=2026'));
+  });
 });

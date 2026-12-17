@@ -1,13 +1,16 @@
 import {
+  Calendar,
   Check,
   Copy,
   Eye,
   EyeOff,
   Image as ImageIcon,
   Images,
+  MapPin,
   Pencil,
   Plus,
   RefreshCw,
+  Star,
   Trash2,
   Webhook,
 } from 'lucide-react';
@@ -21,9 +24,10 @@ import type { AuthUser, Gallery, GalleryStatus, PublishWebhook } from '../types/
 import {
   Button,
   EmptyState,
+  Input,
+  Select,
   Skeleton,
   StatusBadge,
-  useDrawer,
   useModal,
   useToast,
 } from '../ui';
@@ -36,19 +40,31 @@ export interface GalleryViewProps {
 type GalleryTab = 'galleries' | 'webhooks';
 type StatusFilter = 'ALL' | GalleryStatus;
 
+function formatEventDate(isoDate: string | null): string | null {
+  if (!isoDate) return null;
+  const parts = isoDate.split('-');
+  if (parts.length !== 3) return isoDate;
+  const [y, m, d] = parts;
+  return `${d}/${m}/${y}`;
+}
+
 export function GalleryView({ user }: GalleryViewProps) {
   const { toast } = useToast();
-  const { openDrawer, closeDrawer } = useDrawer();
   const { confirm } = useModal();
-  const drawerDirtyRef = useRef(false);
+  const editorDirtyRef = useRef(false);
 
   const canWrite = can(user, 'content:gallery:write');
   const canPublish = can(user, 'content:gallery:publish');
   const canReadWebhooks = can(user, 'content:webhooks:read');
   const canWriteWebhooks = can(user, 'content:webhooks:write');
 
+  const [activeGalleryId, setActiveGalleryId] = useState<string | 'new' | null>(null);
   const [tab, setTab] = useState<GalleryTab>('galleries');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('');
+  const [featuredOnly, setFeaturedOnly] = useState(false);
+
   const [galleries, setGalleries] = useState<Gallery[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
@@ -116,36 +132,61 @@ export function GalleryView({ user }: GalleryViewProps) {
     }
   }, [loadGalleries, loadWebhooks, canReadWebhooks]);
 
+  const categories = useMemo(() => {
+    const set = new Set<string>();
+    for (const g of galleries) {
+      if (g.category && g.category.trim()) {
+        set.add(g.category.trim());
+      }
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [galleries]);
+
   const filteredGalleries = useMemo(() => {
-    if (statusFilter === 'ALL') return galleries;
-    return galleries.filter((g) => g.status === statusFilter);
-  }, [galleries, statusFilter]);
+    const q = searchQuery.trim().toLowerCase();
+    return galleries.filter((g) => {
+      if (statusFilter !== 'ALL' && g.status !== statusFilter) return false;
+      if (featuredOnly && !g.is_featured) return false;
+      if (categoryFilter && (g.category ?? '').trim() !== categoryFilter) return false;
+      if (q) {
+        const haystack = [
+          g.title,
+          g.slug,
+          g.description ?? '',
+          g.category ?? '',
+          g.location ?? '',
+          g.credit ?? '',
+          ...(g.tags ?? []),
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [galleries, statusFilter, featuredOnly, categoryFilter, searchQuery]);
+
+  const hasActiveFilters =
+    statusFilter !== 'ALL' || Boolean(searchQuery.trim()) || Boolean(categoryFilter) || featuredOnly;
 
   const handleOpenEditor = (gallery?: Gallery) => {
-    drawerDirtyRef.current = false;
-    openDrawer({
-      title: gallery ? gallery.title : 'Nueva galería',
-      subtitle: gallery ? `Slug: ${gallery.slug}` : 'Crea un álbum fotográfico en borrador',
-      size: 'lg',
-      hasUnsavedChanges: () => drawerDirtyRef.current,
-      content: (
-        <GalleryEditorDrawer
-          user={user}
-          galleryId={gallery?.id}
-          onDirtyChange={(dirty) => {
-            drawerDirtyRef.current = dirty;
-          }}
-          onSaved={() => {
-            void loadGalleries();
-            refreshWebhooksAfterMutation();
-          }}
-          onClose={() => {
-            drawerDirtyRef.current = false;
-            closeDrawer(true);
-          }}
-        />
-      ),
-    });
+    editorDirtyRef.current = false;
+    setActiveGalleryId(gallery ? gallery.id : 'new');
+  };
+
+  const handleCloseEditor = async () => {
+    if (editorDirtyRef.current) {
+      const ok = await confirm({
+        title: 'Cambios sin guardar',
+        message: 'Tienes cambios sin guardar en esta galería. ¿Deseas salir y descartarlos?',
+        variant: 'danger',
+        confirmLabel: 'Salir sin guardar',
+        cancelLabel: 'Seguir editando',
+      });
+      if (!ok) return;
+    }
+    editorDirtyRef.current = false;
+    setActiveGalleryId(null);
   };
 
   const handleToggleStatus = async (gallery: Gallery) => {
@@ -210,13 +251,30 @@ export function GalleryView({ user }: GalleryViewProps) {
     }
   };
 
+  if (activeGalleryId !== null) {
+    return (
+      <GalleryEditorDrawer
+        user={user}
+        galleryId={activeGalleryId === 'new' ? undefined : activeGalleryId}
+        onDirtyChange={(dirty) => {
+          editorDirtyRef.current = dirty;
+        }}
+        onSaved={() => {
+          void loadGalleries();
+          refreshWebhooksAfterMutation();
+        }}
+        onClose={() => void handleCloseEditor()}
+      />
+    );
+  }
+
   return (
     <div className="stack-lg">
       <div className="page-header">
         <div>
           <h1 className="page-title">Galería</h1>
           <p className="page-subtitle">
-            Administra álbumes fotográficos públicos, orden de imágenes y despliegues de tu sitio.
+            Administra álbumes fotográficos públicos, categorías, eventos, portada y despliegues de tu sitio.
           </p>
         </div>
         <div className="page-actions row-wrap">
@@ -289,7 +347,15 @@ export function GalleryView({ user }: GalleryViewProps) {
         />
       ) : (
         <div className="stack-md">
-          <div className="row-between row-wrap">
+          <div className="gallery-filters-bar">
+            <div className="gallery-search-box">
+              <Input
+                placeholder="Buscar por título, slug, categoría o etiqueta..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+            </div>
+
             <div className="row-xs row-wrap" role="group" aria-label="Filtrar por estado">
               {(
                 [
@@ -315,6 +381,33 @@ export function GalleryView({ user }: GalleryViewProps) {
                 </Button>
               ))}
             </div>
+
+            {categories.length > 0 && (
+              <div className="gallery-category-select">
+                <Select
+                  aria-label="Filtrar por categoría"
+                  value={categoryFilter}
+                  onChange={(e) => setCategoryFilter(e.target.value)}
+                >
+                  <option value="">Todas las categorías</option>
+                  {categories.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            )}
+
+            <Button
+              type="button"
+              size="sm"
+              variant={featuredOnly ? 'primary' : 'secondary'}
+              icon={<Star size={14} />}
+              onClick={() => setFeaturedOnly((prev) => !prev)}
+            >
+              Solo destacadas
+            </Button>
           </div>
 
           {loading ? (
@@ -331,17 +424,30 @@ export function GalleryView({ user }: GalleryViewProps) {
             <EmptyState
               icon={<Images size={32} />}
               title={
-                statusFilter === 'ALL'
-                  ? 'Aún no tienes galerías'
-                  : 'No hay galerías en este estado'
+                hasActiveFilters
+                  ? 'No hay galerías que coincidan con los filtros'
+                  : 'Aún no tienes galerías'
               }
               description={
-                statusFilter === 'ALL'
-                  ? 'Crea tu primer álbum fotográfico para mostrarlo en tu sitio web.'
-                  : 'Cambia el filtro para ver otras galerías.'
+                hasActiveFilters
+                  ? 'Prueba limpiando la búsqueda o cambiando los filtros seleccionados.'
+                  : 'Crea tu primer álbum fotográfico para mostrarlo en tu sitio web.'
               }
               action={
-                statusFilter === 'ALL' && canWrite ? (
+                hasActiveFilters ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setStatusFilter('ALL');
+                      setSearchQuery('');
+                      setCategoryFilter('');
+                      setFeaturedOnly(false);
+                    }}
+                  >
+                    Limpiar filtros
+                  </Button>
+                ) : canWrite ? (
                   <Button
                     variant="primary"
                     size="sm"
@@ -361,6 +467,7 @@ export function GalleryView({ user }: GalleryViewProps) {
                 const isBusy = busyRowId === gallery.id;
                 const isPublished = gallery.status === 'PUBLISHED';
                 const canEditThis = canWrite && (!isPublished || canPublish);
+                const formattedDate = formatEventDate(gallery.event_date);
 
                 return (
                   <article key={gallery.id} className="gallery-card">
@@ -381,14 +488,25 @@ export function GalleryView({ user }: GalleryViewProps) {
                           <span>Sin portada</span>
                         </div>
                       )}
+                      {gallery.is_featured && (
+                        <span className="gallery-featured-badge">
+                          <Star size={12} />
+                          Destacada
+                        </span>
+                      )}
                     </div>
 
                     <div className="gallery-card-body">
                       <div className="gallery-card-meta">
-                        <StatusBadge
-                          label={isPublished ? 'Publicada' : 'Borrador'}
-                          tone={isPublished ? 'emerald' : 'amber'}
-                        />
+                        <div className="row-xs row-wrap">
+                          <StatusBadge
+                            label={isPublished ? 'Publicada' : 'Borrador'}
+                            tone={isPublished ? 'emerald' : 'amber'}
+                          />
+                          {gallery.category && (
+                            <StatusBadge label={gallery.category} tone="gray" />
+                          )}
+                        </div>
                         <span className="text-xs text-muted">
                           {gallery.items_count}{' '}
                           {gallery.items_count === 1 ? 'imagen' : 'imágenes'}
@@ -401,6 +519,23 @@ export function GalleryView({ user }: GalleryViewProps) {
                           <p className="text-xs text-secondary">{gallery.description}</p>
                         )}
                       </div>
+
+                      {(formattedDate || gallery.location) && (
+                        <div className="gallery-card-details">
+                          {formattedDate && (
+                            <span className="gallery-card-detail-item">
+                              <Calendar size={12} />
+                              {formattedDate}
+                            </span>
+                          )}
+                          {gallery.location && (
+                            <span className="gallery-card-detail-item">
+                              <MapPin size={12} />
+                              <span className="truncate">{gallery.location}</span>
+                            </span>
+                          )}
+                        </div>
+                      )}
 
                       <div>
                         <button

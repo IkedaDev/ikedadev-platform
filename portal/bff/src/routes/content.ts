@@ -209,12 +209,51 @@ const safeOptionalImageUrlSchema = z
   .refine((v) => v === '' || isSafeGalleryUrl(v), 'La URL debe ser una URL HTTPS válida')
   .transform((v) => (v === '' ? null : v));
 
+const ISO_DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+const safeOptionalDateSchema = z
+  .string()
+  .trim()
+  .refine((v) => v === '' || ISO_DATE_ONLY_REGEX.test(v), 'La fecha debe tener formato YYYY-MM-DD')
+  .transform((v) => (v === '' ? null : v));
+
+const gallerySeoSchema = z.object({
+  meta_title: z.string().max(160).optional().nullable(),
+  meta_description: z.string().max(320).optional().nullable(),
+  canonical_url: safeOptionalImageUrlSchema.optional().nullable(),
+  og_image_url: safeOptionalImageUrlSchema.optional().nullable(),
+  noindex: z.boolean().optional(),
+});
+
+const galleryTagsSchema = z
+  .array(z.string().trim().min(1).max(60))
+  .max(20, 'Máximo 20 etiquetas por galería');
+
+const galleryItemMetadataSchema = z
+  .record(z.unknown())
+  .refine(
+    (obj) =>
+      (obj.credit === undefined ||
+        (typeof obj.credit === 'string' && obj.credit.trim().length <= 150)) &&
+      (obj.location === undefined ||
+        (typeof obj.location === 'string' && obj.location.trim().length <= 255)),
+    'credit (<=150) o location (<=255) inválidos en metadata',
+  )
+  .refine((obj) => JSON.stringify(obj).length <= 32 * 1024, 'metadata excede el límite de 32 KiB');
+
 const createGallerySchema = z.object({
   title: z.string().trim().min(1, 'El título es obligatorio').max(255),
   slug: z.string().trim().max(120).optional(),
   description: z.string().max(4000).optional().nullable(),
   cover_image_url: safeOptionalImageUrlSchema.optional().nullable(),
   display_order: z.coerce.number().int().optional(),
+  event_date: safeOptionalDateSchema.optional().nullable(),
+  category: z.string().trim().max(100).optional().nullable(),
+  tags: galleryTagsSchema.optional(),
+  location: z.string().trim().max(255).optional().nullable(),
+  credit: z.string().trim().max(150).optional().nullable(),
+  is_featured: z.boolean().optional(),
+  seo: gallerySeoSchema.optional(),
   metadata: z.record(z.unknown()).optional(),
 });
 
@@ -224,6 +263,13 @@ const updateGallerySchema = z.object({
   description: z.string().max(4000).optional().nullable(),
   cover_image_url: safeOptionalImageUrlSchema.optional().nullable(),
   display_order: z.coerce.number().int().optional(),
+  event_date: safeOptionalDateSchema.optional().nullable(),
+  category: z.string().trim().max(100).optional().nullable(),
+  tags: galleryTagsSchema.optional(),
+  location: z.string().trim().max(255).optional().nullable(),
+  credit: z.string().trim().max(150).optional().nullable(),
+  is_featured: z.boolean().optional(),
+  seo: gallerySeoSchema.optional(),
   metadata: z.record(z.unknown()).optional(),
 });
 
@@ -237,7 +283,14 @@ const createGalleryItemSchema = z.object({
   caption: z.string().max(4000).optional().nullable(),
   alt_text: z.string().max(255).optional().nullable(),
   display_order: z.coerce.number().int().optional(),
-  metadata: z.record(z.unknown()).optional(),
+  metadata: galleryItemMetadataSchema.optional(),
+});
+
+const batchCreateGalleryItemsSchema = z.object({
+  items: z
+    .array(createGalleryItemSchema)
+    .min(1, 'Debes enviar al menos una imagen')
+    .max(50, 'No puedes agregar más de 50 imágenes por lote'),
 });
 
 const updateGalleryItemSchema = z.object({
@@ -246,7 +299,7 @@ const updateGalleryItemSchema = z.object({
   caption: z.string().max(4000).optional().nullable(),
   alt_text: z.string().max(255).optional().nullable(),
   display_order: z.coerce.number().int().optional(),
-  metadata: z.record(z.unknown()).optional(),
+  metadata: galleryItemMetadataSchema.optional(),
 });
 
 const reorderGalleryItemsSchema = z.object({
@@ -1090,7 +1143,28 @@ contentRoutes.get('/galleries', async (c) => {
     status = rawStatus;
   }
   const includeItems = c.req.query('include_items') === 'true';
-  const data = await contentClient.listGalleries({ status, include_items: includeItems }, ctx);
+  const category = c.req.query('category')?.trim() || undefined;
+  const tag = c.req.query('tag')?.trim() || undefined;
+  const rawFeatured = c.req.query('featured')?.trim().toLowerCase();
+  let featured: boolean | undefined;
+  if (rawFeatured === 'true') featured = true;
+  else if (rawFeatured === 'false') featured = false;
+  const rawYear = c.req.query('year')?.trim();
+  let year: number | undefined;
+  if (rawYear) {
+    const parsedYear = Number.parseInt(rawYear, 10);
+    if (!Number.isInteger(parsedYear) || parsedYear < 1900 || parsedYear > 2100) {
+      return c.json(
+        { success: false, code: 'VALIDATION_ERROR', message: 'Año inválido (YYYY)' },
+        422,
+      );
+    }
+    year = parsedYear;
+  }
+  const data = await contentClient.listGalleries(
+    { status, category, tag, featured, year, include_items: includeItems },
+    ctx,
+  );
   return c.json({ success: true, data });
 });
 
@@ -1284,6 +1358,46 @@ contentRoutes.post('/galleries/:id/items', async (c) => {
   }
   const item = await contentClient.addGalleryItem(id, parsed.data, ctx);
   return c.json({ success: true, data: item }, 201);
+});
+
+contentRoutes.post('/galleries/:id/items/batch', async (c) => {
+  const ctx = getCtx(c);
+  if (!canWriteGallery(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para agregar imágenes en lote a la galería.');
+  }
+  const id = c.req.param('id');
+  if (!isValidUuid(id)) {
+    return c.json(
+      { success: false, code: 'VALIDATION_ERROR', message: 'ID de galería inválido' },
+      422,
+    );
+  }
+  const raw = await c.req.json().catch(() => null);
+  const parsed = batchCreateGalleryItemsSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Lote de imágenes inválido (1..50 imágenes con URL HTTPS)',
+        details: parsed.error.flatten().fieldErrors,
+      },
+      422,
+    );
+  }
+  const items = await contentClient.addGalleryItemsBatch(id, parsed.data.items, ctx);
+
+  telemetryClient.emitAuditEventAsync(
+    {
+      event_name: 'content.gallery.items_batch_added',
+      resource_type: 'gallery',
+      resource_id: id,
+      properties: { added_count: items.length },
+    },
+    ctx,
+  );
+
+  return c.json({ success: true, data: items }, 201);
 });
 
 contentRoutes.patch('/galleries/:id/items/reorder', async (c) => {

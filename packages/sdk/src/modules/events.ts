@@ -2,6 +2,9 @@ import { IkedaValidationError } from '../errors.js';
 import { assertUuid, encodePathSegment, type HttpClient } from '../http.js';
 import type { RequestOptions } from '../types/core.js';
 import type {
+  Calendar,
+  CalendarEvent,
+  CreateCalendarEventPayload,
   GetPublicCalendarScheduleParams,
   PublicCalendarSchedule,
 } from '../types/events.js';
@@ -71,6 +74,38 @@ export class EventsModule {
       skipAuth: true,
     });
 
+    return result.data;
+  }
+
+  /**
+   * Lists calendars for the active tenant (`GET /v1/calendars`).
+   */
+  public async listCalendars(options?: RequestOptions): Promise<Calendar[]> {
+    const result = await this.http.requestData<Calendar[]>({
+      service: 'events',
+      method: 'GET',
+      path: '/v1/calendars',
+      options,
+    });
+    return result.data;
+  }
+
+  /**
+   * Creates an event/time block on a calendar (`POST /v1/events`).
+   * Pass `options.idempotencyKey` to propagate `Idempotency-Key`.
+   */
+  public async createEvent(
+    payload: CreateCalendarEventPayload,
+    options?: RequestOptions,
+  ): Promise<CalendarEvent> {
+    assertUuid(payload.calendar_id, 'calendar_id');
+    const result = await this.http.requestData<CalendarEvent>({
+      service: 'events',
+      method: 'POST',
+      path: '/v1/events',
+      body: payload,
+      options,
+    });
     return result.data;
   }
 }

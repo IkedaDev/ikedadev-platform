@@ -1,9 +1,10 @@
 use crate::domain::models::{
     Article, ArticleRevision, ArticleSeo, ArticleStatus, ContentCategory, ContentTag, Gallery,
-    GalleryItem, GalleryStatus, PublishWebhook, SectionFieldDefinition, SectionStatus, SiteSection,
+    GalleryItem, GallerySeo, GalleryStatus, PublishWebhook, SectionFieldDefinition, SectionStatus,
+    SiteSection,
 };
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use ikeda_core::criteria::Criteria;
 use ikeda_core::error::AppError;
 use uuid::Uuid;
@@ -264,6 +265,16 @@ pub trait SectionRepository: Send + Sync {
     async fn soft_delete(&self, tenant_id: Uuid, id: Uuid) -> Result<(), AppError>;
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct GalleryListFilter {
+    pub status: Option<GalleryStatus>,
+    pub category: Option<String>,
+    pub tag: Option<String>,
+    pub featured: Option<bool>,
+    pub year: Option<i32>,
+    pub include_items: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct CreateGalleryData {
     pub tenant_id: Uuid,
@@ -272,6 +283,13 @@ pub struct CreateGalleryData {
     pub description: Option<String>,
     pub cover_image_url: Option<String>,
     pub display_order: i32,
+    pub event_date: Option<NaiveDate>,
+    pub category: Option<String>,
+    pub tags: Vec<String>,
+    pub location: Option<String>,
+    pub credit: Option<String>,
+    pub is_featured: bool,
+    pub seo: GallerySeo,
     pub metadata: serde_json::Value,
     pub updated_by: Option<Uuid>,
 }
@@ -283,6 +301,13 @@ pub struct UpdateGalleryData {
     pub description: Option<Option<String>>,
     pub cover_image_url: Option<Option<String>>,
     pub display_order: Option<i32>,
+    pub event_date: Option<Option<NaiveDate>>,
+    pub category: Option<Option<String>>,
+    pub tags: Option<Vec<String>>,
+    pub location: Option<Option<String>>,
+    pub credit: Option<Option<String>>,
+    pub is_featured: Option<bool>,
+    pub seo: Option<GallerySeo>,
     pub metadata: Option<serde_json::Value>,
     pub updated_by: Option<Uuid>,
 }
@@ -315,8 +340,7 @@ pub trait GalleryRepository: Send + Sync {
     async fn list(
         &self,
         tenant_id: Uuid,
-        status: Option<GalleryStatus>,
-        include_items: bool,
+        filter: &GalleryListFilter,
     ) -> Result<Vec<Gallery>, AppError>;
     async fn find_by_id(
         &self,
@@ -350,6 +374,12 @@ pub trait GalleryRepository: Send + Sync {
     ) -> Result<(), AppError>;
 
     async fn create_item(&self, data: CreateGalleryItemData) -> Result<GalleryItem, AppError>;
+    async fn create_items_batch(
+        &self,
+        tenant_id: Uuid,
+        gallery_id: Uuid,
+        items: Vec<CreateGalleryItemData>,
+    ) -> Result<Vec<GalleryItem>, AppError>;
     async fn update_item(
         &self,
         tenant_id: Uuid,

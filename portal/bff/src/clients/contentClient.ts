@@ -248,11 +248,22 @@ export const contentClient = {
 
   // Galleries
   listGalleries(
-    params?: { status?: GalleryStatus; include_items?: boolean },
+    params?: {
+      status?: GalleryStatus;
+      category?: string;
+      tag?: string;
+      featured?: boolean;
+      year?: number;
+      include_items?: boolean;
+    },
     ctx?: RequestContext,
   ): Promise<Gallery[]> {
     const query = new URLSearchParams();
     if (params?.status) query.set('status', params.status);
+    if (params?.category) query.set('category', params.category);
+    if (params?.tag) query.set('tag', params.tag);
+    if (params?.featured !== undefined) query.set('featured', String(params.featured));
+    if (params?.year !== undefined) query.set('year', String(params.year));
     if (params?.include_items) query.set('include_items', 'true');
     const qs = query.toString();
     return http.requestData<Gallery[]>('GET', `/v1/galleries${qs ? `?${qs}` : ''}`, { ctx });
@@ -310,6 +321,18 @@ export const contentClient = {
       'POST',
       `/v1/galleries/${encodeURIComponent(galleryId)}/items`,
       { body: payload, ctx },
+    );
+  },
+
+  addGalleryItemsBatch(
+    galleryId: string,
+    items: Array<Record<string, unknown>>,
+    ctx?: RequestContext,
+  ): Promise<GalleryItem[]> {
+    return http.requestData<GalleryItem[]>(
+      'POST',
+      `/v1/galleries/${encodeURIComponent(galleryId)}/items/batch`,
+      { body: { items }, ctx },
     );
   },
 

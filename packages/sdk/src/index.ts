@@ -43,6 +43,9 @@ export {
 export { CatalogModule } from './modules/catalog.js';
 export { IdentityModule } from './modules/identity.js';
 export { EventsModule } from './modules/events.js';
+export { CrmModule } from './modules/crm.js';
+export { BookingsModule } from './modules/bookings.js';
+export { MediaModule } from './modules/media.js';
 
 export {
   MONOLITH_SERVICE_PREFIXES,
@@ -73,6 +76,8 @@ export type {
   ContentTag,
   Gallery,
   GalleryItem,
+  GalleryItemMetadata,
+  GallerySeo,
   GalleryStatus,
   PreviewArticle,
   SectionFieldDefinition,
@@ -115,9 +120,25 @@ export type {
 } from './types/identity.js';
 
 export type {
+  Calendar,
+  CalendarEvent,
+  CalendarEventStatus,
+  CreateCalendarEventPayload,
   GetPublicCalendarScheduleParams,
   PublicCalendarSchedule,
   PublicTimeBlock,
   WorkingHoursInterval,
   WorkingHoursMap,
 } from './types/events.js';
+
+export type { CreateCrmClientPayload, CrmClient } from './types/crm.js';
+
+export type {
+  Booking,
+  BookingItem,
+  BookingItemInput,
+  BookingStatus,
+  CreateBookingPayload,
+} from './types/bookings.js';
+
+export type { ListMediaParams, MediaAsset, MediaContext, MediaStatus } from './types/media.js';

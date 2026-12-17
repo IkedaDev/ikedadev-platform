@@ -6,9 +6,10 @@ use super::taxonomy_handlers::{self, *};
 use super::webhook_handlers::{self, *};
 use crate::application::preview_token::PreviewTokenResponse;
 use crate::application::use_cases::{
-    CreateArticleCommand, CreateCategoryCommand, CreateGalleryCommand, CreateGalleryItemCommand,
-    CreateSectionCommand, CreateTagCommand, CreateWebhookCommand, ReorderGalleryItemsCommand,
-    UpdateArticleCommand, UpdateArticleStatusCommand, UpdateCategoryCommand, UpdateGalleryCommand,
+    BatchCreateGalleryItemsCommand, CreateArticleCommand, CreateCategoryCommand,
+    CreateGalleryCommand, CreateGalleryItemCommand, CreateSectionCommand, CreateTagCommand,
+    CreateWebhookCommand, ReorderGalleryItemsCommand, UpdateArticleCommand,
+    UpdateArticleStatusCommand, UpdateCategoryCommand, UpdateGalleryCommand,
     UpdateGalleryItemCommand, UpdateGalleryStatusCommand, UpdateSectionCommand,
     UpdateSectionStatusCommand, UpdateWebhookCommand,
 };
@@ -84,6 +85,7 @@ pub struct HealthStatus {
         gallery_handlers::update_gallery_status,
         gallery_handlers::delete_gallery,
         gallery_handlers::add_gallery_item,
+        gallery_handlers::add_gallery_items_batch,
         gallery_handlers::update_gallery_item,
         gallery_handlers::reorder_gallery_items,
         gallery_handlers::delete_gallery_item
@@ -145,6 +147,7 @@ pub struct HealthStatus {
             UpdateGalleryCommand,
             UpdateGalleryStatusCommand,
             CreateGalleryItemCommand,
+            BatchCreateGalleryItemsCommand,
             UpdateGalleryItemCommand,
             ReorderGalleryItemsCommand,
             Criteria,
@@ -259,6 +262,10 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
         )
         .route("/v1/galleries/{id}/status", patch(update_gallery_status))
         .route("/v1/galleries/{id}/items", post(add_gallery_item))
+        .route(
+            "/v1/galleries/{id}/items/batch",
+            post(add_gallery_items_batch),
+        )
         .route(
             "/v1/galleries/{id}/items/reorder",
             patch(reorder_gallery_items),

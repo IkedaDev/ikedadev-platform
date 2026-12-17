@@ -37,6 +37,8 @@ import type {
   EnrichedBooking,
   Gallery,
   GalleryItem,
+  GalleryItemMetadata,
+  GallerySeo,
   GalleryStatus,
   Invoice,
   MediaAsset,
@@ -1465,9 +1467,20 @@ export const bffClient = {
     request<{ success: boolean }>('DELETE', `/api/content/sections/${encodeURIComponent(id)}`),
 
   // Galleries
-  listGalleries: async (params?: { status?: GalleryStatus; include_items?: boolean }) => {
+  listGalleries: async (params?: {
+    status?: GalleryStatus;
+    category?: string;
+    tag?: string;
+    featured?: boolean;
+    year?: number;
+    include_items?: boolean;
+  }) => {
     const query = new URLSearchParams();
     if (params?.status) query.set('status', params.status);
+    if (params?.category) query.set('category', params.category);
+    if (params?.tag) query.set('tag', params.tag);
+    if (params?.featured !== undefined) query.set('featured', params.featured ? 'true' : 'false');
+    if (params?.year !== undefined) query.set('year', String(params.year));
     if (params?.include_items) query.set('include_items', 'true');
     const qs = query.toString();
     const res = await request<{ success: boolean; data: Gallery[] }>(
@@ -1491,6 +1504,13 @@ export const bffClient = {
     description?: string | null;
     cover_image_url?: string | null;
     display_order?: number;
+    event_date?: string | null;
+    category?: string | null;
+    tags?: string[];
+    location?: string | null;
+    credit?: string | null;
+    is_featured?: boolean;
+    seo?: GallerySeo;
     metadata?: Record<string, unknown>;
   }) => {
     const res = await request<{ success: boolean; data: Gallery }>('POST', '/api/content/galleries', {
@@ -1507,6 +1527,13 @@ export const bffClient = {
       description?: string | null;
       cover_image_url?: string | null;
       display_order?: number;
+      event_date?: string | null;
+      category?: string | null;
+      tags?: string[];
+      location?: string | null;
+      credit?: string | null;
+      is_featured?: boolean;
+      seo?: GallerySeo;
       metadata?: Record<string, unknown>;
     },
   ) => {
@@ -1538,13 +1565,31 @@ export const bffClient = {
       caption?: string | null;
       alt_text?: string | null;
       display_order?: number;
-      metadata?: Record<string, unknown>;
+      metadata?: GalleryItemMetadata;
     },
   ) => {
     const res = await request<{ success: boolean; data: GalleryItem }>(
       'POST',
       `/api/content/galleries/${encodeURIComponent(galleryId)}/items`,
       { body: payload },
+    );
+    return res.data;
+  },
+
+  addGalleryItemsBatch: async (
+    galleryId: string,
+    items: Array<{
+      image_url: string;
+      title?: string | null;
+      caption?: string | null;
+      alt_text?: string | null;
+      metadata?: GalleryItemMetadata;
+    }>,
+  ) => {
+    const res = await request<{ success: boolean; data: GalleryItem[] }>(
+      'POST',
+      `/api/content/galleries/${encodeURIComponent(galleryId)}/items/batch`,
+      { body: { items } },
     );
     return res.data;
   },
@@ -1558,7 +1603,7 @@ export const bffClient = {
       caption?: string | null;
       alt_text?: string | null;
       display_order?: number;
-      metadata?: Record<string, unknown>;
+      metadata?: GalleryItemMetadata;
     },
   ) => {
     const res = await request<{ success: boolean; data: GalleryItem }>(

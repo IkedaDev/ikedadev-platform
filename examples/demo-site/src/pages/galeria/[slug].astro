@@ -1,0 +1,350 @@
+---
+import type { Gallery } from '@ikedadev/sdk';
+import Layout from '../../layouts/Layout.astro';
+import {
+  getPublishedGalleries,
+  getSiteAvailabilityStatus,
+  isAllowHttpUrls,
+} from '../../lib/ikeda';
+import { sanitizeImageUrl } from '../../lib/url';
+
+export async function getStaticPaths() {
+  const siteStatus = await getSiteAvailabilityStatus();
+  if (siteStatus.suspended) {
+    return [];
+  }
+  const { galleries, moduleDisabled } = await getPublishedGalleries();
+  if (moduleDisabled) {
+    return [];
+  }
+  return galleries.map((gallery) => ({
+    params: { slug: gallery.slug },
+    props: { gallery },
+  }));
+}
+
+interface Props {
+  gallery: Gallery;
+}
+
+const { gallery } = Astro.props;
+const allowHttp = isAllowHttpUrls();
+
+function formatEventDate(isoDate: string | null): string | null {
+  if (!isoDate) return null;
+  const parts = isoDate.split('-');
+  if (parts.length !== 3) return isoDate;
+  return `${parts[2]}/${parts[1]}/${parts[0]}`;
+}
+
+const eventDate = formatEventDate(gallery.event_date);
+const items = (gallery.items ?? [])
+  .map((item) => {
+    const safeUrl = sanitizeImageUrl(item.image_url, allowHttp);
+    if (!safeUrl) return null;
+    const itemCredit =
+      typeof item.metadata?.credit === 'string' ? item.metadata.credit : gallery.credit;
+    const itemLocation =
+      typeof item.metadata?.location === 'string' ? item.metadata.location : gallery.location;
+    return {
+      id: item.id,
+      url: safeUrl,
+      title: item.title ?? '',
+      caption: item.caption ?? '',
+      alt: item.alt_text || item.title || gallery.title,
+      credit: itemCredit ?? '',
+      location: itemLocation ?? '',
+    };
+  })
+  .filter((x): x is NonNullable<typeof x> => x !== null);
+
+const pageTitle = gallery.seo?.meta_title || `${gallery.title} | Galería Kōan Studio`;
+const pageDesc = gallery.seo?.meta_description || gallery.description || undefined;
+---
+
+<Layout title={pageTitle} description={pageDesc} activePath="/galeria">
+  <section class="section">
+    <div class="container">
+      <a href="/galeria" class="back-link">&larr; Volver a todos los álbumes</a>
+
+      <div class="album-header">
+        <div class="album-badges">
+          {gallery.is_featured && <span class="badge badge-accent">Destacado</span>}
+          {gallery.category && <span class="badge">{gallery.category}</span>}
+          <span class="muted-small">
+            {items.length} {items.length === 1 ? 'fotografía' : 'fotografías'}
+          </span>
+        </div>
+        <h1 class="h1">{gallery.title}</h1>
+        {gallery.description && <p class="lead">{gallery.description}</p>}
+        {(eventDate || gallery.location || gallery.credit) && (
+          <p class="album-meta">
+            {[eventDate, gallery.location, gallery.credit ? `Crédito: ${gallery.credit}` : null]
+              .filter(Boolean)
+              .join(' · ')}
+          </p>
+        )}
+        {gallery.tags && gallery.tags.length > 0 && (
+          <div class="gallery-tags">
+            {gallery.tags.map((tag) => (
+              <span class="tag-pill">#{tag}</span>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {items.length === 0 ? (
+        <div class="alert">Este álbum aún no tiene fotografías publicadas.</div>
+      ) : (
+        <div class="grid-3 album-photos-grid" data-lightbox-grid>
+          {items.map((item, idx) => (
+            <figure class="card album-photo-card">
+              <button
+                type="button"
+                class="album-photo-trigger"
+                data-lightbox-open={String(idx)}
+                data-src={item.url}
+                data-alt={item.alt}
+                data-title={item.title}
+                data-caption={item.caption}
+                data-credit={item.credit}
+                data-location={item.location}
+              >
+                <img
+                  src={item.url}
+                  alt={item.alt}
+                  referrerpolicy="no-referrer"
+                  loading="lazy"
+                />
+              </button>
+              {(item.title || item.caption || item.credit) && (
+                <figcaption class="card-body">
+                  {item.title && <h2 class="card-title">{item.title}</h2>}
+                  {item.caption && <p class="card-desc">{item.caption}</p>}
+                  {(item.credit || item.location) && (
+                    <p class="muted-small">
+                      {[item.credit, item.location].filter(Boolean).join(' · ')}
+                    </p>
+                  )}
+                </figcaption>
+              )}
+            </figure>
+          ))}
+        </div>
+      )}
+    </div>
+  </section>
+
+  <dialog class="lightbox-dialog" id="gallery-lightbox" aria-label="Visor de fotografías">
+    <div class="lightbox-content">
+      <button type="button" class="lightbox-close" data-lightbox-close aria-label="Cerrar visor">
+        &times;
+      </button>
+      <div class="lightbox-stage">
+        <button type="button" class="lightbox-nav" data-lightbox-prev aria-label="Foto anterior">
+          &lsaquo;
+        </button>
+        <img id="lightbox-img" src="" alt="" referrerpolicy="no-referrer" />
+        <button type="button" class="lightbox-nav" data-lightbox-next aria-label="Foto siguiente">
+          &rsaquo;
+        </button>
+      </div>
+      <div class="lightbox-caption">
+        <strong id="lightbox-title"></strong>
+        <p id="lightbox-desc"></p>
+        <span id="lightbox-meta" class="muted-small"></span>
+      </div>
+    </div>
+  </dialog>
+</Layout>
+
+<script>
+  const dialog = document.getElementById('gallery-lightbox') as HTMLDialogElement | null;
+  const triggers = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[data-lightbox-open]'),
+  );
+  const imgEl = document.getElementById('lightbox-img') as HTMLImageElement | null;
+  const titleEl = document.getElementById('lightbox-title');
+  const descEl = document.getElementById('lightbox-desc');
+  const metaEl = document.getElementById('lightbox-meta');
+  const closeBtn = document.querySelector('[data-lightbox-close]');
+  const prevBtn = document.querySelector('[data-lightbox-prev]');
+  const nextBtn = document.querySelector('[data-lightbox-next]');
+
+  let currentIndex = 0;
+
+  function showSlide(index: number) {
+    if (!triggers.length || !imgEl) return;
+    currentIndex = (index + triggers.length) % triggers.length;
+    const btn = triggers[currentIndex];
+    if (!btn) return;
+    imgEl.src = btn.dataset.src || '';
+    imgEl.alt = btn.dataset.alt || '';
+    if (titleEl) titleEl.textContent = btn.dataset.title || '';
+    if (descEl) descEl.textContent = btn.dataset.caption || '';
+    if (metaEl) {
+      const parts = [btn.dataset.credit, btn.dataset.location].filter(Boolean);
+      metaEl.textContent = parts.join(' · ');
+    }
+  }
+
+  triggers.forEach((btn, idx) => {
+    btn.addEventListener('click', () => {
+      showSlide(idx);
+      dialog?.showModal();
+    });
+  });
+
+  closeBtn?.addEventListener('click', () => dialog?.close());
+  prevBtn?.addEventListener('click', () => showSlide(currentIndex - 1));
+  nextBtn?.addEventListener('click', () => showSlide(currentIndex + 1));
+
+  dialog?.addEventListener('click', (e) => {
+    if (e.target === dialog) dialog.close();
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (!dialog?.open) return;
+    if (e.key === 'ArrowLeft') showSlide(currentIndex - 1);
+    if (e.key === 'ArrowRight') showSlide(currentIndex + 1);
+  });
+</script>
+
+<style>
+  .back-link {
+    display: inline-block;
+    margin-bottom: 1.25rem;
+    font-size: 0.9rem;
+    color: var(--accent, #2f5d50);
+    text-decoration: none;
+    font-weight: 600;
+  }
+  .album-header {
+    margin-bottom: 2rem;
+  }
+  .album-badges {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 0.65rem;
+  }
+  .badge {
+    display: inline-block;
+    padding: 0.2rem 0.6rem;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    background: var(--surface-alt, #f1f5f9);
+    color: var(--ink, #1e293b);
+  }
+  .badge-accent {
+    background: var(--accent, #2f5d50);
+    color: #ffffff;
+  }
+  .album-meta,
+  .muted-small {
+    font-size: 0.85rem;
+    color: var(--muted, #64748b);
+  }
+  .gallery-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    margin-top: 0.75rem;
+  }
+  .tag-pill {
+    font-size: 0.75rem;
+    padding: 0.15rem 0.55rem;
+    border-radius: 999px;
+    border: 1px solid var(--border, #e2e8f0);
+    color: var(--muted, #475569);
+  }
+  .album-photo-card {
+    margin: 0;
+  }
+  .album-photo-trigger {
+    width: 100%;
+    padding: 0;
+    border: none;
+    background: var(--surface-alt, #f1f5f9);
+    cursor: zoom-in;
+    display: block;
+    aspect-ratio: 4 / 3;
+    overflow: hidden;
+  }
+  .album-photo-trigger img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    transition: transform 0.2s ease;
+  }
+  .album-photo-trigger:hover img {
+    transform: scale(1.03);
+  }
+  .lightbox-dialog {
+    padding: 0;
+    border: none;
+    border-radius: 12px;
+    max-width: min(92vw, 960px);
+    width: 100%;
+    background: #0f172a;
+    color: #f8fafc;
+  }
+  .lightbox-dialog::backdrop {
+    background: rgba(15, 23, 42, 0.82);
+  }
+  .lightbox-content {
+    position: relative;
+    padding: 1rem;
+  }
+  .lightbox-close {
+    position: absolute;
+    top: 0.75rem;
+    right: 0.75rem;
+    border: none;
+    background: rgba(255, 255, 255, 0.14);
+    color: #ffffff;
+    width: 34px;
+    height: 34px;
+    border-radius: 999px;
+    font-size: 1.4rem;
+    line-height: 1;
+    cursor: pointer;
+    z-index: 2;
+  }
+  .lightbox-stage {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+  .lightbox-stage img {
+    max-height: 70vh;
+    max-width: 100%;
+    margin: 0 auto;
+    object-fit: contain;
+    border-radius: 8px;
+  }
+  .lightbox-nav {
+    border: none;
+    background: rgba(255, 255, 255, 0.14);
+    color: #ffffff;
+    width: 38px;
+    height: 38px;
+    border-radius: 999px;
+    font-size: 1.5rem;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .lightbox-caption {
+    padding: 0.75rem 0.5rem 0.25rem;
+    text-align: center;
+  }
+  .lightbox-caption p {
+    margin: 0.25rem 0;
+    color: #cbd5e1;
+    font-size: 0.9rem;
+  }
+</style>

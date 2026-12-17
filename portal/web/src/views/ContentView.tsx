@@ -29,7 +29,6 @@ import {
   DataTable,
   StatusBadge,
   formatDateTime,
-  useDrawer,
   useModal,
   useToast,
   type DataTableColumn,
@@ -55,10 +54,10 @@ export function ContentView({ user }: ContentViewProps) {
   const canPublish = can('content:blog:publish');
   const canReadWebhooks = can('content:webhooks:read');
   const canWriteWebhooks = can('content:webhooks:write');
-  const { openDrawer, closeDrawer } = useDrawer();
   const { confirm } = useModal();
   const { toast } = useToast();
 
+  const [activeArticle, setActiveArticle] = useState<Article | 'new' | null>(null);
   const [tab, setTab] = useState<ContentTab>('articles');
   const [articles, setArticles] = useState<Article[]>([]);
   const [articlesLoading, setArticlesLoading] = useState(true);
@@ -163,33 +162,22 @@ export function ContentView({ user }: ContentViewProps) {
 
   const openArticleEditor = (article: Article | null) => {
     editorDirtyRef.current = false;
-    openDrawer({
-      title: article ? `Editar: ${article.title}` : 'Nuevo artículo',
-      subtitle: article
-        ? `/${article.slug} · ${article.word_count} palabras · ${article.reading_time_minutes} min`
-        : 'Crea un nuevo borrador con el editor visual TipTap',
-      size: 'lg',
-      hasUnsavedChanges: () => editorDirtyRef.current,
-      content: (
-        <ArticleEditorDrawer
-          article={article}
-          categories={categories}
-          tags={tags}
-          authorName={user.name || user.email}
-          canWrite={canWrite}
-          canPublish={canPublish}
-          onDirtyChange={(dirty) => {
-            editorDirtyRef.current = dirty;
-          }}
-          onSaved={() => {
-            editorDirtyRef.current = false;
-            void loadArticles();
-            refreshWebhooksAfterMutation();
-          }}
-          onClose={() => closeDrawer(true)}
-        />
-      ),
-    });
+    setActiveArticle(article ?? 'new');
+  };
+
+  const closeArticleEditor = async (force = false) => {
+    if (!force && editorDirtyRef.current) {
+      const ok = await confirm({
+        title: 'Cambios sin guardar',
+        message: 'Tienes cambios sin guardar en este artículo. ¿Deseas salir y descartarlos?',
+        variant: 'danger',
+        confirmLabel: 'Salir sin guardar',
+        cancelLabel: 'Seguir editando',
+      });
+      if (!ok) return;
+    }
+    editorDirtyRef.current = false;
+    setActiveArticle(null);
   };
 
   const handleStatusChange = async (article: Article, nextStatus: ArticleStatus) => {
@@ -348,6 +336,28 @@ export function ContentView({ user }: ContentViewProps) {
       },
     },
   ];
+
+  if (activeArticle !== null) {
+    return (
+      <ArticleEditorDrawer
+        article={activeArticle === 'new' ? null : activeArticle}
+        categories={categories}
+        tags={tags}
+        authorName={user.name || user.email}
+        canWrite={canWrite}
+        canPublish={canPublish}
+        onDirtyChange={(dirty) => {
+          editorDirtyRef.current = dirty;
+        }}
+        onSaved={() => {
+          editorDirtyRef.current = false;
+          void loadArticles();
+          refreshWebhooksAfterMutation();
+        }}
+        onClose={(force) => void closeArticleEditor(Boolean(force))}
+      />
+    );
+  }
 
   return (
     <div className="stack-lg">

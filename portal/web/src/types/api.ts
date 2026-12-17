@@ -783,6 +783,14 @@ export type SectionStatus = 'DRAFT' | 'PUBLISHED';
 
 export type GalleryStatus = 'DRAFT' | 'PUBLISHED';
 
+export type GallerySeo = ArticleSeo;
+
+export interface GalleryItemMetadata {
+  credit?: string;
+  location?: string;
+  [key: string]: unknown;
+}
+
 export interface GalleryItem {
   id: string;
   tenant_id: string;
@@ -792,7 +800,7 @@ export interface GalleryItem {
   image_url: string;
   alt_text: string | null;
   display_order: number;
-  metadata: Record<string, unknown>;
+  metadata: GalleryItemMetadata;
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
@@ -807,6 +815,13 @@ export interface Gallery {
   cover_image_url: string | null;
   status: GalleryStatus;
   display_order: number;
+  event_date: string | null;
+  category: string | null;
+  tags: string[];
+  location: string | null;
+  credit: string | null;
+  is_featured: boolean;
+  seo: GallerySeo;
   metadata: Record<string, unknown>;
   published_at: string | null;
   updated_by: string | null;

@@ -1590,6 +1590,13 @@ impl crate::domain::ports::GalleryRepository for InMemoryGalleryRepo {
             cover_image_url: data.cover_image_url,
             status: crate::domain::models::GalleryStatus::Draft,
             display_order: data.display_order,
+            event_date: data.event_date,
+            category: data.category,
+            tags: data.tags,
+            location: data.location,
+            credit: data.credit,
+            is_featured: data.is_featured,
+            seo: data.seo,
             metadata: data.metadata,
             published_at: None,
             updated_by: data.updated_by,
@@ -1606,9 +1613,9 @@ impl crate::domain::ports::GalleryRepository for InMemoryGalleryRepo {
     async fn list(
         &self,
         tenant_id: Uuid,
-        status: Option<crate::domain::models::GalleryStatus>,
-        include_items: bool,
+        filter: &crate::domain::ports::GalleryListFilter,
     ) -> Result<Vec<crate::domain::models::Gallery>, AppError> {
+        use chrono::Datelike;
         let gs = self.galleries.lock().unwrap();
         let all_items = self.items.lock().unwrap();
         let out = gs
@@ -1616,7 +1623,17 @@ impl crate::domain::ports::GalleryRepository for InMemoryGalleryRepo {
             .filter(|g| {
                 g.tenant_id == tenant_id
                     && g.deleted_at.is_none()
-                    && status.is_none_or(|st| g.status == st)
+                    && filter.status.is_none_or(|st| g.status == st)
+                    && filter.category.as_ref().is_none_or(|c| {
+                        g.category
+                            .as_ref()
+                            .is_some_and(|gc| gc.eq_ignore_ascii_case(c))
+                    })
+                    && filter.tag.as_ref().is_none_or(|t| g.tags.contains(t))
+                    && filter.featured.is_none_or(|f| g.is_featured == f)
+                    && filter
+                        .year
+                        .is_none_or(|yr| g.event_date.is_some_and(|d| d.year() == yr))
             })
             .cloned()
             .map(|mut g| {
@@ -1631,7 +1648,7 @@ impl crate::domain::ports::GalleryRepository for InMemoryGalleryRepo {
                     .collect();
                 g_items.sort_by_key(|it| it.display_order);
                 g.items_count = g_items.len() as i64;
-                if include_items {
+                if filter.include_items {
                     g.items = Some(g_items);
                 } else {
                     g.items = None;
@@ -1772,7 +1789,75 @@ impl crate::domain::ports::GalleryRepository for InMemoryGalleryRepo {
             deleted_at: None,
         };
         items.push(item.clone());
+        drop(items);
+        let mut gs = self.galleries.lock().unwrap();
+        if let Some(g) = gs.iter_mut().find(|g| {
+            g.tenant_id == data.tenant_id && g.id == data.gallery_id && g.deleted_at.is_none()
+        }) {
+            if g.cover_image_url.is_none() {
+                g.cover_image_url = Some(item.image_url.clone());
+            }
+            g.updated_at = Utc::now();
+        }
         Ok(item)
+    }
+
+    async fn create_items_batch(
+        &self,
+        tenant_id: Uuid,
+        gallery_id: Uuid,
+        batch: Vec<crate::domain::ports::CreateGalleryItemData>,
+    ) -> Result<Vec<crate::domain::models::GalleryItem>, AppError> {
+        let mut out = Vec::with_capacity(batch.len());
+        let first_url = batch.first().map(|b| b.image_url.clone());
+        let now = Utc::now();
+        {
+            let mut items = self.items.lock().unwrap();
+            let mut next_order = items
+                .iter()
+                .filter(|i| {
+                    i.tenant_id == tenant_id && i.gallery_id == gallery_id && i.deleted_at.is_none()
+                })
+                .map(|i| i.display_order + 1)
+                .max()
+                .unwrap_or(0);
+            for data in batch {
+                let order = data.display_order.unwrap_or_else(|| {
+                    let cur = next_order;
+                    next_order += 1;
+                    cur
+                });
+                let item = crate::domain::models::GalleryItem {
+                    id: Uuid::new_v4(),
+                    tenant_id,
+                    gallery_id,
+                    title: data.title,
+                    caption: data.caption,
+                    image_url: data.image_url,
+                    alt_text: data.alt_text,
+                    display_order: order,
+                    metadata: data.metadata,
+                    created_at: now,
+                    updated_at: now,
+                    deleted_at: None,
+                };
+                items.push(item.clone());
+                out.push(item);
+            }
+        }
+        if let Some(url) = first_url {
+            let mut gs = self.galleries.lock().unwrap();
+            if let Some(g) = gs
+                .iter_mut()
+                .find(|g| g.tenant_id == tenant_id && g.id == gallery_id && g.deleted_at.is_none())
+            {
+                if g.cover_image_url.is_none() {
+                    g.cover_image_url = Some(url);
+                }
+                g.updated_at = Utc::now();
+            }
+        }
+        Ok(out)
     }
 
     async fn update_item(
@@ -1891,12 +1976,13 @@ async fn test_gallery_feature_flag_rbac_appsec_and_reorder_hardening() {
         .with_enabled_features(["gallery"]);
 
     // 1. Feature disabled -> 403 MODULE_DISABLED for both JWT admin and API key
+    let default_filter = crate::domain::ports::GalleryListFilter::default();
     assert!(matches!(
-        list_galleries(&repo, &disabled_admin_jwt, None, false).await,
+        list_galleries(&repo, &disabled_admin_jwt, &default_filter).await,
         Err(AppError::ModuleDisabled(_))
     ));
     assert!(matches!(
-        list_galleries(&repo, &disabled_api_key, None, false).await,
+        list_galleries(&repo, &disabled_api_key, &default_filter).await,
         Err(AppError::ModuleDisabled(_))
     ));
 
@@ -1917,6 +2003,13 @@ async fn test_gallery_feature_flag_rbac_appsec_and_reorder_hardening() {
                 description: None,
                 cover_image_url: Some(bad_url.to_string()),
                 display_order: None,
+                event_date: None,
+                category: None,
+                tags: None,
+                location: None,
+                credit: None,
+                is_featured: None,
+                seo: None,
                 metadata: None,
             },
             false,
@@ -1938,6 +2031,13 @@ async fn test_gallery_feature_flag_rbac_appsec_and_reorder_hardening() {
             description: None,
             cover_image_url: Some("https://cdn.example.com/cover.webp".to_string()),
             display_order: Some(0),
+            event_date: None,
+            category: None,
+            tags: None,
+            location: None,
+            credit: None,
+            is_featured: None,
+            seo: None,
             metadata: None,
         },
         false,
@@ -2150,4 +2250,287 @@ async fn test_gallery_feature_flag_rbac_appsec_and_reorder_hardening() {
     .expect("gallery-only tenant should get gallery.* default events");
     assert!(hook_ok.events.iter().all(|e| e.starts_with("gallery.")));
     assert_eq!(hook_ok.events.len(), 3);
+}
+
+#[tokio::test]
+async fn test_gallery_batch_auto_cover_filters_and_seo_validation() {
+    use crate::application::use_cases::gallery_use_cases::{
+        add_gallery_items_batch, create_gallery, get_gallery, list_galleries,
+        update_gallery_status, BatchCreateGalleryItemsCommand, CreateGalleryCommand,
+        CreateGalleryItemCommand, UpdateGalleryStatusCommand,
+    };
+    use crate::domain::models::{GallerySeo, GalleryStatus};
+    use crate::domain::ports::GalleryListFilter;
+    use chrono::NaiveDate;
+    use ikeda_core::webhooks::InMemoryWebhookScheduler;
+
+    let tid = Uuid::new_v4();
+    let repo = InMemoryGalleryRepo::default();
+    let webhook_repo = Arc::new(MockWebhookRepo);
+    let webhook_scheduler = Arc::new(InMemoryWebhookScheduler::noop(None));
+
+    let admin = TenantContext::new(tid)
+        .with_scopes(vec!["tenant:admin".to_string()])
+        .with_enabled_features(["gallery"]);
+    let staff_writer = TenantContext::new(tid)
+        .with_scopes(vec!["content:gallery:write".to_string()])
+        .with_enabled_features(["gallery"]);
+
+    // 1. Reject unsafe URLs in seo.og_image_url and seo.canonical_url
+    for bad_seo in [
+        GallerySeo {
+            og_image_url: Some("javascript:alert(1)".to_string()),
+            ..Default::default()
+        },
+        GallerySeo {
+            canonical_url: Some("data:text/html,<script/>".to_string()),
+            ..Default::default()
+        },
+    ] {
+        let err = create_gallery(
+            &repo,
+            &admin,
+            CreateGalleryCommand {
+                title: "Bad SEO".to_string(),
+                slug: None,
+                description: None,
+                cover_image_url: None,
+                display_order: None,
+                event_date: None,
+                category: None,
+                tags: None,
+                location: None,
+                credit: None,
+                is_featured: None,
+                seo: Some(bad_seo),
+                metadata: None,
+            },
+            false,
+        )
+        .await;
+        assert!(matches!(err, Err(AppError::BadRequest(_))));
+    }
+
+    // 2. Create gallery WITHOUT cover_image_url -> batch upload auto-sets cover without overwriting later
+    let g_no_cover = create_gallery(
+        &repo,
+        &admin,
+        CreateGalleryCommand {
+            title: "Acto Fiestas Patrias".to_string(),
+            slug: Some("acto-fiestas-patrias".to_string()),
+            description: None,
+            cover_image_url: None,
+            display_order: Some(0),
+            event_date: NaiveDate::from_ymd_opt(2026, 9, 18),
+            category: Some("Actos Escolares".to_string()),
+            tags: Some(vec!["2026".to_string(), "fiestas-patrias".to_string()]),
+            location: Some("Gimnasio Central".to_string()),
+            credit: Some("Departamento de Comunicaciones".to_string()),
+            is_featured: Some(true),
+            seo: Some(GallerySeo {
+                meta_title: Some("Fiestas Patrias 2026".to_string()),
+                og_image_url: Some("https://cdn.example.com/og.webp".to_string()),
+                ..Default::default()
+            }),
+            metadata: None,
+        },
+        false,
+    )
+    .await
+    .expect("gallery creation should succeed");
+    assert!(g_no_cover.cover_image_url.is_none());
+
+    // 3. Batch limits: empty -> 422, 51 items -> 422, unsafe URL -> 400
+    assert!(matches!(
+        add_gallery_items_batch(
+            &repo,
+            webhook_repo.clone(),
+            webhook_scheduler.clone(),
+            &admin,
+            g_no_cover.id,
+            BatchCreateGalleryItemsCommand { items: vec![] },
+            false,
+        )
+        .await,
+        Err(AppError::UnprocessableEntity { .. })
+    ));
+
+    let too_many: Vec<_> = (0..51)
+        .map(|i| CreateGalleryItemCommand {
+            image_url: format!("https://cdn.example.com/p{i}.webp"),
+            title: None,
+            caption: None,
+            alt_text: None,
+            display_order: None,
+            metadata: None,
+        })
+        .collect();
+    assert!(matches!(
+        add_gallery_items_batch(
+            &repo,
+            webhook_repo.clone(),
+            webhook_scheduler.clone(),
+            &admin,
+            g_no_cover.id,
+            BatchCreateGalleryItemsCommand { items: too_many },
+            false,
+        )
+        .await,
+        Err(AppError::UnprocessableEntity { .. })
+    ));
+
+    assert!(matches!(
+        add_gallery_items_batch(
+            &repo,
+            webhook_repo.clone(),
+            webhook_scheduler.clone(),
+            &admin,
+            g_no_cover.id,
+            BatchCreateGalleryItemsCommand {
+                items: vec![CreateGalleryItemCommand {
+                    image_url: "javascript:alert(1)".to_string(),
+                    title: None,
+                    caption: None,
+                    alt_text: None,
+                    display_order: None,
+                    metadata: None,
+                }],
+            },
+            false,
+        )
+        .await,
+        Err(AppError::BadRequest(_))
+    ));
+
+    // 4. Valid batch sets auto-cover from first item, and second batch does NOT overwrite it
+    let batch1 = add_gallery_items_batch(
+        &repo,
+        webhook_repo.clone(),
+        webhook_scheduler.clone(),
+        &staff_writer,
+        g_no_cover.id,
+        BatchCreateGalleryItemsCommand {
+            items: vec![
+                CreateGalleryItemCommand {
+                    image_url: "https://cdn.example.com/first.webp".to_string(),
+                    title: Some("Primera".to_string()),
+                    caption: None,
+                    alt_text: None,
+                    display_order: None,
+                    metadata: Some(serde_json::json!({ "credit": "Foto Escolar" })),
+                },
+                CreateGalleryItemCommand {
+                    image_url: "https://cdn.example.com/second.webp".to_string(),
+                    title: Some("Segunda".to_string()),
+                    caption: None,
+                    alt_text: None,
+                    display_order: None,
+                    metadata: None,
+                },
+            ],
+        },
+        false,
+    )
+    .await
+    .expect("batch 1 should succeed in DRAFT");
+    assert_eq!(batch1.len(), 2);
+
+    let after_b1 = get_gallery(&repo, &admin, g_no_cover.id).await.unwrap();
+    assert_eq!(
+        after_b1.cover_image_url.as_deref(),
+        Some("https://cdn.example.com/first.webp")
+    );
+
+    let _batch2 = add_gallery_items_batch(
+        &repo,
+        webhook_repo.clone(),
+        webhook_scheduler.clone(),
+        &admin,
+        g_no_cover.id,
+        BatchCreateGalleryItemsCommand {
+            items: vec![CreateGalleryItemCommand {
+                image_url: "https://cdn.example.com/third.webp".to_string(),
+                title: None,
+                caption: None,
+                alt_text: None,
+                display_order: None,
+                metadata: None,
+            }],
+        },
+        false,
+    )
+    .await
+    .expect("batch 2 should succeed");
+    let after_b2 = get_gallery(&repo, &admin, g_no_cover.id).await.unwrap();
+    assert_eq!(
+        after_b2.cover_image_url.as_deref(),
+        Some("https://cdn.example.com/first.webp")
+    );
+    assert_eq!(after_b2.items_count, 3);
+
+    // 5. Publish -> staff_writer gets 403 on items/batch
+    update_gallery_status(
+        &repo,
+        webhook_repo.clone(),
+        webhook_scheduler.clone(),
+        &admin,
+        g_no_cover.id,
+        UpdateGalleryStatusCommand {
+            status: GalleryStatus::Published,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        add_gallery_items_batch(
+            &repo,
+            webhook_repo.clone(),
+            webhook_scheduler.clone(),
+            &staff_writer,
+            g_no_cover.id,
+            BatchCreateGalleryItemsCommand {
+                items: vec![CreateGalleryItemCommand {
+                    image_url: "https://cdn.example.com/fourth.webp".to_string(),
+                    title: None,
+                    caption: None,
+                    alt_text: None,
+                    display_order: None,
+                    metadata: None,
+                }],
+            },
+            false,
+        )
+        .await,
+        Err(AppError::Forbidden(_))
+    ));
+
+    // 6. Filters: category, tag, featured, year
+    let matched = list_galleries(
+        &repo,
+        &admin,
+        &GalleryListFilter {
+            status: Some(GalleryStatus::Published),
+            category: Some("actos escolares".to_string()),
+            tag: Some("fiestas-patrias".to_string()),
+            featured: Some(true),
+            year: Some(2026),
+            include_items: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(matched.len(), 1);
+    assert_eq!(matched[0].id, g_no_cover.id);
+
+    let wrong_year = list_galleries(
+        &repo,
+        &admin,
+        &GalleryListFilter {
+            year: Some(2025),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(wrong_year.is_empty());
 }

@@ -48,3 +48,46 @@ export interface GetPublicCalendarScheduleParams {
   /** Optional slot duration in minutes (`5..=480`, server default `30`). */
   slotDurationMinutes?: number;
 }
+
+export interface Calendar {
+  id: string;
+  tenant_id: string;
+  name: string;
+  timezone: string;
+  allow_overlaps: boolean;
+  is_public: boolean;
+  working_hours: WorkingHoursMap | Record<string, unknown> | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type CalendarEventStatus = 'CONFIRMED' | 'TENTATIVE' | 'CANCELLED';
+
+export interface CreateCalendarEventPayload {
+  calendar_id: string;
+  title: string;
+  starts_at: string;
+  ends_at: string;
+  description?: string | null;
+  timezone?: string;
+  status?: CalendarEventStatus;
+  external_resource_id?: string | null;
+  metadata?: Record<string, unknown>;
+}
+
+export interface CalendarEvent {
+  id: string;
+  tenant_id: string;
+  calendar_id: string;
+  title: string;
+  description: string | null;
+  time_range: PublicTimeBlock;
+  timezone: string;
+  rrule: string | null;
+  status: CalendarEventStatus;
+  external_resource_id: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}

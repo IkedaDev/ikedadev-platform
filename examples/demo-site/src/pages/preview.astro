@@ -1,0 +1,59 @@
+---
+export const prerender = false;
+
+import { PREVIEW_NO_STORE_HEADERS, resolvePreview } from '@ikedadev/sdk/astro';
+import Layout from '../layouts/Layout.astro';
+import { getIkedaClient, isAllowHttpUrls } from '../lib/ikeda';
+import { sanitizeImageUrl } from '../lib/url';
+
+for (const [k, v] of Object.entries(PREVIEW_NO_STORE_HEADERS)) {
+  Astro.response.headers.set(k, v);
+}
+
+const client = getIkedaClient();
+let errorMessage: string | null = null;
+let article = null;
+
+if (!client) {
+  errorMessage =
+    'Configura IKEDA_API_URL e IKEDA_API_KEY en el servidor para resolver tokens de vista previa en vivo.';
+} else {
+  try {
+    const resolved = await resolvePreview(client, Astro.request);
+    article = resolved.article;
+  } catch (err) {
+    errorMessage =
+      err instanceof Error ? err.message : 'Token de vista previa inválido o expirado.';
+  }
+}
+
+const cover = article ? sanitizeImageUrl(article.cover_image_url, isAllowHttpUrls()) : null;
+---
+
+<Layout title="Vista Previa de Borrador | Kōan Studio" noindex={true}>
+  <section class="section">
+    <div class="container">
+      <div class="alert" style="margin-bottom: 24px;">
+        <strong>Modo Vista Previa (Borrador)</strong> — Esta URL no se indexa ni se almacena en caché (<code>Cache-Control: no-store</code>).
+      </div>
+
+      {errorMessage ? (
+        <div class="alert alert-error">{errorMessage}</div>
+      ) : article ? (
+        <article>
+          <span class="pill">Estado: {article.status}</span>
+          <h1 class="h1" style="margin-top: 12px;">{article.title}</h1>
+          {article.excerpt && <p class="lead">{article.excerpt}</p>}
+          {cover && (
+            <div class="card" style="margin-bottom: 24px;">
+              <div class="card-media">
+                <img src={cover} alt={article.title} referrerpolicy="no-referrer" />
+              </div>
+            </div>
+          )}
+          <div class="prose" set:html={article.content_html} />
+        </article>
+      ) : null}
+    </div>
+  </section>
+</Layout>

@@ -8,8 +8,9 @@ pub use article_use_cases::{
     CreateArticleCommand, UpdateArticleCommand, UpdateArticleStatusCommand,
 };
 pub use gallery_use_cases::{
-    CreateGalleryCommand, CreateGalleryItemCommand, ReorderGalleryItemsCommand,
-    UpdateGalleryCommand, UpdateGalleryItemCommand, UpdateGalleryStatusCommand,
+    BatchCreateGalleryItemsCommand, CreateGalleryCommand, CreateGalleryItemCommand,
+    ReorderGalleryItemsCommand, UpdateGalleryCommand, UpdateGalleryItemCommand,
+    UpdateGalleryStatusCommand,
 };
 pub use section_use_cases::{
     CreateSectionCommand, UpdateSectionCommand, UpdateSectionStatusCommand,

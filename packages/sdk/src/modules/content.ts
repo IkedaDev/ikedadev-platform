@@ -28,6 +28,14 @@ export interface ListSectionsParams {
 export interface ListGalleriesParams {
   /** Defaults to `'PUBLISHED'` for safe SSR/SSG storefront rendering. */
   status?: GalleryStatus;
+  /** Optional exact category filter (case-insensitive). */
+  category?: string;
+  /** Optional tag filter (matches albums whose `tags` array contains this tag). */
+  tag?: string;
+  /** Optional filter for featured albums (`is_featured = true|false`). */
+  featured?: boolean;
+  /** Optional 4-digit year filter applied to `event_date` (e.g. `2026`). */
+  year?: number;
   /** When `true`, embeds ordered `items` in each gallery (default: `false`). */
   includeItems?: boolean;
 }
@@ -232,7 +240,19 @@ export class ContentModule {
     options?: GalleryRequestOptions,
   ): Promise<GalleryConditionalResult<Gallery[]>> {
     const status = params?.status ?? 'PUBLISHED';
-    const query: Record<string, string | boolean | undefined> = { status };
+    const query: Record<string, string | number | boolean | undefined> = { status };
+    if (params?.category) {
+      query.category = params.category;
+    }
+    if (params?.tag) {
+      query.tag = params.tag;
+    }
+    if (params?.featured !== undefined) {
+      query.featured = params.featured;
+    }
+    if (params?.year !== undefined) {
+      query.year = params.year;
+    }
     if (params?.includeItems) {
       query.include_items = true;
     }

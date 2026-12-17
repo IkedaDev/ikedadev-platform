@@ -218,6 +218,13 @@ describe('ContentModule & Astro preview', () => {
       cover_image_url: 'https://cdn.example.com/cover.webp',
       status: 'PUBLISHED',
       display_order: 0,
+      event_date: null,
+      category: null,
+      tags: [],
+      location: null,
+      credit: null,
+      is_featured: false,
+      seo: { noindex: false },
       metadata: {},
       published_at: '2026-12-17T10:00:00Z',
       updated_by: null,
@@ -461,5 +468,96 @@ describe('ContentModule & Astro preview', () => {
       code: 'UNAUTHORIZED',
     });
     expect(cache.size).toBe(0);
+  });
+
+  it('forwards gallery filter params (category, tag, featured, year) and exposes enhanced metadata fields', async () => {
+    const enhancedGallery = {
+      id: '33333333-3333-4333-8333-333333333333',
+      tenant_id: '11111111-1111-4111-8111-111111111111',
+      slug: 'acto-fiestas-patrias-2026',
+      title: 'Acto Fiestas Patrias 2026',
+      description: 'Celebración escolar',
+      cover_image_url: 'https://cdn.ikeda.dev/portada.jpg',
+      status: 'PUBLISHED',
+      display_order: 0,
+      event_date: '2026-09-18',
+      category: 'Actos Escolares',
+      tags: ['2026', 'fiestas-patrias'],
+      location: 'Gimnasio Central',
+      credit: 'Estudio Luz',
+      is_featured: true,
+      seo: {
+        meta_title: 'Acto Fiestas Patrias 2026',
+        meta_description: 'Galería fotográfica del acto escolar.',
+        og_image_url: 'https://cdn.ikeda.dev/og.jpg',
+        noindex: false,
+      },
+      metadata: {},
+      published_at: '2026-09-19T10:00:00Z',
+      updated_by: null,
+      created_at: '2026-09-18T10:00:00Z',
+      updated_at: '2026-09-19T10:00:00Z',
+      deleted_at: null,
+      items_count: 1,
+      items: [
+        {
+          id: '44444444-4444-4444-8444-444444444444',
+          tenant_id: '11111111-1111-4111-8111-111111111111',
+          gallery_id: '33333333-3333-4333-8333-333333333333',
+          title: 'Baile Nacional',
+          caption: 'Presentación de 4° Medio',
+          image_url: 'https://cdn.ikeda.dev/foto-1.jpg',
+          alt_text: 'Estudiantes bailando cueca',
+          display_order: 0,
+          metadata: { credit: 'Estudio Luz', location: 'Escenario Principal' },
+          created_at: '2026-09-18T10:00:00Z',
+          updated_at: '2026-09-18T10:00:00Z',
+          deleted_at: null,
+        },
+      ],
+    };
+
+    const mockFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: [enhancedGallery],
+          timestamp: '2026-12-17T12:00:00Z',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json', etag: '"gal-enh-1"' } },
+      ),
+    );
+
+    const client = createIkedaClient({
+      routing: { mode: 'monolith', baseUrl: 'https://api.ikeda.dev' },
+      auth: { type: 'apiKey', apiKey: 'ik_gallery_read' },
+      fetch: mockFetch,
+    });
+
+    const res = await client.content.getGalleries({
+      status: 'PUBLISHED',
+      category: 'Actos Escolares',
+      tag: 'fiestas-patrias',
+      featured: true,
+      year: 2026,
+      includeItems: true,
+    });
+
+    expect(res.notModified).toBe(false);
+    if (!res.notModified) {
+      expect(res.data).toHaveLength(1);
+      expect(res.data[0]?.credit).toBe('Estudio Luz');
+      expect(res.data[0]?.is_featured).toBe(true);
+      expect(res.data[0]?.event_date).toBe('2026-09-18');
+      expect(res.data[0]?.items?.[0]?.metadata.credit).toBe('Estudio Luz');
+    }
+
+    const calledUrl = String(mockFetch.mock.calls[0]?.[0] ?? '');
+    expect(calledUrl).toContain('status=PUBLISHED');
+    expect(calledUrl).toContain('category=Actos+Escolares');
+    expect(calledUrl).toContain('tag=fiestas-patrias');
+    expect(calledUrl).toContain('featured=true');
+    expect(calledUrl).toContain('year=2026');
+    expect(calledUrl).toContain('include_items=true');
   });
 });

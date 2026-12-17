@@ -406,7 +406,19 @@ export class LruEtagCache {
     options?: CachedRequestOptions & Pick<GalleryRequestOptions, 'onModuleDisabled'>,
   ): Promise<CachedResult<Gallery[]>> {
     const status = params?.status ?? 'PUBLISHED';
-    const query: Record<string, string | boolean | undefined> = { status };
+    const query: Record<string, string | number | boolean | undefined> = { status };
+    if (params?.category) {
+      query.category = params.category;
+    }
+    if (params?.tag) {
+      query.tag = params.tag;
+    }
+    if (params?.featured !== undefined) {
+      query.featured = params.featured;
+    }
+    if (params?.year !== undefined) {
+      query.year = params.year;
+    }
     if (params?.includeItems) {
       query.include_items = true;
     }

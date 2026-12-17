@@ -1,0 +1,268 @@
+---
+import type { SiteSection } from '@ikedadev/sdk';
+import Layout from '../layouts/Layout.astro';
+import {
+  getBlogPosts,
+  getCatalogItems,
+  getPublishedGalleries,
+  getPublishedSections,
+  getSiteAvailabilityStatus,
+  isAllowHttpUrls,
+} from '../lib/ikeda';
+import { formatClp, sanitizeImageUrl } from '../lib/url';
+
+const siteStatus = await getSiteAvailabilityStatus();
+const allowHttp = isAllowHttpUrls();
+
+const [sections, items, posts, galleryResult] = siteStatus.suspended
+  ? [{} as Record<string, SiteSection>, [], [], { galleries: [], moduleDisabled: false }]
+  : await Promise.all([
+      getPublishedSections(),
+      getCatalogItems(),
+      getBlogPosts(),
+      getPublishedGalleries(),
+    ]);
+
+const hero = (sections.hero?.content ?? {}) as Record<string, string>;
+const about = (sections.about?.content ?? {}) as Record<string, string>;
+const highlights = (sections.highlights?.content ?? {}) as {
+  title?: string;
+  items?: Array<{ title?: string; description?: string }>;
+};
+const cta = (sections.cta?.content ?? {}) as Record<string, string>;
+const contact = (sections.contact?.content ?? {}) as Record<string, string>;
+
+const heroImg = sanitizeImageUrl(hero.image_url, allowHttp);
+const aboutImg = sanitizeImageUrl(about.image_url, allowHttp);
+
+const featuredServices = items.filter((i) => i.item_type === 'SERVICE').slice(0, 3);
+const featuredProducts = items.filter((i) => i.item_type === 'PRODUCT').slice(0, 3);
+const latestPosts = posts.slice(0, 3);
+const galleryPhotos = galleryResult.galleries.flatMap((g) => g.items ?? []).slice(0, 3);
+---
+
+<Layout activePath="/">
+  <section class="section">
+    <div class="container grid-2">
+      <div>
+        {hero.eyebrow && <span class="eyebrow">{hero.eyebrow}</span>}
+        <h1 class="h1">{hero.headline || 'Pausa consciente para tu cuerpo y tus sentidos'}</h1>
+        <p class="lead">
+          {hero.subheadline || 'Terapias corporales personalizadas y cosmética botánica artesanal.'}
+        </p>
+        <div class="row-gap">
+          <a class="btn btn-primary" href={hero.cta_primary_href || '/reservar'}>
+            {hero.cta_primary_label || 'Reservar sesión'}
+          </a>
+          <a class="btn btn-secondary" href="/servicios">Explorar terapias</a>
+        </div>
+      </div>
+      {heroImg && (
+        <div class="card">
+          <div class="card-media">
+            <img src={heroImg} alt="Kōan Studio" referrerpolicy="no-referrer" loading="eager" />
+          </div>
+        </div>
+      )}
+    </div>
+  </section>
+
+  {about.title && (
+    <section class="section section-alt">
+      <div class="container grid-2">
+        {aboutImg && (
+          <div class="card">
+            <div class="card-media">
+              <img src={aboutImg} alt={about.title} referrerpolicy="no-referrer" loading="lazy" />
+            </div>
+          </div>
+        )}
+        <div>
+          <span class="eyebrow">Nuestra Filosofía</span>
+          <h2 class="h2">{about.title}</h2>
+          {about.body && <div class="prose" set:html={about.body} />}
+        </div>
+      </div>
+    </section>
+  )}
+
+  {Array.isArray(highlights.items) && highlights.items.length > 0 && (
+    <section class="section">
+      <div class="container">
+        <span class="eyebrow">Experiencia Kōan</span>
+        <h2 class="h2">{highlights.title || 'Por qué elegirnos'}</h2>
+        <div class="grid-3">
+          {highlights.items.map((h) => (
+            <article class="card">
+              <div class="card-body">
+                <h3 class="card-title">{h.title}</h3>
+                <p class="card-desc">{h.description}</p>
+              </div>
+            </article>
+          ))}
+        </div>
+      </div>
+    </section>
+  )}
+
+  {featuredServices.length > 0 && (
+    <section class="section section-alt">
+      <div class="container">
+        <div class="row-between">
+          <div>
+            <span class="eyebrow">Terapias &amp; Sesiones</span>
+            <h2 class="h2">Servicios destacados</h2>
+          </div>
+          <a class="btn btn-secondary" href="/servicios">Ver todos</a>
+        </div>
+        <div class="grid-3">
+          {featuredServices.map((srv) => {
+            const img = sanitizeImageUrl(srv.image_url, allowHttp);
+            return (
+              <article class="card">
+                {img && (
+                  <div class="card-media">
+                    <img src={img} alt={srv.name} referrerpolicy="no-referrer" loading="lazy" />
+                  </div>
+                )}
+                <div class="card-body">
+                  <div class="row-between">
+                    <span class="pill">{srv.item_type === 'SERVICE' ? `${srv.duration_minutes} min` : 'Pack'}</span>
+                    <span class="price">{formatClp(srv.base_price, srv.currency)}</span>
+                  </div>
+                  <h3 class="card-title">{srv.name}</h3>
+                  {srv.description && <p class="card-desc">{srv.description}</p>}
+                  <a class="btn btn-primary" href={`/reservar?service=${encodeURIComponent(srv.id)}`}>
+                    Reservar
+                  </a>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      </div>
+    </section>
+  )}
+
+  {featuredProducts.length > 0 && (
+    <section class="section">
+      <div class="container">
+        <div class="row-between">
+          <div>
+            <span class="eyebrow">Tienda Botánica</span>
+            <h2 class="h2">Fórmulas artesanales</h2>
+          </div>
+          <a class="btn btn-secondary" href="/productos">Ir a la tienda</a>
+        </div>
+        <div class="grid-3">
+          {featuredProducts.map((prd) => {
+            const img = sanitizeImageUrl(prd.image_url, allowHttp);
+            return (
+              <article class="card">
+                {img && (
+                  <div class="card-media">
+                    <img src={img} alt={prd.name} referrerpolicy="no-referrer" loading="lazy" />
+                  </div>
+                )}
+                <div class="card-body">
+                  <span class="price">{formatClp(prd.base_price, prd.currency)}</span>
+                  <h3 class="card-title">{prd.name}</h3>
+                  {prd.description && <p class="card-desc">{prd.description}</p>}
+                  <a class="btn btn-secondary" href={`/productos/${encodeURIComponent(prd.id)}`}>
+                    Ver detalle
+                  </a>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      </div>
+    </section>
+  )}
+
+  {!galleryResult.moduleDisabled && galleryPhotos.length > 0 && (
+    <section class="section section-alt">
+      <div class="container">
+        <div class="row-between">
+          <div>
+            <span class="eyebrow">Galería</span>
+            <h2 class="h2">Nuestro espacio</h2>
+          </div>
+          <a class="btn btn-secondary" href="/galeria">Ver galería completa</a>
+        </div>
+        <div class="grid-3">
+          {galleryPhotos.map((photo) => {
+            const img = sanitizeImageUrl(photo.image_url, allowHttp);
+            return (
+              <article class="card">
+                {img && (
+                  <div class="card-media">
+                    <img
+                      src={img}
+                      alt={photo.alt_text || photo.title || 'Galería Kōan Studio'}
+                      referrerpolicy="no-referrer"
+                      loading="lazy"
+                    />
+                  </div>
+                )}
+                {photo.title && (
+                  <div class="card-body">
+                    <h3 class="card-title">{photo.title}</h3>
+                    {photo.caption && <p class="card-desc">{photo.caption}</p>}
+                  </div>
+                )}
+              </article>
+            );
+          })}
+        </div>
+      </div>
+    </section>
+  )}
+
+  {latestPosts.length > 0 && (
+    <section class="section">
+      <div class="container">
+        <div class="row-between">
+          <div>
+            <span class="eyebrow">Blog Editorial</span>
+            <h2 class="h2">Lecturas de bienestar</h2>
+          </div>
+          <a class="btn btn-secondary" href="/blog">Ver artículos</a>
+        </div>
+        <div class="grid-3">
+          {latestPosts.map((post) => {
+            const img = sanitizeImageUrl(post.cover_image_url, allowHttp);
+            return (
+              <article class="card">
+                {img && (
+                  <div class="card-media">
+                    <img src={img} alt={post.title} referrerpolicy="no-referrer" loading="lazy" />
+                  </div>
+                )}
+                <div class="card-body">
+                  <span class="pill">{post.reading_time_minutes} min lectura</span>
+                  <h3 class="card-title">
+                    <a href={`/blog/${encodeURIComponent(post.slug)}`}>{post.title}</a>
+                  </h3>
+                  {post.excerpt && <p class="card-desc">{post.excerpt}</p>}
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      </div>
+    </section>
+  )}
+
+  <section class="section section-alt">
+    <div class="container row-between">
+      <div>
+        <h2 class="h2">{cta.title || '¿Listo para tu próxima pausa?'}</h2>
+        <p class="card-desc">{cta.description || contact.hours || 'Agenda tu sesión en línea.'}</p>
+      </div>
+      <a class="btn btn-primary" href={cta.button_href || '/reservar'}>
+        {cta.button_label || 'Reservar ahora'}
+      </a>
+    </div>
+  </section>
+</Layout>

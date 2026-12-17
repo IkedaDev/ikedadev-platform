@@ -4,7 +4,7 @@ pub mod scheduler;
 pub use repositories::{
     ArticleRepository, CreateArticleData, CreateCategoryData, CreateGalleryData,
     CreateGalleryItemData, CreateRevisionData, CreateSectionData, CreateTagData, CreateWebhookData,
-    GalleryRepository, SectionRepository, TaxonomyRepository, UpdateArticleData,
+    GalleryListFilter, GalleryRepository, SectionRepository, TaxonomyRepository, UpdateArticleData,
     UpdateCategoryData, UpdateGalleryData, UpdateGalleryItemData, UpdateSectionData,
     UpdateWebhookData, WebhookRepository,
 };

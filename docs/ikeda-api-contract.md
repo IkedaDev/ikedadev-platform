@@ -382,21 +382,23 @@ Jerarquía RBAC: `admin` (`tenant:admin|platform:admin`) o `content:publish` hab
 #### C. Galería (`galleries` & `gallery_items`)
 | Método y Ruta | Scope / Reglas | Request / Query | Response (`2xx`) |
 | :--- | :--- | :--- | :--- |
-| `GET /v1/galleries` | `gallery:read` | Query `status?: DRAFT\|PUBLISHED`, `include_items?: bool`; `If-None-Match?` | `200` `Api<Gallery[]>` \| `304` (solo `PUBLISHED`) |
+| `GET /v1/galleries` | `gallery:read` | Query `status?: DRAFT\|PUBLISHED`, `category?`, `tag?`, `featured?: bool`, `year?: YYYY`, `include_items?: bool`; `If-None-Match?` | `200` `Api<Gallery[]>` \| `304` (solo `PUBLISHED`) |
 | `GET /v1/galleries/by-slug/{slug}` | `gallery:read` | Header `If-None-Match?` (solo `PUBLISHED`, `404` si `DRAFT`) | `200` `Api<Gallery>` \| `304` (ETag) |
 | `GET /v1/galleries/{id}` | `gallery:read` | — (incluye `items[]` ordenados) | `200` `Api<Gallery>` |
-| `POST /v1/galleries` | `gallery:write` | `CreateGalleryCommand` (crea en `DRAFT`) | `201` `Api<Gallery>` |
-| `PATCH /v1/galleries/{id}` | `gallery:write` (`publish` si `PUBLISHED`) | `UpdateGalleryCommand` (`description??`, `cover_image_url??`) | `200` `Api<Gallery>` |
+| `POST /v1/galleries` | `gallery:write` | `CreateGalleryCommand` (crea en `DRAFT`; `event_date`, `category`, `tags` <= 20, `location`, `credit`, `is_featured`, `seo`) | `201` `Api<Gallery>` |
+| `PATCH /v1/galleries/{id}` | `gallery:write` (`publish` si `PUBLISHED`) | `UpdateGalleryCommand` (`description??`, `cover_image_url??`, `event_date??`, `category??`, `tags?`, `location??`, `credit??`, `is_featured?`, `seo?`) | `200` `Api<Gallery>` |
 | `PATCH /v1/galleries/{id}/status` | `gallery:publish` | `{ status: "DRAFT" \| "PUBLISHED" }` (dispara `gallery.published`/`gallery.unpublished`) | `200` `Api<Gallery>` |
 | `DELETE /v1/galleries/{id}` | `gallery:publish` | — (soft delete; dispara `gallery.unpublished` si `PUBLISHED`) | `204` vacío |
-| `POST /v1/galleries/{id}/items` | `gallery:write` (`publish` si `PUBLISHED`) | `CreateGalleryItemCommand` (`image_url` HTTPS <= 2048 chars) | `201` `Api<GalleryItem>` |
-| `PATCH /v1/galleries/{id}/items/{item_id}` | `gallery:write` (`publish` si `PUBLISHED`) | `UpdateGalleryItemCommand` (`title??`, `caption??`, `alt_text??`) | `200` `Api<GalleryItem>` |
+| `POST /v1/galleries/{id}/items` | `gallery:write` (`publish` si `PUBLISHED`) | `CreateGalleryItemCommand` (`image_url` HTTPS <= 2048 chars; auto-portada si `cover_image_url IS NULL`) | `201` `Api<GalleryItem>` |
+| `POST /v1/galleries/{id}/items/batch` | `gallery:write` (`publish` si `PUBLISHED`) | `{ items: CreateGalleryItemCommand[] }` (1..=50 ítems en 1 tx RLS; auto-portada; dispara 1 solo `gallery.updated` si `PUBLISHED`) | `201` `Api<GalleryItem[]>` |
+| `PATCH /v1/galleries/{id}/items/{item_id}` | `gallery:write` (`publish` si `PUBLISHED`) | `UpdateGalleryItemCommand` (`title??`, `caption??`, `alt_text??`, `metadata?` con `credit?`/`location?`) | `200` `Api<GalleryItem>` |
 | `PATCH /v1/galleries/{id}/items/reorder` | `gallery:write` (`publish` si `PUBLISHED`) | `{ item_ids: Uuid[] }` (1..=200, sin duplicados, todos de esa galería; `422` si no) | `200` `Api<GalleryItem[]>` |
 | `DELETE /v1/galleries/{id}/items/{item_id}` | `gallery:write` (`publish` si `PUBLISHED`) | — (soft delete del ítem) | `204` vacío |
 
-- **`Gallery`:** `{ id, tenant_id, slug, title, description, cover_image_url, status: "DRAFT"|"PUBLISHED", display_order, metadata, published_at, updated_by, created_at, updated_at, deleted_at, items_count, items?: GalleryItem[] }`.
-- **`GalleryItem`:** `{ id, tenant_id, gallery_id, title, caption, image_url, alt_text, display_order, metadata, created_at, updated_at, deleted_at }`.
-- **Webhooks:** mutar/agregar/reordenar/eliminar ítems en una galería `PUBLISHED` dispara `gallery.updated`; cambios en `DRAFT` nunca disparan Deploy Hooks.
+- **`Gallery`:** `{ id, tenant_id, slug, title, description, cover_image_url, status: "DRAFT"|"PUBLISHED", display_order, event_date: YYYY-MM-DD|null, category, tags[], location, credit, is_featured, seo: ArticleSeo, metadata, published_at, updated_by, created_at, updated_at, deleted_at, items_count, items?: GalleryItem[] }`.
+- **`GalleryItem`:** `{ id, tenant_id, gallery_id, title, caption, image_url, alt_text, display_order, metadata: { credit?, location?, ... }, created_at, updated_at, deleted_at }`.
+- **Auto-portada inteligente:** al agregar ítems vía `POST /items` o `POST /items/batch`, si `galleries.cover_image_url` es `NULL`, se asigna automáticamente la `image_url` del primer ítem dentro de la misma transacción RLS sin sobreescribir portadas ya definidas.
+- **Webhooks:** mutar/agregar (unitario o batch)/reordenar/eliminar ítems en una galería `PUBLISHED` dispara un único `gallery.updated`; cambios en `DRAFT` nunca disparan Deploy Hooks.
 
 #### D. Deploy Hooks (`publish_webhooks`)
 | Método y Ruta | Scope | Request | Response (`2xx`) |

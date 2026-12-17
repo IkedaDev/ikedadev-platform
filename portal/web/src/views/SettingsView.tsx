@@ -194,10 +194,16 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
 
   const handleToggleFeature = (key: keyof TenantFeatures) => {
     if (!canEditModules) return;
-    setFeatures((prev) => ({
-      ...prev,
-      [key]: !prev[key],
-    }));
+    setFeatures((prev) => {
+      const currentlyOn =
+        key === 'gallery' || key === 'billing' || key === 'notifications'
+          ? prev[key] === true
+          : prev[key] !== false;
+      return {
+        ...prev,
+        [key]: !currentlyOn,
+      };
+    });
     onDirtyChange?.(true);
   };
 

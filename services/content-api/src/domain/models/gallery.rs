@@ -1,7 +1,11 @@
-use chrono::{DateTime, Utc};
+use crate::domain::models::ArticleSeo;
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
+
+/// Structured SEO metadata for a gallery (shares the exact contract of `ArticleSeo`).
+pub type GallerySeo = ArticleSeo;
 
 /// Publication lifecycle status of a photo gallery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -31,6 +35,7 @@ impl GalleryStatus {
 }
 
 /// Individual image item belonging to a multi-tenant gallery.
+/// Domain-agnostic: optional per-photo `credit` / `location` live inside `metadata` JSONB.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct GalleryItem {
     pub id: Uuid,
@@ -58,6 +63,13 @@ pub struct Gallery {
     pub cover_image_url: Option<String>,
     pub status: GalleryStatus,
     pub display_order: i32,
+    pub event_date: Option<NaiveDate>,
+    pub category: Option<String>,
+    pub tags: Vec<String>,
+    pub location: Option<String>,
+    pub credit: Option<String>,
+    pub is_featured: bool,
+    pub seo: GallerySeo,
     pub metadata: serde_json::Value,
     pub published_at: Option<DateTime<Utc>>,
     pub updated_by: Option<Uuid>,

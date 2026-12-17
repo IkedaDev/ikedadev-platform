@@ -1,9 +1,11 @@
 use super::state::AppState;
 use crate::application::use_cases::{
-    gallery_use_cases, CreateGalleryCommand, CreateGalleryItemCommand, ReorderGalleryItemsCommand,
-    UpdateGalleryCommand, UpdateGalleryItemCommand, UpdateGalleryStatusCommand,
+    gallery_use_cases, BatchCreateGalleryItemsCommand, CreateGalleryCommand,
+    CreateGalleryItemCommand, ReorderGalleryItemsCommand, UpdateGalleryCommand,
+    UpdateGalleryItemCommand, UpdateGalleryStatusCommand,
 };
 use crate::domain::models::{Gallery, GalleryItem, GalleryStatus};
+use crate::domain::ports::GalleryListFilter;
 use axum::{
     extract::{Path, Query, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
@@ -18,6 +20,10 @@ use uuid::Uuid;
 #[derive(Debug, Deserialize)]
 pub struct ListGalleriesQuery {
     pub status: Option<String>,
+    pub category: Option<String>,
+    pub tag: Option<String>,
+    pub featured: Option<bool>,
+    pub year: Option<i32>,
     #[serde(default)]
     pub include_items: Option<bool>,
 }
@@ -40,12 +46,16 @@ fn etag_matches(headers: &HeaderMap, etag_value: &str) -> bool {
     tag = "Galleries",
     params(
         ("status" = Option<String>, Query, description = "Optional filter: PUBLISHED or DRAFT"),
+        ("category" = Option<String>, Query, description = "Optional exact case-insensitive category filter"),
+        ("tag" = Option<String>, Query, description = "Optional tag membership filter"),
+        ("featured" = Option<bool>, Query, description = "Optional featured filter (true or false)"),
+        ("year" = Option<i32>, Query, description = "Optional event_date year filter (YYYY)"),
         ("include_items" = Option<bool>, Query, description = "When true, embeds ordered gallery items in each gallery")
     ),
     responses(
-        (status = 200, description = "List of galleries ordered by display_order ASC (includes ETag and Cache-Control when status=PUBLISHED)", body = ApiResponse<Vec<Gallery>>),
+        (status = 200, description = "List of galleries ordered by is_featured DESC, event_date DESC, display_order ASC (includes ETag and Cache-Control when status=PUBLISHED)", body = ApiResponse<Vec<Gallery>>),
         (status = 304, description = "Not Modified (ETag matched when status=PUBLISHED)"),
-        (status = 400, description = "Invalid status query parameter"),
+        (status = 400, description = "Invalid query parameter"),
         (status = 403, description = "Gallery module disabled (MODULE_DISABLED) or missing scope")
     )
 )]
@@ -69,16 +79,37 @@ pub async fn list_galleries(
         None => None,
     };
 
-    let include_items = query.include_items.unwrap_or(false);
+    let filter = GalleryListFilter {
+        status,
+        category: query
+            .category
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
+        tag: query
+            .tag
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
+        featured: query.featured,
+        year: query.year,
+        include_items: query.include_items.unwrap_or(false),
+    };
+
     let galleries =
-        gallery_use_cases::list_galleries(state.gallery_repo.as_ref(), &ctx, status, include_items)
-            .await?;
+        gallery_use_cases::list_galleries(state.gallery_repo.as_ref(), &ctx, &filter).await?;
 
     if status == Some(GalleryStatus::Published) {
         let mut etag_seed = format!(
-            "tenant:{}:include_items:{}:count:{}",
+            "tenant:{}:cat:{:?}:tag:{:?}:feat:{:?}:yr:{:?}:inc:{}:count:{}",
             ctx.tenant_id,
-            include_items,
+            filter.category,
+            filter.tag,
+            filter.featured,
+            filter.year,
+            filter.include_items,
             galleries.len()
         );
         for g in &galleries {
@@ -330,7 +361,7 @@ pub async fn delete_gallery(
     params(("id" = Uuid, Path, description = "Gallery UUID")),
     request_body = CreateGalleryItemCommand,
     responses(
-        (status = 201, description = "Gallery item added", body = ApiResponse<GalleryItem>),
+        (status = 201, description = "Gallery item added (auto-sets gallery cover_image_url if NULL)", body = ApiResponse<GalleryItem>),
         (status = 400, description = "Validation error"),
         (status = 403, description = "Insufficient permissions"),
         (status = 404, description = "Gallery not found")
@@ -355,6 +386,42 @@ pub async fn add_gallery_item(
     Ok((
         StatusCode::CREATED,
         ApiResponse::created(item, "Gallery item added successfully"),
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/galleries/{id}/items/batch",
+    tag = "Galleries",
+    params(("id" = Uuid, Path, description = "Gallery UUID")),
+    request_body = BatchCreateGalleryItemsCommand,
+    responses(
+        (status = 201, description = "Batch of 1..=50 gallery items added atomically (auto-sets cover_image_url if NULL and triggers at most 1 webhook)", body = ApiResponse<Vec<GalleryItem>>),
+        (status = 400, description = "Validation error"),
+        (status = 403, description = "Insufficient permissions"),
+        (status = 404, description = "Gallery not found"),
+        (status = 422, description = "Batch empty or exceeds 50 items")
+    )
+)]
+pub async fn add_gallery_items_batch(
+    State(state): State<AppState>,
+    ctx: TenantContext,
+    Path(id): Path<Uuid>,
+    Json(cmd): Json<BatchCreateGalleryItemsCommand>,
+) -> Result<(StatusCode, ApiResponse<Vec<GalleryItem>>), AppError> {
+    let items = gallery_use_cases::add_gallery_items_batch(
+        state.gallery_repo.as_ref(),
+        state.webhook_repo.clone(),
+        state.webhook_scheduler.clone(),
+        &ctx,
+        id,
+        cmd,
+        state.allow_http_urls,
+    )
+    .await?;
+    Ok((
+        StatusCode::CREATED,
+        ApiResponse::created(items, "Gallery items batch added successfully"),
     ))
 }
 

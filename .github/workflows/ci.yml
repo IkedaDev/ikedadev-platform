@@ -5,10 +5,12 @@ on:
     branches: [main, develop]
     paths-ignore:
       - "packages/sdk/**"
+      - "examples/**"
   push:
     branches: [main, develop]
     paths-ignore:
       - "packages/sdk/**"
+      - "examples/**"
 
 permissions:
   contents: read

@@ -1,0 +1,50 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import { getCatalogItems, getSiteAvailabilityStatus, isAllowHttpUrls } from '../../lib/ikeda';
+import { formatClp, sanitizeImageUrl } from '../../lib/url';
+
+const siteStatus = await getSiteAvailabilityStatus();
+const allowHttp = isAllowHttpUrls();
+const items = siteStatus.suspended ? [] : await getCatalogItems();
+const products = items.filter((i) => i.item_type === 'PRODUCT');
+---
+
+<Layout title="Tienda Botánica | Kōan Studio" activePath="/productos">
+  <section class="section">
+    <div class="container">
+      <span class="eyebrow">Tienda Botánica</span>
+      <h1 class="h1">Productos artesanales</h1>
+      <p class="lead">
+        Aceites esenciales, infusiones y bálsamos elaborados en pequeños lotes para extender tu ritual en casa.
+      </p>
+
+      <div class="grid-3">
+        {products.map((prd) => {
+          const img = sanitizeImageUrl(prd.image_url, allowHttp);
+          return (
+            <article class="card">
+              {img && (
+                <div class="card-media">
+                  <img src={img} alt={prd.name} referrerpolicy="no-referrer" loading="lazy" />
+                </div>
+              )}
+              <div class="card-body">
+                <div class="row-between">
+                  <span class="pill">
+                    {prd.variants.length > 0 ? `${prd.variants.length} presentaciones` : 'Disponible'}
+                  </span>
+                  <span class="price">{formatClp(prd.base_price, prd.currency)}</span>
+                </div>
+                <h2 class="card-title">{prd.name}</h2>
+                {prd.description && <p class="card-desc">{prd.description}</p>}
+                <a class="btn btn-secondary" href={`/productos/${encodeURIComponent(prd.id)}`}>
+                  Ver producto
+                </a>
+              </div>
+            </article>
+          );
+        })}
+      </div>
+    </div>
+  </section>
+</Layout>

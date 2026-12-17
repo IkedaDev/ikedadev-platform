@@ -1,0 +1,82 @@
+---
+import type { CatalogItem } from '@ikedadev/sdk';
+import Layout from '../../layouts/Layout.astro';
+import { getCatalogItems, getSiteAvailabilityStatus, isAllowHttpUrls } from '../../lib/ikeda';
+import { formatClp, sanitizeImageUrl } from '../../lib/url';
+
+export async function getStaticPaths() {
+  const siteStatus = await getSiteAvailabilityStatus();
+  if (siteStatus.suspended) return [];
+
+  const items = await getCatalogItems();
+  return items
+    .filter((i) => i.item_type === 'PRODUCT')
+    .map((product) => ({
+      params: { id: product.id },
+      props: { product },
+    }));
+}
+
+interface Props {
+  product: CatalogItem;
+}
+
+const { product } = Astro.props;
+const allowHttp = isAllowHttpUrls();
+const mainImg = sanitizeImageUrl(product.image_url, allowHttp);
+const gallery = (product.gallery_urls ?? [])
+  .map((u) => sanitizeImageUrl(u, allowHttp))
+  .filter((u): u is string => Boolean(u));
+---
+
+<Layout title={`${product.name} | Kōan Studio`} activePath="/productos">
+  <section class="section">
+    <div class="container">
+      <a class="btn btn-secondary" href="/productos">← Volver a productos</a>
+      <div class="grid-2" style="margin-top: 24px;">
+        <div class="form-stack">
+          {mainImg && (
+            <div class="card">
+              <div class="card-media">
+                <img src={mainImg} alt={product.name} referrerpolicy="no-referrer" />
+              </div>
+            </div>
+          )}
+          {gallery.length > 0 && (
+            <div class="grid-2">
+              {gallery.map((url, idx) => (
+                <div class="card">
+                  <div class="card-media">
+                    <img src={url} alt={`${product.name} vista ${idx + 2}`} referrerpolicy="no-referrer" loading="lazy" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div class="form-stack">
+          <span class="eyebrow">Tienda Botánica</span>
+          <h1 class="h1">{product.name}</h1>
+          <div class="price">{formatClp(product.base_price, product.currency)}</div>
+          {product.description && <p class="lead">{product.description}</p>}
+
+          {product.variants.length > 0 && (
+            <div class="form-stack">
+              <strong>Presentaciones disponibles:</strong>
+              <div class="row-gap">
+                {product.variants.map((v) => (
+                  <span class="pill">
+                    {v.name} — {formatClp(v.price_override ?? product.base_price, product.currency)}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <a class="btn btn-primary" href="/contacto">Consultar disponibilidad en estudio</a>
+        </div>
+      </div>
+    </div>
+  </section>
+</Layout>

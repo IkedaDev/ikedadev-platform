@@ -3,14 +3,15 @@ use crate::application::rbac::{
     has_gallery_publish, require_gallery_publish, require_gallery_read, require_gallery_write,
 };
 use crate::application::use_cases::webhook_use_cases::dispatch_gallery_webhooks_async;
-use crate::domain::models::{Gallery, GalleryItem, GalleryStatus, WebhookEvent};
+use crate::domain::models::{Gallery, GalleryItem, GallerySeo, GalleryStatus, WebhookEvent};
 use crate::domain::ports::{
-    CreateGalleryData, CreateGalleryItemData, GalleryRepository, UpdateGalleryData,
-    UpdateGalleryItemData, WebhookRepository,
+    CreateGalleryData, CreateGalleryItemData, GalleryListFilter, GalleryRepository,
+    UpdateGalleryData, UpdateGalleryItemData, WebhookRepository,
 };
 use crate::domain::services::{
-    normalize_slug, validate_json_size, validate_public_url, MAX_METADATA_JSON_BYTES,
+    normalize_slug, validate_json_size, validate_public_url, validate_seo, MAX_METADATA_JSON_BYTES,
 };
+use chrono::NaiveDate;
 use ikeda_core::error::AppError;
 use ikeda_core::tenant::TenantContext;
 use ikeda_core::webhooks::WebhookDelayScheduler;
@@ -28,6 +29,18 @@ pub const MAX_GALLERY_TITLE_LEN: usize = 255;
 pub const MAX_GALLERY_TEXT_LEN: usize = 4000;
 /// Maximum length for item `alt_text`.
 pub const MAX_GALLERY_ALT_TEXT_LEN: usize = 255;
+/// Maximum length for gallery `category`.
+pub const MAX_GALLERY_CATEGORY_LEN: usize = 100;
+/// Maximum length for gallery `location`.
+pub const MAX_GALLERY_LOCATION_LEN: usize = 255;
+/// Maximum length for gallery `credit`.
+pub const MAX_GALLERY_CREDIT_LEN: usize = 150;
+/// Maximum number of tags per gallery.
+pub const MAX_GALLERY_TAGS: usize = 20;
+/// Maximum length for a single gallery tag.
+pub const MAX_GALLERY_TAG_LEN: usize = 60;
+/// Maximum number of items allowed in a single atomic batch upload request.
+pub const MAX_BATCH_GALLERY_ITEMS: usize = 50;
 /// Maximum number of items allowed in a single atomic reorder request.
 pub const MAX_REORDER_ITEMS: usize = 200;
 
@@ -43,6 +56,20 @@ pub struct CreateGalleryCommand {
     #[serde(default)]
     pub display_order: Option<i32>,
     #[serde(default)]
+    pub event_date: Option<NaiveDate>,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
+    pub credit: Option<String>,
+    #[serde(default)]
+    pub is_featured: Option<bool>,
+    #[serde(default)]
+    pub seo: Option<GallerySeo>,
+    #[serde(default)]
     pub metadata: Option<serde_json::Value>,
 }
 
@@ -55,6 +82,17 @@ pub struct UpdateGalleryCommand {
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub cover_image_url: Option<Option<String>>,
     pub display_order: Option<i32>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub event_date: Option<Option<NaiveDate>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub category: Option<Option<String>>,
+    pub tags: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub location: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub credit: Option<Option<String>>,
+    pub is_featured: Option<bool>,
+    pub seo: Option<GallerySeo>,
     pub metadata: Option<serde_json::Value>,
 }
 
@@ -76,6 +114,11 @@ pub struct CreateGalleryItemCommand {
     pub display_order: Option<i32>,
     #[serde(default)]
     pub metadata: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct BatchCreateGalleryItemsCommand {
+    pub items: Vec<CreateGalleryItemCommand>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
@@ -118,6 +161,35 @@ fn validate_optional_text(
     }
 }
 
+fn validate_tags(raw_tags: Vec<String>) -> Result<Vec<String>, AppError> {
+    let mut normalized = Vec::with_capacity(raw_tags.len().min(MAX_GALLERY_TAGS));
+    let mut seen = HashSet::new();
+
+    for raw in raw_tags {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.chars().count() > MAX_GALLERY_TAG_LEN {
+            return Err(AppError::BadRequest(format!(
+                "tag exceeds maximum length of {MAX_GALLERY_TAG_LEN} characters"
+            )));
+        }
+        let key = trimmed.to_ascii_lowercase();
+        if seen.insert(key) {
+            normalized.push(trimmed.to_string());
+        }
+    }
+
+    if normalized.len() > MAX_GALLERY_TAGS {
+        return Err(AppError::BadRequest(format!(
+            "tags cannot exceed {MAX_GALLERY_TAGS} items"
+        )));
+    }
+
+    Ok(normalized)
+}
+
 fn validate_metadata_object(
     value: serde_json::Value,
     field_name: &str,
@@ -154,11 +226,17 @@ fn ensure_can_mutate_gallery(ctx: &TenantContext, gallery: &Gallery) -> Result<(
 pub async fn list_galleries(
     repo: &dyn GalleryRepository,
     ctx: &TenantContext,
-    status: Option<GalleryStatus>,
-    include_items: bool,
+    filter: &GalleryListFilter,
 ) -> Result<Vec<Gallery>, AppError> {
     require_gallery_read(ctx)?;
-    repo.list(ctx.tenant_id, status, include_items).await
+    if let Some(year) = filter.year {
+        if !(1900..=2100).contains(&year) {
+            return Err(AppError::BadRequest(
+                "year must be between 1900 and 2100".to_string(),
+            ));
+        }
+    }
+    repo.list(ctx.tenant_id, filter).await
 }
 
 pub async fn get_gallery(
@@ -216,6 +294,13 @@ pub async fn create_gallery(
         )?),
         _ => None,
     };
+    let category = validate_optional_text(cmd.category, "category", MAX_GALLERY_CATEGORY_LEN)?;
+    let tags = validate_tags(cmd.tags.unwrap_or_default())?;
+    let location = validate_optional_text(cmd.location, "location", MAX_GALLERY_LOCATION_LEN)?;
+    let credit = validate_optional_text(cmd.credit, "credit", MAX_GALLERY_CREDIT_LEN)?;
+    let seo = cmd.seo.unwrap_or_default();
+    validate_seo(&seo, allow_http_urls)?;
+
     let metadata = match cmd.metadata {
         Some(v) => validate_metadata_object(v, "metadata")?,
         None => serde_json::json!({}),
@@ -229,6 +314,13 @@ pub async fn create_gallery(
         description,
         cover_image_url,
         display_order: cmd.display_order.unwrap_or(0),
+        event_date: cmd.event_date,
+        category,
+        tags,
+        location,
+        credit,
+        is_featured: cmd.is_featured.unwrap_or(false),
+        seo,
         metadata,
         updated_by: ctx.user_id,
     })
@@ -290,6 +382,46 @@ pub async fn update_gallery(
         None => None,
     };
 
+    let category = match cmd.category {
+        Some(inner) => Some(validate_optional_text(
+            inner,
+            "category",
+            MAX_GALLERY_CATEGORY_LEN,
+        )?),
+        None => None,
+    };
+
+    let tags = match cmd.tags {
+        Some(raw) => Some(validate_tags(raw)?),
+        None => None,
+    };
+
+    let location = match cmd.location {
+        Some(inner) => Some(validate_optional_text(
+            inner,
+            "location",
+            MAX_GALLERY_LOCATION_LEN,
+        )?),
+        None => None,
+    };
+
+    let credit = match cmd.credit {
+        Some(inner) => Some(validate_optional_text(
+            inner,
+            "credit",
+            MAX_GALLERY_CREDIT_LEN,
+        )?),
+        None => None,
+    };
+
+    let seo = match cmd.seo {
+        Some(s) => {
+            validate_seo(&s, allow_http_urls)?;
+            Some(s)
+        }
+        None => None,
+    };
+
     let metadata = match cmd.metadata {
         Some(v) => Some(validate_metadata_object(v, "metadata")?),
         None => None,
@@ -305,6 +437,13 @@ pub async fn update_gallery(
                 description,
                 cover_image_url,
                 display_order: cmd.display_order,
+                event_date: cmd.event_date,
+                category,
+                tags,
+                location,
+                credit,
+                is_featured: cmd.is_featured,
+                seo,
                 metadata,
                 updated_by: ctx.user_id,
             },
@@ -401,6 +540,33 @@ pub async fn delete_gallery(
     Ok(())
 }
 
+fn validate_create_item_command(
+    tenant_id: Uuid,
+    gallery_id: Uuid,
+    cmd: CreateGalleryItemCommand,
+    allow_http_urls: bool,
+) -> Result<CreateGalleryItemData, AppError> {
+    let image_url = validate_public_url(&cmd.image_url, "image_url", allow_http_urls)?;
+    let title = validate_optional_text(cmd.title, "title", MAX_GALLERY_TITLE_LEN)?;
+    let caption = validate_optional_text(cmd.caption, "caption", MAX_GALLERY_TEXT_LEN)?;
+    let alt_text = validate_optional_text(cmd.alt_text, "alt_text", MAX_GALLERY_ALT_TEXT_LEN)?;
+    let metadata = match cmd.metadata {
+        Some(v) => validate_metadata_object(v, "metadata")?,
+        None => serde_json::json!({}),
+    };
+
+    Ok(CreateGalleryItemData {
+        tenant_id,
+        gallery_id,
+        title,
+        caption,
+        image_url,
+        alt_text,
+        display_order: cmd.display_order,
+        metadata,
+    })
+}
+
 pub async fn add_gallery_item(
     repo: &dyn GalleryRepository,
     webhook_repo: Arc<dyn WebhookRepository>,
@@ -419,27 +585,8 @@ pub async fn add_gallery_item(
 
     ensure_can_mutate_gallery(ctx, &gallery)?;
 
-    let image_url = validate_public_url(&cmd.image_url, "image_url", allow_http_urls)?;
-    let title = validate_optional_text(cmd.title, "title", MAX_GALLERY_TITLE_LEN)?;
-    let caption = validate_optional_text(cmd.caption, "caption", MAX_GALLERY_TEXT_LEN)?;
-    let alt_text = validate_optional_text(cmd.alt_text, "alt_text", MAX_GALLERY_ALT_TEXT_LEN)?;
-    let metadata = match cmd.metadata {
-        Some(v) => validate_metadata_object(v, "metadata")?,
-        None => serde_json::json!({}),
-    };
-
-    let item = repo
-        .create_item(CreateGalleryItemData {
-            tenant_id: ctx.tenant_id,
-            gallery_id,
-            title,
-            caption,
-            image_url,
-            alt_text,
-            display_order: cmd.display_order,
-            metadata,
-        })
-        .await?;
+    let data = validate_create_item_command(ctx.tenant_id, gallery_id, cmd, allow_http_urls)?;
+    let item = repo.create_item(data).await?;
 
     if gallery.status == GalleryStatus::Published {
         dispatch_gallery_webhooks_async(
@@ -453,6 +600,66 @@ pub async fn add_gallery_item(
     }
 
     Ok(item)
+}
+
+pub async fn add_gallery_items_batch(
+    repo: &dyn GalleryRepository,
+    webhook_repo: Arc<dyn WebhookRepository>,
+    webhook_scheduler: Arc<dyn WebhookDelayScheduler>,
+    ctx: &TenantContext,
+    gallery_id: Uuid,
+    cmd: BatchCreateGalleryItemsCommand,
+    allow_http_urls: bool,
+) -> Result<Vec<GalleryItem>, AppError> {
+    require_gallery_write(ctx)?;
+
+    if cmd.items.is_empty() {
+        return Err(AppError::validation(
+            "items must contain at least one image",
+            Vec::new(),
+        ));
+    }
+    if cmd.items.len() > MAX_BATCH_GALLERY_ITEMS {
+        return Err(AppError::validation(
+            format!("items cannot exceed {MAX_BATCH_GALLERY_ITEMS} images per batch request"),
+            Vec::new(),
+        ));
+    }
+
+    let gallery = repo
+        .find_by_id(ctx.tenant_id, gallery_id, false)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("Gallery '{gallery_id}' not found")))?;
+
+    ensure_can_mutate_gallery(ctx, &gallery)?;
+
+    let mut validated = Vec::with_capacity(cmd.items.len());
+    for item_cmd in cmd.items {
+        validated.push(validate_create_item_command(
+            ctx.tenant_id,
+            gallery_id,
+            item_cmd,
+            allow_http_urls,
+        )?);
+    }
+
+    let created = repo
+        .create_items_batch(ctx.tenant_id, gallery_id, validated)
+        .await?;
+
+    // Single webhook dispatch for the entire batch if gallery is PUBLISHED
+    if gallery.status == GalleryStatus::Published {
+        dispatch_gallery_webhooks_async(
+            webhook_repo,
+            webhook_scheduler,
+            ctx.tenant_id,
+            WebhookEvent::GalleryUpdated,
+            gallery.id,
+            gallery.slug,
+        );
+    }
+
+    Ok(created)
 }
 
 #[allow(clippy::too_many_arguments)]

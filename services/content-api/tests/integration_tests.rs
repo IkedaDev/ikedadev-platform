@@ -63,6 +63,7 @@ fn test_content_openapi_spec_generation() {
         "/v1/galleries/{id}",
         "/v1/galleries/{id}/status",
         "/v1/galleries/{id}/items",
+        "/v1/galleries/{id}/items/batch",
         "/v1/galleries/{id}/items/reorder",
         "/v1/galleries/{id}/items/{item_id}",
     ] {
@@ -972,14 +973,15 @@ async fn test_gallery_rls_isolation_caching_and_lifecycle() {
         }
     };
 
-    let galleries_table: Option<String> =
-        sqlx::query_scalar("SELECT to_regclass('public.galleries')::text")
-            .fetch_one(&pool)
-            .await
-            .unwrap_or(None);
-    if galleries_table.is_none() {
+    let galleries_enhanced: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'galleries' AND column_name = 'credit')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap_or(false);
+    if !galleries_enhanced {
         eprintln!(
-            "Table 'public.galleries' not migrated yet in local content_db ({db_url}). Skipping live gallery RLS test."
+            "Enhanced 'public.galleries' columns not migrated yet in local content_db ({db_url}). Skipping live gallery RLS test."
         );
         return;
     }
@@ -1035,6 +1037,13 @@ async fn test_gallery_rls_isolation_caching_and_lifecycle() {
         description: Some("Album oficial".to_string()),
         cover_image_url: Some("https://cdn.example.com/cover.webp".to_string()),
         display_order: Some(0),
+        event_date: None,
+        category: Some("Eventos".to_string()),
+        tags: Some(vec!["2026".to_string()]),
+        location: Some("Auditorio Central".to_string()),
+        credit: Some("Equipo Foto".to_string()),
+        is_featured: Some(true),
+        seo: None,
         metadata: None,
     };
     let res_create = app
@@ -1166,6 +1175,47 @@ async fn test_gallery_rls_isolation_caching_and_lifecycle() {
         .await
         .unwrap();
     assert_eq!(res_b_add_item.status(), StatusCode::NOT_FOUND);
+
+    // 4b. Tenant B cannot batch-add items into Tenant A's gallery (RLS isolation on items/batch)
+    let batch_payload = serde_json::json!({
+        "items": [
+            {
+                "image_url": "https://cdn.example.com/photo-batch-1.webp",
+                "title": "Batch 1",
+                "metadata": { "credit": "Foto Studio", "location": "Sala A" }
+            }
+        ]
+    });
+    let res_b_batch = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/v1/galleries/{gallery_id}/items/batch"))
+                .header(HEADER_API_KEY, &key_b)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&batch_payload).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_b_batch.status(), StatusCode::NOT_FOUND);
+
+    // Tenant A can batch-add items into its own gallery
+    let res_a_batch = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/v1/galleries/{gallery_id}/items/batch"))
+                .header(HEADER_API_KEY, &key_a)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&batch_payload).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_a_batch.status(), StatusCode::CREATED);
 
     // 5. ETag + Cache-Control + 304 Not Modified on PUBLISHED list & by-slug
     let res_list_pub = app
