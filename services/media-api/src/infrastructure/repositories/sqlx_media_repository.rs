@@ -1,5 +1,7 @@
 use super::criteria_sql::{append_filter_group, append_order_by};
-use crate::domain::models::{MediaAsset, MediaContext, MediaStatus, TenantQuotaLimits};
+use crate::domain::models::{
+    AssetKind, MediaAsset, MediaContext, MediaStatus, MediaVisibility, TenantQuotaLimits,
+};
 use crate::domain::ports::{
     ConfirmMediaData, CreatePendingMediaData, MediaRepository, UpdateMediaData,
 };
@@ -17,6 +19,8 @@ struct MediaRow {
     tenant_id: Uuid,
     storage_provider: String,
     context: String,
+    asset_kind: String,
+    visibility: String,
     status: String,
     file_name: String,
     storage_key: String,
@@ -42,6 +46,8 @@ impl TryFrom<MediaRow> for MediaAsset {
             tenant_id: r.tenant_id,
             storage_provider: r.storage_provider,
             context: MediaContext::parse(&r.context)?,
+            asset_kind: AssetKind::parse(&r.asset_kind)?,
+            visibility: MediaVisibility::parse(&r.visibility)?,
             status: MediaStatus::parse(&r.status)?,
             file_name: r.file_name,
             storage_key: r.storage_key,
@@ -94,12 +100,12 @@ impl MediaRepository for SqlxMediaRepository {
         let row = sqlx::query_as::<_, MediaRow>(
             r#"
             INSERT INTO media_assets (
-                id, tenant_id, storage_provider, context, status,
+                id, tenant_id, storage_provider, context, asset_kind, visibility, status,
                 file_name, storage_key, public_url, mime_type, size_bytes, uploaded_by
             )
-            VALUES ($1, $2, $3, $4, 'PENDING', $5, $6, $7, $8, $9, $10)
+            VALUES ($1, $2, $3, $4, $5, $6, 'PENDING', $7, $8, $9, $10, $11, $12)
             RETURNING
-                id, tenant_id, storage_provider, context, status,
+                id, tenant_id, storage_provider, context, asset_kind, visibility, status,
                 file_name, storage_key, public_url, mime_type, size_bytes,
                 width, height, alt_text, metadata, uploaded_by,
                 created_at, updated_at, deleted_at
@@ -109,6 +115,8 @@ impl MediaRepository for SqlxMediaRepository {
         .bind(data.tenant_id)
         .bind(&data.storage_provider)
         .bind(data.context.as_str())
+        .bind(data.asset_kind.as_str())
+        .bind(data.visibility.as_str())
         .bind(&data.file_name)
         .bind(&data.storage_key)
         .bind(&data.public_url)
@@ -137,14 +145,15 @@ impl MediaRepository for SqlxMediaRepository {
             UPDATE media_assets
             SET
                 status = 'READY',
-                alt_text = COALESCE($3, alt_text),
-                width = COALESCE($4, width),
-                height = COALESCE($5, height),
-                metadata = COALESCE($6, metadata),
+                size_bytes = $3,
+                alt_text = COALESCE($4, alt_text),
+                width = COALESCE($5, width),
+                height = COALESCE($6, height),
+                metadata = COALESCE($7, metadata),
                 updated_at = NOW()
             WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL
             RETURNING
-                id, tenant_id, storage_provider, context, status,
+                id, tenant_id, storage_provider, context, asset_kind, visibility, status,
                 file_name, storage_key, public_url, mime_type, size_bytes,
                 width, height, alt_text, metadata, uploaded_by,
                 created_at, updated_at, deleted_at
@@ -152,6 +161,7 @@ impl MediaRepository for SqlxMediaRepository {
         )
         .bind(asset_id)
         .bind(tenant_id)
+        .bind(data.verified_size_bytes)
         .bind(&data.alt_text)
         .bind(data.width)
         .bind(data.height)
@@ -172,7 +182,7 @@ impl MediaRepository for SqlxMediaRepository {
         let row = sqlx::query_as::<_, MediaRow>(
             r#"
             SELECT
-                id, tenant_id, storage_provider, context, status,
+                id, tenant_id, storage_provider, context, asset_kind, visibility, status,
                 file_name, storage_key, public_url, mime_type, size_bytes,
                 width, height, alt_text, metadata, uploaded_by,
                 created_at, updated_at, deleted_at
@@ -201,7 +211,7 @@ impl MediaRepository for SqlxMediaRepository {
         let row = sqlx::query_as::<_, MediaRow>(
             r#"
             SELECT
-                id, tenant_id, storage_provider, context, status,
+                id, tenant_id, storage_provider, context, asset_kind, visibility, status,
                 file_name, storage_key, public_url, mime_type, size_bytes,
                 width, height, alt_text, metadata, uploaded_by,
                 created_at, updated_at, deleted_at
@@ -255,7 +265,7 @@ impl MediaRepository for SqlxMediaRepository {
         let rows = sqlx::query_as::<_, MediaRow>(
             r#"
             SELECT
-                id, tenant_id, storage_provider, context, status,
+                id, tenant_id, storage_provider, context, asset_kind, visibility, status,
                 file_name, storage_key, public_url, mime_type, size_bytes,
                 width, height, alt_text, metadata, uploaded_by,
                 created_at, updated_at, deleted_at
@@ -312,7 +322,7 @@ impl MediaRepository for SqlxMediaRepository {
         let mut data_qb: QueryBuilder<'_, Postgres> = QueryBuilder::new(
             r#"
             SELECT
-                id, tenant_id, storage_provider, context, status,
+                id, tenant_id, storage_provider, context, asset_kind, visibility, status,
                 file_name, storage_key, public_url, mime_type, size_bytes,
                 width, height, alt_text, metadata, uploaded_by,
                 created_at, updated_at, deleted_at
@@ -363,7 +373,7 @@ impl MediaRepository for SqlxMediaRepository {
         let existing = sqlx::query_as::<_, MediaRow>(
             r#"
             SELECT
-                id, tenant_id, storage_provider, context, status,
+                id, tenant_id, storage_provider, context, asset_kind, visibility, status,
                 file_name, storage_key, public_url, mime_type, size_bytes,
                 width, height, alt_text, metadata, uploaded_by,
                 created_at, updated_at, deleted_at
@@ -391,7 +401,7 @@ impl MediaRepository for SqlxMediaRepository {
             SET alt_text = $3, context = $4, metadata = $5, updated_at = NOW()
             WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL
             RETURNING
-                id, tenant_id, storage_provider, context, status,
+                id, tenant_id, storage_provider, context, asset_kind, visibility, status,
                 file_name, storage_key, public_url, mime_type, size_bytes,
                 width, height, alt_text, metadata, uploaded_by,
                 created_at, updated_at, deleted_at
@@ -420,7 +430,7 @@ impl MediaRepository for SqlxMediaRepository {
             SET deleted_at = NOW(), updated_at = NOW()
             WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL
             RETURNING
-                id, tenant_id, storage_provider, context, status,
+                id, tenant_id, storage_provider, context, asset_kind, visibility, status,
                 file_name, storage_key, public_url, mime_type, size_bytes,
                 width, height, alt_text, metadata, uploaded_by,
                 created_at, updated_at, deleted_at
@@ -447,7 +457,7 @@ impl MediaRepository for SqlxMediaRepository {
             SET deleted_at = NULL, updated_at = NOW()
             WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NOT NULL
             RETURNING
-                id, tenant_id, storage_provider, context, status,
+                id, tenant_id, storage_provider, context, asset_kind, visibility, status,
                 file_name, storage_key, public_url, mime_type, size_bytes,
                 width, height, alt_text, metadata, uploaded_by,
                 created_at, updated_at, deleted_at
@@ -473,7 +483,7 @@ impl MediaRepository for SqlxMediaRepository {
             DELETE FROM media_assets
             WHERE id = $1 AND tenant_id = $2
             RETURNING
-                id, tenant_id, storage_provider, context, status,
+                id, tenant_id, storage_provider, context, asset_kind, visibility, status,
                 file_name, storage_key, public_url, mime_type, size_bytes,
                 width, height, alt_text, metadata, uploaded_by,
                 created_at, updated_at, deleted_at
@@ -490,6 +500,26 @@ impl MediaRepository for SqlxMediaRepository {
             AppError::DatabaseError(format!("Failed to commit media hard_delete: {e}"))
         })?;
         MediaAsset::try_from(row)
+    }
+
+    async fn delete_pending(&self, tenant_id: Uuid, id: Uuid) -> Result<bool, AppError> {
+        let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
+        let res = sqlx::query(
+            r#"
+            DELETE FROM media_assets
+            WHERE id = $1 AND tenant_id = $2 AND status = 'PENDING'
+            "#,
+        )
+        .bind(id)
+        .bind(tenant_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| map_sqlx_error(e, "Failed to delete rejected pending media asset"))?;
+
+        tx.commit().await.map_err(|e| {
+            AppError::DatabaseError(format!("Failed to commit media delete_pending: {e}"))
+        })?;
+        Ok(res.rows_affected() > 0)
     }
 
     async fn get_usage(
@@ -533,6 +563,62 @@ impl MediaRepository for SqlxMediaRepository {
         tx.commit()
             .await
             .map_err(|e| AppError::DatabaseError(format!("Failed to commit get_usage: {e}")))?;
+
+        let limits = match custom_quota {
+            Some(q) => TenantQuotaLimits {
+                max_storage_bytes: q.max_storage_bytes,
+                max_file_size_bytes: q.max_file_size_bytes,
+            },
+            None => defaults,
+        };
+
+        Ok((agg.used_bytes, agg.asset_count, limits))
+    }
+
+    async fn get_usage_excluding_asset(
+        &self,
+        tenant_id: Uuid,
+        exclude_asset_id: Uuid,
+        defaults: TenantQuotaLimits,
+    ) -> Result<(i64, i64, TenantQuotaLimits), AppError> {
+        let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
+
+        let agg = sqlx::query_as::<_, UsageAggRow>(
+            r#"
+            SELECT
+                COALESCE(SUM(size_bytes), 0)::BIGINT AS used_bytes,
+                COUNT(*)::BIGINT AS asset_count
+            FROM media_assets
+            WHERE tenant_id = $1
+              AND id <> $2
+              AND deleted_at IS NULL
+              AND (
+                  status = 'READY'
+                  OR (status = 'PENDING' AND created_at > NOW() - INTERVAL '15 minutes')
+              )
+            "#,
+        )
+        .bind(tenant_id)
+        .bind(exclude_asset_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| map_sqlx_error(e, "Failed to compute tenant media usage excluding asset"))?;
+
+        let custom_quota = sqlx::query_as::<_, QuotaRow>(
+            r#"
+            SELECT max_storage_bytes, max_file_size_bytes
+            FROM tenant_quotas
+            WHERE tenant_id = $1
+            "#,
+        )
+        .bind(tenant_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| map_sqlx_error(e, "Failed to read tenant quota"))?;
+
+        tx.commit().await.map_err(|e| {
+            AppError::DatabaseError(format!("Failed to commit get_usage_excluding_asset: {e}"))
+        })?;
 
         let limits = match custom_quota {
             Some(q) => TenantQuotaLimits {

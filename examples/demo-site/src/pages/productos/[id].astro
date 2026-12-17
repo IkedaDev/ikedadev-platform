@@ -27,18 +27,57 @@ const mainImg = sanitizeImageUrl(product.image_url, allowHttp);
 const gallery = (product.gallery_urls ?? [])
   .map((u) => sanitizeImageUrl(u, allowHttp))
   .filter((u): u is string => Boolean(u));
+
+const optionSchema = product.option_schema ?? [];
+const allVariants = product.variants ?? [];
+const activeVariants = allVariants.filter((v) => v.is_active);
+const hasMultiAxis = optionSchema.length > 0 && allVariants.length > 0;
+const defaultVariant = activeVariants[0] ?? allVariants[0] ?? null;
+
+const initialPrice = defaultVariant?.price_override ?? product.base_price;
+const initialSku = defaultVariant?.sku ?? product.sku;
+const initialImg =
+  sanitizeImageUrl(defaultVariant?.image_url, allowHttp) ?? mainImg;
+
+const clientPayload = {
+  basePrice: product.base_price,
+  currency: product.currency,
+  baseSku: product.sku,
+  baseImage: mainImg,
+  allowHttp,
+  optionSchema,
+  variants: allVariants.map((v) => ({
+    id: v.id,
+    name: v.name,
+    sku: v.sku,
+    price_override: v.price_override,
+    attributes: v.attributes ?? {},
+    image_url: sanitizeImageUrl(v.image_url, allowHttp),
+    is_active: v.is_active,
+  })),
+};
 ---
 
 <Layout title={`${product.name} | Kōan Studio`} activePath="/productos">
   <section class="section">
     <div class="container">
       <a class="btn btn-secondary" href="/productos">← Volver a productos</a>
-      <div class="grid-2" style="margin-top: 24px;">
+      <div
+        class="grid-2"
+        style="margin-top: 24px;"
+        id="product-detail-root"
+        data-product-variants={JSON.stringify(clientPayload)}
+      >
         <div class="form-stack">
-          {mainImg && (
+          {initialImg && (
             <div class="card">
               <div class="card-media">
-                <img src={mainImg} alt={product.name} referrerpolicy="no-referrer" />
+                <img
+                  id="product-main-image"
+                  src={initialImg}
+                  alt={product.name}
+                  referrerpolicy="no-referrer"
+                />
               </div>
             </div>
           )}
@@ -47,7 +86,12 @@ const gallery = (product.gallery_urls ?? [])
               {gallery.map((url, idx) => (
                 <div class="card">
                   <div class="card-media">
-                    <img src={url} alt={`${product.name} vista ${idx + 2}`} referrerpolicy="no-referrer" loading="lazy" />
+                    <img
+                      src={url}
+                      alt={`${product.name} vista ${idx + 2}`}
+                      referrerpolicy="no-referrer"
+                      loading="lazy"
+                    />
                   </div>
                 </div>
               ))}
@@ -58,25 +102,218 @@ const gallery = (product.gallery_urls ?? [])
         <div class="form-stack">
           <span class="eyebrow">Tienda Botánica</span>
           <h1 class="h1">{product.name}</h1>
-          <div class="price">{formatClp(product.base_price, product.currency)}</div>
+          <div class="price" id="product-price">
+            {formatClp(initialPrice, product.currency)}
+          </div>
+          {initialSku && (
+            <div class="sku-meta" id="product-sku">
+              SKU: {initialSku}
+            </div>
+          )}
           {product.description && <p class="lead">{product.description}</p>}
 
-          {product.variants.length > 0 && (
-            <div class="form-stack">
-              <strong>Presentaciones disponibles:</strong>
-              <div class="row-gap">
-                {product.variants.map((v) => (
-                  <span class="pill">
+          {hasMultiAxis ? (
+            <div class="form-stack" id="variant-axis-selectors">
+              {optionSchema.map((axis) => {
+                const defaultVal =
+                  defaultVariant?.attributes?.[axis.key] ?? axis.values[0] ?? '';
+                return (
+                  <div class="variant-group" data-axis-group={axis.key}>
+                    <strong class="variant-axis-label">{axis.label}:</strong>
+                    <div class="variant-chips">
+                      {axis.values.map((val) => (
+                        <button
+                          type="button"
+                          class={`variant-chip ${val === defaultVal ? 'is-selected' : ''}`}
+                          data-axis-key={axis.key}
+                          data-axis-value={val}
+                          aria-pressed={val === defaultVal ? 'true' : 'false'}
+                        >
+                          {val}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+              <p class="variant-unavailable" id="variant-unavailable-msg" hidden>
+                Esta combinación no está disponible actualmente.
+              </p>
+            </div>
+          ) : activeVariants.length > 0 ? (
+            <div class="form-stack" id="variant-flat-selectors">
+              <strong class="variant-axis-label">Presentaciones disponibles:</strong>
+              <div class="variant-chips">
+                {activeVariants.map((v, idx) => (
+                  <button
+                    type="button"
+                    class={`variant-chip ${idx === 0 ? 'is-selected' : ''}`}
+                    data-variant-id={v.id}
+                    aria-pressed={idx === 0 ? 'true' : 'false'}
+                  >
                     {v.name} — {formatClp(v.price_override ?? product.base_price, product.currency)}
-                  </span>
+                  </button>
                 ))}
               </div>
             </div>
-          )}
+          ) : null}
 
-          <a class="btn btn-primary" href="/contacto">Consultar disponibilidad en estudio</a>
+          <a class="btn btn-primary" id="product-cta" href="/contacto">
+            Consultar disponibilidad en estudio
+          </a>
         </div>
       </div>
     </div>
   </section>
 </Layout>
+
+<script>
+  (() => {
+    const root = document.getElementById('product-detail-root');
+    if (!root) return;
+    const raw = root.getAttribute('data-product-variants');
+    if (!raw) return;
+
+    interface ClientVariant {
+      id: string;
+      name: string;
+      sku: string | null;
+      price_override: number | null;
+      attributes: Record<string, string>;
+      image_url: string | null;
+      is_active: boolean;
+    }
+
+    interface ClientPayload {
+      basePrice: number;
+      currency: string;
+      baseSku: string | null;
+      baseImage: string | null;
+      allowHttp: boolean;
+      optionSchema: Array<{ key: string; label: string; values: string[] }>;
+      variants: ClientVariant[];
+    }
+
+    const payload = JSON.parse(raw) as ClientPayload;
+    const priceEl = document.getElementById('product-price');
+    const skuEl = document.getElementById('product-sku');
+    const imgEl = document.getElementById('product-main-image') as HTMLImageElement | null;
+    const unavailableEl = document.getElementById('variant-unavailable-msg');
+    const ctaEl = document.getElementById('product-cta') as HTMLAnchorElement | null;
+
+    function formatMoney(amount: number, currency: string): string {
+      const formatted = new Intl.NumberFormat('es-CL', { maximumFractionDigits: 0 }).format(
+        Math.round(amount),
+      );
+      return `$${formatted} ${currency}`;
+    }
+
+    function isSafeClientImageUrl(url: string | null): url is string {
+      if (!url) return false;
+      try {
+        const parsed = new URL(url);
+        if (parsed.protocol === 'https:') return Boolean(parsed.hostname);
+        if (
+          parsed.protocol === 'http:' &&
+          payload.allowHttp &&
+          (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+        ) {
+          return true;
+        }
+        return false;
+      } catch {
+        return false;
+      }
+    }
+
+    function applyVariant(variant: ClientVariant | null, isUnavailable: boolean) {
+      if (priceEl) {
+        const price = variant?.price_override ?? payload.basePrice;
+        priceEl.textContent = formatMoney(price, payload.currency);
+      }
+      if (skuEl) {
+        const sku = variant?.sku ?? payload.baseSku;
+        skuEl.textContent = sku ? `SKU: ${sku}` : '';
+      }
+      if (imgEl) {
+        const candidate = variant?.image_url ?? payload.baseImage;
+        if (isSafeClientImageUrl(candidate)) {
+          imgEl.src = candidate;
+        }
+      }
+      if (unavailableEl) {
+        unavailableEl.hidden = !isUnavailable;
+      }
+      if (ctaEl) {
+        ctaEl.classList.toggle('is-disabled', isUnavailable);
+        ctaEl.setAttribute('aria-disabled', isUnavailable ? 'true' : 'false');
+      }
+    }
+
+    const axisContainer = document.getElementById('variant-axis-selectors');
+    if (axisContainer && payload.optionSchema.length > 0) {
+      const selection: Record<string, string> = {};
+      axisContainer
+        .querySelectorAll<HTMLButtonElement>('button.variant-chip.is-selected')
+        .forEach((btn) => {
+          const k = btn.dataset.axisKey;
+          const v = btn.dataset.axisValue;
+          if (k && v) selection[k] = v;
+        });
+
+      const resolveAndRender = () => {
+        const match =
+          payload.variants.find((variant) =>
+            payload.optionSchema.every(
+              (axis) => variant.attributes[axis.key] === selection[axis.key],
+            ),
+          ) ?? null;
+        const unavailable = !match || !match.is_active;
+        applyVariant(match, unavailable);
+      };
+
+      axisContainer.addEventListener('click', (event) => {
+        const btn = (event.target as HTMLElement | null)?.closest<HTMLButtonElement>(
+          'button.variant-chip[data-axis-key]',
+        );
+        if (!btn) return;
+        const key = btn.dataset.axisKey;
+        const val = btn.dataset.axisValue;
+        if (!key || !val) return;
+        selection[key] = val;
+
+        axisContainer
+          .querySelectorAll<HTMLButtonElement>(`button.variant-chip[data-axis-key="${key}"]`)
+          .forEach((sibling) => {
+            const selected = sibling.dataset.axisValue === val;
+            sibling.classList.toggle('is-selected', selected);
+            sibling.setAttribute('aria-pressed', selected ? 'true' : 'false');
+          });
+        resolveAndRender();
+      });
+
+      resolveAndRender();
+      return;
+    }
+
+    const flatContainer = document.getElementById('variant-flat-selectors');
+    if (flatContainer) {
+      flatContainer.addEventListener('click', (event) => {
+        const btn = (event.target as HTMLElement | null)?.closest<HTMLButtonElement>(
+          'button.variant-chip[data-variant-id]',
+        );
+        if (!btn) return;
+        const vid = btn.dataset.variantId;
+        const match = payload.variants.find((v) => v.id === vid) ?? null;
+        flatContainer
+          .querySelectorAll<HTMLButtonElement>('button.variant-chip[data-variant-id]')
+          .forEach((sibling) => {
+            const selected = sibling.dataset.variantId === vid;
+            sibling.classList.toggle('is-selected', selected);
+            sibling.setAttribute('aria-pressed', selected ? 'true' : 'false');
+          });
+        applyVariant(match, !match || !match.is_active);
+      });
+    }
+  })();
+</script>

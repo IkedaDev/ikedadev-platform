@@ -53,6 +53,17 @@ const services = await ikeda.catalog.searchItems(
     .paginate(1, 20),
 );
 
+// Structured Multi-Axis Variants (e.g. Color x Size) + variant_attributes.<key> filter
+const shirts = await ikeda.catalog.searchItems(
+  criteria()
+    .eq('item_type', 'PRODUCT')
+    .eq('variant_attributes.color', 'Negro')
+    .in('variant_attributes.talla', ['S', 'M', 'L']),
+);
+// Each CatalogItem includes `option_schema: CatalogOptionAxis[]` and
+// `variants: CatalogVariant[]` (ordered by `display_order ASC, created_at ASC`,
+// with `attributes`, `image_url`, `price_override`, `duration_override`, `sku`).
+
 // Identity (Tenant Branding)
 const branding = await ikeda.identity.getTenantBranding(process.env.IKEDA_TENANT_ID!);
 

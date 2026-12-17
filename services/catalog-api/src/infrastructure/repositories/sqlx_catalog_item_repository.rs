@@ -1,13 +1,15 @@
 use super::criteria_sql::{append_filter_group, append_order_by};
-use crate::domain::models::{BundleComponent, CatalogItem, CatalogItemVariant, ItemDetails};
+use crate::domain::models::{
+    BundleComponent, CatalogItem, CatalogItemVariant, CatalogOptionAxis, ItemDetails,
+};
 use crate::domain::repositories::{CatalogItemRepository, CatalogItemSearchPage};
 use crate::infrastructure::database::begin_tenant_tx;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ikeda_core::criteria::Criteria;
 use ikeda_core::error::AppError;
-use sqlx::{FromRow, PgPool, Postgres, QueryBuilder, Transaction};
-use std::collections::HashMap;
+use sqlx::{types::Json, FromRow, PgPool, Postgres, QueryBuilder, Transaction};
+use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
 #[derive(Debug, FromRow)]
@@ -31,6 +33,7 @@ struct CatalogItemRow {
     track_inventory: bool,
     is_active: bool,
     metadata: serde_json::Value,
+    option_schema: Json<Vec<CatalogOptionAxis>>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     deleted_at: Option<DateTime<Utc>>,
@@ -45,6 +48,9 @@ struct VariantRow {
     sku: Option<String>,
     price_override: Option<i64>,
     duration_override: Option<i32>,
+    attributes: Json<BTreeMap<String, String>>,
+    image_url: Option<String>,
+    display_order: i32,
     is_active: bool,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -61,6 +67,9 @@ impl From<VariantRow> for CatalogItemVariant {
             sku: r.sku,
             price_override: r.price_override,
             duration_override: r.duration_override,
+            attributes: r.attributes.0,
+            image_url: r.image_url,
+            display_order: r.display_order,
             is_active: r.is_active,
             created_at: r.created_at,
             updated_at: r.updated_at,
@@ -116,6 +125,7 @@ fn row_to_item(
         details,
         is_active: row.is_active,
         metadata: row.metadata,
+        option_schema: row.option_schema.0,
         variants,
         created_at: row.created_at,
         updated_at: row.updated_at,
@@ -166,10 +176,11 @@ async fn hydrate_items(
     let variant_rows = sqlx::query_as::<_, VariantRow>(
         r#"
         SELECT id, tenant_id, item_id, name, sku, price_override, duration_override,
+               attributes, image_url, display_order,
                is_active, created_at, updated_at, deleted_at
         FROM catalog_item_variants
         WHERE tenant_id = $1 AND item_id = ANY($2) AND deleted_at IS NULL
-        ORDER BY created_at ASC
+        ORDER BY display_order ASC, created_at ASC
         "#,
     )
     .bind(tenant_id)
@@ -263,20 +274,20 @@ impl CatalogItemRepository for SqlxCatalogItemRepository {
                 image_url, gallery_urls,
                 base_price, currency, tax_rate_bps, tax_included,
                 duration_minutes, buffer_minutes, unit_of_measure, track_inventory,
-                is_active, metadata, created_at, updated_at, deleted_at
+                is_active, metadata, option_schema, created_at, updated_at, deleted_at
             )
             VALUES (
                 $1, $2, $3, $4, $5, $6, $7,
                 $8, $9,
                 $10, $11, $12, $13,
                 $14, $15, $16, $17,
-                $18, $19, $20, $21, $22
+                $18, $19, $20, $21, $22, $23
             )
             RETURNING id, tenant_id, category_id, item_type, sku, name, description,
                       image_url, gallery_urls,
                       base_price, currency, tax_rate_bps, tax_included,
                       duration_minutes, buffer_minutes, unit_of_measure, track_inventory,
-                      is_active, metadata, created_at, updated_at, deleted_at
+                      is_active, metadata, option_schema, created_at, updated_at, deleted_at
             "#,
         )
         .bind(item.id)
@@ -298,6 +309,7 @@ impl CatalogItemRepository for SqlxCatalogItemRepository {
         .bind(track_inventory)
         .bind(item.is_active)
         .bind(&item.metadata)
+        .bind(Json(&item.option_schema))
         .bind(item.created_at)
         .bind(item.updated_at)
         .bind(item.deleted_at)
@@ -341,7 +353,7 @@ impl CatalogItemRepository for SqlxCatalogItemRepository {
                    image_url, gallery_urls,
                    base_price, currency, tax_rate_bps, tax_included,
                    duration_minutes, buffer_minutes, unit_of_measure, track_inventory,
-                   is_active, metadata, created_at, updated_at, deleted_at
+                   is_active, metadata, option_schema, created_at, updated_at, deleted_at
             FROM catalog_items
             WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL
             "#,
@@ -380,7 +392,7 @@ impl CatalogItemRepository for SqlxCatalogItemRepository {
                    image_url, gallery_urls,
                    base_price, currency, tax_rate_bps, tax_included,
                    duration_minutes, buffer_minutes, unit_of_measure, track_inventory,
-                   is_active, metadata, created_at, updated_at, deleted_at
+                   is_active, metadata, option_schema, created_at, updated_at, deleted_at
             FROM catalog_items
             WHERE sku = $1 AND tenant_id = $2 AND deleted_at IS NULL
             "#,
@@ -423,7 +435,7 @@ impl CatalogItemRepository for SqlxCatalogItemRepository {
                    image_url, gallery_urls,
                    base_price, currency, tax_rate_bps, tax_included,
                    duration_minutes, buffer_minutes, unit_of_measure, track_inventory,
-                   is_active, metadata, created_at, updated_at, deleted_at
+                   is_active, metadata, option_schema, created_at, updated_at, deleted_at
             FROM catalog_items
             WHERE tenant_id = $1 AND id = ANY($2) AND deleted_at IS NULL
             "#,
@@ -470,7 +482,7 @@ impl CatalogItemRepository for SqlxCatalogItemRepository {
              image_url, gallery_urls, \
              base_price, currency, tax_rate_bps, tax_included, \
              duration_minutes, buffer_minutes, unit_of_measure, track_inventory, \
-             is_active, metadata, created_at, updated_at, deleted_at \
+             is_active, metadata, option_schema, created_at, updated_at, deleted_at \
              FROM catalog_items WHERE tenant_id = ",
         );
         data_qb.push_bind(tenant_id);
@@ -520,13 +532,13 @@ impl CatalogItemRepository for SqlxCatalogItemRepository {
                 image_url = $6, gallery_urls = $7,
                 base_price = $8, currency = $9, tax_rate_bps = $10, tax_included = $11,
                 duration_minutes = $12, buffer_minutes = $13, unit_of_measure = $14,
-                track_inventory = $15, is_active = $16, metadata = $17, updated_at = NOW()
-            WHERE id = $18 AND tenant_id = $19 AND deleted_at IS NULL
+                track_inventory = $15, is_active = $16, metadata = $17, option_schema = $18, updated_at = NOW()
+            WHERE id = $19 AND tenant_id = $20 AND deleted_at IS NULL
             RETURNING id, tenant_id, category_id, item_type, sku, name, description,
                       image_url, gallery_urls,
                       base_price, currency, tax_rate_bps, tax_included,
                       duration_minutes, buffer_minutes, unit_of_measure, track_inventory,
-                      is_active, metadata, created_at, updated_at, deleted_at
+                      is_active, metadata, option_schema, created_at, updated_at, deleted_at
             "#,
         )
         .bind(item.category_id)
@@ -546,6 +558,7 @@ impl CatalogItemRepository for SqlxCatalogItemRepository {
         .bind(track_inventory)
         .bind(item.is_active)
         .bind(&item.metadata)
+        .bind(Json(&item.option_schema))
         .bind(item.id)
         .bind(tenant_id)
         .fetch_optional(&mut *tx)
@@ -620,6 +633,36 @@ impl CatalogItemRepository for SqlxCatalogItemRepository {
         Ok(res.rows_affected() > 0)
     }
 
+    async fn list_variants(
+        &self,
+        tenant_id: Uuid,
+        item_id: Uuid,
+    ) -> Result<Vec<CatalogItemVariant>, AppError> {
+        let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
+
+        let rows = sqlx::query_as::<_, VariantRow>(
+            r#"
+            SELECT id, tenant_id, item_id, name, sku, price_override, duration_override,
+                   attributes, image_url, display_order,
+                   is_active, created_at, updated_at, deleted_at
+            FROM catalog_item_variants
+            WHERE tenant_id = $1 AND item_id = $2 AND deleted_at IS NULL
+            ORDER BY display_order ASC, created_at ASC
+            "#,
+        )
+        .bind(tenant_id)
+        .bind(item_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| AppError::DatabaseError(format!("Failed to list item variants: {e}")))?;
+
+        tx.commit()
+            .await
+            .map_err(|e| AppError::DatabaseError(format!("Transaction commit failed: {e}")))?;
+
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
     async fn add_variant(
         &self,
         tenant_id: Uuid,
@@ -631,10 +674,12 @@ impl CatalogItemRepository for SqlxCatalogItemRepository {
             r#"
             INSERT INTO catalog_item_variants (
                 id, tenant_id, item_id, name, sku, price_override, duration_override,
+                attributes, image_url, display_order,
                 is_active, created_at, updated_at, deleted_at
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
             RETURNING id, tenant_id, item_id, name, sku, price_override, duration_override,
+                      attributes, image_url, display_order,
                       is_active, created_at, updated_at, deleted_at
             "#,
         )
@@ -645,6 +690,9 @@ impl CatalogItemRepository for SqlxCatalogItemRepository {
         .bind(&variant.sku)
         .bind(variant.price_override)
         .bind(variant.duration_override)
+        .bind(Json(&variant.attributes))
+        .bind(&variant.image_url)
+        .bind(variant.display_order)
         .bind(variant.is_active)
         .bind(variant.created_at)
         .bind(variant.updated_at)
@@ -671,6 +719,7 @@ impl CatalogItemRepository for SqlxCatalogItemRepository {
         let row = sqlx::query_as::<_, VariantRow>(
             r#"
             SELECT id, tenant_id, item_id, name, sku, price_override, duration_override,
+                   attributes, image_url, display_order,
                    is_active, created_at, updated_at, deleted_at
             FROM catalog_item_variants
             WHERE id = $1 AND item_id = $2 AND tenant_id = $3 AND deleted_at IS NULL
@@ -701,9 +750,11 @@ impl CatalogItemRepository for SqlxCatalogItemRepository {
             r#"
             UPDATE catalog_item_variants
             SET name = $1, sku = $2, price_override = $3, duration_override = $4,
-                is_active = $5, updated_at = NOW()
-            WHERE id = $6 AND item_id = $7 AND tenant_id = $8 AND deleted_at IS NULL
+                attributes = $5, image_url = $6, display_order = $7,
+                is_active = $8, updated_at = NOW()
+            WHERE id = $9 AND item_id = $10 AND tenant_id = $11 AND deleted_at IS NULL
             RETURNING id, tenant_id, item_id, name, sku, price_override, duration_override,
+                      attributes, image_url, display_order,
                       is_active, created_at, updated_at, deleted_at
             "#,
         )
@@ -711,6 +762,9 @@ impl CatalogItemRepository for SqlxCatalogItemRepository {
         .bind(&variant.sku)
         .bind(variant.price_override)
         .bind(variant.duration_override)
+        .bind(Json(&variant.attributes))
+        .bind(&variant.image_url)
+        .bind(variant.display_order)
         .bind(variant.is_active)
         .bind(variant.id)
         .bind(variant.item_id)

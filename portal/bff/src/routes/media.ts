@@ -8,6 +8,7 @@ import {
   forbiddenResponse,
   isTenantAdmin,
 } from '../auth/permissions.js';
+import { UpstreamApiError } from '../clients/http.js';
 import { mediaClient } from '../clients/mediaClient.js';
 import { telemetryClient } from '../clients/telemetryClient.js';
 import { getAuthRequestContext as getCtx } from '../middleware/auth.js';
@@ -25,6 +26,7 @@ const presignSchema = z.object({
   mime_type: z.enum(['image/webp', 'image/jpeg', 'image/png', 'image/avif']),
   size_bytes: z.coerce.number().int().positive(),
   context: z.enum(MEDIA_CONTEXTS).optional().default('general'),
+  visibility: z.enum(['PUBLIC', 'PRIVATE']).optional(),
 });
 
 const confirmSchema = z.object({
@@ -119,7 +121,38 @@ mediaRoutes.post('/confirm', async (c) => {
       422,
     );
   }
-  const asset = await mediaClient.confirm(parsed.data, ctx);
+  let asset;
+  try {
+    asset = await mediaClient.confirm(parsed.data, ctx);
+  } catch (err) {
+    if (err instanceof UpstreamApiError) {
+      if (err.status === 413) {
+        return c.json(
+          {
+            success: false,
+            code: 'PAYLOAD_TOO_LARGE',
+            service: err.service,
+            message:
+              'El archivo subido supera el tamaño máximo permitido o la cuota de almacenamiento disponible.',
+          },
+          413,
+        );
+      }
+      if (err.status === 422) {
+        return c.json(
+          {
+            success: false,
+            code: 'VALIDATION_ERROR',
+            service: err.service,
+            message:
+              'El archivo subido no pudo verificarse como una imagen válida o no se encontró en el almacenamiento.',
+          },
+          422,
+        );
+      }
+    }
+    throw err;
+  }
 
   telemetryClient.emitAuditEventAsync(
     {

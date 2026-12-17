@@ -32,6 +32,7 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
-# Media storage signing & URL validation
+# Media storage signing, URL validation & magic-bytes inspection
 hmac = "0.12"
 url = "2"
+infer = "0.19"

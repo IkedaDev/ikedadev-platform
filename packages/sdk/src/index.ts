@@ -95,6 +95,7 @@ export type {
   CatalogItemBase,
   CatalogItemType,
   CatalogItemVariant,
+  CatalogOptionAxis,
   CatalogVariant,
   ItemDetails,
   ProductCatalogItem,

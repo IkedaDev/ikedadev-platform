@@ -1,9 +1,9 @@
-use super::item_handlers::require_catalog_write;
+use super::item_handlers::{require_catalog_read, require_catalog_write};
 use super::state::AppState;
 use crate::application::use_cases::webhook_use_cases::dispatch_catalog_webhooks_async;
 use crate::application::use_cases::{
-    CreateVariantCommand, CreateVariantUseCase, DeleteVariantUseCase, UpdateVariantCommand,
-    UpdateVariantUseCase,
+    CreateVariantCommand, CreateVariantUseCase, DeleteVariantUseCase, ListVariantsUseCase,
+    UpdateVariantCommand, UpdateVariantUseCase,
 };
 use crate::domain::models::{CatalogItemVariant, CatalogWebhookEvent};
 use axum::{
@@ -16,6 +16,31 @@ use ikeda_core::error::AppError;
 use ikeda_core::response::ApiResponse;
 use ikeda_core::tenant::TenantContext;
 use uuid::Uuid;
+
+/// Lists all non-deleted variants of a catalog item, ordered by `display_order ASC, created_at ASC`.
+#[utoipa::path(
+    get,
+    path = "/v1/items/{id}/variants",
+    tag = "Variants",
+    params(
+        ("id" = Uuid, Path, description = "Parent catalog item unique identifier")
+    ),
+    responses(
+        (status = 200, description = "Ordered list of item variants", body = ApiResponse<Vec<CatalogItemVariant>>),
+        (status = 404, description = "Parent item not found", body = ApiResponse<serde_json::Value>),
+        (status = 401, description = "Unauthorized", body = ApiResponse<serde_json::Value>)
+    )
+)]
+pub async fn list_variants(
+    State(state): State<AppState>,
+    tenant: TenantContext,
+    Path(id): Path<Uuid>,
+) -> Result<impl IntoResponse, AppError> {
+    require_catalog_read(&tenant)?;
+    let uc = ListVariantsUseCase::new(state.item_repo.clone());
+    let variants = uc.execute(tenant.tenant_id, id).await?;
+    Ok(Json(ApiResponse::ok(variants)))
+}
 
 /// Adds a new variant to an existing catalog item.
 #[utoipa::path(
@@ -41,7 +66,8 @@ pub async fn create_variant(
     Json(cmd): Json<CreateVariantCommand>,
 ) -> Result<impl IntoResponse, AppError> {
     require_catalog_write(&tenant)?;
-    let uc = CreateVariantUseCase::new(state.item_repo.clone());
+    let uc = CreateVariantUseCase::new(state.item_repo.clone())
+        .with_allow_http_urls(state.allow_http_urls);
     let variant = uc.execute(tenant.tenant_id, id, cmd).await?;
     dispatch_catalog_webhooks_async(
         state.webhook_repo.clone(),
@@ -84,7 +110,8 @@ pub async fn patch_variant(
     Json(cmd): Json<UpdateVariantCommand>,
 ) -> Result<impl IntoResponse, AppError> {
     require_catalog_write(&tenant)?;
-    let uc = UpdateVariantUseCase::new(state.item_repo.clone());
+    let uc = UpdateVariantUseCase::new(state.item_repo.clone())
+        .with_allow_http_urls(state.allow_http_urls);
     let updated = uc.execute(tenant.tenant_id, id, variant_id, cmd).await?;
     dispatch_catalog_webhooks_async(
         state.webhook_repo.clone(),

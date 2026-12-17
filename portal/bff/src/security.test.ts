@@ -1184,6 +1184,50 @@ describe('[BFF-11] Media API Routes — Auth Guard, Bearer-Only & UUID Validatio
     assert.equal(capturedHeaders['Authorization'], 'Bearer user-media-jwt');
     assert.equal(headerKeysLower.includes('x-api-key'), false);
   });
+
+  it('propagates clear Spanish 413 and 422 errors from POST /api/media/confirm', async () => {
+    const app = new Hono();
+    app.use('/api/media/*', async (c, next) => {
+      c.set('tenantId' as never, TENANT_A_ID as never);
+      c.set('roles' as never, ['tenant:admin', 'media:write'] as never);
+      c.set('authMethod' as never, 'session' as never);
+      c.set('authorization' as never, 'Bearer user-media-jwt' as never);
+      await next();
+    });
+    app.route('/api/media', mediaRoutes);
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ success: false, message: 'Uploaded file exceeds quota' }), {
+        status: 413,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch;
+
+    const res413 = await app.request('/api/media/confirm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ asset_id: TENANT_A_ID }),
+    });
+    assert.equal(res413.status, 413);
+    const body413 = (await res413.json()) as { code: string; message: string };
+    assert.equal(body413.code, 'PAYLOAD_TOO_LARGE');
+    assert.match(body413.message, /tamaño máximo|cuota/i);
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ success: false, message: 'Magic bytes mismatch' }), {
+        status: 422,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch;
+
+    const res422 = await app.request('/api/media/confirm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ asset_id: TENANT_A_ID }),
+    });
+    assert.equal(res422.status, 422);
+    const body422 = (await res422.json()) as { code: string; message: string };
+    assert.equal(body422.code, 'VALIDATION_ERROR');
+    assert.match(body422.message, /imagen válida|almacenamiento/i);
+  });
 });
 
 describe('[BFF-12] Lightweight Session RBAC Pre-Validation', () => {
@@ -3569,5 +3613,172 @@ describe('[BFF-GALLERY] Gallery Commercial Module Security, RBAC & AppSec', () =
     assert.ok(capturedUrl.includes('tag=2026'));
     assert.ok(capturedUrl.includes('featured=true'));
     assert.ok(capturedUrl.includes('year=2026'));
+  });
+});
+
+
+describe('itemsRoutes — Structured Variants RBAC, Feature Guard, URL Validation & Zero X-Api-Key', () => {
+  function mountItemsWithSession(session: {
+    tenantId: string;
+    roles: string[];
+    features?: string[];
+    authorization: string;
+  }) {
+    const app = new Hono();
+    app.use('/api/items/*', async (c, next) => {
+      c.set('tenantId' as never, session.tenantId as never);
+      c.set('roles' as never, session.roles as never);
+      c.set('features' as never, (session.features ?? ['catalog']) as never);
+      c.set('authMethod' as never, 'session' as never);
+      c.set('authorization' as never, session.authorization as never);
+      await next();
+    });
+    app.use('/api/items/*', requireFeature('catalog'));
+    app.route('/api/items', itemsRoutes);
+    return app;
+  }
+
+  it('blocks /api/items/:id/variants with 403 MODULE_DISABLED when catalog feature is off', async () => {
+    const app = mountItemsWithSession({
+      tenantId: TENANT_A_ID,
+      roles: ['tenant:admin'],
+      features: ['crm'],
+      authorization: 'Bearer user-jwt',
+    });
+
+    const res = await app.request(`/api/items/${TENANT_A_ID}/variants`, {
+      method: 'GET',
+    });
+    assert.equal(res.status, 403);
+    const body = (await res.json()) as { code?: string };
+    assert.equal(body.code, 'MODULE_DISABLED');
+  });
+
+  it('blocks POST/PATCH/DELETE /api/items/:id/variants with 403 for staff without catalog:write', async () => {
+    const app = mountItemsWithSession({
+      tenantId: TENANT_A_ID,
+      roles: ['tenant:member', 'catalog:read'],
+      features: ['catalog'],
+      authorization: 'Bearer staff-jwt',
+    });
+
+    const resPost = await app.request(`/api/items/${TENANT_A_ID}/variants`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Negro / M' }),
+    });
+    assert.equal(resPost.status, 403);
+
+    const resPatch = await app.request(`/api/items/${TENANT_A_ID}/variants/${TENANT_B_ID}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Negro / L' }),
+    });
+    assert.equal(resPatch.status, 403);
+
+    const resDel = await app.request(`/api/items/${TENANT_A_ID}/variants/${TENANT_B_ID}`, {
+      method: 'DELETE',
+    });
+    assert.equal(resDel.status, 403);
+  });
+
+  it('rejects invalid UUIDs and unsafe image_url schemes (javascript:, data:image/svg+xml) with 422', async () => {
+    const app = mountItemsWithSession({
+      tenantId: TENANT_A_ID,
+      roles: ['tenant:admin'],
+      features: ['catalog'],
+      authorization: 'Bearer admin-jwt',
+    });
+
+    const badUuid = await app.request('/api/items/not-a-uuid/variants', { method: 'GET' });
+    assert.equal(badUuid.status, 422);
+
+    const badVarUuid = await app.request(`/api/items/${TENANT_A_ID}/variants/not-a-uuid`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'X' }),
+    });
+    assert.equal(badVarUuid.status, 422);
+
+    for (const unsafeUrl of [
+      'javascript:alert(1)',
+      'data:image/svg+xml,<svg onload=alert(1)>',
+    ]) {
+      const res = await app.request(`/api/items/${TENANT_A_ID}/variants`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Negro / M',
+          image_url: unsafeUrl,
+        }),
+      });
+      assert.equal(res.status, 422, `Expected 422 for unsafe image_url: ${unsafeUrl}`);
+    }
+  });
+
+  it('forwards Bearer JWT without X-Api-Key and preserves explicit null fields on PATCH', async () => {
+    let capturedHeaders: Record<string, string> = {};
+    let capturedBody: Record<string, unknown> = {};
+    const originalAudit = telemetryClient.emitAuditEventAsync;
+    telemetryClient.emitAuditEventAsync = () => {};
+
+    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+      capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
+      capturedBody = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            id: TENANT_B_ID,
+            tenant_id: TENANT_A_ID,
+            item_id: TENANT_A_ID,
+            name: 'Negro / M',
+            sku: null,
+            price_override: null,
+            duration_override: null,
+            attributes: { color: 'Negro', talla: 'M' },
+            image_url: null,
+            display_order: 1,
+            is_active: true,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+            deleted_at: null,
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    try {
+      const app = mountItemsWithSession({
+        tenantId: TENANT_A_ID,
+        roles: ['tenant:admin'],
+        features: ['catalog'],
+        authorization: 'Bearer user-session-jwt-variants',
+      });
+
+      const res = await app.request(`/api/items/${TENANT_A_ID}/variants/${TENANT_B_ID}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sku: null,
+          price_override: null,
+          image_url: null,
+          display_order: 1,
+        }),
+      });
+
+      assert.equal(res.status, 200);
+      const headerKeysLower = Object.keys(capturedHeaders).map((k) => k.toLowerCase());
+      assert.equal(capturedHeaders['Authorization'], 'Bearer user-session-jwt-variants');
+      assert.equal(headerKeysLower.includes('x-api-key'), false);
+      assert.equal(capturedBody['sku'], null);
+      assert.equal(capturedBody['price_override'], null);
+      assert.equal(capturedBody['image_url'], null);
+      assert.equal(capturedBody['display_order'], 1);
+      assert.equal('name' in capturedBody, false);
+    } finally {
+      telemetryClient.emitAuditEventAsync = originalAudit;
+    }
   });
 });

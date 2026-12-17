@@ -87,6 +87,13 @@ impl CatalogItemRepository for DummyItemRepo {
     async fn soft_delete(&self, _tenant_id: Uuid, _id: Uuid) -> Result<bool, AppError> {
         Ok(false)
     }
+    async fn list_variants(
+        &self,
+        _tenant_id: Uuid,
+        _item_id: Uuid,
+    ) -> Result<Vec<CatalogItemVariant>, AppError> {
+        Ok(Vec::new())
+    }
     async fn add_variant(
         &self,
         _tenant_id: Uuid,

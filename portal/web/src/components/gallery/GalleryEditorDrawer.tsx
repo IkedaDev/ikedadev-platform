@@ -592,11 +592,11 @@ export function GalleryEditorDrawer({
       </div>
 
       {isReadOnly && (
-        <div className="banner-info" role="status">
-          <span className="text-sm">
+        <div className="alert-banner alert-banner-info" role="status">
+          <div className="alert-banner-body">
             Esta galería está <strong>Publicada</strong> y solo un usuario con permiso de
             publicación puede modificarla o editar sus imágenes.
-          </span>
+          </div>
         </div>
       )}
 

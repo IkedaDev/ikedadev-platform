@@ -341,6 +341,13 @@ mod tests {
         async fn soft_delete(&self, _t: Uuid, _id: Uuid) -> Result<bool, AppError> {
             Ok(true)
         }
+        async fn list_variants(
+            &self,
+            _t: Uuid,
+            _item_id: Uuid,
+        ) -> Result<Vec<CatalogItemVariant>, AppError> {
+            Ok(Vec::new())
+        }
         async fn add_variant(
             &self,
             _t: Uuid,

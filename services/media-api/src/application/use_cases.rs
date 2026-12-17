@@ -3,14 +3,16 @@ use crate::application::rbac::{
     require_media_write,
 };
 use crate::domain::models::{
-    MediaAsset, MediaContext, PresignedUpload, TenantQuotaLimits, TenantQuotaUsage,
+    MediaAsset, MediaContext, MediaStatus, MediaVisibility, PresignedUpload, TenantQuotaLimits,
+    TenantQuotaUsage,
 };
 use crate::domain::ports::{
     ConfirmMediaData, CreatePendingMediaData, MediaRepository, ObjectStoragePort, UpdateMediaData,
 };
 use crate::domain::services::{
-    build_safe_storage_key, compute_quota_usage, enforce_quota_limits, extension_for_allowed_mime,
-    validate_file_name_and_extension, validate_metadata_size,
+    build_safe_storage_key, compute_quota_usage, enforce_quota_limits, policy_for_kind,
+    resolve_upload_policy, validate_file_name_for_rule, validate_metadata_size,
+    validate_visibility, verify_magic_bytes_for_asset, MAGIC_BYTES_PREFIX_LEN,
 };
 use ikeda_core::criteria::Criteria;
 use ikeda_core::error::AppError;
@@ -26,6 +28,8 @@ pub struct PresignMediaCommand {
     pub size_bytes: i64,
     #[serde(default)]
     pub context: Option<MediaContext>,
+    #[serde(default)]
+    pub visibility: Option<MediaVisibility>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -45,7 +49,38 @@ pub struct UpdateMediaCommand {
     pub metadata: Option<serde_json::Value>,
 }
 
-/// Validates MIME, extension, file size, tenant quota, and RBAC on `context`,
+/// Cleans up a rejected `PENDING` upload in storage and database without ever touching `READY` records.
+async fn cleanup_rejected_pending_upload(
+    repo: &dyn MediaRepository,
+    storage: &dyn ObjectStoragePort,
+    tenant_id: Uuid,
+    asset: &MediaAsset,
+) {
+    if asset.status != MediaStatus::Pending {
+        return;
+    }
+
+    if let Err(err) = storage.delete_object(&asset.storage_key).await {
+        tracing::warn!(
+            tenant_id = %tenant_id,
+            asset_id = %asset.id,
+            storage_key = %asset.storage_key,
+            error = %err,
+            "Failed to delete rejected object from storage during confirm cleanup"
+        );
+    }
+
+    if let Err(err) = repo.delete_pending(tenant_id, asset.id).await {
+        tracing::warn!(
+            tenant_id = %tenant_id,
+            asset_id = %asset.id,
+            error = %err,
+            "Failed to delete rejected PENDING media_assets row during confirm cleanup"
+        );
+    }
+}
+
+/// Validates MIME policy, extension, visibility, file size, tenant quota, and RBAC on `context`,
 /// persists a `PENDING` media record, and returns a presigned PUT upload URL.
 pub async fn presign_media(
     repo: &dyn MediaRepository,
@@ -57,15 +92,23 @@ pub async fn presign_media(
     let context = cmd.context.unwrap_or(MediaContext::General);
     require_context_write_permission(ctx, context)?;
 
-    let ext = extension_for_allowed_mime(&cmd.mime_type)?;
-    let safe_file_name = validate_file_name_and_extension(&cmd.file_name, ext)?;
+    let visibility = cmd.visibility.unwrap_or(MediaVisibility::Public);
+    validate_visibility(visibility)?;
+
+    let (policy, mime_rule) = resolve_upload_policy(context, &cmd.mime_type)?;
+    let safe_file_name = validate_file_name_for_rule(&cmd.file_name, mime_rule)?;
 
     let (used_bytes, _count, limits) = repo.get_usage(ctx.tenant_id, default_limits).await?;
-    enforce_quota_limits(cmd.size_bytes, used_bytes, limits)?;
+    let effective_limits = TenantQuotaLimits {
+        max_storage_bytes: limits.max_storage_bytes,
+        max_file_size_bytes: limits.max_file_size_bytes.min(policy.max_size_bytes),
+    };
+    enforce_quota_limits(cmd.size_bytes, used_bytes, effective_limits)?;
 
     let asset_id = Uuid::new_v4();
-    let storage_key = build_safe_storage_key(ctx.tenant_id, context, asset_id, ext);
-    let normalized_mime = cmd.mime_type.trim().to_ascii_lowercase();
+    let storage_key =
+        build_safe_storage_key(ctx.tenant_id, context, asset_id, mime_rule.canonical_ext);
+    let normalized_mime = mime_rule.mime_type.to_string();
 
     let presigned = storage
         .generate_presigned_put(&storage_key, &normalized_mime, cmd.size_bytes)
@@ -76,6 +119,8 @@ pub async fn presign_media(
         tenant_id: ctx.tenant_id,
         storage_provider: storage.provider_name().to_string(),
         context,
+        asset_kind: policy.kind,
+        visibility,
         file_name: safe_file_name,
         storage_key: storage_key.clone(),
         public_url: presigned.public_url.clone(),
@@ -89,6 +134,8 @@ pub async fn presign_media(
         asset_id,
         storage_provider: storage.provider_name().to_string(),
         context,
+        asset_kind: policy.kind,
+        visibility,
         storage_key,
         upload_url: presigned.upload_url,
         public_url: presigned.public_url,
@@ -96,11 +143,14 @@ pub async fn presign_media(
     })
 }
 
-/// Transitions a `PENDING` asset to `READY` and stores editorial metadata (`alt_text`, dimensions, JSONB).
+/// Verifies the uploaded object in storage (real size, quota, magic bytes) for `PENDING` assets,
+/// cleans up immediately on spoofing/limit violations, and transitions the asset to `READY`.
 pub async fn confirm_media(
     repo: &dyn MediaRepository,
+    storage: &dyn ObjectStoragePort,
     ctx: &TenantContext,
     cmd: ConfirmMediaCommand,
+    default_limits: TenantQuotaLimits,
 ) -> Result<MediaAsset, AppError> {
     require_media_write(ctx)?;
 
@@ -130,13 +180,126 @@ pub async fn confirm_media(
         .map(|s| s.trim().chars().take(255).collect::<String>())
         .filter(|s| !s.is_empty());
 
+    let policy = policy_for_kind(existing.asset_kind);
+    let supports_dimensions = policy.is_none_or(|p| p.supports_dimensions);
+    let width = if supports_dimensions { cmd.width } else { None };
+    let height = if supports_dimensions {
+        cmd.height
+    } else {
+        None
+    };
+
+    // Never re-verify or delete an object/record that already transitioned to READY.
+    if existing.status == MediaStatus::Ready {
+        return repo
+            .confirm(
+                ctx.tenant_id,
+                cmd.asset_id,
+                ConfirmMediaData {
+                    verified_size_bytes: existing.size_bytes,
+                    alt_text,
+                    width,
+                    height,
+                    metadata: cmd.metadata,
+                },
+            )
+            .await;
+    }
+
+    let active_policy = policy.ok_or_else(|| AppError::UnprocessableEntity {
+        message: format!(
+            "Asset kind '{}' is not enabled for confirmation",
+            existing.asset_kind.as_str()
+        ),
+        errors: Vec::new(),
+    })?;
+
+    // 1. Verify object existence and real size in storage via HEAD.
+    let head = match storage.head_object(&existing.storage_key).await {
+        Ok(meta) => meta,
+        Err(err @ AppError::UnprocessableEntity { .. }) => {
+            if let Err(del_err) = repo.delete_pending(ctx.tenant_id, existing.id).await {
+                tracing::warn!(
+                    tenant_id = %ctx.tenant_id,
+                    asset_id = %existing.id,
+                    error = %del_err,
+                    "Failed to delete missing PENDING media_assets row"
+                );
+            }
+            return Err(err);
+        }
+        Err(err) => return Err(err),
+    };
+
+    if head.content_length == 0 {
+        cleanup_rejected_pending_upload(repo, storage, ctx.tenant_id, &existing).await;
+        return Err(AppError::UnprocessableEntity {
+            message: "Uploaded file is empty (0 bytes)".to_string(),
+            errors: Vec::new(),
+        });
+    }
+
+    let real_size = match i64::try_from(head.content_length) {
+        Ok(sz) => sz,
+        Err(_) => {
+            cleanup_rejected_pending_upload(repo, storage, ctx.tenant_id, &existing).await;
+            return Err(AppError::PayloadTooLarge(
+                "Uploaded file exceeds maximum supported size".to_string(),
+            ));
+        }
+    };
+
+    // 2. Validate real file size against policy & tenant quota (excluding this asset_id in SQL).
+    let (used_excluding_self, _count, limits) = repo
+        .get_usage_excluding_asset(ctx.tenant_id, existing.id, default_limits)
+        .await?;
+    let max_file_size = limits.max_file_size_bytes.min(active_policy.max_size_bytes);
+
+    if real_size > max_file_size {
+        cleanup_rejected_pending_upload(repo, storage, ctx.tenant_id, &existing).await;
+        return Err(AppError::PayloadTooLarge(format!(
+            "Uploaded file size ({real_size} bytes) exceeds maximum allowed file size ({max_file_size} bytes)"
+        )));
+    }
+
+    let projected_usage = used_excluding_self.saturating_add(real_size);
+    if projected_usage > limits.max_storage_bytes {
+        cleanup_rejected_pending_upload(repo, storage, ctx.tenant_id, &existing).await;
+        return Err(AppError::PayloadTooLarge(format!(
+            "Tenant storage quota exceeded: used {used_excluding_self} + uploaded {real_size} > limit {} bytes",
+            limits.max_storage_bytes
+        )));
+    }
+
+    // 3. Read leading bytes (max 4 KiB) and verify binary magic bytes against declared MIME & policy.
+    let prefix = match storage
+        .read_object_prefix(&existing.storage_key, MAGIC_BYTES_PREFIX_LEN)
+        .await
+    {
+        Ok(bytes) => bytes,
+        Err(err @ AppError::UnprocessableEntity { .. }) => {
+            cleanup_rejected_pending_upload(repo, storage, ctx.tenant_id, &existing).await;
+            return Err(err);
+        }
+        Err(err) => return Err(err),
+    };
+
+    if let Err(err) =
+        verify_magic_bytes_for_asset(&prefix, &existing.mime_type, existing.asset_kind)
+    {
+        cleanup_rejected_pending_upload(repo, storage, ctx.tenant_id, &existing).await;
+        return Err(err);
+    }
+
+    // 4. Persist verified real size and mark READY.
     repo.confirm(
         ctx.tenant_id,
         cmd.asset_id,
         ConfirmMediaData {
+            verified_size_bytes: real_size,
             alt_text,
-            width: cmd.width,
-            height: cmd.height,
+            width,
+            height,
             metadata: cmd.metadata,
         },
     )

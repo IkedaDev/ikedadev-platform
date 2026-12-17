@@ -3,9 +3,9 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'reac
 import { BffApiError, bffClient } from '../../api/bffClient';
 import type { MediaAsset, MediaContext } from '../../types/api';
 import { Button, EmptyState, Input, Skeleton, useModal, useToast } from '../../ui';
+import { formatMediaBytes, prepareFileForUpload } from '../../utils/mediaProcessor';
 import { sanitizeImageUrl } from '../../utils/url';
 
-const ALLOWED_MIME = ['image/webp', 'image/jpeg', 'image/png', 'image/avif'];
 const MAX_BATCH_SELECT = 50;
 
 export interface SelectedMediaItem {
@@ -41,6 +41,7 @@ function MediaPickerBody({
   const [assets, setAssets] = useState<MediaAsset[]>([]);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
+  const [uploadStage, setUploadStage] = useState<'optimizing' | 'uploading' | null>(null);
   const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(null);
   const [uploadFailures, setUploadFailures] = useState<string[]>([]);
   const [externalUrl, setExternalUrl] = useState('');
@@ -68,34 +69,46 @@ function MediaPickerBody({
     void loadAssets();
   }, [loadAssets]);
 
-  const uploadSingleFile = async (file: File): Promise<MediaAsset> => {
-    if (!ALLOWED_MIME.includes(file.type)) {
-      throw new Error(`${file.name}: formato no permitido (solo WebP, JPEG, PNG o AVIF).`);
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      throw new Error(`${file.name}: supera el límite de 5 MB.`);
-    }
+  const uploadSingleFile = async (
+    file: File,
+  ): Promise<{ asset: MediaAsset; savedBytes: number; originalSizeBytes: number; processedSizeBytes: number }> => {
+    setUploadStage('optimizing');
+    const prepared = await prepareFileForUpload(file, context);
 
+    setUploadStage('uploading');
     const presigned = await bffClient.presignMediaUpload({
-      file_name: file.name,
-      mime_type: file.type,
-      size_bytes: file.size,
+      file_name: prepared.file.name,
+      mime_type: prepared.file.type,
+      size_bytes: prepared.file.size,
       context,
     });
 
     const uploadRes = await fetch(presigned.upload_url, {
       method: 'PUT',
-      headers: { 'Content-Type': file.type },
-      body: file,
+      headers: { 'Content-Type': prepared.file.type },
+      body: prepared.file,
     });
     if (!uploadRes.ok) {
       throw new Error(`${file.name}: error al subir archivo (${uploadRes.status}).`);
     }
 
-    return bffClient.confirmMediaUpload({
+    const asset = await bffClient.confirmMediaUpload({
       asset_id: presigned.asset_id,
       alt_text: file.name.replace(/\.[^.]+$/, ''),
+      width: prepared.width,
+      height: prepared.height,
     });
+
+    const savedBytes = prepared.wasProcessed
+      ? Math.max(0, prepared.originalSizeBytes - prepared.processedSizeBytes)
+      : 0;
+
+    return {
+      asset,
+      savedBytes,
+      originalSizeBytes: prepared.originalSizeBytes,
+      processedSizeBytes: prepared.processedSizeBytes,
+    };
   };
 
   const handleUpload = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -108,9 +121,13 @@ function MediaPickerBody({
       setUploading(true);
       setUploadFailures([]);
       try {
-        const asset = await uploadSingleFile(file);
-        toast.success('Imagen subida y seleccionada');
-        onSelect?.(asset.public_url, asset);
+        const result = await uploadSingleFile(file);
+        const message =
+          result.savedBytes > 0
+            ? `Imagen optimizada y seleccionada (${formatMediaBytes(result.originalSizeBytes)} → ${formatMediaBytes(result.processedSizeBytes)})`
+            : 'Imagen subida y seleccionada';
+        toast.success(message);
+        onSelect?.(result.asset.public_url, result.asset);
         onClose();
       } catch (err) {
         if (!(err instanceof BffApiError && err.notified)) {
@@ -118,6 +135,7 @@ function MediaPickerBody({
         }
       } finally {
         setUploading(false);
+        setUploadStage(null);
       }
       return;
     }
@@ -133,12 +151,14 @@ function MediaPickerBody({
 
     const uploaded: MediaAsset[] = [];
     const failures: string[] = [];
+    let totalSavedBytes = 0;
 
     for (let i = 0; i < batch.length; i += 1) {
       const file = batch[i];
       try {
-        const asset = await uploadSingleFile(file);
-        uploaded.push(asset);
+        const result = await uploadSingleFile(file);
+        uploaded.push(result.asset);
+        totalSavedBytes += result.savedBytes;
       } catch (err) {
         const message =
           err instanceof Error ? err.message : `${file.name}: no se pudo subir la imagen.`;
@@ -149,6 +169,7 @@ function MediaPickerBody({
     }
 
     setUploading(false);
+    setUploadStage(null);
     setUploadProgress(null);
 
     if (uploaded.length > 0) {
@@ -165,10 +186,12 @@ function MediaPickerBody({
     }
 
     if (failures.length === 0 && uploaded.length > 0) {
+      const savedSuffix =
+        totalSavedBytes > 0 ? ` (${formatMediaBytes(totalSavedBytes)} ahorrados)` : '';
       toast.success(
         uploaded.length === 1
-          ? '1 imagen subida y agregada.'
-          : `${uploaded.length} imágenes subidas y agregadas.`,
+          ? `1 imagen subida y agregada${savedSuffix}.`
+          : `${uploaded.length} imágenes subidas y agregadas${savedSuffix}.`,
       );
       onSelectMultiple?.(uploaded.map((asset) => ({ url: asset.public_url, asset })));
       onClose();
@@ -277,10 +300,17 @@ function MediaPickerBody({
               size="sm"
               variant="primary"
               icon={<Upload size={14} />}
+              disabled={uploading}
               isLoading={uploading}
               onClick={() => fileInputRef.current?.click()}
             >
-              {multiple ? 'Subir imágenes' : 'Subir nueva'}
+              {uploading
+                ? uploadStage === 'optimizing'
+                  ? 'Optimizando...'
+                  : 'Subiendo...'
+                : multiple
+                  ? 'Subir imágenes'
+                  : 'Subir nueva'}
             </Button>
           </div>
         )}
@@ -290,7 +320,8 @@ function MediaPickerBody({
       {uploadProgress && (
         <div className="media-upload-progress" role="status" aria-live="polite">
           <span className="text-xs font-medium">
-            Subiendo {uploadProgress.done} de {uploadProgress.total} imágenes...
+            {uploadStage === 'optimizing' ? 'Optimizando y subiendo' : 'Subiendo'}{' '}
+            {uploadProgress.done} de {uploadProgress.total} imágenes...
           </span>
           <progress
             className="media-upload-progress-bar"

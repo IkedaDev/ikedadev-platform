@@ -1,10 +1,13 @@
 use crate::application::rbac::{
     require_context_write_permission, require_media_delete, require_media_read, require_media_write,
 };
-use crate::domain::models::{MediaContext, TenantQuotaLimits};
+use crate::domain::models::{AssetKind, MediaContext, MediaVisibility, TenantQuotaLimits};
+use crate::domain::ports::ObjectStoragePort;
 use crate::domain::services::{
-    build_safe_storage_key, compute_quota_usage, enforce_quota_limits, extension_for_allowed_mime,
-    validate_file_name_and_extension,
+    allowed_asset_kinds_for_context, build_safe_storage_key, compute_quota_usage,
+    detect_mime_from_magic_bytes, enforce_quota_limits, extension_for_allowed_mime,
+    policy_for_kind, resolve_upload_policy, validate_file_name_and_extension, validate_visibility,
+    verify_magic_bytes_for_asset,
 };
 use crate::infrastructure::{LocalDevObjectStorage, LocalMediaConfig};
 use chrono::Utc;
@@ -26,6 +29,7 @@ fn test_strict_mime_and_extension_validation() {
         "application/javascript",
         "application/x-executable",
         "application/octet-stream",
+        "application/pdf",
     ] {
         assert!(
             extension_for_allowed_mime(bad_mime).is_err(),
@@ -38,6 +42,82 @@ fn test_strict_mime_and_extension_validation() {
     assert!(validate_file_name_and_extension("malware.exe", "png").is_err());
     assert!(validate_file_name_and_extension("xss.svg", "png").is_err());
     assert!(validate_file_name_and_extension("fake.jpg", "png").is_err());
+}
+
+#[test]
+fn test_media_policy_matrix_and_visibility_rules() {
+    for ctx in [
+        MediaContext::General,
+        MediaContext::Branding,
+        MediaContext::Catalog,
+        MediaContext::Content,
+        MediaContext::Avatars,
+    ] {
+        assert_eq!(allowed_asset_kinds_for_context(ctx), &[AssetKind::Image]);
+        let (policy, rule) = resolve_upload_policy(ctx, "image/webp").unwrap();
+        assert_eq!(policy.kind, AssetKind::Image);
+        assert!(policy.supports_dimensions);
+        assert_eq!(rule.canonical_ext, "webp");
+        assert!(resolve_upload_policy(ctx, "image/svg+xml").is_err());
+    }
+
+    assert!(policy_for_kind(AssetKind::Image).is_some());
+    assert!(policy_for_kind(AssetKind::Document).is_none());
+    assert!(policy_for_kind(AssetKind::Audio).is_none());
+    assert!(policy_for_kind(AssetKind::Video).is_none());
+
+    assert!(validate_visibility(MediaVisibility::Public).is_ok());
+    assert!(matches!(
+        validate_visibility(MediaVisibility::Private),
+        Err(AppError::UnprocessableEntity { .. })
+    ));
+}
+
+#[test]
+fn test_magic_bytes_detection_and_spoofing_rejection() {
+    // Valid WebP RIFF header
+    let webp = b"RIFF\x24\x00\x00\x00WEBPVP8 \x18\x00\x00\x00\x30\x01\x00\x9d\x01\x2a";
+    assert_eq!(detect_mime_from_magic_bytes(webp), Some("image/webp"));
+    assert!(verify_magic_bytes_for_asset(webp, "image/webp", AssetKind::Image).is_ok());
+    assert!(verify_magic_bytes_for_asset(webp, "image/png", AssetKind::Image).is_err());
+
+    // Valid PNG signature
+    let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01";
+    assert_eq!(detect_mime_from_magic_bytes(png), Some("image/png"));
+    assert!(verify_magic_bytes_for_asset(png, "image/png", AssetKind::Image).is_ok());
+
+    // Valid JPEG SOI + APP0
+    let jpeg = b"\xFF\xD8\xFF\xE0\x00\x10JFIF\x00\x01\x01\x00\x00\x01";
+    assert_eq!(detect_mime_from_magic_bytes(jpeg), Some("image/jpeg"));
+    assert!(verify_magic_bytes_for_asset(jpeg, "image/jpeg", AssetKind::Image).is_ok());
+
+    // Valid AVIF ISOBMFF ftypavif & ftypavis headers
+    let avif_major = b"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00avifmif1miaf";
+    assert_eq!(detect_mime_from_magic_bytes(avif_major), Some("image/avif"));
+    assert!(verify_magic_bytes_for_asset(avif_major, "image/avif", AssetKind::Image).is_ok());
+
+    let avif_compat = b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00miafavis";
+    assert_eq!(
+        detect_mime_from_magic_bytes(avif_compat),
+        Some("image/avif")
+    );
+    assert!(verify_magic_bytes_for_asset(avif_compat, "image/avif", AssetKind::Image).is_ok());
+
+    // Disguised HTML, SVG, and PDF payloads must be rejected
+    let html = b"<!DOCTYPE html><html><script>alert(1)</script></html>";
+    let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"alert(1)\"></svg>";
+    let pdf = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n";
+    let empty: &[u8] = b"";
+
+    for spoofed in [html.as_slice(), svg.as_slice(), pdf.as_slice(), empty] {
+        assert!(
+            matches!(
+                verify_magic_bytes_for_asset(spoofed, "image/webp", AssetKind::Image),
+                Err(AppError::UnprocessableEntity { .. })
+            ),
+            "Expected spoofed payload to be rejected"
+        );
+    }
 }
 
 #[test]
@@ -142,4 +222,41 @@ fn test_local_dev_hmac_presign_verification() {
         storage.verify_upload_signature(key, Utc::now().timestamp() - 10, &sig),
         Err(AppError::Unauthorized(_))
     ));
+}
+
+#[tokio::test]
+async fn test_local_dev_head_and_bounded_prefix_read() {
+    let tmp_dir = std::env::temp_dir().join(format!("ikeda-media-unit-{}", Uuid::new_v4()));
+    let storage = LocalDevObjectStorage::new(LocalMediaConfig {
+        base_url: "http://localhost:8087/v1/media/local".to_string(),
+        storage_dir: tmp_dir.clone(),
+        signing_secret: "unit-test-secret".to_string(),
+    });
+
+    let tid = Uuid::new_v4();
+    let aid = Uuid::new_v4();
+    let key = format!("tenants/{tid}/general/{aid}.webp");
+    let file_dir = tmp_dir.join(tid.to_string()).join("general");
+    tokio::fs::create_dir_all(&file_dir).await.unwrap();
+    let payload = vec![b'A'; 8192];
+    tokio::fs::write(file_dir.join(format!("{aid}.webp")), &payload)
+        .await
+        .unwrap();
+
+    let meta = storage.head_object(&key).await.unwrap();
+    assert_eq!(meta.content_length, 8192);
+
+    let zero_prefix = storage.read_object_prefix(&key, 0).await.unwrap();
+    assert!(zero_prefix.is_empty());
+
+    let bounded = storage.read_object_prefix(&key, 4096).await.unwrap();
+    assert_eq!(bounded.len(), 4096);
+
+    storage.delete_object(&key).await.unwrap();
+    assert!(matches!(
+        storage.head_object(&key).await,
+        Err(AppError::UnprocessableEntity { .. })
+    ));
+
+    let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
 }

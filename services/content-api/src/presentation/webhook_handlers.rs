@@ -39,7 +39,7 @@ pub async fn create_webhook(
     tag = "Deploy Hooks",
     responses(
         (status = 200, description = "Tenant deploy hooks", body = ApiResponse<Vec<PublishWebhook>>),
-        (status = 403, description = "Forbidden: missing content:webhooks:read scope or blog/site_sections modules disabled (MODULE_DISABLED)")
+        (status = 403, description = "Forbidden: missing content:webhooks:read scope or blog/site_sections/gallery modules disabled (MODULE_DISABLED)")
     )
 )]
 pub async fn list_webhooks(

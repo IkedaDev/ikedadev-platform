@@ -197,6 +197,27 @@ impl CatalogItemRepository for MockItemRepo {
         }
     }
 
+    async fn list_variants(
+        &self,
+        tenant_id: Uuid,
+        item_id: Uuid,
+    ) -> Result<Vec<CatalogItemVariant>, AppError> {
+        let mut list: Vec<CatalogItemVariant> = self
+            .variants
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|v| v.tenant_id == tenant_id && v.item_id == item_id && !v.is_deleted())
+            .cloned()
+            .collect();
+        list.sort_by(|a, b| {
+            a.display_order
+                .cmp(&b.display_order)
+                .then_with(|| a.created_at.cmp(&b.created_at))
+        });
+        Ok(list)
+    }
+
     async fn add_variant(
         &self,
         _tenant_id: Uuid,
@@ -294,6 +315,7 @@ async fn test_create_service_product_and_bundle_with_validations() {
                 },
                 is_active: Some(true),
                 metadata: Some(serde_json::json!({ "room_type": "spa" })),
+                option_schema: vec![],
             },
         )
         .await
@@ -326,6 +348,7 @@ async fn test_create_service_product_and_bundle_with_validations() {
                 },
                 is_active: Some(true),
                 metadata: None,
+                option_schema: vec![],
             },
         )
         .await
@@ -361,6 +384,7 @@ async fn test_create_service_product_and_bundle_with_validations() {
                 },
                 is_active: Some(true),
                 metadata: None,
+                option_schema: vec![],
             },
         )
         .await
@@ -388,6 +412,7 @@ async fn test_create_service_product_and_bundle_with_validations() {
                 },
                 is_active: None,
                 metadata: None,
+                option_schema: vec![],
             },
         )
         .await
@@ -415,6 +440,7 @@ async fn test_create_service_product_and_bundle_with_validations() {
                 },
                 is_active: None,
                 metadata: None,
+                option_schema: vec![],
             },
         )
         .await
@@ -442,6 +468,7 @@ async fn test_create_service_product_and_bundle_with_validations() {
                 },
                 is_active: None,
                 metadata: None,
+                option_schema: vec![],
             },
         )
         .await
@@ -557,6 +584,7 @@ async fn test_image_url_validation_gallery_limits_and_patch_clear() {
                 },
                 is_active: Some(true),
                 metadata: None,
+                option_schema: vec![],
             },
         )
         .await
@@ -646,6 +674,7 @@ async fn test_bulk_import_catalog_tenant_isolation_anti_idor_and_validation() {
                 },
                 is_active: Some(true),
                 metadata: None,
+                option_schema: vec![],
             },
         )
         .await
@@ -759,4 +788,244 @@ async fn test_bulk_import_catalog_tenant_isolation_anti_idor_and_validation() {
         .await
         .unwrap_err();
     assert!(matches!(err, AppError::UnprocessableEntity { .. }));
+}
+
+#[tokio::test]
+async fn test_option_schema_variant_attributes_image_url_and_double_option_patch() {
+    use crate::domain::models::{
+        validate_option_schema, validate_variant_attributes, CatalogOptionAxis, MAX_OPTION_AXES,
+        MAX_OPTION_VALUES_PER_AXIS, MAX_VARIANT_ATTRIBUTES,
+    };
+    use std::collections::BTreeMap;
+
+    // 1. Valid option_schema
+    let valid_schema = vec![
+        CatalogOptionAxis {
+            key: "color".to_string(),
+            label: "Color".to_string(),
+            values: vec!["Negro".to_string(), "Blanco".to_string()],
+        },
+        CatalogOptionAxis {
+            key: "talla".to_string(),
+            label: "Talla".to_string(),
+            values: vec!["S".to_string(), "M".to_string(), "L".to_string()],
+        },
+    ];
+    assert_eq!(validate_option_schema(&valid_schema).unwrap().len(), 2);
+
+    // 2. Duplicate axis keys -> BadRequest
+    let dup_axis = vec![
+        CatalogOptionAxis {
+            key: "color".to_string(),
+            label: "Color".to_string(),
+            values: vec!["Negro".to_string()],
+        },
+        CatalogOptionAxis {
+            key: "color".to_string(),
+            label: "Color 2".to_string(),
+            values: vec!["Blanco".to_string()],
+        },
+    ];
+    assert!(matches!(
+        validate_option_schema(&dup_axis),
+        Err(AppError::BadRequest(_))
+    ));
+
+    // 3. Invalid key characters -> BadRequest
+    let bad_key = vec![CatalogOptionAxis {
+        key: "Color!".to_string(),
+        label: "Color".to_string(),
+        values: vec!["Negro".to_string()],
+    }];
+    assert!(matches!(
+        validate_option_schema(&bad_key),
+        Err(AppError::BadRequest(_))
+    ));
+
+    // 4. Too many axes -> BadRequest
+    let too_many_axes: Vec<CatalogOptionAxis> = (0..=MAX_OPTION_AXES)
+        .map(|i| CatalogOptionAxis {
+            key: format!("axis_{i}"),
+            label: format!("Axis {i}"),
+            values: vec!["A".to_string()],
+        })
+        .collect();
+    assert!(matches!(
+        validate_option_schema(&too_many_axes),
+        Err(AppError::BadRequest(_))
+    ));
+
+    // 5. Too many values in an axis or empty values -> BadRequest
+    let too_many_vals = vec![CatalogOptionAxis {
+        key: "talla".to_string(),
+        label: "Talla".to_string(),
+        values: (0..=MAX_OPTION_VALUES_PER_AXIS)
+            .map(|i| format!("V{i}"))
+            .collect(),
+    }];
+    assert!(matches!(
+        validate_option_schema(&too_many_vals),
+        Err(AppError::BadRequest(_))
+    ));
+    let empty_vals = vec![CatalogOptionAxis {
+        key: "talla".to_string(),
+        label: "Talla".to_string(),
+        values: vec![],
+    }];
+    assert!(matches!(
+        validate_option_schema(&empty_vals),
+        Err(AppError::BadRequest(_))
+    ));
+
+    // 6. Variant attributes limits & validation
+    let mut too_many_attrs = BTreeMap::new();
+    for i in 0..=MAX_VARIANT_ATTRIBUTES {
+        too_many_attrs.insert(format!("k_{i}"), "val".to_string());
+    }
+    assert!(matches!(
+        validate_variant_attributes(&too_many_attrs),
+        Err(AppError::BadRequest(_))
+    ));
+    let mut bad_attr_key = BTreeMap::new();
+    bad_attr_key.insert("Color".to_string(), "Negro".to_string());
+    assert!(matches!(
+        validate_variant_attributes(&bad_attr_key),
+        Err(AppError::BadRequest(_))
+    ));
+
+    // 7. Create/Update variant with image_url safety & double-option clearing
+    let cat_repo = Arc::new(MockCategoryRepo::default());
+    let item_repo = Arc::new(MockItemRepo::default());
+    let create_item = CreateCatalogItemUseCase::new(cat_repo, item_repo.clone());
+    let create_var = CreateVariantUseCase::new(item_repo.clone());
+    let update_var = UpdateVariantUseCase::new(item_repo.clone());
+    let list_var = ListVariantsUseCase::new(item_repo.clone());
+    let tenant_id = Uuid::new_v4();
+
+    let item = create_item
+        .execute(
+            tenant_id,
+            CreateCatalogItemCommand {
+                category_id: None,
+                sku: Some("POL-BASE".to_string()),
+                name: "Polera Básica".to_string(),
+                description: None,
+                image_url: None,
+                gallery_urls: vec![],
+                base_price: 14_990,
+                currency: Some("CLP".to_string()),
+                tax_rate_bps: None,
+                tax_included: None,
+                details: ItemDetails::Product {
+                    unit_of_measure: Some("UNIT".to_string()),
+                    track_inventory: false,
+                },
+                is_active: Some(true),
+                metadata: None,
+                option_schema: valid_schema,
+            },
+        )
+        .await
+        .unwrap();
+
+    // Unsafe variant image_url rejected
+    let bad_img = create_var
+        .execute(
+            tenant_id,
+            item.id,
+            CreateVariantCommand {
+                name: "Negro / M".to_string(),
+                sku: Some("POL-NEG-M".to_string()),
+                price_override: Some(15_990),
+                duration_override: None,
+                attributes: BTreeMap::from([
+                    ("color".to_string(), "Negro".to_string()),
+                    ("talla".to_string(), "M".to_string()),
+                ]),
+                image_url: Some("javascript:alert(1)".to_string()),
+                display_order: 1,
+                is_active: Some(true),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(bad_img, AppError::BadRequest(_)));
+
+    // Valid variant created
+    let v1 = create_var
+        .execute(
+            tenant_id,
+            item.id,
+            CreateVariantCommand {
+                name: "Negro / M".to_string(),
+                sku: Some("POL-NEG-M".to_string()),
+                price_override: Some(15_990),
+                duration_override: Some(60),
+                attributes: BTreeMap::from([
+                    ("color".to_string(), "Negro".to_string()),
+                    ("talla".to_string(), "M".to_string()),
+                ]),
+                image_url: Some("https://cdn.kropy.cl/polera-negra.webp".to_string()),
+                display_order: 2,
+                is_active: Some(true),
+            },
+        )
+        .await
+        .unwrap();
+
+    let _v2 = create_var
+        .execute(
+            tenant_id,
+            item.id,
+            CreateVariantCommand {
+                name: "Blanco / S".to_string(),
+                sku: Some("POL-BLA-S".to_string()),
+                price_override: None,
+                duration_override: None,
+                attributes: BTreeMap::from([
+                    ("color".to_string(), "Blanco".to_string()),
+                    ("talla".to_string(), "S".to_string()),
+                ]),
+                image_url: None,
+                display_order: 1,
+                is_active: Some(true),
+            },
+        )
+        .await
+        .unwrap();
+
+    // ListVariantsUseCase orders by display_order ASC
+    let listed = list_var.execute(tenant_id, item.id).await.unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].name, "Blanco / S");
+    assert_eq!(listed[1].name, "Negro / M");
+
+    // PATCH omitting nullable fields keeps existing values
+    let cmd_keep: UpdateVariantCommand =
+        serde_json::from_str(r#"{"name": "Negro / M (Edición)"}"#).unwrap();
+    let kept = update_var
+        .execute(tenant_id, item.id, v1.id, cmd_keep)
+        .await
+        .unwrap();
+    assert_eq!(kept.sku.as_deref(), Some("POL-NEG-M"));
+    assert_eq!(kept.price_override, Some(15_990));
+    assert_eq!(kept.duration_override, Some(60));
+    assert_eq!(
+        kept.image_url.as_deref(),
+        Some("https://cdn.kropy.cl/polera-negra.webp")
+    );
+
+    // PATCH passing explicit null clears sku, price_override, duration_override, image_url
+    let cmd_clear: UpdateVariantCommand = serde_json::from_str(
+        r#"{"sku": null, "price_override": null, "duration_override": null, "image_url": null}"#,
+    )
+    .unwrap();
+    let cleared = update_var
+        .execute(tenant_id, item.id, v1.id, cmd_clear)
+        .await
+        .unwrap();
+    assert_eq!(cleared.sku, None);
+    assert_eq!(cleared.price_override, None);
+    assert_eq!(cleared.duration_override, None);
+    assert_eq!(cleared.image_url, None);
 }

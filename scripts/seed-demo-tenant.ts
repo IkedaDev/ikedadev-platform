@@ -875,6 +875,85 @@ async function main() {
           'https://images.unsplash.com/photo-1515377905703-c4788e51af15?auto=format&fit=crop&w=1000&q=80',
         gallery_urls: [],
       },
+      {
+        sku: 'KOAN-PRD-004',
+        name: 'Polera Algodón Orgánico Kōan',
+        description:
+          'Polera unisex de algodón orgánico peinado (220 g/m²), corte relajado ideal para práctica consciente y uso diario.',
+        category_slug: 'tienda-botanica',
+        base_price: 22900,
+        currency: 'CLP',
+        item_type: 'PRODUCT',
+        unit_of_measure: 'unidad',
+        track_inventory: false,
+        image_url:
+          'https://images.unsplash.com/photo-1521572163474-6864f9cf17ab?auto=format&fit=crop&w=1000&q=80',
+        gallery_urls: [
+          'https://images.unsplash.com/photo-1583743814966-8936f5b7be1a?auto=format&fit=crop&w=1000&q=80',
+        ],
+        option_schema: [
+          { key: 'color', label: 'Color', values: ['Negro', 'Blanco'] },
+          { key: 'talla', label: 'Talla', values: ['S', 'M', 'L'] },
+        ],
+        variants: [
+          {
+            name: 'Negro / S',
+            sku: 'KOAN-POL-NEG-S',
+            attributes: { color: 'Negro', talla: 'S' },
+            image_url:
+              'https://images.unsplash.com/photo-1583743814966-8936f5b7be1a?auto=format&fit=crop&w=1000&q=80',
+            display_order: 0,
+            is_active: true,
+          },
+          {
+            name: 'Negro / M',
+            sku: 'KOAN-POL-NEG-M',
+            attributes: { color: 'Negro', talla: 'M' },
+            image_url:
+              'https://images.unsplash.com/photo-1583743814966-8936f5b7be1a?auto=format&fit=crop&w=1000&q=80',
+            display_order: 1,
+            is_active: true,
+          },
+          {
+            name: 'Negro / L',
+            sku: 'KOAN-POL-NEG-L',
+            price_override: 24900,
+            attributes: { color: 'Negro', talla: 'L' },
+            image_url:
+              'https://images.unsplash.com/photo-1583743814966-8936f5b7be1a?auto=format&fit=crop&w=1000&q=80',
+            display_order: 2,
+            is_active: true,
+          },
+          {
+            name: 'Blanco / S',
+            sku: 'KOAN-POL-BLA-S',
+            attributes: { color: 'Blanco', talla: 'S' },
+            image_url:
+              'https://images.unsplash.com/photo-1521572163474-6864f9cf17ab?auto=format&fit=crop&w=1000&q=80',
+            display_order: 3,
+            is_active: true,
+          },
+          {
+            name: 'Blanco / M',
+            sku: 'KOAN-POL-BLA-M',
+            attributes: { color: 'Blanco', talla: 'M' },
+            image_url:
+              'https://images.unsplash.com/photo-1521572163474-6864f9cf17ab?auto=format&fit=crop&w=1000&q=80',
+            display_order: 4,
+            is_active: true,
+          },
+          {
+            name: 'Blanco / L',
+            sku: 'KOAN-POL-BLA-L',
+            price_override: 24900,
+            attributes: { color: 'Blanco', talla: 'L' },
+            image_url:
+              'https://images.unsplash.com/photo-1521572163474-6864f9cf17ab?auto=format&fit=crop&w=1000&q=80',
+            display_order: 5,
+            is_active: false,
+          },
+        ],
+      },
     ];
 
     for (const item of catalogItemsToSeed) {

@@ -24,9 +24,9 @@ export const API_KEY_SCOPE_PRESETS: ScopePreset[] = [
   },
   {
     id: 'astro-blog-site',
-    label: 'Web Astro — Blog + Sitio Web',
-    description: 'Lectura de artículos, taxonomías y secciones dinámicas',
-    scopes: ['content:blog:read', 'content:sections:read'],
+    label: 'Web Astro — Contenido (Sitio, Blog y Galería)',
+    description: 'Lectura de secciones dinámicas, blog y galerías activas',
+    scopes: ['content:blog:read', 'content:sections:read', 'content:gallery:read'],
   },
   {
     id: 'booking-bot',

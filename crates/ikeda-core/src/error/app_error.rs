@@ -65,6 +65,10 @@ pub enum AppError {
     #[error("Conflict: {0}")]
     Conflict(String),
 
+    /// 413 Payload Too Large: Request body or uploaded object exceeds configured size/quota limits.
+    #[error("Payload too large: {0}")]
+    PayloadTooLarge(String),
+
     /// 422 Unprocessable Entity: Syntactically correct but semantically invalid payload.
     #[error("Unprocessable entity: {message}")]
     UnprocessableEntity {
@@ -97,6 +101,7 @@ impl AppError {
             Self::Forbidden(_) | Self::ModuleDisabled(_) => StatusCode::FORBIDDEN,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Conflict(_) => StatusCode::CONFLICT,
+            Self::PayloadTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             Self::UnprocessableEntity { .. } => StatusCode::UNPROCESSABLE_ENTITY,
             Self::TooManyRequests(_) => StatusCode::TOO_MANY_REQUESTS,
             Self::InternalServerError(_) | Self::DatabaseError(_) => {
@@ -115,6 +120,7 @@ impl AppError {
             | Self::ModuleDisabled(msg)
             | Self::NotFound(msg)
             | Self::Conflict(msg)
+            | Self::PayloadTooLarge(msg)
             | Self::TooManyRequests(msg) => msg.clone(),
             Self::UnprocessableEntity { message, .. } => message.clone(),
             Self::InternalServerError(_) | Self::DatabaseError(_) => {

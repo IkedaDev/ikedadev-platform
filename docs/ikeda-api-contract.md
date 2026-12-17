@@ -244,8 +244,9 @@ Scopes: `cat_read` = `catalog:read|write|tenant:admin|platform:admin|tenant:memb
 | `GET /v1/items/{id}` | `cat_read` | — | `200` `Api<CatalogItem>` |
 | `PATCH /v1/items/{id}` | `cat_write` | `UpdateCatalogItemCommand` | `200` `Api<CatalogItem>` |
 | `DELETE /v1/items/{id}` | `cat_write` | — | `200` `Api<Value>` |
-| `POST /v1/items/{id}/variants` | `cat_write` | `{ name, sku?, price_override?, duration_override?, is_active?: true }` | `201` `Api<CatalogItemVariant>` |
-| `PATCH /v1/items/{id}/variants/{vid}` | `cat_write` | `{ name?, sku?, price_override?, duration_override?, is_active? }` | `200` `Api<CatalogItemVariant>` |
+| `GET /v1/items/{id}/variants` | `cat_read` | — | `200` `Api<CatalogItemVariant[]>` (ordenadas por `display_order ASC, created_at ASC`) |
+| `POST /v1/items/{id}/variants` | `cat_write` | `{ name, sku?, price_override?, duration_override?, attributes?: Record<string,string>, image_url? (https, <=2048), display_order?: 0, is_active?: true }` | `201` `Api<CatalogItemVariant>` |
+| `PATCH /v1/items/{id}/variants/{vid}` | `cat_write` | `{ name?, sku??, price_override??, duration_override??, attributes?, image_url??, display_order?, is_active? }` (`null` limpia campos limpiables) | `200` `Api<CatalogItemVariant>` |
 | `DELETE /v1/items/{id}/variants/{vid}` | `cat_write` | — | `200` `Api<Value>` |
 | `GET /v1/webhooks` | `cat_wh_read` | — | `200` `Api<CatalogWebhook[]>` |
 | `POST /v1/webhooks` | `cat_wh_write` | `{ name, target_url (anti-SSRF), events?: string[], is_active?: true, trigger_mode?: "DEBOUNCED", cooldown_seconds?: 300 }` | `201` `Api<CatalogWebhook>` |
@@ -263,10 +264,12 @@ Scopes: `cat_read` = `catalog:read|write|tenant:admin|platform:admin|tenant:memb
   - `"PRODUCT"`: `{ item_type: "PRODUCT", unit_of_measure?, track_inventory?: false }`
   - `"BUNDLE"`: `{ item_type: "BUNDLE", items?: [{ item_id: Uuid, quantity (>0) }] }`
 - **DTOs:**
-  - `CreateCatalogItemCommand`: `{ name, base_price (>=0), ...ItemDetails (aplanado), category_id?, sku?, description?, image_url? (https, <=2048), gallery_urls?: string[] (<=8), currency?: "CLP", tax_rate_bps?: 0, tax_included?: true, is_active?: true, metadata?: {} }`.
-  - `UpdateCatalogItemCommand`: todos opcionales; `image_url??` (`null`/`""` limpia); **`details?: ItemDetails` va ANIDADO (no aplanado)** en `PATCH`.
-  - `CatalogItem`: `{ id, tenant_id, category_id, sku, name, description, image_url, gallery_urls[], base_price, currency, tax_rate_bps, tax_included, ...ItemDetails (aplanado), is_active, metadata, variants: CatalogItemVariant[], created_at, updated_at, deleted_at }`.
-- **Criteria (`items`):** `id`, `category_id`, `item_type`, `sku`, `name`, `description`, `base_price`, `currency`, `tax_rate_bps`, `tax_included`, `duration_minutes`, `is_active`, `created_at`, `updated_at`, `metadata.<key>`. Orden default: `created_at DESC`.
+  - `CatalogOptionAxis`: `{ key ([a-z0-9_-], 1..=40), label (1..=60), values: string[] (1..=50 únicos, 1..=80 chars) }`.
+  - `CatalogItemVariant`: `{ id, tenant_id, item_id, name, sku?, price_override?, duration_override?, attributes: Record<string,string> (<=10 claves [a-z0-9_-]), image_url?, display_order, is_active, created_at, updated_at, deleted_at? }`.
+  - `CreateCatalogItemCommand`: `{ name, base_price (>=0), ...ItemDetails (aplanado), category_id?, sku?, description?, image_url? (https, <=2048), gallery_urls?: string[] (<=8), currency?: "CLP", tax_rate_bps?: 0, tax_included?: true, is_active?: true, metadata?: {}, option_schema?: CatalogOptionAxis[] (<=5) }`.
+  - `UpdateCatalogItemCommand`: todos opcionales; `image_url??` (`null`/`""` limpia); `option_schema?: CatalogOptionAxis[]`; **`details?: ItemDetails` va ANIDADO (no aplanado)** en `PATCH`.
+  - `CatalogItem`: `{ id, tenant_id, category_id, sku, name, description, image_url, gallery_urls[], base_price, currency, tax_rate_bps, tax_included, ...ItemDetails (aplanado), is_active, metadata, option_schema: CatalogOptionAxis[], variants: CatalogItemVariant[], created_at, updated_at, deleted_at }`.
+- **Criteria (`items`):** `id`, `category_id`, `item_type`, `sku`, `name`, `description`, `base_price`, `currency`, `tax_rate_bps`, `tax_included`, `duration_minutes`, `is_active`, `created_at`, `updated_at`, `metadata.<key>`, `variant_attributes.<key>` (subquery `EXISTS` parametrizada sobre variantes activas no borradas; solo en `filter`, no en `orderBy`). Orden default: `created_at DESC`.
 
 ---
 
@@ -420,13 +423,14 @@ Jerarquía RBAC: `admin` (`tenant:admin|platform:admin`) o `content:publish` hab
 ### 4.7 `media-api` (`:8087` | `/media`)
 Jerarquía RBAC: `admin` (`tenant:admin|platform:admin`) -> `media:delete` -> `media:write` -> `media:read`.
 - **Regla de contexto `branding`:** Lectura requiere solo `media:read`. **Presign, Confirm, Update (contexto actual o destino), Delete y Restore sobre `context == "branding"` exigen `tenant:admin` o `platform:admin`** (`403` incluso con `media:write` o `media:delete`).
-- **MIME Whitelist (SIN SVG):** `image/webp`, `image/jpeg`, `image/png`, `image/avif` (`400` si no coincide MIME/extensión).
-- **Cuotas y Errores:** Default `500 MiB` por tenant y `5 MiB` por archivo. Exceder cuota o tamaño máximo en `presign` retorna **`422`** (`size_bytes <= 0` -> `400`); exceder `DefaultBodyLimit` en HTTP retorna **`413`**.
+- **Políticas por `AssetKind` (`MediaPolicy`, SIN SVG):** Cada contexto mapea a los `AssetKind` permitidos (hoy todos aceptan únicamente `IMAGE`: `image/webp`, `image/jpeg`, `image/png`, `image/avif`; `image/svg+xml` estrictamente bloqueado; `400` si no coincide MIME/extensión). `visibility` acepta `"PUBLIC"` por defecto (`"PRIVATE"` retorna `422` mientras no exista bucket privado configurado).
+- **Verificación binaria real en `POST /v1/media/confirm`:** Para activos en estado `PENDING`, `media-api` ejecuta `HEAD` en storage (R2 SigV4 / disco local) para obtener el `Content-Length` real, valida límite por archivo y cuota real excluyendo el propio `asset_id` (`413 Payload Too Large` si excede), lee como máximo los primeros `4096` bytes (`GET` con `Range: bytes=0-4095`) y valida magic bytes (`webp`, `jpeg`, `png`, `avif` incluyendo contenedor ISOBMFF `ftypavif`/`ftypavis`). Ante rechazo, elimina inmediatamente el objeto en storage y el registro `PENDING` (`413`/`422`); en éxito, persiste el `size_bytes` real verificado y marca `READY`.
+- **Cuotas y Errores:** Default `500 MiB` por tenant y `5 MiB` por archivo. Exceder cuota o tamaño máximo en `presign` retorna **`422`** (`size_bytes <= 0` -> `400`); exceder tamaño/cuota real en `confirm` o `DefaultBodyLimit` en HTTP retorna **`413`**.
 
 | Método y Ruta | Scope / Regla | Request / Query | Response (`2xx`) |
 | :--- | :--- | :--- | :--- |
-| `POST /v1/media/presign` | `media:write` (+ admin si `branding`) | `{ file_name, mime_type, size_bytes, context?: "general" }` | `200` `Api<PresignedUpload>` |
-| `POST /v1/media/confirm` | `media:write` (+ admin si `branding`) | `{ asset_id, alt_text? (<=255), width?, height?, metadata? (<=16KiB) }` | `200` `Api<MediaAsset>` |
+| `POST /v1/media/presign` | `media:write` (+ admin si `branding`) | `{ file_name, mime_type, size_bytes, context?: "general", visibility?: "PUBLIC" }` | `200` `Api<PresignedUpload>` |
+| `POST /v1/media/confirm` | `media:write` (+ admin si `branding`) | `{ asset_id, alt_text? (<=255), width?, height?, metadata? (<=16KiB) }` | `200` `Api<MediaAsset>` (`413` cuota/tamaño real, `422` ausente/spoofing) |
 | `GET /v1/media` | `media:read` | Query: `context?, page?: 1, page_size?: 24 (1..=100)` | `200` `Paginated<MediaAsset>` |
 | `POST /v1/media/search` | `media:read` | `Criteria` | `200` `Paginated<MediaAsset>` |
 | `GET /v1/media/quota` | `media:read` | — | `200` `Api<TenantQuotaUsage>` |
@@ -437,11 +441,11 @@ Jerarquía RBAC: `admin` (`tenant:admin|platform:admin`) -> `media:delete` -> `m
 | `PUT /v1/media/local/{tid}/{ctx}/{file}` | Dev local (`ALLOW_LOCAL_MEDIA_STORAGE=true`, firma HMAC `?exp=&sig=`) | Bytes crudos | `200` vacío |
 | `GET /v1/media/local/{tid}/{ctx}/{file}` | Dev local (pública) | — (`Cache-Control: public, max-age=3600`) | `200` bytes imagen |
 
-- **Enums y DTOs:** `MediaContext`: `"general"|"branding"|"catalog"|"content"|"avatars"`. `MediaStatus`: `"PENDING"|"READY"`.
-  - `PresignedUpload`: `{ asset_id, storage_provider, context, storage_key, upload_url, public_url, expires_in_secs }`.
-  - `MediaAsset`: `{ id, tenant_id, storage_provider, context, status, file_name, storage_key, public_url, mime_type, size_bytes, width, height, alt_text, metadata, uploaded_by, created_at, updated_at, deleted_at }`.
+- **Enums y DTOs:** `MediaContext`: `"general"|"branding"|"catalog"|"content"|"avatars"`. `AssetKind`: `"IMAGE"|"DOCUMENT"|"AUDIO"|"VIDEO"`. `MediaVisibility`: `"PUBLIC"|"PRIVATE"`. `MediaStatus`: `"PENDING"|"READY"`.
+  - `PresignedUpload`: `{ asset_id, storage_provider, context, asset_kind, visibility, storage_key, upload_url, public_url, expires_in_secs }`.
+  - `MediaAsset`: `{ id, tenant_id, storage_provider, context, asset_kind, visibility, status, file_name, storage_key, public_url, mime_type, size_bytes, width, height, alt_text, metadata, uploaded_by, created_at, updated_at, deleted_at }`.
   - `TenantQuotaUsage`: `{ used_bytes, max_bytes, available_bytes, max_file_size_bytes, asset_count, usage_percent }`.
-- **Criteria (`media_assets`):** `id`, `context`, `status`, `storage_provider`, `file_name`, `mime_type`, `size_bytes`, `alt_text`, `uploaded_by`, `created_at`, `updated_at`, `metadata.<key>`. Orden default: `created_at DESC`.
+- **Criteria (`media_assets`):** `id`, `context`, `asset_kind`, `visibility`, `status`, `storage_provider`, `file_name`, `mime_type`, `size_bytes`, `alt_text`, `uploaded_by`, `created_at`, `updated_at`, `metadata.<key>`. Orden default: `created_at DESC`.
 
 ---
 

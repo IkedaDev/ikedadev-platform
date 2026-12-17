@@ -16,6 +16,8 @@ import type {
   CalendarEventRecord,
   CatalogItem,
   CatalogItemMutationPayload,
+  CatalogVariant,
+  CatalogVariantMutationPayload,
   Category,
   Client,
   ClientBookingsHistory,
@@ -44,6 +46,7 @@ import type {
   MediaAsset,
   MediaContext,
   MediaQuotaUsage,
+  MediaVisibility,
   MyPlanResponse,
   NotifyExpiringPlatformResult,
   OnboardTenantPayload,
@@ -567,6 +570,47 @@ export const bffClient = {
 
   deleteItem: (id: string) => request<{ success: boolean }>('DELETE', `/api/items/${id}`),
 
+  getItem: async (id: string): Promise<CatalogItem> => {
+    const res = await request<{ success: boolean; data: CatalogItem }>('GET', `/api/items/${id}`);
+    return res.data;
+  },
+
+  listItemVariants: async (itemId: string): Promise<CatalogVariant[]> => {
+    const res = await request<{ success: boolean; data: CatalogVariant[] }>(
+      'GET',
+      `/api/items/${itemId}/variants`,
+    );
+    return res.data;
+  },
+
+  createItemVariant: async (
+    itemId: string,
+    payload: CatalogVariantMutationPayload & { name: string },
+  ): Promise<CatalogVariant> => {
+    const res = await request<{ success: boolean; data: CatalogVariant }>(
+      'POST',
+      `/api/items/${itemId}/variants`,
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  updateItemVariant: async (
+    itemId: string,
+    variantId: string,
+    payload: CatalogVariantMutationPayload,
+  ): Promise<CatalogVariant> => {
+    const res = await request<{ success: boolean; data: CatalogVariant }>(
+      'PATCH',
+      `/api/items/${itemId}/variants/${variantId}`,
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  deleteItemVariant: (itemId: string, variantId: string) =>
+    request<{ success: boolean }>('DELETE', `/api/items/${itemId}/variants/${variantId}`),
+
   bulkImportItems: async (payload: {
     duplicate_mode: DuplicateMode;
     items: BulkCatalogItemInput[];
@@ -1020,6 +1064,7 @@ export const bffClient = {
     mime_type: string;
     size_bytes: number;
     context?: MediaContext;
+    visibility?: MediaVisibility;
   }) => {
     const res = await request<{ success: boolean; data: PresignedUpload }>(
       'POST',

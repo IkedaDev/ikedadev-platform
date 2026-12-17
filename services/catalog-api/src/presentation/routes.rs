@@ -10,8 +10,8 @@ use crate::application::use_cases::{
     UpdateCategoryCommand, UpdateVariantCommand,
 };
 use crate::domain::models::{
-    BundleComponent, CatalogItem, CatalogItemVariant, CatalogWebhook, CatalogWebhookEvent,
-    Category, ItemDetails,
+    BundleComponent, CatalogItem, CatalogItemVariant, CatalogOptionAxis, CatalogWebhook,
+    CatalogWebhookEvent, Category, ItemDetails,
 };
 use axum::{
     extract::DefaultBodyLimit,
@@ -51,6 +51,7 @@ pub struct HealthStatus {
         item_handlers::search_items,
         item_handlers::batch_get_items,
         item_handlers::bulk_import_items,
+        variant_handlers::list_variants,
         variant_handlers::create_variant,
         variant_handlers::patch_variant,
         variant_handlers::delete_variant,
@@ -73,6 +74,7 @@ pub struct HealthStatus {
             ApiResponse<Vec<CatalogItem>>,
             ApiResponse<BulkImportResult>,
             ApiResponse<CatalogItemVariant>,
+            ApiResponse<Vec<CatalogItemVariant>>,
             ApiResponse<CatalogWebhook>,
             ApiResponse<Vec<CatalogWebhook>>,
             ApiResponse<WebhookTestResult>,
@@ -82,6 +84,7 @@ pub struct HealthStatus {
             CreateCategoryCommand,
             UpdateCategoryCommand,
             CatalogItem,
+            CatalogOptionAxis,
             ItemDetails,
             BundleComponent,
             CatalogItemVariant,
@@ -186,7 +189,10 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
             get(get_item).patch(patch_item).delete(delete_item),
         )
         // Variants
-        .route("/v1/items/{id}/variants", post(create_variant))
+        .route(
+            "/v1/items/{id}/variants",
+            get(list_variants).post(create_variant),
+        )
         .route(
             "/v1/items/{id}/variants/{variant_id}",
             patch(patch_variant).delete(delete_variant),

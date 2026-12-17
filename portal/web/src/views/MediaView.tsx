@@ -13,8 +13,7 @@ import {
   useModal,
   useToast,
 } from '../ui';
-
-const ALLOWED_MIME = ['image/webp', 'image/jpeg', 'image/png', 'image/avif'];
+import { formatMediaBytes, prepareFileForUpload } from '../utils/mediaProcessor';
 
 const CONTEXT_LABELS: Record<MediaContext | '', string> = {
   '': 'Todos',
@@ -50,6 +49,7 @@ export function MediaView({ user }: MediaViewProps) {
   const [quota, setQuota] = useState<MediaQuotaUsage | null>(null);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
+  const [uploadStage, setUploadStage] = useState<'optimizing' | 'uploading' | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [editingAltId, setEditingAltId] = useState<string | null>(null);
   const [altDraft, setAltDraft] = useState('');
@@ -81,34 +81,27 @@ export function MediaView({ user }: MediaViewProps) {
     e.target.value = '';
     if (!file) return;
 
-    if (!ALLOWED_MIME.includes(file.type)) {
-      toast.error('Solo se permiten imágenes WebP, JPEG, PNG o AVIF.', {
-        title: 'Formato no soportado',
-      });
-      return;
-    }
-
     const maxFile = quota?.max_file_size_bytes ?? 5 * 1024 * 1024;
-    if (file.size > maxFile) {
-      toast.error(`El tamaño máximo permitido es ${formatBytes(maxFile)}.`, {
-        title: 'Archivo demasiado grande',
-      });
-      return;
-    }
 
     setUploading(true);
+    setUploadStage('optimizing');
     try {
+      const prepared = await prepareFileForUpload(file, uploadContext, {
+        maxFileSizeBytes: maxFile,
+      });
+
+      setUploadStage('uploading');
       const presigned = await bffClient.presignMediaUpload({
-        file_name: file.name,
-        mime_type: file.type,
-        size_bytes: file.size,
+        file_name: prepared.file.name,
+        mime_type: prepared.file.type,
+        size_bytes: prepared.file.size,
         context: uploadContext,
       });
 
       const uploadRes = await fetch(presigned.upload_url, {
         method: 'PUT',
-        headers: { 'Content-Type': file.type },
-        body: file,
+        headers: { 'Content-Type': prepared.file.type },
+        body: prepared.file,
       });
       if (!uploadRes.ok) {
         throw new Error(`Error al subir archivo al almacenamiento (${uploadRes.status})`);
@@ -117,9 +110,18 @@ export function MediaView({ user }: MediaViewProps) {
       await bffClient.confirmMediaUpload({
         asset_id: presigned.asset_id,
         alt_text: file.name.replace(/\.[^.]+$/, ''),
+        width: prepared.width,
+        height: prepared.height,
       });
 
-      toast.success('Imagen agregada a la Biblioteca de Medios');
+      const savedBytes = prepared.wasProcessed
+        ? Math.max(0, prepared.originalSizeBytes - prepared.processedSizeBytes)
+        : 0;
+      toast.success(
+        savedBytes > 0
+          ? `Imagen optimizada y agregada (${formatMediaBytes(prepared.originalSizeBytes)} → ${formatMediaBytes(prepared.processedSizeBytes)})`
+          : 'Imagen agregada a la Biblioteca de Medios',
+      );
       await loadAll();
     } catch (err) {
       if (!(err instanceof BffApiError && err.notified)) {
@@ -129,6 +131,7 @@ export function MediaView({ user }: MediaViewProps) {
       }
     } finally {
       setUploading(false);
+      setUploadStage(null);
     }
   };
 
@@ -217,10 +220,15 @@ export function MediaView({ user }: MediaViewProps) {
             <Button
               variant="primary"
               icon={<Upload size={15} />}
+              disabled={uploading}
               isLoading={uploading}
               onClick={() => fileInputRef.current?.click()}
             >
-              Subir imagen
+              {uploading
+                ? uploadStage === 'optimizing'
+                  ? 'Optimizando...'
+                  : 'Subiendo...'
+                : 'Subir imagen'}
             </Button>
           </div>
         )}

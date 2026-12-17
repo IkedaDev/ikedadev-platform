@@ -157,6 +157,7 @@ async fn test_catalog_rls_criteria_batch_and_soft_delete_on_postgres() {
                         },
                         is_active: Some(true),
                         metadata: Some(serde_json::json!({ "featured": "true", "room": "zen" })),
+                        option_schema: vec![],
                     })
                     .unwrap(),
                 ))
@@ -188,6 +189,9 @@ async fn test_catalog_rls_criteria_batch_and_soft_delete_on_postgres() {
                         sku: Some(format!("VAR-{}", Uuid::new_v4().simple())),
                         price_override: Some(48_000),
                         duration_override: Some(90),
+                        attributes: std::collections::BTreeMap::new(),
+                        image_url: None,
+                        display_order: 0,
                         is_active: Some(true),
                     })
                     .unwrap(),
@@ -225,6 +229,7 @@ async fn test_catalog_rls_criteria_batch_and_soft_delete_on_postgres() {
                         },
                         is_active: Some(true),
                         metadata: Some(serde_json::json!({ "featured": "false" })),
+                        option_schema: vec![],
                     })
                     .unwrap(),
                 ))
@@ -275,6 +280,7 @@ async fn test_catalog_rls_criteria_batch_and_soft_delete_on_postgres() {
                         },
                         is_active: Some(true),
                         metadata: Some(serde_json::json!({ "featured": "true" })),
+                        option_schema: vec![],
                     })
                     .unwrap(),
                 ))
@@ -574,6 +580,13 @@ async fn test_catalog_bulk_http_rbac_feature_guard_and_limit() {
         }
         async fn soft_delete(&self, _t: Uuid, _id: Uuid) -> Result<bool, AppError> {
             Ok(true)
+        }
+        async fn list_variants(
+            &self,
+            _t: Uuid,
+            _item_id: Uuid,
+        ) -> Result<Vec<CatalogItemVariant>, AppError> {
+            Ok(vec![])
         }
         async fn add_variant(
             &self,
@@ -945,4 +958,490 @@ async fn test_catalog_bulk_rls_isolation_on_postgres() {
     assert_eq!(body_a["data"]["updated"], 0);
     assert_eq!(body_a["data"]["failed"], 1);
     assert_eq!(body_a["data"]["errors"][0]["row"], 3);
+}
+
+#[tokio::test]
+async fn test_structured_variants_retrocompat_null_clear_criteria_and_rls_on_postgres() {
+    let db_url = std::env::var("CATALOG_DATABASE_URL").unwrap_or_else(|_| {
+        "postgres://ikeda_app:ikeda_app_password@localhost:5432/catalog_db?sslmode=disable"
+            .to_string()
+    });
+
+    let pool = match sqlx::PgPool::connect(&db_url).await {
+        Ok(p) => p,
+        Err(_) => {
+            eprintln!("PostgreSQL catalog_db not reachable at {db_url}. Skipping live DB test.");
+            return;
+        }
+    };
+
+    let tenant_a = Uuid::new_v4();
+    let tenant_b = Uuid::new_v4();
+    let key_a = format!("ik_var_a_{}", Uuid::new_v4().simple());
+    let key_b = format!("ik_var_b_{}", Uuid::new_v4().simple());
+
+    for (tid, name, raw_key) in [
+        (tenant_a, "Tenant A Variants Key", &key_a),
+        (tenant_b, "Tenant B Variants Key", &key_b),
+    ] {
+        let mut tx = pool.begin().await.expect("begin tx");
+        sqlx::query("SELECT set_config('app.current_tenant', $1, true)")
+            .bind(tid.to_string())
+            .execute(&mut *tx)
+            .await
+            .expect("set RLS");
+        sqlx::query(
+            "INSERT INTO api_keys (tenant_id, name, key_prefix, key_hash, scopes, is_active) \
+             VALUES ($1, $2, 'ik_var_key', $3, '{\"*\"}', true)",
+        )
+        .bind(tid)
+        .bind(name)
+        .bind(hash_api_key(raw_key))
+        .execute(&mut *tx)
+        .await
+        .expect("insert key");
+        tx.commit().await.expect("commit key");
+    }
+
+    let state = AppState::new(
+        Arc::new(SqlxCategoryRepository::new(pool.clone())),
+        Arc::new(SqlxCatalogItemRepository::new(pool.clone())),
+        Arc::new(catalog_api::infrastructure::SqlxCatalogWebhookRepository::new(pool.clone())),
+        Arc::new(CachedApiKeyValidator::new(SqlxApiKeyValidator::new(pool))),
+    );
+    let app = create_router(state);
+
+    // 1. Retrocompatibility: legacy item + legacy variant payloads (omitting new fields)
+    let legacy_item_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/items")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_a)
+                .body(Body::from(
+                    serde_json::json!({
+                        "name": "Producto Legacy",
+                        "base_price": 10_000,
+                        "item_type": "PRODUCT"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(legacy_item_res.status(), StatusCode::CREATED);
+    let legacy_item_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(legacy_item_res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        legacy_item_json["data"]["option_schema"],
+        serde_json::json!([])
+    );
+    let legacy_item_id = legacy_item_json["data"]["id"].as_str().unwrap().to_string();
+
+    let legacy_var_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/v1/items/{legacy_item_id}/variants"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_a)
+                .body(Body::from(
+                    serde_json::json!({ "name": "Estándar" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(legacy_var_res.status(), StatusCode::CREATED);
+    let legacy_var_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(legacy_var_res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(legacy_var_json["data"]["attributes"], serde_json::json!({}));
+    assert!(legacy_var_json["data"]["image_url"].is_null());
+    assert_eq!(legacy_var_json["data"]["display_order"], 0);
+
+    // 2. Full structured variants lifecycle (Polera Color x Talla)
+    let polera_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/items")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_a)
+                .body(Body::from(
+                    serde_json::json!({
+                        "name": "Polera Algodón Premium",
+                        "sku": format!("POL-{}", Uuid::new_v4().simple()),
+                        "base_price": 16_990,
+                        "currency": "CLP",
+                        "item_type": "PRODUCT",
+                        "option_schema": [
+                            { "key": "color", "label": "Color", "values": ["Negro", "Blanco"] },
+                            { "key": "talla", "label": "Talla", "values": ["S", "M", "L"] }
+                        ]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(polera_res.status(), StatusCode::CREATED);
+    let polera_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(polera_res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let polera_id = polera_json["data"]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        polera_json["data"]["option_schema"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // Create 3 variants out of display_order (2, 0, 1) where one is inactive
+    let v_negro_l = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/v1/items/{polera_id}/variants"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_a)
+                .body(Body::from(
+                    serde_json::json!({
+                        "name": "Negro / L",
+                        "sku": format!("POL-NL-{}", Uuid::new_v4().simple()),
+                        "price_override": 18_990,
+                        "attributes": { "color": "Negro", "talla": "L" },
+                        "image_url": "https://cdn.kropy.cl/polera-negra.webp",
+                        "display_order": 2,
+                        "is_active": true
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(v_negro_l.status(), StatusCode::CREATED);
+    let v_negro_l_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(v_negro_l.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let v_negro_l_id = v_negro_l_json["data"]["id"].as_str().unwrap().to_string();
+
+    let v_negro_m = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/v1/items/{polera_id}/variants"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_a)
+                .body(Body::from(
+                    serde_json::json!({
+                        "name": "Negro / M",
+                        "sku": format!("POL-NM-{}", Uuid::new_v4().simple()),
+                        "attributes": { "color": "Negro", "talla": "M" },
+                        "image_url": "https://cdn.kropy.cl/polera-negra.webp",
+                        "display_order": 0,
+                        "is_active": true
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(v_negro_m.status(), StatusCode::CREATED);
+
+    let v_rojo_s_inactive = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/v1/items/{polera_id}/variants"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_a)
+                .body(Body::from(
+                    serde_json::json!({
+                        "name": "Rojo / S (Inactiva)",
+                        "attributes": { "color": "Rojo", "talla": "S" },
+                        "display_order": 1,
+                        "is_active": false
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(v_rojo_s_inactive.status(), StatusCode::CREATED);
+
+    // Verify ordering in GET /v1/items/{id}/variants
+    let list_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/v1/items/{polera_id}/variants"))
+                .header(HEADER_API_KEY, &key_a)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(list_res.status(), StatusCode::OK);
+    let list_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(list_res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let names: Vec<&str> = list_json["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["Negro / M", "Rojo / S (Inactiva)", "Negro / L"]);
+
+    // Verify ordering in GET /v1/items/{id}
+    let get_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/v1/items/{polera_id}"))
+                .header(HEADER_API_KEY, &key_a)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_res.status(), StatusCode::OK);
+    let get_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(get_res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(get_json["data"]["variants"][0]["name"], "Negro / M");
+    assert_eq!(get_json["data"]["variants"][2]["name"], "Negro / L");
+
+    // 3. Explicit null clearing on PATCH vs omitting
+    let patch_keep = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/v1/items/{polera_id}/variants/{v_negro_l_id}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_a)
+                .body(Body::from(
+                    serde_json::json!({ "display_order": 3 }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(patch_keep.status(), StatusCode::OK);
+    let patch_keep_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(patch_keep.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(patch_keep_json["data"]["price_override"], 18_990);
+    assert_eq!(
+        patch_keep_json["data"]["image_url"],
+        "https://cdn.kropy.cl/polera-negra.webp"
+    );
+
+    let patch_clear = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/v1/items/{polera_id}/variants/{v_negro_l_id}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_a)
+                .body(Body::from(
+                    serde_json::json!({
+                        "price_override": null,
+                        "image_url": null,
+                        "sku": null
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(patch_clear.status(), StatusCode::OK);
+    let patch_clear_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(patch_clear.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(patch_clear_json["data"]["price_override"].is_null());
+    assert!(patch_clear_json["data"]["image_url"].is_null());
+    assert!(patch_clear_json["data"]["sku"].is_null());
+
+    // 4. Criteria filter by variant_attributes.color = "Negro" matches polera,
+    //    while variant_attributes.color = "Rojo" (inactive variant) returns 0 items.
+    let search_negro = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/items/search")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_a)
+                .body(Body::from(
+                    serde_json::to_string(&Criteria::new().with_filter(FilterGroup::And(vec![
+                        FilterRule::Condition(FilterCondition::new(
+                            "variant_attributes.color",
+                            FilterOperator::Eq,
+                            serde_json::json!("Negro"),
+                        )),
+                        FilterRule::Condition(FilterCondition::new(
+                            "variant_attributes.talla",
+                            FilterOperator::Eq,
+                            serde_json::json!("M"),
+                        )),
+                    ])))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(search_negro.status(), StatusCode::OK);
+    let search_negro_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(search_negro.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(search_negro_json["data"].as_array().unwrap().len(), 1);
+    assert_eq!(search_negro_json["data"][0]["id"], polera_id);
+
+    let search_rojo_inactive = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/items/search")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_a)
+                .body(Body::from(
+                    serde_json::to_string(&Criteria::new().with_filter(FilterGroup::And(vec![
+                        FilterRule::Condition(FilterCondition::new(
+                            "variant_attributes.color",
+                            FilterOperator::Eq,
+                            serde_json::json!("Rojo"),
+                        )),
+                    ])))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(search_rojo_inactive.status(), StatusCode::OK);
+    let search_rojo_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(search_rojo_inactive.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(search_rojo_json["data"].as_array().unwrap().len(), 0);
+
+    // 5. RLS isolation: Tenant B cannot list, create, patch, delete or search Tenant A's variants
+    for (method, uri, body) in [
+        (
+            "GET",
+            format!("/v1/items/{polera_id}/variants"),
+            String::new(),
+        ),
+        (
+            "POST",
+            format!("/v1/items/{polera_id}/variants"),
+            serde_json::json!({ "name": "Hijack" }).to_string(),
+        ),
+        (
+            "PATCH",
+            format!("/v1/items/{polera_id}/variants/{v_negro_l_id}"),
+            serde_json::json!({ "name": "Hijack" }).to_string(),
+        ),
+        (
+            "DELETE",
+            format!("/v1/items/{polera_id}/variants/{v_negro_l_id}"),
+            String::new(),
+        ),
+    ] {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(HEADER_API_KEY, &key_b);
+        if !body.is_empty() {
+            req = req.header(header::CONTENT_TYPE, "application/json");
+        }
+        let resp = app
+            .clone()
+            .oneshot(req.body(Body::from(body)).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    let search_b = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/items/search")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_b)
+                .body(Body::from(
+                    serde_json::to_string(&Criteria::new().with_filter(FilterGroup::And(vec![
+                        FilterRule::Condition(FilterCondition::new(
+                            "variant_attributes.color",
+                            FilterOperator::Eq,
+                            serde_json::json!("Negro"),
+                        )),
+                    ])))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(search_b.status(), StatusCode::OK);
+    let search_b_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(search_b.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(search_b_json["data"].as_array().unwrap().len(), 0);
 }

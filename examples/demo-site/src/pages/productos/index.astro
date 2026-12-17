@@ -21,6 +21,7 @@ const products = items.filter((i) => i.item_type === 'PRODUCT');
       <div class="grid-3">
         {products.map((prd) => {
           const img = sanitizeImageUrl(prd.image_url, allowHttp);
+          const activeVariants = (prd.variants ?? []).filter((v) => v.is_active);
           return (
             <article class="card">
               {img && (
@@ -31,7 +32,9 @@ const products = items.filter((i) => i.item_type === 'PRODUCT');
               <div class="card-body">
                 <div class="row-between">
                   <span class="pill">
-                    {prd.variants.length > 0 ? `${prd.variants.length} presentaciones` : 'Disponible'}
+                    {activeVariants.length > 0
+                      ? `${activeVariants.length} ${activeVariants.length === 1 ? 'variante' : 'variantes'}`
+                      : 'Disponible'}
                   </span>
                   <span class="price">{formatClp(prd.base_price, prd.currency)}</span>
                 </div>

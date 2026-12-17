@@ -16,6 +16,15 @@ export interface CatalogCategory {
 }
 
 /**
+ * Ordered variation axis definition for a `CatalogItem` (`services/catalog-api/src/domain/models/catalog_item.rs`).
+ */
+export interface CatalogOptionAxis {
+  key: string;
+  label: string;
+  values: string[];
+}
+
+/**
  * Configurable variant of a `CatalogItem` (`services/catalog-api/src/domain/models/variant.rs`).
  */
 export interface CatalogVariant {
@@ -26,6 +35,9 @@ export interface CatalogVariant {
   sku: string | null;
   price_override: number | null;
   duration_override: number | null;
+  attributes: Record<string, string>;
+  image_url: string | null;
+  display_order: number;
   is_active: boolean;
   created_at: string;
   updated_at: string;
@@ -88,6 +100,7 @@ export interface CatalogItemBase {
   tax_included: boolean;
   is_active: boolean;
   metadata: Record<string, unknown>;
+  option_schema: CatalogOptionAxis[];
   variants: CatalogVariant[];
   created_at: string;
   updated_at: string;

@@ -129,7 +129,7 @@ app.route('/internal/cron', internalCronRoutes);
 app.use('/api/*', requireAuth);
 
 // Commercial module (feature) guards per domain prefix (fail-fast before proxying to Rust)
-// `/api/content/*` applies its own granular `blog` / `site_sections` guards inside contentRoutes.
+// `/api/content/*` applies its own granular `blog` / `site_sections` / `gallery` guards inside contentRoutes.
 app.use('/api/clients', requireFeature('crm'));
 app.use('/api/clients/*', requireFeature('crm'));
 app.use('/api/categories', requireFeature('catalog'));
@@ -201,9 +201,11 @@ app.onError((err, c) => {
             ? 'NOT_FOUND'
             : status === 409
               ? 'CONFLICT'
-              : status === 422
-                ? 'VALIDATION_ERROR'
-                : 'UPSTREAM_ERROR');
+              : status === 413
+                ? 'PAYLOAD_TOO_LARGE'
+                : status === 422
+                  ? 'VALIDATION_ERROR'
+                  : 'UPSTREAM_ERROR');
 
     return c.json(
       {

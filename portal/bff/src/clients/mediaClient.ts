@@ -4,6 +4,7 @@ import type {
   MediaAsset,
   MediaContext,
   MediaQuotaUsage,
+  MediaVisibility,
   PaginatedApiResponse,
   PresignedUpload,
 } from '../types/platform.js';
@@ -23,6 +24,7 @@ export const mediaClient = {
       mime_type: string;
       size_bytes: number;
       context?: MediaContext;
+      visibility?: MediaVisibility;
     },
     ctx?: RequestContext,
   ): Promise<PresignedUpload> {
