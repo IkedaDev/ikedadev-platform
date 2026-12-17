@@ -3388,3 +3388,113 @@ describe('[BFF-26] Automated SaaS Billing — Signed Webhook Sync & Onboarding I
     assert.equal(capturedSub.body?.amount, 29990);
   });
 });
+
+describe('[BFF-GALLERY] Gallery Commercial Module Security, RBAC & AppSec', () => {
+  function mountGalleryApp(roles: string[], features: string[]) {
+    const app = new Hono();
+    app.use('/api/content/*', async (c, next) => {
+      c.set('tenantId' as never, TENANT_A_ID as never);
+      c.set('roles' as never, roles as never);
+      c.set('features' as never, features as never);
+      c.set('authMethod' as never, 'session' as never);
+      c.set('authorization' as never, 'Bearer user-gallery-jwt' as never);
+      await next();
+    });
+    app.route('/api/content', contentRoutes);
+    return app;
+  }
+
+  it('blocks /api/content/galleries with 403 MODULE_DISABLED when gallery feature is inactive', async () => {
+    let fetchCalled = false;
+    globalThis.fetch = (async () => {
+      fetchCalled = true;
+      return new Response(JSON.stringify({ success: true, data: [] }), { status: 200 });
+    }) as typeof fetch;
+
+    const app = mountGalleryApp(['tenant:admin'], ['blog', 'site_sections']);
+    const res = await app.request('/api/content/galleries');
+    assert.equal(res.status, 403);
+    const body = (await res.json()) as { code?: string };
+    assert.equal(body.code, 'MODULE_DISABLED');
+    assert.equal(fetchCalled, false);
+  });
+
+  it('enforces granular content:gallery:* RBAC and rejects unsafe URLs & invalid UUIDs with 422', async () => {
+    let fetchCalled = false;
+    globalThis.fetch = (async () => {
+      fetchCalled = true;
+      return new Response(JSON.stringify({ success: true, data: {} }), { status: 200 });
+    }) as typeof fetch;
+
+    // Reader cannot create or publish
+    const readerApp = mountGalleryApp(['content:gallery:read'], ['gallery']);
+    const createDenied = await readerApp.request('/api/content/galleries', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Test' }),
+    });
+    assert.equal(createDenied.status, 403);
+
+    // Writer cannot publish or delete
+    const writerApp = mountGalleryApp(['content:gallery:write'], ['gallery']);
+    const validId = '550e8400-e29b-41d4-a716-446655440099';
+    const pubDenied = await writerApp.request(`/api/content/galleries/${validId}/status`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'PUBLISHED' }),
+    });
+    assert.equal(pubDenied.status, 403);
+
+    const delDenied = await writerApp.request(`/api/content/galleries/${validId}`, {
+      method: 'DELETE',
+    });
+    assert.equal(delDenied.status, 403);
+
+    // Unsafe URLs (javascript:, data:image/svg+xml) rejected with 422
+    for (const badUrl of ['javascript:alert(1)', 'data:image/svg+xml,<svg/>']) {
+      const badCover = await writerApp.request('/api/content/galleries', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Bad', cover_image_url: badUrl }),
+      });
+      assert.equal(badCover.status, 422);
+
+      const badItem = await writerApp.request(`/api/content/galleries/${validId}/items`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image_url: badUrl }),
+      });
+      assert.equal(badItem.status, 422);
+    }
+
+    // Invalid UUID and duplicate reorder IDs rejected with 422
+    const badUuid = await writerApp.request('/api/content/galleries/not-a-uuid');
+    assert.equal(badUuid.status, 422);
+
+    const dupReorder = await writerApp.request(`/api/content/galleries/${validId}/items/reorder`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ item_ids: [validId, validId] }),
+    });
+    assert.equal(dupReorder.status, 422);
+    assert.equal(fetchCalled, false);
+  });
+
+  it('forwards only Bearer token (never X-Api-Key) to content-api for gallery requests', async () => {
+    let capturedHeaders: Record<string, string> = {};
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
+      return new Response(JSON.stringify({ success: true, data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const app = mountGalleryApp(['content:gallery:read'], ['gallery']);
+    const res = await app.request('/api/content/galleries');
+    assert.equal(res.status, 200);
+    const headerKeysLower = Object.keys(capturedHeaders).map((k) => k.toLowerCase());
+    assert.equal(capturedHeaders['Authorization'], 'Bearer user-gallery-jwt');
+    assert.equal(headerKeysLower.includes('x-api-key'), false);
+  });
+});

@@ -19,6 +19,7 @@ export {
   IkedaSecurityError,
   IkedaTimeoutError,
   IkedaValidationError,
+  isModuleDisabledError,
   type IkedaApiErrorOptions,
   type IkedaErrorOptions,
 } from './errors.js';
@@ -31,7 +32,14 @@ export {
   resolveCriteria,
 } from './criteria.js';
 
-export { ContentModule, type ListArticlesParams, type ListSectionsParams } from './modules/content.js';
+export {
+  ContentModule,
+  type GalleryConditionalResult,
+  type GalleryRequestOptions,
+  type ListArticlesParams,
+  type ListGalleriesParams,
+  type ListSectionsParams,
+} from './modules/content.js';
 export { CatalogModule } from './modules/catalog.js';
 export { IdentityModule } from './modules/identity.js';
 export { EventsModule } from './modules/events.js';
@@ -63,6 +71,9 @@ export type {
   ArticleStatus,
   ContentCategory,
   ContentTag,
+  Gallery,
+  GalleryItem,
+  GalleryStatus,
   PreviewArticle,
   SectionFieldDefinition,
   SectionFieldType,

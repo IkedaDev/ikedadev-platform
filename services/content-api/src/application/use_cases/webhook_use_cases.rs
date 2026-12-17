@@ -48,6 +48,8 @@ fn validate_webhook_events_against_features(
             ctx.require_feature("blog")?;
         } else if ev.starts_with("section.") {
             ctx.require_feature("site_sections")?;
+        } else if ev.starts_with("gallery.") {
+            ctx.require_feature("gallery")?;
         }
     }
     Ok(())
@@ -67,6 +69,13 @@ fn default_webhook_events_for_context(ctx: &TenantContext) -> Vec<String> {
             "section.published".to_string(),
             "section.updated".to_string(),
             "section.unpublished".to_string(),
+        ]);
+    }
+    if ctx.has_feature("gallery") {
+        events.extend([
+            "gallery.published".to_string(),
+            "gallery.updated".to_string(),
+            "gallery.unpublished".to_string(),
         ]);
     }
     events
@@ -491,6 +500,36 @@ pub fn dispatch_section_webhooks_async(
             "tenant_id": tenant_id,
             "section_id": section_id,
             "section_key": section_key,
+            "timestamp": Utc::now().to_rfc3339(),
+        });
+        handle_event_for_hooks(
+            webhook_repo,
+            webhook_scheduler,
+            tenant_id,
+            event_name,
+            payload,
+        )
+        .await;
+    });
+}
+
+/// Fires/queues all active tenant Deploy Hooks subscribed to a `gallery.*` event asynchronously.
+pub fn dispatch_gallery_webhooks_async(
+    webhook_repo: Arc<dyn WebhookRepository>,
+    webhook_scheduler: Arc<dyn WebhookDelayScheduler>,
+    tenant_id: Uuid,
+    event: WebhookEvent,
+    gallery_id: Uuid,
+    slug: String,
+) {
+    tokio::spawn(async move {
+        let event_name = event.as_str();
+        let payload = serde_json::json!({
+            "event": event_name,
+            "service": "content",
+            "tenant_id": tenant_id,
+            "gallery_id": gallery_id,
+            "slug": slug,
             "timestamp": Utc::now().to_rfc3339(),
         });
         handle_event_for_hooks(

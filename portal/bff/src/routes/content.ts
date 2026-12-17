@@ -3,11 +3,14 @@ import { z } from 'zod';
 import {
   canManageContentWebhooks,
   canPublishBlog,
+  canPublishGallery,
   canPublishSections,
   canReadBlog,
   canReadContentWebhooks,
+  canReadGallery,
   canReadSections,
   canWriteBlog,
+  canWriteGallery,
   canWriteSections,
   forbiddenResponse,
   hasFeature,
@@ -19,12 +22,31 @@ import {
 import { contentClient } from '../clients/contentClient.js';
 import { telemetryClient } from '../clients/telemetryClient.js';
 import { getAuthRequestContext as getCtx } from '../middleware/auth.js';
-import type { ArticleStatus, Criteria, SectionStatus } from '../types/platform.js';
+import type { ArticleStatus, Criteria, GalleryStatus, SectionStatus } from '../types/platform.js';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function isValidUuid(value: string): boolean {
   return UUID_REGEX.test(value);
+}
+
+function isSafeGalleryUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048 || trimmed.startsWith('//')) {
+    return false;
+  }
+  const allowHttp =
+    process.env.ALLOW_INSECURE_HTTP_URLS === 'true' ||
+    process.env.ALLOW_INSECURE_HTTP_URLS === '1';
+  try {
+    const parsed = new URL(trimmed);
+    if (!parsed.hostname) return false;
+    if (parsed.protocol === 'https:') return true;
+    if (parsed.protocol === 'http:' && allowHttp) return true;
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 const articleSeoSchema = z.object({
@@ -93,6 +115,9 @@ const WEBHOOK_EVENT_VALUES = [
   'section.published',
   'section.updated',
   'section.unpublished',
+  'gallery.published',
+  'gallery.updated',
+  'gallery.unpublished',
 ] as const;
 
 const WEBHOOK_TRIGGER_MODES = ['IMMEDIATE', 'DEBOUNCED', 'MANUAL'] as const;
@@ -170,6 +195,71 @@ const updateSectionStatusSchema = z.object({
   status: z.enum(['DRAFT', 'PUBLISHED']),
 });
 
+const safeRequiredImageUrlSchema = z
+  .string()
+  .trim()
+  .min(1, 'La URL de la imagen es obligatoria')
+  .max(2048, 'La URL no puede superar 2048 caracteres')
+  .refine(isSafeGalleryUrl, 'La URL de la imagen debe ser una URL HTTPS válida');
+
+const safeOptionalImageUrlSchema = z
+  .string()
+  .trim()
+  .max(2048, 'La URL no puede superar 2048 caracteres')
+  .refine((v) => v === '' || isSafeGalleryUrl(v), 'La URL debe ser una URL HTTPS válida')
+  .transform((v) => (v === '' ? null : v));
+
+const createGallerySchema = z.object({
+  title: z.string().trim().min(1, 'El título es obligatorio').max(255),
+  slug: z.string().trim().max(120).optional(),
+  description: z.string().max(4000).optional().nullable(),
+  cover_image_url: safeOptionalImageUrlSchema.optional().nullable(),
+  display_order: z.coerce.number().int().optional(),
+  metadata: z.record(z.unknown()).optional(),
+});
+
+const updateGallerySchema = z.object({
+  title: z.string().trim().min(1).max(255).optional(),
+  slug: z.string().trim().min(1).max(120).optional(),
+  description: z.string().max(4000).optional().nullable(),
+  cover_image_url: safeOptionalImageUrlSchema.optional().nullable(),
+  display_order: z.coerce.number().int().optional(),
+  metadata: z.record(z.unknown()).optional(),
+});
+
+const updateGalleryStatusSchema = z.object({
+  status: z.enum(['DRAFT', 'PUBLISHED']),
+});
+
+const createGalleryItemSchema = z.object({
+  image_url: safeRequiredImageUrlSchema,
+  title: z.string().max(255).optional().nullable(),
+  caption: z.string().max(4000).optional().nullable(),
+  alt_text: z.string().max(255).optional().nullable(),
+  display_order: z.coerce.number().int().optional(),
+  metadata: z.record(z.unknown()).optional(),
+});
+
+const updateGalleryItemSchema = z.object({
+  image_url: safeRequiredImageUrlSchema.optional(),
+  title: z.string().max(255).optional().nullable(),
+  caption: z.string().max(4000).optional().nullable(),
+  alt_text: z.string().max(255).optional().nullable(),
+  display_order: z.coerce.number().int().optional(),
+  metadata: z.record(z.unknown()).optional(),
+});
+
+const reorderGalleryItemsSchema = z.object({
+  item_ids: z
+    .array(z.string().uuid('Cada item_id debe ser un UUID válido'))
+    .min(1, 'Debes enviar al menos un ítem para reordenar')
+    .max(200, 'No puedes reordenar más de 200 ítems a la vez')
+    .refine(
+      (ids) => new Set(ids).size === ids.length,
+      'No se permiten item_ids duplicados al reordenar',
+    ),
+});
+
 export const contentRoutes = new Hono();
 
 // Commercial module entitlement guards (3-layer defense: BFF layer)
@@ -187,8 +277,10 @@ contentRoutes.use('/tags', requireFeature('blog'));
 contentRoutes.use('/tags/*', requireFeature('blog'));
 contentRoutes.use('/sections', requireFeature('site_sections'));
 contentRoutes.use('/sections/*', requireFeature('site_sections'));
-contentRoutes.use('/webhooks', requireAnyFeature(['blog', 'site_sections']));
-contentRoutes.use('/webhooks/*', requireAnyFeature(['blog', 'site_sections']));
+contentRoutes.use('/galleries', requireFeature('gallery'));
+contentRoutes.use('/galleries/*', requireFeature('gallery'));
+contentRoutes.use('/webhooks', requireAnyFeature(['blog', 'site_sections', 'gallery']));
+contentRoutes.use('/webhooks/*', requireAnyFeature(['blog', 'site_sections', 'gallery']));
 
 // ============================================================================
 // Articles
@@ -635,6 +727,12 @@ contentRoutes.post('/webhooks', async (c) => {
     ) {
       return moduleDisabledResponse(c, 'site_sections');
     }
+    if (
+      parsed.data.events.some((e) => e.startsWith('gallery.')) &&
+      !hasFeature(ctx.features, 'gallery')
+    ) {
+      return moduleDisabledResponse(c, 'gallery');
+    }
   }
   const data = await contentClient.createWebhook(parsed.data, ctx);
   return c.json({ success: true, data }, 201);
@@ -683,6 +781,12 @@ contentRoutes.patch('/webhooks/:id', async (c) => {
       !hasFeature(ctx.features, 'site_sections')
     ) {
       return moduleDisabledResponse(c, 'site_sections');
+    }
+    if (
+      parsed.data.events.some((e) => e.startsWith('gallery.')) &&
+      !hasFeature(ctx.features, 'gallery')
+    ) {
+      return moduleDisabledResponse(c, 'gallery');
     }
   }
   const data = await contentClient.updateWebhook(id, parsed.data, ctx);
@@ -962,5 +1066,298 @@ contentRoutes.delete('/sections/:id', async (c) => {
     ctx,
   );
 
+  return c.json({ success: true });
+});
+
+// ============================================================================
+// Galleries (Photo Galleries & Items)
+// ============================================================================
+
+contentRoutes.get('/galleries', async (c) => {
+  const ctx = getCtx(c);
+  if (!canReadGallery(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para ver las galerías.');
+  }
+  const rawStatus = c.req.query('status')?.trim().toUpperCase();
+  let status: GalleryStatus | undefined;
+  if (rawStatus) {
+    if (rawStatus !== 'DRAFT' && rawStatus !== 'PUBLISHED') {
+      return c.json(
+        { success: false, code: 'VALIDATION_ERROR', message: 'Estado de galería inválido' },
+        422,
+      );
+    }
+    status = rawStatus;
+  }
+  const includeItems = c.req.query('include_items') === 'true';
+  const data = await contentClient.listGalleries({ status, include_items: includeItems }, ctx);
+  return c.json({ success: true, data });
+});
+
+contentRoutes.get('/galleries/by-slug/:slug', async (c) => {
+  const ctx = getCtx(c);
+  if (!canReadGallery(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para ver galerías.');
+  }
+  const slug = c.req.param('slug').trim();
+  if (!slug || slug.length > 120) {
+    return c.json(
+      { success: false, code: 'VALIDATION_ERROR', message: 'Slug de galería inválido' },
+      422,
+    );
+  }
+  const data = await contentClient.getGalleryBySlug(slug, ctx);
+  return c.json({ success: true, data });
+});
+
+contentRoutes.get('/galleries/:id', async (c) => {
+  const ctx = getCtx(c);
+  if (!canReadGallery(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para ver esta galería.');
+  }
+  const id = c.req.param('id');
+  if (!isValidUuid(id)) {
+    return c.json(
+      { success: false, code: 'VALIDATION_ERROR', message: 'ID de galería inválido' },
+      422,
+    );
+  }
+  const data = await contentClient.getGallery(id, ctx);
+  return c.json({ success: true, data });
+});
+
+contentRoutes.post('/galleries', async (c) => {
+  const ctx = getCtx(c);
+  if (!canWriteGallery(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para crear galerías.');
+  }
+  const raw = await c.req.json().catch(() => null);
+  const parsed = createGallerySchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Datos de galería inválidos',
+        details: parsed.error.flatten().fieldErrors,
+      },
+      422,
+    );
+  }
+  const gallery = await contentClient.createGallery(parsed.data, ctx);
+
+  telemetryClient.emitAuditEventAsync(
+    {
+      event_name: 'content.gallery.created',
+      resource_type: 'gallery',
+      resource_id: gallery.id,
+      properties: { slug: gallery.slug, title: gallery.title },
+    },
+    ctx,
+  );
+
+  return c.json({ success: true, data: gallery }, 201);
+});
+
+contentRoutes.patch('/galleries/:id', async (c) => {
+  const ctx = getCtx(c);
+  if (!canWriteGallery(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para editar galerías.');
+  }
+  const id = c.req.param('id');
+  if (!isValidUuid(id)) {
+    return c.json(
+      { success: false, code: 'VALIDATION_ERROR', message: 'ID de galería inválido' },
+      422,
+    );
+  }
+  const raw = await c.req.json().catch(() => null);
+  const parsed = updateGallerySchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Datos de actualización de galería inválidos',
+        details: parsed.error.flatten().fieldErrors,
+      },
+      422,
+    );
+  }
+  const gallery = await contentClient.updateGallery(id, parsed.data, ctx);
+  return c.json({ success: true, data: gallery });
+});
+
+contentRoutes.patch('/galleries/:id/status', async (c) => {
+  const ctx = getCtx(c);
+  if (!canPublishGallery(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para publicar o despublicar galerías.');
+  }
+  const id = c.req.param('id');
+  if (!isValidUuid(id)) {
+    return c.json(
+      { success: false, code: 'VALIDATION_ERROR', message: 'ID de galería inválido' },
+      422,
+    );
+  }
+  const raw = await c.req.json().catch(() => null);
+  const parsed = updateGalleryStatusSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Estado de publicación inválido',
+        details: parsed.error.flatten().fieldErrors,
+      },
+      422,
+    );
+  }
+  const gallery = await contentClient.updateGalleryStatus(id, { status: parsed.data.status }, ctx);
+
+  telemetryClient.emitAuditEventAsync(
+    {
+      event_name:
+        gallery.status === 'PUBLISHED'
+          ? 'content.gallery.published'
+          : 'content.gallery.unpublished',
+      resource_type: 'gallery',
+      resource_id: gallery.id,
+      properties: { slug: gallery.slug, title: gallery.title, status: gallery.status },
+    },
+    ctx,
+  );
+
+  return c.json({ success: true, data: gallery });
+});
+
+contentRoutes.delete('/galleries/:id', async (c) => {
+  const ctx = getCtx(c);
+  if (!canPublishGallery(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para eliminar galerías.');
+  }
+  const id = c.req.param('id');
+  if (!isValidUuid(id)) {
+    return c.json(
+      { success: false, code: 'VALIDATION_ERROR', message: 'ID de galería inválido' },
+      422,
+    );
+  }
+  await contentClient.deleteGallery(id, ctx);
+
+  telemetryClient.emitAuditEventAsync(
+    {
+      event_name: 'content.gallery.deleted',
+      resource_type: 'gallery',
+      resource_id: id,
+    },
+    ctx,
+  );
+
+  return c.json({ success: true });
+});
+
+contentRoutes.post('/galleries/:id/items', async (c) => {
+  const ctx = getCtx(c);
+  if (!canWriteGallery(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para agregar imágenes a la galería.');
+  }
+  const id = c.req.param('id');
+  if (!isValidUuid(id)) {
+    return c.json(
+      { success: false, code: 'VALIDATION_ERROR', message: 'ID de galería inválido' },
+      422,
+    );
+  }
+  const raw = await c.req.json().catch(() => null);
+  const parsed = createGalleryItemSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Datos de imagen inválidos',
+        details: parsed.error.flatten().fieldErrors,
+      },
+      422,
+    );
+  }
+  const item = await contentClient.addGalleryItem(id, parsed.data, ctx);
+  return c.json({ success: true, data: item }, 201);
+});
+
+contentRoutes.patch('/galleries/:id/items/reorder', async (c) => {
+  const ctx = getCtx(c);
+  if (!canWriteGallery(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para reordenar imágenes de la galería.');
+  }
+  const id = c.req.param('id');
+  if (!isValidUuid(id)) {
+    return c.json(
+      { success: false, code: 'VALIDATION_ERROR', message: 'ID de galería inválido' },
+      422,
+    );
+  }
+  const raw = await c.req.json().catch(() => null);
+  const parsed = reorderGalleryItemsSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Lista de reordenamiento inválida',
+        details: parsed.error.flatten().fieldErrors,
+      },
+      422,
+    );
+  }
+  const items = await contentClient.reorderGalleryItems(id, parsed.data.item_ids, ctx);
+  return c.json({ success: true, data: items });
+});
+
+contentRoutes.patch('/galleries/:id/items/:itemId', async (c) => {
+  const ctx = getCtx(c);
+  if (!canWriteGallery(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para editar imágenes de la galería.');
+  }
+  const id = c.req.param('id');
+  const itemId = c.req.param('itemId');
+  if (!isValidUuid(id) || !isValidUuid(itemId)) {
+    return c.json(
+      { success: false, code: 'VALIDATION_ERROR', message: 'ID de galería o imagen inválido' },
+      422,
+    );
+  }
+  const raw = await c.req.json().catch(() => null);
+  const parsed = updateGalleryItemSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Datos de actualización de imagen inválidos',
+        details: parsed.error.flatten().fieldErrors,
+      },
+      422,
+    );
+  }
+  const item = await contentClient.updateGalleryItem(id, itemId, parsed.data, ctx);
+  return c.json({ success: true, data: item });
+});
+
+contentRoutes.delete('/galleries/:id/items/:itemId', async (c) => {
+  const ctx = getCtx(c);
+  if (!canWriteGallery(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para eliminar imágenes de la galería.');
+  }
+  const id = c.req.param('id');
+  const itemId = c.req.param('itemId');
+  if (!isValidUuid(id) || !isValidUuid(itemId)) {
+    return c.json(
+      { success: false, code: 'VALIDATION_ERROR', message: 'ID de galería o imagen inválido' },
+      422,
+    );
+  }
+  await contentClient.deleteGalleryItem(id, itemId, ctx);
   return c.json({ success: true });
 });

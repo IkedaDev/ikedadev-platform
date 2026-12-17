@@ -533,6 +533,7 @@ export interface TenantFeatureFlags {
   telemetry: boolean;
   blog: boolean;
   site_sections: boolean;
+  gallery?: boolean;
   media?: boolean;
   billing?: boolean;
   notifications?: boolean;
@@ -1031,6 +1032,42 @@ export interface SiteSection {
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
+}
+
+export type GalleryStatus = 'DRAFT' | 'PUBLISHED';
+
+export interface GalleryItem {
+  id: string;
+  tenant_id: string;
+  gallery_id: string;
+  title: string | null;
+  caption: string | null;
+  image_url: string;
+  alt_text: string | null;
+  display_order: number;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+export interface Gallery {
+  id: string;
+  tenant_id: string;
+  slug: string;
+  title: string;
+  description: string | null;
+  cover_image_url: string | null;
+  status: GalleryStatus;
+  display_order: number;
+  metadata: Record<string, unknown>;
+  published_at: string | null;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+  items_count: number;
+  items?: GalleryItem[];
 }
 
 // ============================================================================

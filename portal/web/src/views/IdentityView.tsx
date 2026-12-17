@@ -151,9 +151,31 @@ const USER_SCOPE_GROUPS: UserScopeGroup[] = [
     ],
   },
   {
+    id: 'gallery',
+    label: 'Galería',
+    featureKey: 'gallery',
+    options: [
+      {
+        scope: 'content:gallery:read',
+        label: 'Leer',
+        description: 'Consultar galerías publicadas, borradores y sus imágenes.',
+      },
+      {
+        scope: 'content:gallery:write',
+        label: 'Escribir',
+        description: 'Crear y editar galerías e imágenes únicamente en estado borrador (DRAFT).',
+      },
+      {
+        scope: 'content:gallery:publish',
+        label: 'Publicar',
+        description: 'Publicar/despublicar, editar o reordenar galerías publicadas y eliminar galerías.',
+      },
+    ],
+  },
+  {
     id: 'content_webhooks',
     label: 'Deploy Hooks (SSG)',
-    requiresAnyFeature: ['blog', 'site_sections'],
+    requiresAnyFeature: ['blog', 'site_sections', 'gallery'],
     options: [
       {
         scope: 'content:webhooks:read',
@@ -283,6 +305,13 @@ function toggleUserScope(current: string[], scope: string): string[] {
       next.add('content:sections:read');
       next.add('content:sections:write');
     }
+    if (scope === 'content:gallery:write') {
+      next.add('content:gallery:read');
+    }
+    if (scope === 'content:gallery:publish') {
+      next.add('content:gallery:read');
+      next.add('content:gallery:write');
+    }
     if (scope === 'content:webhooks:write') {
       next.add('content:webhooks:read');
     }
@@ -311,6 +340,13 @@ function toggleUserScope(current: string[], scope: string): string[] {
     }
     if (scope === 'content:sections:write') {
       next.delete('content:sections:publish');
+    }
+    if (scope === 'content:gallery:read') {
+      next.delete('content:gallery:write');
+      next.delete('content:gallery:publish');
+    }
+    if (scope === 'content:gallery:write') {
+      next.delete('content:gallery:publish');
     }
     if (scope === 'content:webhooks:read') {
       next.delete('content:webhooks:write');

@@ -77,6 +77,7 @@ const featuresSchema = z.object({
   telemetry: z.boolean().optional(),
   blog: z.boolean().optional(),
   site_sections: z.boolean().optional(),
+  gallery: z.boolean().optional(),
   media: z.boolean().optional(),
   billing: z.boolean().optional(),
 });

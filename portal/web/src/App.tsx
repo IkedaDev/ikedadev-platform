@@ -20,6 +20,7 @@ import { CatalogView } from './views/CatalogView';
 import { ClientsView } from './views/ClientsView';
 import { ContentView } from './views/ContentView';
 import { DashboardView } from './views/DashboardView';
+import { GalleryView } from './views/GalleryView';
 import { IdentityView } from './views/IdentityView';
 import { LoginView } from './views/LoginView';
 import { MediaView } from './views/MediaView';
@@ -481,6 +482,9 @@ export function App() {
         canAccessSection(user, 'site-sections', settings.features, health) && (
           <SiteSectionsView user={user} />
         )}
+      {section === 'gallery' && canAccessSection(user, 'gallery', settings.features, health) && (
+        <GalleryView user={user} />
+      )}
       {section === 'media' && canAccessSection(user, 'media', settings.features, health) && (
         <MediaView user={user} />
       )}

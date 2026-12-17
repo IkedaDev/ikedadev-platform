@@ -105,6 +105,11 @@ const FEATURE_MODULES: Array<{
     description: 'Secciones dinámicas y variables estáticas de tu sitio público.',
   },
   {
+    key: 'gallery',
+    label: 'Galería',
+    description: 'Álbumes fotográficos e imágenes públicas para tu sitio web.',
+  },
+  {
     key: 'media',
     label: 'Biblioteca de Medios',
     description: 'Gestión de imágenes, logotipos y activos digitales del negocio.',
@@ -259,8 +264,14 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
     }
   };
 
+  const isFeatureOn = (key: keyof TenantFeatures): boolean => {
+    if (key === 'gallery' || key === 'billing' || key === 'notifications') {
+      return features[key] === true;
+    }
+    return features[key] !== false;
+  };
   const displayName = branding.displayName.trim() || 'Kropy';
-  const enabledCount = FEATURE_MODULES.filter((mod) => features[mod.key] !== false).length;
+  const enabledCount = FEATURE_MODULES.filter((mod) => isFeatureOn(mod.key)).length;
   const safePrimarySwatch = HEX_REGEX.test(branding.primaryColor)
     ? branding.primaryColor
     : KROPY_DEFAULT_BRANDING.primaryColor;
@@ -570,7 +581,7 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
 
             <div className="module-toggle-grid">
               {FEATURE_MODULES.map((mod) => {
-                const enabled = features[mod.key] !== false;
+                const enabled = isFeatureOn(mod.key);
                 return (
                   <div
                     key={mod.key}

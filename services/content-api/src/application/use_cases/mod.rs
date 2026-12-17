@@ -1,10 +1,15 @@
 pub mod article_use_cases;
+pub mod gallery_use_cases;
 pub mod section_use_cases;
 pub mod taxonomy_use_cases;
 pub mod webhook_use_cases;
 
 pub use article_use_cases::{
     CreateArticleCommand, UpdateArticleCommand, UpdateArticleStatusCommand,
+};
+pub use gallery_use_cases::{
+    CreateGalleryCommand, CreateGalleryItemCommand, ReorderGalleryItemsCommand,
+    UpdateGalleryCommand, UpdateGalleryItemCommand, UpdateGalleryStatusCommand,
 };
 pub use section_use_cases::{
     CreateSectionCommand, UpdateSectionCommand, UpdateSectionStatusCommand,

@@ -27,6 +27,9 @@ pub const ALLOWED_WEBHOOK_EVENTS: &[&str] = &[
     "section.published",
     "section.updated",
     "section.unpublished",
+    "gallery.published",
+    "gallery.updated",
+    "gallery.unpublished",
 ];
 
 /// Normalizes any string into a lowercase ASCII kebab-case slug.

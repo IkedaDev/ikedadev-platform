@@ -56,6 +56,7 @@ export const DEFAULT_TENANT_SETTINGS: TenantSettings = {
     telemetry: true,
     blog: true,
     site_sections: true,
+    gallery: false,
     media: true,
     billing: false,
     notifications: false,
@@ -109,6 +110,7 @@ const featuresPatchSchema = z.object({
   telemetry: z.boolean().optional(),
   blog: z.boolean().optional(),
   site_sections: z.boolean().optional(),
+  gallery: z.boolean().optional(),
   media: z.boolean().optional(),
   billing: z.boolean().optional(),
   notifications: z.boolean().optional(),
@@ -231,6 +233,10 @@ export function mergeTenantConfigWithDefaults(rawConfig: unknown): TenantSetting
       typeof rawFeatures.site_sections === 'boolean'
         ? rawFeatures.site_sections
         : (legacyContent ?? DEFAULT_TENANT_SETTINGS.features.site_sections),
+    gallery:
+      typeof rawFeatures.gallery === 'boolean'
+        ? rawFeatures.gallery
+        : (DEFAULT_TENANT_SETTINGS.features.gallery ?? false),
     media:
       typeof rawFeatures.media === 'boolean'
         ? rawFeatures.media

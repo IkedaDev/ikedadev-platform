@@ -23,7 +23,7 @@ Portal BFF (portal/bff — Hono + Zod + Node 22 :4000)
         ├──► catalog-api   (:8083)  Valida RS256 JWKS + claim `tenant_id` (RLS)
         ├──► bookings-api  (:8084)  Reservas multi-servicio (snapshots + estados + idempotencia)
         ├──► telemetry-api (:8085)  Eventos append-only (`TRACKING` / `AUDIT`), timeline y métricas (RLS)
-        ├──► content-api   (:8086)  Headless CMS (Blog TipTap + Secciones Dinámicas `site_sections`, SSR+SSG, Deploy Hooks, RLS)
+        ├──► content-api   (:8086)  Headless CMS (Blog TipTap + Secciones Dinámicas `site_sections` + Galería `gallery`, SSR+SSG, Deploy Hooks, RLS)
         ├──► media-api     (:8087)  Biblioteca de Medios transversal (Cloudflare R2/BYOS, cuotas, RLS)
         └──► billing-api   (:8088)  Cobros multi-moneda, planes, suscripciones, plataforma SaaS y webhooks firmados de suspensión (RLS)
 ```
@@ -45,7 +45,7 @@ Cada tenant almacena su configuración en la columna JSONB `tenants.config` de `
 
 - **Branding:** `displayName`, `logoUrl`, `primaryColor` (`#RRGGBB`), `accentColor`, `themeMode` (`light` | `dark` | `system`).
 - **Regionalización:** `currency` (`CLP`, `USD`, `EUR`, `MXN`, `ARS`, `COP`, `PEN`), `timezone` y `language` (`es`, `en`).
-- **Feature Toggles de Módulos Comerciales (`features`):** `crm`, `catalog`, `events`, `bookings`, `billing`, `telemetry`, `blog`, `site_sections`, `media` (editables únicamente por `platform:admin`, con fallback retrocompatible desde el flag legacy `content`). Bajo el patrón **1 API técnica : N módulos comerciales**, **Blog** (`features.blog`) y **Mi Sitio Web** (`features.site_sections`) operan como módulos independientes sobre `content-api` (ambos con acceso a su propio panel de **Deploy Hooks** filtrado por eventos activos). Desactivar un módulo oculta su navegación en `portal/web`, bloquea el acceso en el BFF (`requireFeature` → `403 MODULE_DISABLED`) y en Rust (`ctx.require_feature` → `403 MODULE_DISABLED`) sin borrar datos en DB. Al guardar cambios de `features` desde `PATCH /api/settings`, el BFF refresca inmediatamente el JWT de la sesión activa.
+- **Feature Toggles de Módulos Comerciales (`features`):** `crm`, `catalog`, `events`, `bookings`, `billing`, `telemetry`, `blog`, `site_sections`, `gallery` (opt-in, default `false`), `media` (editables únicamente por `platform:admin`, con fallback retrocompatible desde el flag legacy `content` solo para `blog`/`site_sections`). Bajo el patrón **1 API técnica : N módulos comerciales**, **Blog** (`features.blog`), **Mi Sitio Web** (`features.site_sections`) y **Galería** (`features.gallery`) operan como módulos independientes sobre `content-api` (con acceso compartido al panel de **Deploy Hooks** filtrado por eventos activos). Desactivar un módulo oculta su navegación en `portal/web`, bloquea el acceso en el BFF (`requireFeature` → `403 MODULE_DISABLED`) y en Rust (`ctx.require_feature` → `403 MODULE_DISABLED`) sin borrar datos en DB. Al guardar cambios de `features` desde `PATCH /api/settings`, el BFF refresca inmediatamente el JWT de la sesión activa.
 
 ### Endpoints de Configuración y Branding en `portal/bff`
 

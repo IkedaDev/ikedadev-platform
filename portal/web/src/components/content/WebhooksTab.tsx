@@ -23,6 +23,12 @@ const SECTION_WEBHOOK_EVENTS = [
   'section.unpublished',
 ] as const;
 
+const GALLERY_WEBHOOK_EVENTS = [
+  'gallery.published',
+  'gallery.updated',
+  'gallery.unpublished',
+] as const;
+
 export function WebhooksTab({
   webhooks,
   loading,
@@ -32,6 +38,7 @@ export function WebhooksTab({
   const { settings } = useTheme();
   const blogEnabled = settings.features.blog !== false;
   const siteSectionsEnabled = settings.features.site_sections !== false;
+  const galleryEnabled = settings.features.gallery === true;
 
   const availableEvents = useMemo(() => {
     const events: string[] = [];
@@ -41,15 +48,21 @@ export function WebhooksTab({
     if (siteSectionsEnabled) {
       events.push(...SECTION_WEBHOOK_EVENTS);
     }
+    if (galleryEnabled) {
+      events.push(...GALLERY_WEBHOOK_EVENTS);
+    }
     return events;
-  }, [blogEnabled, siteSectionsEnabled]);
+  }, [blogEnabled, siteSectionsEnabled, galleryEnabled]);
+
+  const activeNames: string[] = [];
+  if (blogEnabled) activeNames.push('artículos del Blog');
+  if (siteSectionsEnabled) activeNames.push('secciones de Mi Sitio Web');
+  if (galleryEnabled) activeNames.push('galerías fotográficas');
 
   const subtitle =
-    blogEnabled && siteSectionsEnabled
-      ? 'Notifica a Cloudflare Pages, Vercel o Netlify cuando cambian artículos o secciones del sitio.'
-      : blogEnabled
-        ? 'Notifica a Cloudflare Pages, Vercel o Netlify cuando se publican o actualizan artículos del Blog.'
-        : 'Notifica a Cloudflare Pages, Vercel o Netlify cuando se publican o actualizan secciones de Mi Sitio Web.';
+    activeNames.length > 0
+      ? `Notifica a Cloudflare Pages, Vercel o Netlify cuando cambian ${activeNames.join(', ')}.`
+      : 'Notifica a Cloudflare Pages, Vercel o Netlify cuando cambia el contenido publicado.';
 
   return (
     <DeployHooksPanel

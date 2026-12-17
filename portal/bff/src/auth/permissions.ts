@@ -136,6 +136,21 @@ export function canReadSections(roles: string[] | undefined): boolean {
   return canWriteSections(roles) || hasAnyRole(roles, ['content:sections:read', 'content:read']);
 }
 
+// Granular Gallery helpers (content:gallery:* + legacy content:*)
+export function canPublishGallery(roles: string[] | undefined): boolean {
+  return canPublishContent(roles) || hasAnyRole(roles, ['content:gallery:publish']);
+}
+
+export function canWriteGallery(roles: string[] | undefined): boolean {
+  return (
+    canPublishGallery(roles) || hasAnyRole(roles, ['content:gallery:write', 'content:write'])
+  );
+}
+
+export function canReadGallery(roles: string[] | undefined): boolean {
+  return canWriteGallery(roles) || hasAnyRole(roles, ['content:gallery:read', 'content:read']);
+}
+
 // Granular Deploy Hooks (Webhooks SSG) helpers
 export function canManageContentWebhooks(roles: string[] | undefined): boolean {
   return canPublishContent(roles) || hasAnyRole(roles, ['content:webhooks:write']);

@@ -1567,3 +1567,587 @@ async fn test_module_feature_enforcement_blog_vs_site_sections_and_webhooks() {
         .expect("article must remain intact after module reactivation");
     assert_eq!(fetched.id, article_id);
 }
+
+#[derive(Default)]
+struct InMemoryGalleryRepo {
+    galleries: Mutex<Vec<crate::domain::models::Gallery>>,
+    items: Mutex<Vec<crate::domain::models::GalleryItem>>,
+}
+
+#[async_trait]
+impl crate::domain::ports::GalleryRepository for InMemoryGalleryRepo {
+    async fn create(
+        &self,
+        data: crate::domain::ports::CreateGalleryData,
+    ) -> Result<crate::domain::models::Gallery, AppError> {
+        let now = Utc::now();
+        let gallery = crate::domain::models::Gallery {
+            id: Uuid::new_v4(),
+            tenant_id: data.tenant_id,
+            slug: data.slug,
+            title: data.title,
+            description: data.description,
+            cover_image_url: data.cover_image_url,
+            status: crate::domain::models::GalleryStatus::Draft,
+            display_order: data.display_order,
+            metadata: data.metadata,
+            published_at: None,
+            updated_by: data.updated_by,
+            created_at: now,
+            updated_at: now,
+            deleted_at: None,
+            items_count: 0,
+            items: Some(Vec::new()),
+        };
+        self.galleries.lock().unwrap().push(gallery.clone());
+        Ok(gallery)
+    }
+
+    async fn list(
+        &self,
+        tenant_id: Uuid,
+        status: Option<crate::domain::models::GalleryStatus>,
+        include_items: bool,
+    ) -> Result<Vec<crate::domain::models::Gallery>, AppError> {
+        let gs = self.galleries.lock().unwrap();
+        let all_items = self.items.lock().unwrap();
+        let out = gs
+            .iter()
+            .filter(|g| {
+                g.tenant_id == tenant_id
+                    && g.deleted_at.is_none()
+                    && status.is_none_or(|st| g.status == st)
+            })
+            .cloned()
+            .map(|mut g| {
+                let mut g_items: Vec<_> = all_items
+                    .iter()
+                    .filter(|it| {
+                        it.tenant_id == tenant_id
+                            && it.gallery_id == g.id
+                            && it.deleted_at.is_none()
+                    })
+                    .cloned()
+                    .collect();
+                g_items.sort_by_key(|it| it.display_order);
+                g.items_count = g_items.len() as i64;
+                if include_items {
+                    g.items = Some(g_items);
+                } else {
+                    g.items = None;
+                }
+                g
+            })
+            .collect();
+        Ok(out)
+    }
+
+    async fn find_by_id(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        include_items: bool,
+    ) -> Result<Option<crate::domain::models::Gallery>, AppError> {
+        let gs = self.galleries.lock().unwrap();
+        let all_items = self.items.lock().unwrap();
+        Ok(gs
+            .iter()
+            .find(|g| g.tenant_id == tenant_id && g.id == id && g.deleted_at.is_none())
+            .cloned()
+            .map(|mut g| {
+                let mut g_items: Vec<_> = all_items
+                    .iter()
+                    .filter(|it| {
+                        it.tenant_id == tenant_id
+                            && it.gallery_id == g.id
+                            && it.deleted_at.is_none()
+                    })
+                    .cloned()
+                    .collect();
+                g_items.sort_by_key(|it| it.display_order);
+                g.items_count = g_items.len() as i64;
+                g.items = if include_items { Some(g_items) } else { None };
+                g
+            }))
+    }
+
+    async fn find_published_by_slug(
+        &self,
+        tenant_id: Uuid,
+        slug: &str,
+    ) -> Result<Option<crate::domain::models::Gallery>, AppError> {
+        let gs = self.galleries.lock().unwrap();
+        Ok(gs
+            .iter()
+            .find(|g| {
+                g.tenant_id == tenant_id
+                    && g.slug == slug
+                    && g.status == crate::domain::models::GalleryStatus::Published
+                    && g.deleted_at.is_none()
+            })
+            .cloned())
+    }
+
+    async fn update(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        data: crate::domain::ports::UpdateGalleryData,
+    ) -> Result<crate::domain::models::Gallery, AppError> {
+        let mut gs = self.galleries.lock().unwrap();
+        let g = gs
+            .iter_mut()
+            .find(|g| g.tenant_id == tenant_id && g.id == id && g.deleted_at.is_none())
+            .ok_or_else(|| AppError::NotFound("not found".into()))?;
+        if let Some(t) = data.title {
+            g.title = t;
+        }
+        if let Some(s) = data.slug {
+            g.slug = s;
+        }
+        if let Some(d) = data.description {
+            g.description = d;
+        }
+        if let Some(c) = data.cover_image_url {
+            g.cover_image_url = c;
+        }
+        g.updated_at = Utc::now();
+        Ok(g.clone())
+    }
+
+    async fn update_status(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        status: crate::domain::models::GalleryStatus,
+        _updated_by: Option<Uuid>,
+    ) -> Result<crate::domain::models::Gallery, AppError> {
+        let mut gs = self.galleries.lock().unwrap();
+        let g = gs
+            .iter_mut()
+            .find(|g| g.tenant_id == tenant_id && g.id == id && g.deleted_at.is_none())
+            .ok_or_else(|| AppError::NotFound("not found".into()))?;
+        g.status = status;
+        if status == crate::domain::models::GalleryStatus::Published && g.published_at.is_none() {
+            g.published_at = Some(Utc::now());
+        }
+        g.updated_at = Utc::now();
+        Ok(g.clone())
+    }
+
+    async fn soft_delete(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        _updated_by: Option<Uuid>,
+    ) -> Result<(), AppError> {
+        let mut gs = self.galleries.lock().unwrap();
+        let g = gs
+            .iter_mut()
+            .find(|g| g.tenant_id == tenant_id && g.id == id && g.deleted_at.is_none())
+            .ok_or_else(|| AppError::NotFound("not found".into()))?;
+        g.deleted_at = Some(Utc::now());
+        Ok(())
+    }
+
+    async fn create_item(
+        &self,
+        data: crate::domain::ports::CreateGalleryItemData,
+    ) -> Result<crate::domain::models::GalleryItem, AppError> {
+        let now = Utc::now();
+        let mut items = self.items.lock().unwrap();
+        let order = data.display_order.unwrap_or(items.len() as i32);
+        let item = crate::domain::models::GalleryItem {
+            id: Uuid::new_v4(),
+            tenant_id: data.tenant_id,
+            gallery_id: data.gallery_id,
+            title: data.title,
+            caption: data.caption,
+            image_url: data.image_url,
+            alt_text: data.alt_text,
+            display_order: order,
+            metadata: data.metadata,
+            created_at: now,
+            updated_at: now,
+            deleted_at: None,
+        };
+        items.push(item.clone());
+        Ok(item)
+    }
+
+    async fn update_item(
+        &self,
+        tenant_id: Uuid,
+        gallery_id: Uuid,
+        item_id: Uuid,
+        data: crate::domain::ports::UpdateGalleryItemData,
+    ) -> Result<crate::domain::models::GalleryItem, AppError> {
+        let mut items = self.items.lock().unwrap();
+        let it = items
+            .iter_mut()
+            .find(|i| {
+                i.tenant_id == tenant_id
+                    && i.gallery_id == gallery_id
+                    && i.id == item_id
+                    && i.deleted_at.is_none()
+            })
+            .ok_or_else(|| AppError::NotFound("item not found".into()))?;
+        if let Some(t) = data.title {
+            it.title = t;
+        }
+        if let Some(url) = data.image_url {
+            it.image_url = url;
+        }
+        it.updated_at = Utc::now();
+        Ok(it.clone())
+    }
+
+    async fn reorder_items(
+        &self,
+        tenant_id: Uuid,
+        gallery_id: Uuid,
+        item_ids: &[Uuid],
+    ) -> Result<Vec<crate::domain::models::GalleryItem>, AppError> {
+        let mut items = self.items.lock().unwrap();
+        for req_id in item_ids {
+            if !items.iter().any(|i| {
+                i.tenant_id == tenant_id
+                    && i.gallery_id == gallery_id
+                    && i.id == *req_id
+                    && i.deleted_at.is_none()
+            }) {
+                return Err(AppError::validation(
+                    "item does not belong to gallery",
+                    Vec::new(),
+                ));
+            }
+        }
+        for (idx, req_id) in item_ids.iter().enumerate() {
+            if let Some(it) = items.iter_mut().find(|i| i.id == *req_id) {
+                it.display_order = idx as i32;
+            }
+        }
+        let mut out: Vec<_> = items
+            .iter()
+            .filter(|i| {
+                i.tenant_id == tenant_id && i.gallery_id == gallery_id && i.deleted_at.is_none()
+            })
+            .cloned()
+            .collect();
+        out.sort_by_key(|i| i.display_order);
+        Ok(out)
+    }
+
+    async fn soft_delete_item(
+        &self,
+        tenant_id: Uuid,
+        gallery_id: Uuid,
+        item_id: Uuid,
+    ) -> Result<(), AppError> {
+        let mut items = self.items.lock().unwrap();
+        let it = items
+            .iter_mut()
+            .find(|i| {
+                i.tenant_id == tenant_id
+                    && i.gallery_id == gallery_id
+                    && i.id == item_id
+                    && i.deleted_at.is_none()
+            })
+            .ok_or_else(|| AppError::NotFound("item not found".into()))?;
+        it.deleted_at = Some(Utc::now());
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn test_gallery_feature_flag_rbac_appsec_and_reorder_hardening() {
+    use crate::application::use_cases::gallery_use_cases::{
+        add_gallery_item, create_gallery, delete_gallery, get_gallery, list_galleries,
+        reorder_gallery_items, update_gallery, update_gallery_status, CreateGalleryCommand,
+        CreateGalleryItemCommand, ReorderGalleryItemsCommand, UpdateGalleryCommand,
+        UpdateGalleryStatusCommand,
+    };
+    use crate::domain::models::GalleryStatus;
+    use ikeda_core::webhooks::InMemoryWebhookScheduler;
+
+    let tid = Uuid::new_v4();
+    let repo = InMemoryGalleryRepo::default();
+    let webhook_repo = Arc::new(MockWebhookRepo);
+    let webhook_scheduler = Arc::new(InMemoryWebhookScheduler::noop(None));
+
+    let disabled_admin_jwt = TenantContext::new(tid)
+        .with_auth_source(ikeda_core::tenant::AuthSource::Jwt)
+        .with_scopes(vec!["tenant:admin".to_string()])
+        .with_enabled_features(["blog", "site_sections"]);
+    let disabled_api_key = TenantContext::new(tid)
+        .with_auth_source(ikeda_core::tenant::AuthSource::ApiKey)
+        .with_scopes(vec!["content:gallery:read".to_string()])
+        .with_enabled_features(["blog", "site_sections"]);
+    let enabled_admin = TenantContext::new(tid)
+        .with_scopes(vec!["tenant:admin".to_string()])
+        .with_enabled_features(["gallery"]);
+    let staff_writer = TenantContext::new(tid)
+        .with_scopes(vec!["content:gallery:write".to_string()])
+        .with_enabled_features(["gallery"]);
+
+    // 1. Feature disabled -> 403 MODULE_DISABLED for both JWT admin and API key
+    assert!(matches!(
+        list_galleries(&repo, &disabled_admin_jwt, None, false).await,
+        Err(AppError::ModuleDisabled(_))
+    ));
+    assert!(matches!(
+        list_galleries(&repo, &disabled_api_key, None, false).await,
+        Err(AppError::ModuleDisabled(_))
+    ));
+
+    // 2. AppSec URL rejection (javascript:, data:, >2048 chars, http when allow_http=false)
+    for bad_url in [
+        "javascript:alert(1)",
+        "data:image/svg+xml,<svg/>",
+        "//evil.example.com/a.webp",
+        "http://insecure.example.com/a.webp",
+        &format!("https://cdn.example.com/{}", "a".repeat(2050)),
+    ] {
+        let err = create_gallery(
+            &repo,
+            &staff_writer,
+            CreateGalleryCommand {
+                title: "Bad URL".to_string(),
+                slug: None,
+                description: None,
+                cover_image_url: Some(bad_url.to_string()),
+                display_order: None,
+                metadata: None,
+            },
+            false,
+        )
+        .await;
+        assert!(
+            matches!(err, Err(AppError::BadRequest(_))),
+            "Expected BadRequest for {bad_url}"
+        );
+    }
+
+    // 3. Staff writer can create DRAFT gallery and add/reorder items while DRAFT
+    let created = create_gallery(
+        &repo,
+        &staff_writer,
+        CreateGalleryCommand {
+            title: "Verano 2026".to_string(),
+            slug: None,
+            description: None,
+            cover_image_url: Some("https://cdn.example.com/cover.webp".to_string()),
+            display_order: Some(0),
+            metadata: None,
+        },
+        false,
+    )
+    .await
+    .expect("staff writer should create DRAFT gallery");
+    assert_eq!(created.slug, "verano-2026");
+
+    let item1 = add_gallery_item(
+        &repo,
+        webhook_repo.clone(),
+        webhook_scheduler.clone(),
+        &staff_writer,
+        created.id,
+        CreateGalleryItemCommand {
+            image_url: "https://cdn.example.com/1.webp".to_string(),
+            title: Some("Uno".to_string()),
+            caption: None,
+            alt_text: None,
+            display_order: None,
+            metadata: None,
+        },
+        false,
+    )
+    .await
+    .expect("staff writer should add item to DRAFT gallery");
+    let item2 = add_gallery_item(
+        &repo,
+        webhook_repo.clone(),
+        webhook_scheduler.clone(),
+        &staff_writer,
+        created.id,
+        CreateGalleryItemCommand {
+            image_url: "https://cdn.example.com/2.webp".to_string(),
+            title: Some("Dos".to_string()),
+            caption: None,
+            alt_text: None,
+            display_order: None,
+            metadata: None,
+        },
+        false,
+    )
+    .await
+    .expect("staff writer should add second item");
+
+    // 4. Reorder hardening: duplicate IDs and foreign IDs rejected with 422
+    let dup_err = reorder_gallery_items(
+        &repo,
+        webhook_repo.clone(),
+        webhook_scheduler.clone(),
+        &staff_writer,
+        created.id,
+        ReorderGalleryItemsCommand {
+            item_ids: vec![item1.id, item1.id],
+        },
+    )
+    .await;
+    assert!(matches!(dup_err, Err(AppError::UnprocessableEntity { .. })));
+
+    let foreign_err = reorder_gallery_items(
+        &repo,
+        webhook_repo.clone(),
+        webhook_scheduler.clone(),
+        &staff_writer,
+        created.id,
+        ReorderGalleryItemsCommand {
+            item_ids: vec![item1.id, Uuid::new_v4()],
+        },
+    )
+    .await;
+    assert!(matches!(
+        foreign_err,
+        Err(AppError::UnprocessableEntity { .. })
+    ));
+
+    let reordered = reorder_gallery_items(
+        &repo,
+        webhook_repo.clone(),
+        webhook_scheduler.clone(),
+        &staff_writer,
+        created.id,
+        ReorderGalleryItemsCommand {
+            item_ids: vec![item2.id, item1.id],
+        },
+    )
+    .await
+    .expect("valid reorder should succeed");
+    assert_eq!(reordered[0].id, item2.id);
+    assert_eq!(reordered[1].id, item1.id);
+
+    // 5. Staff writer CANNOT publish or delete
+    assert!(matches!(
+        update_gallery_status(
+            &repo,
+            webhook_repo.clone(),
+            webhook_scheduler.clone(),
+            &staff_writer,
+            created.id,
+            UpdateGalleryStatusCommand {
+                status: GalleryStatus::Published,
+            },
+        )
+        .await,
+        Err(AppError::Forbidden(_))
+    ));
+    assert!(matches!(
+        delete_gallery(
+            &repo,
+            webhook_repo.clone(),
+            webhook_scheduler.clone(),
+            &staff_writer,
+            created.id,
+        )
+        .await,
+        Err(AppError::Forbidden(_))
+    ));
+
+    // 6. Admin publishes -> staff writer now gets 403 on edit & add item
+    let published = update_gallery_status(
+        &repo,
+        webhook_repo.clone(),
+        webhook_scheduler.clone(),
+        &enabled_admin,
+        created.id,
+        UpdateGalleryStatusCommand {
+            status: GalleryStatus::Published,
+        },
+    )
+    .await
+    .expect("admin should publish gallery");
+    assert_eq!(published.status, GalleryStatus::Published);
+
+    assert!(matches!(
+        update_gallery(
+            &repo,
+            webhook_repo.clone(),
+            webhook_scheduler.clone(),
+            &staff_writer,
+            created.id,
+            UpdateGalleryCommand {
+                title: Some("Hacked".to_string()),
+                ..Default::default()
+            },
+            false,
+        )
+        .await,
+        Err(AppError::Forbidden(_))
+    ));
+    assert!(matches!(
+        add_gallery_item(
+            &repo,
+            webhook_repo.clone(),
+            webhook_scheduler.clone(),
+            &staff_writer,
+            created.id,
+            CreateGalleryItemCommand {
+                image_url: "https://cdn.example.com/3.webp".to_string(),
+                title: None,
+                caption: None,
+                alt_text: None,
+                display_order: None,
+                metadata: None,
+            },
+            false,
+        )
+        .await,
+        Err(AppError::Forbidden(_))
+    ));
+
+    // 7. Non-destructive deactivation & reactivation preserves gallery intact
+    assert!(matches!(
+        get_gallery(&repo, &disabled_admin_jwt, created.id).await,
+        Err(AppError::ModuleDisabled(_))
+    ));
+    let restored = get_gallery(&repo, &enabled_admin, created.id)
+        .await
+        .expect("gallery must remain intact after reactivation");
+    assert_eq!(restored.id, created.id);
+    assert_eq!(restored.items_count, 2);
+
+    // 8. Webhooks reject gallery.* when gallery is disabled, and allow/default when gallery is active
+    let hook_err = create_webhook(
+        webhook_repo.as_ref(),
+        &disabled_admin_jwt,
+        CreateWebhookCommand {
+            name: "Gallery Hook".to_string(),
+            target_url: "https://api.cloudflare.com/deploy".to_string(),
+            events: Some(vec!["gallery.published".to_string()]),
+            is_active: Some(true),
+            trigger_mode: None,
+            cooldown_seconds: None,
+        },
+    )
+    .await;
+    assert!(matches!(hook_err, Err(AppError::ModuleDisabled(_))));
+
+    let hook_ok = create_webhook(
+        webhook_repo.as_ref(),
+        &enabled_admin,
+        CreateWebhookCommand {
+            name: "Gallery Hook".to_string(),
+            target_url: "https://api.cloudflare.com/deploy".to_string(),
+            events: None,
+            is_active: Some(true),
+            trigger_mode: None,
+            cooldown_seconds: None,
+        },
+    )
+    .await
+    .expect("gallery-only tenant should get gallery.* default events");
+    assert!(hook_ok.events.iter().all(|e| e.starts_with("gallery.")));
+    assert_eq!(hook_ok.events.len(), 3);
+}

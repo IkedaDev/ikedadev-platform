@@ -199,6 +199,70 @@ pub fn require_sections_publish(ctx: &TenantContext) -> Result<(), AppError> {
 }
 
 // ---------------------------------------------------------------------------
+// Granular Gallery helpers (`gallery`)
+// ---------------------------------------------------------------------------
+
+/// Checks if the caller has Gallery publish/delete privileges (`content:gallery:publish`,
+/// legacy `content:publish`, `tenant:admin`, or `platform:admin`).
+#[must_use]
+pub fn has_gallery_publish(ctx: &TenantContext) -> bool {
+    has_content_publish(ctx) || ctx.has_scope("content:gallery:publish")
+}
+
+/// Checks if the caller has Gallery write privileges (`content:gallery:write`,
+/// `content:gallery:publish`, legacy `content:write`/`content:publish`, or admin).
+#[must_use]
+pub fn has_gallery_write(ctx: &TenantContext) -> bool {
+    has_gallery_publish(ctx)
+        || ctx.has_scope("content:gallery:write")
+        || ctx.has_scope("content:write")
+}
+
+/// Checks if the caller has Gallery read privileges (`content:gallery:read`,
+/// higher Gallery scopes, legacy `content:read`/`content:write`/`content:publish`, or admin).
+#[must_use]
+pub fn has_gallery_read(ctx: &TenantContext) -> bool {
+    has_gallery_write(ctx) || ctx.has_scope("content:gallery:read") || ctx.has_scope("content:read")
+}
+
+/// Enforces Gallery read access (`gallery` feature + `content:gallery:read` or legacy `content:read`).
+pub fn require_gallery_read(ctx: &TenantContext) -> Result<(), AppError> {
+    ctx.require_feature("gallery")?;
+    if has_gallery_read(ctx) {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden(
+            "Missing required scope: 'content:gallery:read'".to_string(),
+        ))
+    }
+}
+
+/// Enforces Gallery write access (`gallery` feature + `content:gallery:write` or legacy `content:write`).
+pub fn require_gallery_write(ctx: &TenantContext) -> Result<(), AppError> {
+    ctx.require_feature("gallery")?;
+    if has_gallery_write(ctx) {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden(
+            "Missing required scope: 'content:gallery:write'".to_string(),
+        ))
+    }
+}
+
+/// Enforces Gallery publish/delete access (`gallery` feature + `content:gallery:publish` or legacy `content:publish`).
+pub fn require_gallery_publish(ctx: &TenantContext) -> Result<(), AppError> {
+    ctx.require_feature("gallery")?;
+    if has_gallery_publish(ctx) {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden(
+            "Missing required scope: 'content:gallery:publish' (or 'content:publish' / tenant:admin)"
+                .to_string(),
+        ))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Granular Deploy Hooks (Webhooks SSG) helpers
 // ---------------------------------------------------------------------------
 
@@ -218,9 +282,9 @@ pub fn has_webhooks_read(ctx: &TenantContext) -> bool {
         || ctx.has_scope("content:read")
 }
 
-/// Enforces Deploy Hooks read access (`blog` or `site_sections` feature + `content:webhooks:read`, `content:webhooks:write`, or legacy `content:read`/`content:publish`).
+/// Enforces Deploy Hooks read access (`blog`, `site_sections`, or `gallery` feature + `content:webhooks:read`, `content:webhooks:write`, or legacy `content:read`/`content:publish`).
 pub fn require_webhooks_read(ctx: &TenantContext) -> Result<(), AppError> {
-    ctx.require_any_feature(&["blog", "site_sections"])?;
+    ctx.require_any_feature(&["blog", "site_sections", "gallery"])?;
     if has_webhooks_read(ctx) {
         Ok(())
     } else {
@@ -230,9 +294,9 @@ pub fn require_webhooks_read(ctx: &TenantContext) -> Result<(), AppError> {
     }
 }
 
-/// Enforces Deploy Hooks write/test/delete access (`blog` or `site_sections` feature + `content:webhooks:write` or legacy `content:publish`).
+/// Enforces Deploy Hooks write/test/delete access (`blog`, `site_sections`, or `gallery` feature + `content:webhooks:write` or legacy `content:publish`).
 pub fn require_webhooks_write(ctx: &TenantContext) -> Result<(), AppError> {
-    ctx.require_any_feature(&["blog", "site_sections"])?;
+    ctx.require_any_feature(&["blog", "site_sections", "gallery"])?;
     if has_webhooks_write(ctx) {
         Ok(())
     } else {

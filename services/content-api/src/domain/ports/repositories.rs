@@ -1,6 +1,6 @@
 use crate::domain::models::{
-    Article, ArticleRevision, ArticleSeo, ArticleStatus, ContentCategory, ContentTag,
-    PublishWebhook, SectionFieldDefinition, SectionStatus, SiteSection,
+    Article, ArticleRevision, ArticleSeo, ArticleStatus, ContentCategory, ContentTag, Gallery,
+    GalleryItem, GalleryStatus, PublishWebhook, SectionFieldDefinition, SectionStatus, SiteSection,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -262,4 +262,111 @@ pub trait SectionRepository: Send + Sync {
         updated_by: Option<Uuid>,
     ) -> Result<SiteSection, AppError>;
     async fn soft_delete(&self, tenant_id: Uuid, id: Uuid) -> Result<(), AppError>;
+}
+
+#[derive(Debug, Clone)]
+pub struct CreateGalleryData {
+    pub tenant_id: Uuid,
+    pub slug: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub cover_image_url: Option<String>,
+    pub display_order: i32,
+    pub metadata: serde_json::Value,
+    pub updated_by: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UpdateGalleryData {
+    pub title: Option<String>,
+    pub slug: Option<String>,
+    pub description: Option<Option<String>>,
+    pub cover_image_url: Option<Option<String>>,
+    pub display_order: Option<i32>,
+    pub metadata: Option<serde_json::Value>,
+    pub updated_by: Option<Uuid>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CreateGalleryItemData {
+    pub tenant_id: Uuid,
+    pub gallery_id: Uuid,
+    pub title: Option<String>,
+    pub caption: Option<String>,
+    pub image_url: String,
+    pub alt_text: Option<String>,
+    pub display_order: Option<i32>,
+    pub metadata: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UpdateGalleryItemData {
+    pub title: Option<Option<String>>,
+    pub caption: Option<Option<String>>,
+    pub image_url: Option<String>,
+    pub alt_text: Option<Option<String>>,
+    pub display_order: Option<i32>,
+    pub metadata: Option<serde_json::Value>,
+}
+
+#[async_trait]
+pub trait GalleryRepository: Send + Sync {
+    async fn create(&self, data: CreateGalleryData) -> Result<Gallery, AppError>;
+    async fn list(
+        &self,
+        tenant_id: Uuid,
+        status: Option<GalleryStatus>,
+        include_items: bool,
+    ) -> Result<Vec<Gallery>, AppError>;
+    async fn find_by_id(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        include_items: bool,
+    ) -> Result<Option<Gallery>, AppError>;
+    async fn find_published_by_slug(
+        &self,
+        tenant_id: Uuid,
+        slug: &str,
+    ) -> Result<Option<Gallery>, AppError>;
+    async fn update(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        data: UpdateGalleryData,
+    ) -> Result<Gallery, AppError>;
+    async fn update_status(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        status: GalleryStatus,
+        updated_by: Option<Uuid>,
+    ) -> Result<Gallery, AppError>;
+    async fn soft_delete(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        updated_by: Option<Uuid>,
+    ) -> Result<(), AppError>;
+
+    async fn create_item(&self, data: CreateGalleryItemData) -> Result<GalleryItem, AppError>;
+    async fn update_item(
+        &self,
+        tenant_id: Uuid,
+        gallery_id: Uuid,
+        item_id: Uuid,
+        data: UpdateGalleryItemData,
+    ) -> Result<GalleryItem, AppError>;
+    async fn reorder_items(
+        &self,
+        tenant_id: Uuid,
+        gallery_id: Uuid,
+        item_ids: &[Uuid],
+    ) -> Result<Vec<GalleryItem>, AppError>;
+    async fn soft_delete_item(
+        &self,
+        tenant_id: Uuid,
+        gallery_id: Uuid,
+        item_id: Uuid,
+    ) -> Result<(), AppError>;
 }

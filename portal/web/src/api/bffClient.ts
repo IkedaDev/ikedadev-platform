@@ -35,6 +35,9 @@ import type {
   EmailDelivery,
   EmailProviderConfig,
   EnrichedBooking,
+  Gallery,
+  GalleryItem,
+  GalleryStatus,
   Invoice,
   MediaAsset,
   MediaContext,
@@ -1460,6 +1463,126 @@ export const bffClient = {
 
   deleteSiteSection: (id: string) =>
     request<{ success: boolean }>('DELETE', `/api/content/sections/${encodeURIComponent(id)}`),
+
+  // Galleries
+  listGalleries: async (params?: { status?: GalleryStatus; include_items?: boolean }) => {
+    const query = new URLSearchParams();
+    if (params?.status) query.set('status', params.status);
+    if (params?.include_items) query.set('include_items', 'true');
+    const qs = query.toString();
+    const res = await request<{ success: boolean; data: Gallery[] }>(
+      'GET',
+      `/api/content/galleries${qs ? `?${qs}` : ''}`,
+    );
+    return res.data;
+  },
+
+  getGallery: async (id: string) => {
+    const res = await request<{ success: boolean; data: Gallery }>(
+      'GET',
+      `/api/content/galleries/${encodeURIComponent(id)}`,
+    );
+    return res.data;
+  },
+
+  createGallery: async (payload: {
+    title: string;
+    slug?: string;
+    description?: string | null;
+    cover_image_url?: string | null;
+    display_order?: number;
+    metadata?: Record<string, unknown>;
+  }) => {
+    const res = await request<{ success: boolean; data: Gallery }>('POST', '/api/content/galleries', {
+      body: payload,
+    });
+    return res.data;
+  },
+
+  updateGallery: async (
+    id: string,
+    payload: {
+      title?: string;
+      slug?: string;
+      description?: string | null;
+      cover_image_url?: string | null;
+      display_order?: number;
+      metadata?: Record<string, unknown>;
+    },
+  ) => {
+    const res = await request<{ success: boolean; data: Gallery }>(
+      'PATCH',
+      `/api/content/galleries/${encodeURIComponent(id)}`,
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  updateGalleryStatus: async (id: string, status: GalleryStatus) => {
+    const res = await request<{ success: boolean; data: Gallery }>(
+      'PATCH',
+      `/api/content/galleries/${encodeURIComponent(id)}/status`,
+      { body: { status } },
+    );
+    return res.data;
+  },
+
+  deleteGallery: (id: string) =>
+    request<{ success: boolean }>('DELETE', `/api/content/galleries/${encodeURIComponent(id)}`),
+
+  addGalleryItem: async (
+    galleryId: string,
+    payload: {
+      image_url: string;
+      title?: string | null;
+      caption?: string | null;
+      alt_text?: string | null;
+      display_order?: number;
+      metadata?: Record<string, unknown>;
+    },
+  ) => {
+    const res = await request<{ success: boolean; data: GalleryItem }>(
+      'POST',
+      `/api/content/galleries/${encodeURIComponent(galleryId)}/items`,
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  updateGalleryItem: async (
+    galleryId: string,
+    itemId: string,
+    payload: {
+      image_url?: string;
+      title?: string | null;
+      caption?: string | null;
+      alt_text?: string | null;
+      display_order?: number;
+      metadata?: Record<string, unknown>;
+    },
+  ) => {
+    const res = await request<{ success: boolean; data: GalleryItem }>(
+      'PATCH',
+      `/api/content/galleries/${encodeURIComponent(galleryId)}/items/${encodeURIComponent(itemId)}`,
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  reorderGalleryItems: async (galleryId: string, itemIds: string[]) => {
+    const res = await request<{ success: boolean; data: GalleryItem[] }>(
+      'PATCH',
+      `/api/content/galleries/${encodeURIComponent(galleryId)}/items/reorder`,
+      { body: { item_ids: itemIds } },
+    );
+    return res.data;
+  },
+
+  deleteGalleryItem: (galleryId: string, itemId: string) =>
+    request<{ success: boolean }>(
+      'DELETE',
+      `/api/content/galleries/${encodeURIComponent(galleryId)}/items/${encodeURIComponent(itemId)}`,
+    ),
 
   // =========================================================================
   // Billing (Gateways, Plans, Subscriptions, Invoices, Checkouts, Refunds)

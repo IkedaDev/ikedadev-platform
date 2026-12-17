@@ -133,3 +133,13 @@ export class IkedaValidationError extends IkedaError {
     };
   }
 }
+
+/**
+ * Type guard that returns `true` when `error` is an `IkedaApiError` with
+ * HTTP `403` and `code === 'MODULE_DISABLED'` (commercial module deactivated
+ * for an `ACTIVE` tenant). Always returns `false` for `401 Unauthorized`
+ * (suspended tenant) and `5xx` / network failures.
+ */
+export function isModuleDisabledError(error: unknown): error is IkedaApiError {
+  return error instanceof IkedaApiError && error.status === 403 && error.code === 'MODULE_DISABLED';
+}

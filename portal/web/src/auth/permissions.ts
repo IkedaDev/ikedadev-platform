@@ -3,6 +3,7 @@ import type { NavSection } from '../components/Sidebar';
 import type { AuthUser, BffHealth, MediaContext, TenantFeatures } from '../types/api';
 
 export interface EffectiveFeatures extends TenantFeatures {
+  gallery: boolean;
   media: boolean;
   billing: boolean;
   notifications: boolean;
@@ -34,6 +35,7 @@ export function resolveEffectiveFeatures(
     bookings: features.bookings !== false && isModuleMounted(up?.bookings),
     blog: blogFlag !== false && contentMounted,
     site_sections: siteSectionsFlag !== false && contentMounted,
+    gallery: features.gallery === true && contentMounted,
     media: features.media !== false && isModuleMounted(up?.media),
     telemetry: features.telemetry !== false && isModuleMounted(up?.telemetry),
     billing: features.billing === true && isModuleMounted(up?.billing),
@@ -76,6 +78,9 @@ export type Permission =
   | 'content:sections:read'
   | 'content:sections:write'
   | 'content:sections:publish'
+  | 'content:gallery:read'
+  | 'content:gallery:write'
+  | 'content:gallery:publish'
   | 'content:webhooks:read'
   | 'content:webhooks:write'
   | 'media:read'
@@ -233,6 +238,33 @@ export function can(user: AuthUser | null | undefined, permission: Permission): 
         ])
       );
 
+    case 'content:gallery:publish':
+      return admin || hasAny(set, ['content:publish', 'content:gallery:publish']);
+
+    case 'content:gallery:write':
+      return (
+        admin ||
+        hasAny(set, [
+          'content:publish',
+          'content:gallery:publish',
+          'content:write',
+          'content:gallery:write',
+        ])
+      );
+
+    case 'content:gallery:read':
+      return (
+        admin ||
+        hasAny(set, [
+          'content:publish',
+          'content:gallery:publish',
+          'content:write',
+          'content:gallery:write',
+          'content:read',
+          'content:gallery:read',
+        ])
+      );
+
     case 'content:webhooks:write':
       return admin || hasAny(set, ['content:publish', 'content:webhooks:write']);
 
@@ -295,6 +327,8 @@ export function canAccessSection(
       return effective.blog && can(user, 'content:blog:read');
     case 'site-sections':
       return effective.site_sections && can(user, 'content:sections:read');
+    case 'gallery':
+      return effective.gallery && can(user, 'content:gallery:read');
     case 'media':
       return effective.media && can(user, 'media:read');
     case 'telemetry':

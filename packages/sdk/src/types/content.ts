@@ -129,3 +129,48 @@ export interface Article {
  * Shares the exact `Article` schema emitted by `content-api`.
  */
 export type PreviewArticle = Article;
+
+/**
+ * Publication lifecycle status of a photo gallery (`services/content-api/src/domain/models/gallery.rs`).
+ */
+export type GalleryStatus = 'DRAFT' | 'PUBLISHED';
+
+/**
+ * Individual image item belonging to a multi-tenant gallery (`gallery_items`).
+ */
+export interface GalleryItem {
+  id: string;
+  tenant_id: string;
+  gallery_id: string;
+  title: string | null;
+  caption: string | null;
+  image_url: string;
+  alt_text: string | null;
+  display_order: number;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+/**
+ * Multi-tenant photo gallery (`galleries`) with optional embedded ordered items.
+ */
+export interface Gallery {
+  id: string;
+  tenant_id: string;
+  slug: string;
+  title: string;
+  description: string | null;
+  cover_image_url: string | null;
+  status: GalleryStatus;
+  display_order: number;
+  metadata: Record<string, unknown>;
+  published_at: string | null;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+  items_count: number;
+  items?: GalleryItem[];
+}

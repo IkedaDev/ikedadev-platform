@@ -104,6 +104,8 @@ const cache = new LruEtagCache({ maxEntries: 200, defaultTtlMs: 30_000 });
 // In an Astro SSR page:
 const { data: hero } = await cache.getSectionByKey(ikeda, 'hero-home');
 const { data: article } = await cache.getArticleBySlug(ikeda, Astro.params.slug!);
+const { data: galleries, moduleDisabled } = await cache.getGalleries(ikeda, { includeItems: true });
+const { data: gallery } = await cache.getGalleryBySlug(ikeda, 'eventos-2026');
 
 // Draft preview route (/preview?token=...): always bypasses cache + sets Cache-Control: no-store
 const { article: draft, headers } = await resolvePreview(ikeda, Astro.request);
@@ -116,11 +118,17 @@ for (const [k, v] of Object.entries(headers)) {
 
 ```ts
 import { defineCollection } from 'astro:content';
-import { sectionsLoader, articlesLoader, catalogLoader } from '@ikedadev/sdk/astro';
+import {
+  sectionsLoader,
+  articlesLoader,
+  galleriesLoader,
+  catalogLoader,
+} from '@ikedadev/sdk/astro';
 
 export const collections = {
   sections: defineCollection({ loader: sectionsLoader({ client: ikeda }) }),
   articles: defineCollection({ loader: articlesLoader({ client: ikeda }) }),
+  galleries: defineCollection({ loader: galleriesLoader({ client: ikeda }) }),
   catalog: defineCollection({ loader: catalogLoader({ client: ikeda }) }),
 };
 ```

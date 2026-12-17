@@ -135,6 +135,40 @@ const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
         action: "publish",
         description: "Crear secciones, editar estructura no bloqueada, publicar/despublicar y eliminar.",
     },
+    // 1. Content API — Gallery
+    ScopeSpec {
+        scope: "content:gallery:read",
+        api: "content",
+        api_label: "Contenido",
+        api_feature_flag: None,
+        feature: "gallery",
+        feature_label: "Galería (Álbumes e Imágenes)",
+        feature_flag: Some("gallery"),
+        action: "read",
+        description: "Leer galerías publicadas, borradores y sus imágenes.",
+    },
+    ScopeSpec {
+        scope: "content:gallery:write",
+        api: "content",
+        api_label: "Contenido",
+        api_feature_flag: None,
+        feature: "gallery",
+        feature_label: "Galería (Álbumes e Imágenes)",
+        feature_flag: Some("gallery"),
+        action: "write",
+        description: "Crear y editar galerías e imágenes únicamente en estado borrador (DRAFT).",
+    },
+    ScopeSpec {
+        scope: "content:gallery:publish",
+        api: "content",
+        api_label: "Contenido",
+        api_feature_flag: None,
+        feature: "gallery",
+        feature_label: "Galería (Álbumes e Imágenes)",
+        feature_flag: Some("gallery"),
+        action: "publish",
+        description: "Publicar/despublicar galerías, modificar o reordenar galerías publicadas y eliminar galerías.",
+    },
     // 1. Content API — Deploy Hooks
     ScopeSpec {
         scope: "content:webhooks:read",
@@ -478,10 +512,12 @@ pub fn required_any_feature_for_scope(scope: &str) -> Option<&'static [&'static 
         Some(&["blog"])
     } else if scope.starts_with("content:sections:") {
         Some(&["site_sections"])
+    } else if scope.starts_with("content:gallery:") {
+        Some(&["gallery"])
     } else if scope.starts_with("content:webhooks:")
         || matches!(scope, "content:read" | "content:write" | "content:publish")
     {
-        Some(&["blog", "site_sections"])
+        Some(&["blog", "site_sections", "gallery"])
     } else if scope.starts_with("media:") {
         Some(&["media"])
     } else if scope.starts_with("crm:") {

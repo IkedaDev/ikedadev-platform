@@ -17,12 +17,14 @@ export {
 export {
   articlesLoader,
   catalogLoader,
+  galleriesLoader,
   sectionsLoader,
   type ArticlesLoaderOptions,
   type AstroContentLoader,
   type AstroLoaderContext,
   type AstroLoaderStore,
   type CatalogLoaderOptions,
+  type GalleriesLoaderOptions,
   type SectionsLoaderOptions,
 } from './loaders.js';
 

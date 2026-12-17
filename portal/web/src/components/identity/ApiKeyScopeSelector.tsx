@@ -107,6 +107,34 @@ const FALLBACK_SCOPE_GROUPS: ScopeApiGroup[] = [
         ],
       },
       {
+        id: 'gallery',
+        label: 'Galería (Álbumes e Imágenes)',
+        feature_flag: 'gallery',
+        scopes: [
+          {
+            scope: 'content:gallery:read',
+            api: 'content',
+            feature: 'gallery',
+            action: 'read',
+            description: 'Leer galerías publicadas, borradores y sus imágenes.',
+          },
+          {
+            scope: 'content:gallery:write',
+            api: 'content',
+            feature: 'gallery',
+            action: 'write',
+            description: 'Crear y editar galerías e imágenes únicamente en estado borrador (DRAFT).',
+          },
+          {
+            scope: 'content:gallery:publish',
+            api: 'content',
+            feature: 'gallery',
+            action: 'publish',
+            description: 'Publicar/despublicar galerías, editar o reordenar publicadas y eliminar.',
+          },
+        ],
+      },
+      {
         id: 'webhooks',
         label: 'Deploy Hooks (Webhooks SSG)',
         feature_flag: null,
@@ -396,6 +424,9 @@ function isFeatureFlagEnabled(
     const legacy = typeof features.content === 'boolean' ? features.content : undefined;
     return (features.site_sections ?? legacy ?? true) !== false;
   }
+  if (flag === 'gallery' || flag === 'billing' || flag === 'notifications') {
+    return features[flag] === true;
+  }
   const key = flag as keyof TenantFeatures;
   return features[key] !== false;
 }
@@ -407,6 +438,7 @@ export function isScopeAllowedForFeatures(
   if (!features) return true;
   if (scope.startsWith('content:blog:')) return isFeatureFlagEnabled('blog', features);
   if (scope.startsWith('content:sections:')) return isFeatureFlagEnabled('site_sections', features);
+  if (scope.startsWith('content:gallery:')) return isFeatureFlagEnabled('gallery', features);
   if (
     scope.startsWith('content:webhooks:') ||
     scope === 'content:read' ||
@@ -414,7 +446,9 @@ export function isScopeAllowedForFeatures(
     scope === 'content:publish'
   ) {
     return (
-      isFeatureFlagEnabled('blog', features) || isFeatureFlagEnabled('site_sections', features)
+      isFeatureFlagEnabled('blog', features) ||
+      isFeatureFlagEnabled('site_sections', features) ||
+      isFeatureFlagEnabled('gallery', features)
     );
   }
   if (scope.startsWith('media:')) return isFeatureFlagEnabled('media', features);
@@ -438,9 +472,14 @@ function isFeatureGroupInactive(
   if (group.api === 'content' && feature.id === 'sections') {
     return !isFeatureFlagEnabled('site_sections', features);
   }
+  if (group.api === 'content' && feature.id === 'gallery') {
+    return !isFeatureFlagEnabled('gallery', features);
+  }
   if (group.api === 'content' && feature.id === 'webhooks') {
     return (
-      !isFeatureFlagEnabled('blog', features) && !isFeatureFlagEnabled('site_sections', features)
+      !isFeatureFlagEnabled('blog', features) &&
+      !isFeatureFlagEnabled('site_sections', features) &&
+      !isFeatureFlagEnabled('gallery', features)
     );
   }
   if (feature.feature_flag) {
@@ -712,6 +751,7 @@ function summarizeScopes(scopes: string[]): SummarizedScopeGroup[] {
       const featureMap: Record<string, string> = {
         blog: 'Blog',
         sections: 'Sitio Web',
+        gallery: 'Galería',
         webhooks: 'Deploy Hooks',
       };
       const featureLabel = featureMap[parts[1]] ?? parts[1];

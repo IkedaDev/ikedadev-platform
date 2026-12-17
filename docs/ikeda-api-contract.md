@@ -20,7 +20,7 @@
 
 - **Monolito (`ikeda-monolith`):** `default = ["lite"]` (8 módulos incluyendo `billing`, sin `telemetry`); `full = ["lite", "telemetry"]` (todos los 9 módulos). Expone `GET /health` (`ApiResponse<{status,service,version,modules}>`) y `GET /ready` (`200|503`, `{success, data: {status:"ready"|"degraded", service, modules, databases}}`).
 - **Rutas públicas por servicio:** `GET /health` (`ApiResponse<{status,service,version}>`), `GET /openapi.json`, `GET /swagger-ui`. En monolito se prefijan (ej. `/crm/v1/clients`).
-- **Enforcement global de módulos comerciales (`403 MODULE_DISABLED`):** Todos los endpoints protegidos `/v1/*` de los 8 servicios de dominio (`crm`, `catalog`, `events`, `bookings`, `media`, `billing`, `telemetry`, y `content` dividido en `blog` / `site_sections`) verifican mediante `ikeda-core` (`require_feature_layer`) que el módulo comercial esté activo en `tenants.config.features` (tanto para JWT como para `X-Api-Key`). Si el módulo está desactivado, devuelven `403 Forbidden` con `{ "success": false, "code": "MODULE_DISABLED", "message": "..." }`.
+- **Enforcement global de módulos comerciales (`403 MODULE_DISABLED`):** Todos los endpoints protegidos `/v1/*` de los 8 servicios de dominio (`crm`, `catalog`, `events`, `bookings`, `media`, `billing`, `telemetry`, y `content` dividido en `blog` / `site_sections` / `gallery`) verifican mediante `ikeda-core` (`require_feature_layer`) que el módulo comercial esté activo en `tenants.config.features` (tanto para JWT como para `X-Api-Key`). Si el módulo está desactivado, devuelven `403 Forbidden` con `{ "success": false, "code": "MODULE_DISABLED", "message": "..." }`.
   - **Guía para consumidores SSG/SSR (Astro, Next.js, BFFs externos):** Ante `403` con `code: "MODULE_DISABLED"`, el consumidor **debe omitir silenciosamente la sección/módulo del sitio** (en lugar de abortar el build), de modo que el Deploy Hook disparado al desactivar un módulo reconstruya el sitio limpiamente sin esa funcionalidad.
 
 ---
@@ -332,9 +332,10 @@ Scopes: `bk_read` = `bookings:read|write|tenant:admin|platform:admin|tenant:memb
 **Patrón 1 API : N Módulos Comerciales:** Antes de validar scopes RBAC, todos los endpoints (excepto `/v1/articles/preview` y callbacks QStash) verifican `TenantContext::require_feature(...)` devolviendo `403 Forbidden` con `code: "MODULE_DISABLED"` si el módulo está apagado (incluso para `tenant:admin` o `X-Api-Key`):
 - **Blog** (`/v1/articles/*`, `/v1/categories/*`, `/v1/tags/*`) exige `features.blog`.
 - **Mi Sitio Web** (`/v1/sections/*`) exige `features.site_sections`.
-- **Deploy Hooks** (`/v1/webhooks/*`) exige `blog` o `site_sections`, y valida en `POST`/`PATCH` que no se suscriban eventos `article.*` sin `blog` ni `section.*` sin `site_sections`.
+- **Galería** (`/v1/galleries/*`) exige `features.gallery` (opt-in, default `false`).
+- **Deploy Hooks** (`/v1/webhooks/*`) exige `blog`, `site_sections` o `gallery`, y valida en `POST`/`PATCH` que no se suscriban eventos `article.*` sin `blog`, `section.*` sin `site_sections` ni `gallery.*` sin `gallery`.
 
-Jerarquía RBAC: `admin` (`tenant:admin|platform:admin`) o `content:publish` habilitan todo dentro de módulos activos. Blog: `blog:publish -> blog:write (+ content:write) -> blog:read (+ content:read)`. Sections: `sections:publish -> sections:write (+ content:write) -> sections:read (+ content:read)`. Webhooks: `webhooks:write (+ content:publish) -> webhooks:read (+ content:read)`.
+Jerarquía RBAC: `admin` (`tenant:admin|platform:admin`) o `content:publish` habilitan todo dentro de módulos activos. Blog: `blog:publish -> blog:write (+ content:write) -> blog:read (+ content:read)`. Sections: `sections:publish -> sections:write (+ content:write) -> sections:read (+ content:read)`. Gallery: `gallery:publish -> gallery:write (+ content:write) -> gallery:read (+ content:read)`. Webhooks: `webhooks:write (+ content:publish) -> webhooks:read (+ content:read)`.
 
 #### A. Blog (Artículos, Revisiones, Preview, Taxonomía)
 | Método y Ruta | Scope | Request / Query | Response (`2xx`) |
@@ -378,7 +379,26 @@ Jerarquía RBAC: `admin` (`tenant:admin|platform:admin`) o `content:publish` hab
 - **`CreateSectionCommand`:** `{ section_key, title, description?, display_order?: 0, fields_schema?: SectionFieldDefinition[], content?: {}, is_structure_locked?: false }`. `UpdateSectionCommand`: todos opcionales (`description??`).
 - **`SiteSection`:** `{ id, tenant_id, section_key, title, description, display_order, fields_schema[], content, status, is_structure_locked, published_at, updated_by, created_at, updated_at, deleted_at }`.
 
-#### C. Deploy Hooks (`publish_webhooks`)
+#### C. Galería (`galleries` & `gallery_items`)
+| Método y Ruta | Scope / Reglas | Request / Query | Response (`2xx`) |
+| :--- | :--- | :--- | :--- |
+| `GET /v1/galleries` | `gallery:read` | Query `status?: DRAFT\|PUBLISHED`, `include_items?: bool`; `If-None-Match?` | `200` `Api<Gallery[]>` \| `304` (solo `PUBLISHED`) |
+| `GET /v1/galleries/by-slug/{slug}` | `gallery:read` | Header `If-None-Match?` (solo `PUBLISHED`, `404` si `DRAFT`) | `200` `Api<Gallery>` \| `304` (ETag) |
+| `GET /v1/galleries/{id}` | `gallery:read` | — (incluye `items[]` ordenados) | `200` `Api<Gallery>` |
+| `POST /v1/galleries` | `gallery:write` | `CreateGalleryCommand` (crea en `DRAFT`) | `201` `Api<Gallery>` |
+| `PATCH /v1/galleries/{id}` | `gallery:write` (`publish` si `PUBLISHED`) | `UpdateGalleryCommand` (`description??`, `cover_image_url??`) | `200` `Api<Gallery>` |
+| `PATCH /v1/galleries/{id}/status` | `gallery:publish` | `{ status: "DRAFT" \| "PUBLISHED" }` (dispara `gallery.published`/`gallery.unpublished`) | `200` `Api<Gallery>` |
+| `DELETE /v1/galleries/{id}` | `gallery:publish` | — (soft delete; dispara `gallery.unpublished` si `PUBLISHED`) | `204` vacío |
+| `POST /v1/galleries/{id}/items` | `gallery:write` (`publish` si `PUBLISHED`) | `CreateGalleryItemCommand` (`image_url` HTTPS <= 2048 chars) | `201` `Api<GalleryItem>` |
+| `PATCH /v1/galleries/{id}/items/{item_id}` | `gallery:write` (`publish` si `PUBLISHED`) | `UpdateGalleryItemCommand` (`title??`, `caption??`, `alt_text??`) | `200` `Api<GalleryItem>` |
+| `PATCH /v1/galleries/{id}/items/reorder` | `gallery:write` (`publish` si `PUBLISHED`) | `{ item_ids: Uuid[] }` (1..=200, sin duplicados, todos de esa galería; `422` si no) | `200` `Api<GalleryItem[]>` |
+| `DELETE /v1/galleries/{id}/items/{item_id}` | `gallery:write` (`publish` si `PUBLISHED`) | — (soft delete del ítem) | `204` vacío |
+
+- **`Gallery`:** `{ id, tenant_id, slug, title, description, cover_image_url, status: "DRAFT"|"PUBLISHED", display_order, metadata, published_at, updated_by, created_at, updated_at, deleted_at, items_count, items?: GalleryItem[] }`.
+- **`GalleryItem`:** `{ id, tenant_id, gallery_id, title, caption, image_url, alt_text, display_order, metadata, created_at, updated_at, deleted_at }`.
+- **Webhooks:** mutar/agregar/reordenar/eliminar ítems en una galería `PUBLISHED` dispara `gallery.updated`; cambios en `DRAFT` nunca disparan Deploy Hooks.
+
+#### D. Deploy Hooks (`publish_webhooks`)
 | Método y Ruta | Scope | Request | Response (`2xx`) |
 | :--- | :--- | :--- | :--- |
 | `GET /v1/webhooks` | `webhooks:read` | — | `200` `Api<PublishWebhook[]>` |
@@ -390,7 +410,7 @@ Jerarquía RBAC: `admin` (`tenant:admin|platform:admin`) o `content:publish` hab
 | `POST /v1/webhooks/{id}/flush` | `webhooks:write` | — (claim atómico de un webhook; no-op si ya limpio) | `200` `Api<WebhookFlushSummary>` |
 | `POST /v1/internal/qstash/flush-webhooks` | Firma `Upstash-Signature` | `{ tenant_id, webhook_id }` | `200` `Api<WebhookFlushSummary>` |
 
-- **Eventos válidos:** `article.published`, `article.updated`, `article.unpublished` (default), `section.published`, `section.updated`, `section.unpublished`.
+- **Eventos válidos:** `article.published`, `article.updated`, `article.unpublished`, `section.published`, `section.updated`, `section.unpublished`, `gallery.published`, `gallery.updated`, `gallery.unpublished` (defaults filtrados según los módulos activos del tenant).
 - **Modos híbridos (`WebhookTriggerMode`):** `DEBOUNCED` (default para nuevos registros; `cooldown_seconds` `30..=3600`, default `300`; registros previos preservan `IMMEDIATE`), `MANUAL`, `IMMEDIATE`. Respuesta incluye `trigger_mode`, `cooldown_seconds`, `pending_since`, `pending_changes_count`, `last_triggered_at`, `last_status_code`. `WebhookFlushSummary = { flushed_count, results: [{ webhook_id, status_code, ok, flushed_changes }] }`.
 
 ---

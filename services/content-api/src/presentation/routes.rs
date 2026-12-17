@@ -1,18 +1,21 @@
 use super::article_handlers::{self, *};
+use super::gallery_handlers::{self, *};
 use super::section_handlers::{self, *};
 use super::state::AppState;
 use super::taxonomy_handlers::{self, *};
 use super::webhook_handlers::{self, *};
 use crate::application::preview_token::PreviewTokenResponse;
 use crate::application::use_cases::{
-    CreateArticleCommand, CreateCategoryCommand, CreateSectionCommand, CreateTagCommand,
-    CreateWebhookCommand, UpdateArticleCommand, UpdateArticleStatusCommand, UpdateCategoryCommand,
-    UpdateSectionCommand, UpdateSectionStatusCommand, UpdateWebhookCommand,
+    CreateArticleCommand, CreateCategoryCommand, CreateGalleryCommand, CreateGalleryItemCommand,
+    CreateSectionCommand, CreateTagCommand, CreateWebhookCommand, ReorderGalleryItemsCommand,
+    UpdateArticleCommand, UpdateArticleStatusCommand, UpdateCategoryCommand, UpdateGalleryCommand,
+    UpdateGalleryItemCommand, UpdateGalleryStatusCommand, UpdateSectionCommand,
+    UpdateSectionStatusCommand, UpdateWebhookCommand,
 };
 use crate::domain::models::{
-    Article, ArticleRevision, ArticleSeo, ArticleStatus, ContentCategory, ContentTag,
-    PublishWebhook, SectionFieldDefinition, SectionFieldType, SectionStatus, SiteSection,
-    WebhookEvent,
+    Article, ArticleRevision, ArticleSeo, ArticleStatus, ContentCategory, ContentTag, Gallery,
+    GalleryItem, GalleryStatus, PublishWebhook, SectionFieldDefinition, SectionFieldType,
+    SectionStatus, SiteSection, WebhookEvent,
 };
 use axum::{
     extract::DefaultBodyLimit,
@@ -72,7 +75,18 @@ pub struct HealthStatus {
         section_handlers::create_section,
         section_handlers::update_section,
         section_handlers::update_section_status,
-        section_handlers::delete_section
+        section_handlers::delete_section,
+        gallery_handlers::list_galleries,
+        gallery_handlers::get_gallery_by_slug,
+        gallery_handlers::get_gallery,
+        gallery_handlers::create_gallery,
+        gallery_handlers::update_gallery,
+        gallery_handlers::update_gallery_status,
+        gallery_handlers::delete_gallery,
+        gallery_handlers::add_gallery_item,
+        gallery_handlers::update_gallery_item,
+        gallery_handlers::reorder_gallery_items,
+        gallery_handlers::delete_gallery_item
     ),
     components(
         schemas(
@@ -92,6 +106,10 @@ pub struct HealthStatus {
             ApiResponse<WebhookFlushSummary>,
             ApiResponse<SiteSection>,
             ApiResponse<Vec<SiteSection>>,
+            ApiResponse<Gallery>,
+            ApiResponse<Vec<Gallery>>,
+            ApiResponse<GalleryItem>,
+            ApiResponse<Vec<GalleryItem>>,
             Article,
             ArticleStatus,
             ArticleSeo,
@@ -109,6 +127,9 @@ pub struct HealthStatus {
             SectionStatus,
             SectionFieldType,
             SectionFieldDefinition,
+            Gallery,
+            GalleryItem,
+            GalleryStatus,
             CreateArticleCommand,
             UpdateArticleCommand,
             UpdateArticleStatusCommand,
@@ -120,6 +141,12 @@ pub struct HealthStatus {
             CreateSectionCommand,
             UpdateSectionCommand,
             UpdateSectionStatusCommand,
+            CreateGalleryCommand,
+            UpdateGalleryCommand,
+            UpdateGalleryStatusCommand,
+            CreateGalleryItemCommand,
+            UpdateGalleryItemCommand,
+            ReorderGalleryItemsCommand,
             Criteria,
             FilterCondition,
             FilterGroup,
@@ -135,6 +162,7 @@ pub struct HealthStatus {
         (name = "Health", description = "Service lifecycle and readiness endpoints"),
         (name = "Articles", description = "Multi-tenant editorial articles with TipTap JSON, sanitized HTML, revisions, and preview tokens"),
         (name = "Site Sections", description = "Schema-driven dynamic website sections for Astro SSR (ETag/Cache-Control) and SSG (Deploy Hooks)"),
+        (name = "Galleries", description = "Multi-tenant photo galleries and items for Astro SSR (ETag/Cache-Control) and SSG (Deploy Hooks)"),
         (name = "Taxonomy", description = "Editorial categories and tags per tenant"),
         (name = "Deploy Hooks", description = "SSG Deploy Hooks (Cloudflare Pages, Vercel, Netlify) with anti-SSRF protection"),
         (name = "Internal", description = "Signed Upstash QStash internal callbacks")
@@ -220,6 +248,27 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
         .route("/v1/sections/{id}/status", patch(update_section_status))
         .layer(require_feature_layer(&state, "site_sections"));
 
+    let gallery_routes = Router::new()
+        .route("/v1/galleries", get(list_galleries).post(create_gallery))
+        .route("/v1/galleries/by-slug/{slug}", get(get_gallery_by_slug))
+        .route(
+            "/v1/galleries/{id}",
+            get(get_gallery)
+                .patch(update_gallery)
+                .delete(delete_gallery),
+        )
+        .route("/v1/galleries/{id}/status", patch(update_gallery_status))
+        .route("/v1/galleries/{id}/items", post(add_gallery_item))
+        .route(
+            "/v1/galleries/{id}/items/reorder",
+            patch(reorder_gallery_items),
+        )
+        .route(
+            "/v1/galleries/{id}/items/{item_id}",
+            patch(update_gallery_item).delete(delete_gallery_item),
+        )
+        .layer(require_feature_layer(&state, "gallery"));
+
     let webhooks_routes = Router::new()
         .route("/v1/webhooks", post(create_webhook).get(list_webhooks))
         .route("/v1/webhooks/flush", post(flush_all_webhooks))
@@ -231,7 +280,7 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
         .route("/v1/webhooks/{id}/flush", post(flush_webhook))
         .layer(require_any_feature_layer(
             &state,
-            &["blog", "site_sections"],
+            &["blog", "site_sections", "gallery"],
         ));
 
     Router::new()
@@ -246,6 +295,7 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
         )
         .merge(blog_routes)
         .merge(sections_routes)
+        .merge(gallery_routes)
         .merge(webhooks_routes)
         // OpenAPI JSON + Swagger UI
         .route("/openapi.json", get(move || async move { Json(openapi) }))

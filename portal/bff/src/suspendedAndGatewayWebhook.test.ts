@@ -33,6 +33,7 @@ describe('Option B — SUSPENDED Tenant Billing-Only Guard (TENANT_SUSPENDED_BIL
     app.post('/api/my-plan/checkout', (c) => c.json({ success: true, route: 'my-plan:checkout' }));
     app.post('/api/clients/search', (c) => c.json({ success: true, route: 'clients:search' }));
     app.get('/api/bookings', (c) => c.json({ success: true, route: 'bookings:list' }));
+    app.get('/api/content/galleries', (c) => c.json({ success: true, route: 'galleries:list' }));
     return app;
   }
 
@@ -64,6 +65,7 @@ describe('Option B — SUSPENDED Tenant Billing-Only Guard (TENANT_SUSPENDED_BIL
     for (const req of [
       app.request('/api/clients/search', { method: 'POST', headers: authHeaders }),
       app.request('/api/bookings', { method: 'GET', headers: authHeaders }),
+      app.request('/api/content/galleries', { method: 'GET', headers: authHeaders }),
       app.request('/api/settings', { method: 'PATCH', headers: authHeaders }),
     ]) {
       const res = await req;
