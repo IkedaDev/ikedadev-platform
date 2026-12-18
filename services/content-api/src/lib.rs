@@ -184,23 +184,34 @@ pub fn build_with_pool(
         }
         _ => {
             let repo_for_timer: Arc<dyn domain::ports::WebhookRepository> = webhook_repo.clone();
-            Arc::new(InMemoryWebhookScheduler::new(
-                Arc::new(move |payload| {
-                    let repo = repo_for_timer.clone();
-                    Box::pin(async move {
-                        if let Err(err) =
-                            application::use_cases::webhook_use_cases::execute_scheduled_flush(
-                                repo.as_ref(),
-                                payload,
-                            )
-                            .await
-                        {
-                            tracing::warn!(error = %err, "Local debounced content webhook flush failed");
-                        }
-                    })
-                }),
-                cfg.qstash_current_signing_key.clone(),
-            ))
+            let signing_key = cfg.qstash_current_signing_key.clone();
+            Arc::new_cyclic(|weak_sched: &std::sync::Weak<InMemoryWebhookScheduler>| {
+                let weak_sched = weak_sched.clone();
+                InMemoryWebhookScheduler::new(
+                    Arc::new(move |payload| {
+                        let repo = repo_for_timer.clone();
+                        let weak = weak_sched.clone();
+                        Box::pin(async move {
+                            if let Some(sched) = weak.upgrade() {
+                                if let Err(err) =
+                                    application::use_cases::webhook_use_cases::execute_scheduled_flush(
+                                        repo.as_ref(),
+                                        sched.as_ref(),
+                                        payload,
+                                    )
+                                    .await
+                                {
+                                    tracing::warn!(
+                                        error = %err,
+                                        "Local debounced content webhook flush failed"
+                                    );
+                                }
+                            }
+                        })
+                    }),
+                    signing_key,
+                )
+            })
         }
     };
 

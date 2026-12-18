@@ -257,7 +257,7 @@ Scopes: `cat_read` = `catalog:read|write|tenant:admin|platform:admin|tenant:memb
 | `POST /v1/webhooks/{id}/flush` | `cat_wh_write` | — (claim atómico de un webhook; no-op si ya limpio) | `200` `Api<WebhookFlushSummary>` |
 | `POST /v1/internal/qstash/flush-webhooks` | Firma `Upstash-Signature` | `{ tenant_id, webhook_id }` | `200` `Api<WebhookFlushSummary>` |
 
-- **Eventos válidos de Deploy Hooks (`catalog_webhooks`):** `catalog.item.changed`, `catalog.category.changed`, `catalog.variant.changed` (todos por defecto). Modos: `DEBOUNCED` (default, `cooldown_seconds` `30..=3600`, default `300`), `MANUAL`, `IMMEDIATE`. Campos de estado en respuesta: `trigger_mode`, `cooldown_seconds`, `pending_since`, `pending_changes_count`, `last_triggered_at`, `last_status_code`.
+- **Eventos válidos de Deploy Hooks (`catalog_webhooks`):** `catalog.item.changed`, `catalog.category.changed`, `catalog.variant.changed` (todos por defecto). Modos: `DEBOUNCED` (default, `cooldown_seconds` `30..=3600`, default `300`; implementa *sliding debounce* diferido en el callback con techo anti-*starvation* `GREATEST(cooldown, LEAST(cooldown * 3, 1800))`, umbral anti-rebote `<= 5s` y protección anti-amplificación ante reintentos QStash), `MANUAL`, `IMMEDIATE`. Campos de estado en respuesta: `trigger_mode`, `cooldown_seconds`, `pending_since`, `pending_changes_count`, `last_triggered_at`, `last_status_code`.
 
 - **`ItemDetails`** (etiquetado `item_type`):
   - `"SERVICE"`: `{ item_type: "SERVICE", duration_minutes (>0), buffer_minutes?: 0 }`
@@ -416,7 +416,7 @@ Jerarquía RBAC: `admin` (`tenant:admin|platform:admin`) o `content:publish` hab
 | `POST /v1/internal/qstash/flush-webhooks` | Firma `Upstash-Signature` | `{ tenant_id, webhook_id }` | `200` `Api<WebhookFlushSummary>` |
 
 - **Eventos válidos:** `article.published`, `article.updated`, `article.unpublished`, `section.published`, `section.updated`, `section.unpublished`, `gallery.published`, `gallery.updated`, `gallery.unpublished` (defaults filtrados según los módulos activos del tenant).
-- **Modos híbridos (`WebhookTriggerMode`):** `DEBOUNCED` (default para nuevos registros; `cooldown_seconds` `30..=3600`, default `300`; registros previos preservan `IMMEDIATE`), `MANUAL`, `IMMEDIATE`. Respuesta incluye `trigger_mode`, `cooldown_seconds`, `pending_since`, `pending_changes_count`, `last_triggered_at`, `last_status_code`. `WebhookFlushSummary = { flushed_count, results: [{ webhook_id, status_code, ok, flushed_changes }] }`.
+- **Modos híbridos (`WebhookTriggerMode`):** `DEBOUNCED` (default para nuevos registros; `cooldown_seconds` `30..=3600`, default `300`; implementa *sliding debounce* diferido en el callback con techo anti-*starvation* `GREATEST(cooldown, LEAST(cooldown * 3, 1800))`, umbral anti-rebote `<= 5s` y protección anti-amplificación ante reintentos QStash; registros previos preservan `IMMEDIATE`), `MANUAL`, `IMMEDIATE`. Respuesta incluye `trigger_mode`, `cooldown_seconds`, `pending_since`, `pending_changes_count`, `last_triggered_at`, `last_status_code`. `WebhookFlushSummary = { flushed_count, results: [{ webhook_id, status_code, ok, flushed_changes }] }`.
 
 ---
 

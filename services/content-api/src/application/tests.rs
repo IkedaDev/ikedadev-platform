@@ -360,6 +360,21 @@ impl WebhookRepository for MockWebhookRepo {
     ) -> Result<Option<(bool, i32)>, AppError> {
         Ok(Some((true, 300)))
     }
+    async fn claim_or_defer_scheduled_flush(
+        &self,
+        _tenant_id: Uuid,
+        _id: Uuid,
+    ) -> Result<crate::domain::ports::ScheduledFlushDecision, AppError> {
+        Ok(crate::domain::ports::ScheduledFlushDecision::AlreadyFlushed)
+    }
+    async fn clear_scheduled_for(
+        &self,
+        _tenant_id: Uuid,
+        _id: Uuid,
+        _expected_scheduled_for: Option<DateTime<Utc>>,
+    ) -> Result<(), AppError> {
+        Ok(())
+    }
     async fn claim_pending_by_id(
         &self,
         _tenant_id: Uuid,
@@ -2698,4 +2713,146 @@ async fn test_blog_tags_rbac_enforces_publish_scope_and_duplicate_conflict() {
     // 5. tenant:admin CAN delete tag
     delete_tag(&repo, &tenant_admin, t2.id).await.unwrap();
     assert_eq!(list_tags(&repo, &staff_write).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn test_content_sliding_debounce_defer_compensation_on_scheduler_failure() {
+    use crate::application::use_cases::webhook_use_cases::execute_scheduled_flush;
+    use crate::domain::ports::{
+        CreateWebhookData, ScheduledFlushDecision, UpdateWebhookData, WebhookRepository,
+    };
+    use ikeda_core::webhooks::{WebhookDelayScheduler, WebhookFlushPayload};
+
+    struct DeferringRepo {
+        target_ts: DateTime<Utc>,
+        cleared_expected: Mutex<Vec<Option<DateTime<Utc>>>>,
+    }
+
+    #[async_trait]
+    impl WebhookRepository for DeferringRepo {
+        async fn create(&self, _data: CreateWebhookData) -> Result<PublishWebhook, AppError> {
+            unimplemented!()
+        }
+        async fn list(&self, _tenant_id: Uuid) -> Result<Vec<PublishWebhook>, AppError> {
+            Ok(vec![])
+        }
+        async fn find_by_id(
+            &self,
+            _tenant_id: Uuid,
+            _id: Uuid,
+        ) -> Result<Option<PublishWebhook>, AppError> {
+            Ok(None)
+        }
+        async fn find_active_for_event(
+            &self,
+            _tenant_id: Uuid,
+            _event_name: &str,
+        ) -> Result<Vec<PublishWebhook>, AppError> {
+            Ok(vec![])
+        }
+        async fn update(
+            &self,
+            _tenant_id: Uuid,
+            _id: Uuid,
+            _data: UpdateWebhookData,
+        ) -> Result<PublishWebhook, AppError> {
+            unimplemented!()
+        }
+        async fn record_delivery(
+            &self,
+            _tenant_id: Uuid,
+            _id: Uuid,
+            _status_code: i16,
+        ) -> Result<(), AppError> {
+            Ok(())
+        }
+        async fn mark_pending(
+            &self,
+            _tenant_id: Uuid,
+            _id: Uuid,
+        ) -> Result<Option<(bool, i32)>, AppError> {
+            Ok(None)
+        }
+        async fn claim_or_defer_scheduled_flush(
+            &self,
+            _tenant_id: Uuid,
+            _id: Uuid,
+        ) -> Result<ScheduledFlushDecision, AppError> {
+            Ok(ScheduledFlushDecision::Defer {
+                delay_seconds: 42,
+                scheduled_for: self.target_ts,
+            })
+        }
+        async fn clear_scheduled_for(
+            &self,
+            _tenant_id: Uuid,
+            _id: Uuid,
+            expected_scheduled_for: Option<DateTime<Utc>>,
+        ) -> Result<(), AppError> {
+            self.cleared_expected
+                .lock()
+                .unwrap()
+                .push(expected_scheduled_for);
+            Ok(())
+        }
+        async fn claim_pending_by_id(
+            &self,
+            _tenant_id: Uuid,
+            _id: Uuid,
+        ) -> Result<Option<(PublishWebhook, i32)>, AppError> {
+            Ok(None)
+        }
+        async fn claim_all_pending(
+            &self,
+            _tenant_id: Uuid,
+        ) -> Result<Vec<(PublishWebhook, i32)>, AppError> {
+            Ok(vec![])
+        }
+        async fn soft_delete(&self, _tenant_id: Uuid, _id: Uuid) -> Result<(), AppError> {
+            Ok(())
+        }
+    }
+
+    struct FailingScheduler;
+
+    #[async_trait]
+    impl WebhookDelayScheduler for FailingScheduler {
+        async fn schedule_flush(
+            &self,
+            _payload: WebhookFlushPayload,
+            _delay_seconds: u64,
+        ) -> Result<(), AppError> {
+            Err(AppError::InternalServerError(
+                "QStash transient failure".to_string(),
+            ))
+        }
+        fn verify_callback_signature(
+            &self,
+            _signature_header: &str,
+            _raw_body: &[u8],
+        ) -> Result<(), AppError> {
+            Ok(())
+        }
+    }
+
+    let expected_ts = Utc::now() + chrono::Duration::seconds(42);
+    let repo = DeferringRepo {
+        target_ts: expected_ts,
+        cleared_expected: Mutex::new(Vec::new()),
+    };
+    let scheduler = FailingScheduler;
+
+    let res = execute_scheduled_flush(
+        &repo,
+        &scheduler,
+        WebhookFlushPayload {
+            tenant_id: Uuid::new_v4(),
+            webhook_id: Uuid::new_v4(),
+        },
+    )
+    .await;
+
+    assert!(matches!(res, Err(AppError::InternalServerError(_))));
+    let cleared = repo.cleared_expected.lock().unwrap();
+    assert_eq!(cleared.as_slice(), &[Some(expected_ts)]);
 }

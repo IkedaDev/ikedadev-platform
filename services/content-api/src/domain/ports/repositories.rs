@@ -161,6 +161,25 @@ pub trait TaxonomyRepository: Send + Sync {
     async fn soft_delete_tag(&self, tenant_id: Uuid, id: Uuid) -> Result<(), AppError>;
 }
 
+/// Atomic decision returned by `WebhookRepository::claim_or_defer_scheduled_flush`.
+#[derive(Debug, Clone)]
+pub enum ScheduledFlushDecision {
+    /// Window elapsed (or remaining <= 5s / max_wait reached): batch claimed and ready to deliver.
+    Claimed {
+        webhook: PublishWebhook,
+        flushed_changes: i32,
+    },
+    /// Additional changes arrived within the window: caller must schedule a single deferred QStash flush.
+    Defer {
+        delay_seconds: u64,
+        scheduled_for: DateTime<Utc>,
+    },
+    /// A deferred schedule already covers `target_flush_at` (duplicate/retry callback no-op).
+    AlreadyDeferred,
+    /// No pending changes remain (already flushed manually or by an earlier callback).
+    AlreadyFlushed,
+}
+
 #[async_trait]
 pub trait WebhookRepository: Send + Sync {
     async fn create(&self, data: CreateWebhookData) -> Result<PublishWebhook, AppError>;
@@ -194,6 +213,22 @@ pub trait WebhookRepository: Send + Sync {
         tenant_id: Uuid,
         id: Uuid,
     ) -> Result<Option<(bool, i32)>, AppError>;
+    /// Atomically evaluates a scheduled flush callback using PostgreSQL's clock:
+    /// either claims the batch (when remaining <= 5s or max_wait reached), defers once
+    /// by updating `scheduled_for`, or returns a no-op (`AlreadyDeferred` / `AlreadyFlushed`).
+    async fn claim_or_defer_scheduled_flush(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+    ) -> Result<ScheduledFlushDecision, AppError>;
+    /// Compensation helper clearing `scheduled_for` if QStash scheduling fails.
+    /// When `expected_scheduled_for` is `Some(ts)`, only clears if `scheduled_for = ts`.
+    async fn clear_scheduled_for(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        expected_scheduled_for: Option<DateTime<Utc>>,
+    ) -> Result<(), AppError>;
     /// Atomically claims and resets pending state for a single webhook.
     /// Returns `Some((webhook, flushed_changes))` if it had pending changes.
     async fn claim_pending_by_id(

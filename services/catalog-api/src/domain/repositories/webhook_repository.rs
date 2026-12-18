@@ -1,8 +1,28 @@
 use crate::domain::models::CatalogWebhook;
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use ikeda_core::error::AppError;
 use ikeda_core::webhooks::WebhookTriggerMode;
 use uuid::Uuid;
+
+/// Atomic decision returned by `CatalogWebhookRepository::claim_or_defer_scheduled_flush`.
+#[derive(Debug, Clone)]
+pub enum ScheduledFlushDecision {
+    /// Window elapsed (or remaining <= 5s / max_wait reached): batch claimed and ready to deliver.
+    Claimed {
+        webhook: CatalogWebhook,
+        flushed_changes: i32,
+    },
+    /// Additional changes arrived within the window: caller must schedule a single deferred QStash flush.
+    Defer {
+        delay_seconds: u64,
+        scheduled_for: DateTime<Utc>,
+    },
+    /// A deferred schedule already covers `target_flush_at` (duplicate/retry callback no-op).
+    AlreadyDeferred,
+    /// No pending changes remain (already flushed manually or by an earlier callback).
+    AlreadyFlushed,
+}
 
 #[derive(Debug, Clone)]
 pub struct CreateCatalogWebhookData {
@@ -56,6 +76,17 @@ pub trait CatalogWebhookRepository: Send + Sync {
         tenant_id: Uuid,
         id: Uuid,
     ) -> Result<Option<(bool, i32)>, AppError>;
+    async fn claim_or_defer_scheduled_flush(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+    ) -> Result<ScheduledFlushDecision, AppError>;
+    async fn clear_scheduled_for(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        expected_scheduled_for: Option<DateTime<Utc>>,
+    ) -> Result<(), AppError>;
     async fn claim_pending_by_id(
         &self,
         tenant_id: Uuid,

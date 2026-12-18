@@ -1,6 +1,8 @@
 use crate::application::rbac::{require_webhooks_read, require_webhooks_write};
 use crate::domain::models::{PublishWebhook, WebhookEvent};
-use crate::domain::ports::{CreateWebhookData, UpdateWebhookData, WebhookRepository};
+use crate::domain::ports::{
+    CreateWebhookData, ScheduledFlushDecision, UpdateWebhookData, WebhookRepository,
+};
 use crate::domain::services::{validate_webhook_events, validate_webhook_target_url};
 use chrono::Utc;
 use ikeda_core::error::AppError;
@@ -322,23 +324,75 @@ pub async fn flush_webhook_by_id(
     })
 }
 
-/// Executes an atomic claim + delivery for a delayed flush (invoked by QStash callback or local timer).
+/// Executes an atomic claim-or-defer evaluation for a delayed flush (invoked by QStash callback or local timer).
+/// If additional changes arrived within the sliding window, defers once and schedules a new flush;
+/// if scheduling fails, compensates `scheduled_for = NULL` and returns the error so QStash retries.
 pub async fn execute_scheduled_flush(
     repo: &dyn WebhookRepository,
+    scheduler: &dyn WebhookDelayScheduler,
     payload: WebhookFlushPayload,
 ) -> Result<WebhookFlushSummary, AppError> {
     let mut results = Vec::new();
-    if let Some((hook, flushed_changes)) = repo
-        .claim_pending_by_id(payload.tenant_id, payload.webhook_id)
+    match repo
+        .claim_or_defer_scheduled_flush(payload.tenant_id, payload.webhook_id)
         .await?
     {
-        results.push(deliver_claimed_webhook(repo, hook, flushed_changes, "debounced").await);
-    } else {
-        tracing::info!(
-            tenant_id = %payload.tenant_id,
-            webhook_id = %payload.webhook_id,
-            "Scheduled content webhook flush was already published (no-op)"
-        );
+        ScheduledFlushDecision::Claimed {
+            webhook,
+            flushed_changes,
+        } => {
+            results
+                .push(deliver_claimed_webhook(repo, webhook, flushed_changes, "debounced").await);
+        }
+        ScheduledFlushDecision::Defer {
+            delay_seconds,
+            scheduled_for,
+        } => {
+            if let Err(err) = scheduler
+                .schedule_flush(payload.clone(), delay_seconds)
+                .await
+            {
+                tracing::warn!(
+                    tenant_id = %payload.tenant_id,
+                    webhook_id = %payload.webhook_id,
+                    delay_seconds,
+                    error = %err,
+                    "Failed to schedule deferred content webhook flush; compensating scheduled_for"
+                );
+                if let Err(comp_err) = repo
+                    .clear_scheduled_for(payload.tenant_id, payload.webhook_id, Some(scheduled_for))
+                    .await
+                {
+                    tracing::warn!(
+                        tenant_id = %payload.tenant_id,
+                        webhook_id = %payload.webhook_id,
+                        error = %comp_err,
+                        "Failed to compensate scheduled_for after deferred schedule error"
+                    );
+                }
+                return Err(err);
+            }
+            tracing::info!(
+                tenant_id = %payload.tenant_id,
+                webhook_id = %payload.webhook_id,
+                delay_seconds,
+                "Deferred content webhook flush due to sliding debounce activity"
+            );
+        }
+        ScheduledFlushDecision::AlreadyDeferred => {
+            tracing::info!(
+                tenant_id = %payload.tenant_id,
+                webhook_id = %payload.webhook_id,
+                "Duplicate/retry content webhook callback already covered by active deferral (no-op)"
+            );
+        }
+        ScheduledFlushDecision::AlreadyFlushed => {
+            tracing::info!(
+                tenant_id = %payload.tenant_id,
+                webhook_id = %payload.webhook_id,
+                "Scheduled content webhook flush was already published (no-op)"
+            );
+        }
     }
 
     Ok(WebhookFlushSummary {
@@ -358,7 +412,7 @@ pub async fn handle_qstash_flush_callback(
     let payload: WebhookFlushPayload = serde_json::from_slice(raw_body)
         .map_err(|e| AppError::BadRequest(format!("Invalid webhook flush payload: {e}")))?;
 
-    execute_scheduled_flush(repo, payload).await
+    execute_scheduled_flush(repo, scheduler, payload).await
 }
 
 /// Core hybrid event handler executed asynchronously (fire-and-forget, never blocks mutations).
@@ -434,8 +488,19 @@ async fn handle_event_for_hooks(
                                 webhook_id = %hook.id,
                                 event = event_name,
                                 error = %err,
-                                "Failed to schedule debounced deploy hook flush; pending changes remain recoverable via manual flush"
+                                "Failed to schedule debounced deploy hook flush; clearing scheduled_for so subsequent changes can re-schedule"
                             );
+                            if let Err(comp_err) = webhook_repo
+                                .clear_scheduled_for(tenant_id, hook.id, None)
+                                .await
+                            {
+                                tracing::warn!(
+                                    tenant_id = %tenant_id,
+                                    webhook_id = %hook.id,
+                                    error = %comp_err,
+                                    "Failed to clear scheduled_for after initial schedule error"
+                                );
+                            }
                         }
                     }
                     Ok(Some((false, _))) | Ok(None) => {}

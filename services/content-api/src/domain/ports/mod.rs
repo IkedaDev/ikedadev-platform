@@ -4,8 +4,8 @@ pub mod scheduler;
 pub use repositories::{
     ArticleRepository, CreateArticleData, CreateCategoryData, CreateGalleryData,
     CreateGalleryItemData, CreateRevisionData, CreateSectionData, CreateTagData, CreateWebhookData,
-    GalleryListFilter, GalleryRepository, SectionRepository, TaxonomyRepository, UpdateArticleData,
-    UpdateCategoryData, UpdateGalleryData, UpdateGalleryItemData, UpdateSectionData,
-    UpdateWebhookData, WebhookRepository,
+    GalleryListFilter, GalleryRepository, ScheduledFlushDecision, SectionRepository,
+    TaxonomyRepository, UpdateArticleData, UpdateCategoryData, UpdateGalleryData,
+    UpdateGalleryItemData, UpdateSectionData, UpdateWebhookData, WebhookRepository,
 };
 pub use scheduler::{ScheduledPublishPayload, SchedulerPort};

@@ -1431,3 +1431,221 @@ async fn test_gallery_rls_isolation_caching_and_lifecycle() {
         .unwrap();
     assert_eq!(res_after_del.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn test_content_sliding_debounce_postgres_rls_max_wait_threshold_and_anti_amplification() {
+    use content_api::application::use_cases::webhook_use_cases::{
+        execute_scheduled_flush, flush_all_webhooks,
+    };
+    use content_api::domain::ports::{CreateWebhookData, WebhookRepository};
+    use ikeda_core::tenant::TenantContext;
+    use ikeda_core::webhooks::{WebhookDelayScheduler, WebhookFlushPayload, WebhookTriggerMode};
+    use std::sync::Mutex;
+
+    let db_url = std::env::var("CONTENT_DATABASE_URL").unwrap_or_else(|_| {
+        "postgres://ikeda_app:ikeda_app_password@localhost:5432/content_db?sslmode=disable"
+            .to_string()
+    });
+    let pool = match sqlx::PgPool::connect(&db_url).await {
+        Ok(p) => p,
+        Err(_) => {
+            eprintln!("PostgreSQL content_db not reachable at {db_url}. Skipping live DB test.");
+            return;
+        }
+    };
+
+    struct SpyScheduler {
+        delays: Mutex<Vec<u64>>,
+    }
+
+    #[async_trait::async_trait]
+    impl WebhookDelayScheduler for SpyScheduler {
+        async fn schedule_flush(
+            &self,
+            _payload: WebhookFlushPayload,
+            delay_seconds: u64,
+        ) -> Result<(), ikeda_core::error::AppError> {
+            self.delays.lock().unwrap().push(delay_seconds);
+            Ok(())
+        }
+        fn verify_callback_signature(
+            &self,
+            _signature_header: &str,
+            _raw_body: &[u8],
+        ) -> Result<(), ikeda_core::error::AppError> {
+            Ok(())
+        }
+    }
+
+    let tenant_a = Uuid::new_v4();
+    let tenant_b = Uuid::new_v4();
+    let repo = SqlxWebhookRepository::new(pool.clone());
+    let scheduler = SpyScheduler {
+        delays: Mutex::new(Vec::new()),
+    };
+
+    let hook = repo
+        .create(CreateWebhookData {
+            tenant_id: tenant_a,
+            name: "Sliding Debounce Hook".to_string(),
+            target_url: "https://localhost/blocked-ssrf-fast-test".to_string(),
+            events: vec!["article.published".to_string()],
+            is_active: true,
+            trigger_mode: WebhookTriggerMode::Debounced,
+            cooldown_seconds: 60,
+        })
+        .await
+        .expect("create content webhook");
+
+    // 1. Mark pending twice: 1st returns true, 2nd returns false (no extra initial QStash schedule)
+    let (first, cd) = repo.mark_pending(tenant_a, hook.id).await.unwrap().unwrap();
+    assert!(first);
+    assert_eq!(cd, 60);
+    let (second, _) = repo.mark_pending(tenant_a, hook.id).await.unwrap().unwrap();
+    assert!(!second);
+
+    // Simulate initial QStash callback arriving at t = +60s while a 2nd change arrived at t = +40s
+    // (pending_since = NOW() - 60s, last_change_at = NOW() - 20s, scheduled_for = NOW())
+    {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SELECT set_config('app.current_tenant', $1, true)")
+            .bind(tenant_a.to_string())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query(
+            r#"
+            UPDATE publish_webhooks
+            SET pending_since = NOW() - INTERVAL '60 seconds',
+                last_change_at = NOW() - INTERVAL '20 seconds',
+                scheduled_for = NOW()
+            WHERE id = $1 AND tenant_id = $2
+            "#,
+        )
+        .bind(hook.id)
+        .bind(tenant_a)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    let payload_a = WebhookFlushPayload {
+        tenant_id: tenant_a,
+        webhook_id: hook.id,
+    };
+
+    // 2. Callback defers by ~40s without delivering
+    let res_defer = execute_scheduled_flush(&repo, &scheduler, payload_a.clone())
+        .await
+        .unwrap();
+    assert_eq!(res_defer.flushed_count, 0);
+    {
+        let delays = scheduler.delays.lock().unwrap();
+        assert_eq!(delays.len(), 1);
+        assert!(
+            (38..=42).contains(&delays[0]),
+            "Expected ~40s deferred delay, got {}",
+            delays[0]
+        );
+    }
+
+    // 3. Duplicate / retry callback in the same deferred cycle -> no-op (zero QStash amplification)
+    let res_dup = execute_scheduled_flush(&repo, &scheduler, payload_a.clone())
+        .await
+        .unwrap();
+    assert_eq!(res_dup.flushed_count, 0);
+    assert_eq!(scheduler.delays.lock().unwrap().len(), 1);
+
+    // 4. RLS Isolation: Tenant B cannot see or claim Tenant A's pending webhook
+    let res_rls = execute_scheduled_flush(
+        &repo,
+        &scheduler,
+        WebhookFlushPayload {
+            tenant_id: tenant_b,
+            webhook_id: hook.id,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(res_rls.flushed_count, 0);
+    assert_eq!(scheduler.delays.lock().unwrap().len(), 1);
+
+    // 5. Threshold <= 5s: remaining = 3s -> claims & delivers immediately without re-scheduling
+    {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SELECT set_config('app.current_tenant', $1, true)")
+            .bind(tenant_a.to_string())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query(
+            r#"
+            UPDATE publish_webhooks
+            SET pending_since = NOW() - INTERVAL '80 seconds',
+                last_change_at = NOW() - INTERVAL '57 seconds',
+                scheduled_for = NOW()
+            WHERE id = $1 AND tenant_id = $2
+            "#,
+        )
+        .bind(hook.id)
+        .bind(tenant_a)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    let res_threshold = execute_scheduled_flush(&repo, &scheduler, payload_a.clone())
+        .await
+        .unwrap();
+    assert_eq!(res_threshold.flushed_count, 1);
+    assert_eq!(res_threshold.results[0].flushed_changes, 2);
+    assert_eq!(scheduler.delays.lock().unwrap().len(), 1);
+
+    // 6. Anti-starvation max_wait ceiling (cooldown=60 -> max_wait=180s):
+    // Even if last_change_at = NOW(), pending_since = NOW() - 185s forces immediate flush.
+    repo.mark_pending(tenant_a, hook.id).await.unwrap();
+    {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SELECT set_config('app.current_tenant', $1, true)")
+            .bind(tenant_a.to_string())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query(
+            r#"
+            UPDATE publish_webhooks
+            SET pending_since = NOW() - INTERVAL '185 seconds',
+                last_change_at = NOW(),
+                scheduled_for = NOW()
+            WHERE id = $1 AND tenant_id = $2
+            "#,
+        )
+        .bind(hook.id)
+        .bind(tenant_a)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    let res_max_wait = execute_scheduled_flush(&repo, &scheduler, payload_a.clone())
+        .await
+        .unwrap();
+    assert_eq!(res_max_wait.flushed_count, 1);
+    assert_eq!(scheduler.delays.lock().unwrap().len(), 1);
+
+    // 7. Manual flush vs scheduled callback concurrency -> zero double-fire
+    repo.mark_pending(tenant_a, hook.id).await.unwrap();
+    let admin_ctx = TenantContext::new(tenant_a)
+        .with_scopes(vec!["tenant:admin".to_string()])
+        .with_enabled_features(["blog"]);
+    let manual = flush_all_webhooks(&repo, &admin_ctx).await.unwrap();
+    assert_eq!(manual.flushed_count, 1);
+
+    let after_manual = execute_scheduled_flush(&repo, &scheduler, payload_a.clone())
+        .await
+        .unwrap();
+    assert_eq!(after_manual.flushed_count, 0);
+}
