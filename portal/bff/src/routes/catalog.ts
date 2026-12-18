@@ -63,6 +63,52 @@ const bulkImportCatalogItemsSchema = z.object({
 
 const MAX_IMAGE_URL_LEN = 2048;
 const MAX_GALLERY_URLS = 8;
+const OPTION_KEY_REGEX = /^[a-z0-9_-]{1,40}$/;
+
+const optionAxisSchema = z.object({
+  key: z
+    .string()
+    .trim()
+    .regex(OPTION_KEY_REGEX, 'La clave del eje debe usar [a-z0-9_-] (1 a 40 caracteres)'),
+  label: z
+    .string()
+    .trim()
+    .min(1, 'El nombre del eje es obligatorio')
+    .max(60, 'El nombre del eje no puede superar 60 caracteres'),
+  values: z
+    .array(
+      z
+        .string()
+        .trim()
+        .min(1, 'Cada valor debe tener al menos 1 carácter')
+        .max(80, 'Cada valor no puede superar 80 caracteres'),
+    )
+    .min(1, 'Cada eje debe tener al menos un valor')
+    .max(50, 'Cada eje admite como máximo 50 valores')
+    .refine(
+      (vals) => new Set(vals).size === vals.length,
+      'Los valores de un eje no pueden repetirse',
+    ),
+});
+
+const optionSchemaField = z
+  .array(optionAxisSchema)
+  .max(5, 'Se admiten como máximo 5 ejes de opciones')
+  .refine(
+    (axes) => new Set(axes.map((a) => a.key)).size === axes.length,
+    'Las claves de los ejes no pueden repetirse',
+  );
+
+const variantAttributesSchema = z
+  .record(
+    z.string().trim().regex(OPTION_KEY_REGEX, 'Clave de atributo inválida ([a-z0-9_-], 1..40)'),
+    z
+      .string()
+      .trim()
+      .min(1, 'El valor del atributo no puede estar vacío')
+      .max(100, 'El valor del atributo no puede superar 100 caracteres'),
+  )
+  .refine((attrs) => Object.keys(attrs).length <= 10, 'Máximo 10 atributos por variante');
 
 export function isSafeCatalogImageUrl(raw: string): boolean {
   const trimmed = raw.trim();
@@ -165,6 +211,7 @@ const baseItemFields = {
   tax_included: z.boolean().optional(),
   is_active: z.boolean().optional(),
   metadata: z.record(z.unknown()).optional(),
+  option_schema: optionSchemaField.optional(),
 };
 
 const createItemSchema = z.intersection(z.object(baseItemFields), itemDetailsSchema);
@@ -197,6 +244,47 @@ const updateItemSchema = z.object({
     .optional(),
   is_active: z.boolean().optional(),
   metadata: z.record(z.unknown()).optional(),
+  option_schema: optionSchemaField.optional(),
+});
+
+const createVariantSchema = z.object({
+  name: z.string().trim().min(1, 'El nombre de la variante es obligatorio').max(150),
+  sku: z
+    .preprocess((val) => (typeof val === 'string' && val.trim() === '' ? null : val), z.string().trim().max(100).nullable().optional()),
+  price_override: z
+    .preprocess(
+      (val) => (val === '' ? null : val),
+      z.coerce.number().int().min(0, 'price_override debe ser >= 0').nullable().optional(),
+    ),
+  duration_override: z
+    .preprocess(
+      (val) => (val === '' ? null : val),
+      z.coerce.number().int().positive('duration_override debe ser > 0').nullable().optional(),
+    ),
+  attributes: variantAttributesSchema.optional(),
+  image_url: optionalNullableImageUrlSchema,
+  display_order: z.coerce.number().int().optional(),
+  is_active: z.boolean().optional(),
+});
+
+const updateVariantSchema = z.object({
+  name: z.string().trim().min(1, 'El nombre de la variante no puede estar vacío').max(150).optional(),
+  sku: z
+    .preprocess((val) => (typeof val === 'string' && val.trim() === '' ? null : val), z.string().trim().max(100).nullable().optional()),
+  price_override: z
+    .preprocess(
+      (val) => (val === '' ? null : val),
+      z.coerce.number().int().min(0, 'price_override debe ser >= 0').nullable().optional(),
+    ),
+  duration_override: z
+    .preprocess(
+      (val) => (val === '' ? null : val),
+      z.coerce.number().int().positive('duration_override debe ser > 0').nullable().optional(),
+    ),
+  attributes: variantAttributesSchema.optional(),
+  image_url: optionalNullableImageUrlSchema,
+  display_order: z.coerce.number().int().optional(),
+  is_active: z.boolean().optional(),
 });
 
 import { getAuthRequestContext as getCtx } from '../middleware/auth.js';
@@ -309,6 +397,9 @@ export const itemsRoutes = new Hono();
 // POST /api/items/search
 itemsRoutes.post('/search', async (c) => {
   const ctx = getCtx(c);
+  if (!canReadCatalog(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para consultar el catálogo.');
+  }
   const criteria = (await c.req.json().catch(() => ({}))) as Criteria;
   const result = await catalogClient.searchItems(criteria, ctx);
   return c.json(result);
@@ -551,6 +642,7 @@ itemsRoutes.patch('/:id', async (c) => {
     details,
     is_active: data.is_active,
     metadata: data.metadata,
+    option_schema: data.option_schema,
   };
 
   const updated = await catalogClient.updateItem(id, cmd, ctx);
@@ -600,6 +692,189 @@ itemsRoutes.delete('/:id', async (c) => {
     ctx,
   );
   return c.json({ success: true, message: 'Ítem eliminado' });
+});
+
+// GET /api/items/:id
+itemsRoutes.get('/:id', async (c) => {
+  const ctx = getCtx(c);
+  if (!canReadCatalog(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para consultar ítems del catálogo.');
+  }
+  const id = c.req.param('id');
+  if (!UUID_REGEX.test(id)) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'id debe ser un UUID válido',
+      },
+      422,
+    );
+  }
+  const item = await catalogClient.getItemById(id, ctx);
+  return c.json({ success: true, data: item });
+});
+
+// GET /api/items/:id/variants
+itemsRoutes.get('/:id/variants', async (c) => {
+  const ctx = getCtx(c);
+  if (!canReadCatalog(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para consultar variantes del catálogo.');
+  }
+  const id = c.req.param('id');
+  if (!UUID_REGEX.test(id)) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'id debe ser un UUID válido',
+      },
+      422,
+    );
+  }
+  const variants = await catalogClient.listVariants(id, ctx);
+  return c.json({ success: true, data: variants });
+});
+
+// POST /api/items/:id/variants
+itemsRoutes.post('/:id/variants', async (c) => {
+  const ctx = getCtx(c);
+  if (!canWriteCatalog(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para crear variantes del catálogo.');
+  }
+  const id = c.req.param('id');
+  if (!UUID_REGEX.test(id)) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'id debe ser un UUID válido',
+      },
+      422,
+    );
+  }
+  const raw = await c.req.json().catch(() => null);
+  const parsed = createVariantSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Datos de variante inválidos',
+        errors: parsed.error.flatten().fieldErrors,
+      },
+      422,
+    );
+  }
+  const created = await catalogClient.createVariant(id, parsed.data, ctx);
+  telemetryClient.emitAuditEventAsync(
+    {
+      event_name: 'catalog.variant_created',
+      resource_type: 'catalog_item_variant',
+      resource_id: created.id,
+      actor_id: ctx.actorId,
+      request_id: ctx.requestId,
+      properties: {
+        item_id: id,
+        name: created.name,
+        sku: created.sku,
+      },
+    },
+    ctx,
+  );
+  return c.json({ success: true, data: created }, 201);
+});
+
+// PATCH /api/items/:id/variants/:variantId
+itemsRoutes.patch('/:id/variants/:variantId', async (c) => {
+  const ctx = getCtx(c);
+  if (!canWriteCatalog(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para editar variantes del catálogo.');
+  }
+  const id = c.req.param('id');
+  const variantId = c.req.param('variantId');
+  if (!UUID_REGEX.test(id) || !UUID_REGEX.test(variantId)) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'id y variantId deben ser UUID válidos',
+      },
+      422,
+    );
+  }
+  const raw = await c.req.json().catch(() => null);
+  const parsed = updateVariantSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Datos de variante inválidos',
+        errors: parsed.error.flatten().fieldErrors,
+      },
+      422,
+    );
+  }
+  // Preserve explicit `null` keys (clearing nullable fields) while omitting undefined keys
+  const payload: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(parsed.data)) {
+    if (v !== undefined) {
+      payload[k] = v;
+    }
+  }
+  const updated = await catalogClient.updateVariant(id, variantId, payload, ctx);
+  telemetryClient.emitAuditEventAsync(
+    {
+      event_name: 'catalog.variant_updated',
+      resource_type: 'catalog_item_variant',
+      resource_id: updated.id,
+      actor_id: ctx.actorId,
+      request_id: ctx.requestId,
+      properties: {
+        item_id: id,
+        name: updated.name,
+        updated_fields: Object.keys(payload),
+      },
+    },
+    ctx,
+  );
+  return c.json({ success: true, data: updated });
+});
+
+// DELETE /api/items/:id/variants/:variantId
+itemsRoutes.delete('/:id/variants/:variantId', async (c) => {
+  const ctx = getCtx(c);
+  if (!canWriteCatalog(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para eliminar variantes del catálogo.');
+  }
+  const id = c.req.param('id');
+  const variantId = c.req.param('variantId');
+  if (!UUID_REGEX.test(id) || !UUID_REGEX.test(variantId)) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'id y variantId deben ser UUID válidos',
+      },
+      422,
+    );
+  }
+  await catalogClient.deleteVariant(id, variantId, ctx);
+  telemetryClient.emitAuditEventAsync(
+    {
+      event_name: 'catalog.variant_deleted',
+      resource_type: 'catalog_item_variant',
+      resource_id: variantId,
+      actor_id: ctx.actorId,
+      request_id: ctx.requestId,
+      properties: {
+        item_id: id,
+      },
+    },
+    ctx,
+  );
+  return c.json({ success: true, message: 'Variante eliminada' });
 });
 
 // ============================================================================

@@ -1158,3 +1158,25 @@ async fn test_cached_api_key_validator_invalidate_tenant_is_isolated() {
     assert!(cached.validate_key_hash(&hash_a).await.unwrap().is_some());
     assert_eq!(calls.load(Ordering::SeqCst), 3);
 }
+
+#[test]
+fn test_resolve_enabled_features_gallery_is_opt_in_false_by_default() {
+    use super::resolve_enabled_features_from_json;
+
+    let empty = resolve_enabled_features_from_json(&serde_json::json!({}));
+    assert!(!empty.contains("gallery"));
+    assert!(empty.contains("blog"));
+    assert!(empty.contains("site_sections"));
+
+    let legacy_only = resolve_enabled_features_from_json(&serde_json::json!({ "content": true }));
+    assert!(!legacy_only.contains("gallery"));
+    assert!(legacy_only.contains("blog"));
+    assert!(legacy_only.contains("site_sections"));
+
+    let explicit_false =
+        resolve_enabled_features_from_json(&serde_json::json!({ "gallery": false }));
+    assert!(!explicit_false.contains("gallery"));
+
+    let explicit_true = resolve_enabled_features_from_json(&serde_json::json!({ "gallery": true }));
+    assert!(explicit_true.contains("gallery"));
+}

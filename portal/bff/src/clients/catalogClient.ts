@@ -3,13 +3,16 @@ import type {
   BulkImportCatalogItemsCommand,
   BulkImportResult,
   CatalogItem,
+  CatalogVariant,
   CatalogWebhook,
   Category,
   CreateCatalogItemCommand,
+  CreateCatalogVariantCommand,
   CreateCategoryCommand,
   Criteria,
   PaginatedApiResponse,
   UpdateCatalogItemCommand,
+  UpdateCatalogVariantCommand,
   UpdateCategoryCommand,
   WebhookFlushSummary,
   WebhookTestResult,
@@ -58,6 +61,10 @@ export const catalogClient = {
     return http.requestData<CatalogItem>('GET', `/v1/items/${encodeURIComponent(id)}`, { ctx });
   },
 
+  getItemById(id: string, ctx?: RequestContext): Promise<CatalogItem> {
+    return http.requestData<CatalogItem>('GET', `/v1/items/${encodeURIComponent(id)}`, { ctx });
+  },
+
   async batchGetItems(ids: string[], ctx?: RequestContext): Promise<CatalogItem[]> {
     const unique = Array.from(new Set(ids.filter(Boolean)));
     if (unique.length === 0) return [];
@@ -94,6 +101,48 @@ export const catalogClient = {
 
   deleteItem(id: string, ctx?: RequestContext): Promise<void> {
     return http.request<void>('DELETE', `/v1/items/${encodeURIComponent(id)}`, { ctx });
+  },
+
+  // Variants
+  listVariants(itemId: string, ctx?: RequestContext): Promise<CatalogVariant[]> {
+    return http.requestData<CatalogVariant[]>(
+      'GET',
+      `/v1/items/${encodeURIComponent(itemId)}/variants`,
+      { ctx },
+    );
+  },
+
+  createVariant(
+    itemId: string,
+    cmd: CreateCatalogVariantCommand,
+    ctx?: RequestContext,
+  ): Promise<CatalogVariant> {
+    return http.requestData<CatalogVariant>(
+      'POST',
+      `/v1/items/${encodeURIComponent(itemId)}/variants`,
+      { body: cmd, ctx },
+    );
+  },
+
+  updateVariant(
+    itemId: string,
+    variantId: string,
+    cmd: UpdateCatalogVariantCommand,
+    ctx?: RequestContext,
+  ): Promise<CatalogVariant> {
+    return http.requestData<CatalogVariant>(
+      'PATCH',
+      `/v1/items/${encodeURIComponent(itemId)}/variants/${encodeURIComponent(variantId)}`,
+      { body: cmd, ctx },
+    );
+  },
+
+  deleteVariant(itemId: string, variantId: string, ctx?: RequestContext): Promise<void> {
+    return http.request<void>(
+      'DELETE',
+      `/v1/items/${encodeURIComponent(itemId)}/variants/${encodeURIComponent(variantId)}`,
+      { ctx },
+    );
   },
 
   // Deploy Hooks (SSG)

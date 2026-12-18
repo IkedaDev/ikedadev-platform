@@ -42,6 +42,7 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
   const { can, isPlatformAdmin } = usePermissions(user);
   const canWrite = can('content:sections:write');
   const canPublish = can('content:sections:publish');
+  const canUploadMedia = can('media:write');
   const canReadWebhooks = can('content:webhooks:read');
   const canManageWebhooks = can('content:webhooks:write');
 
@@ -203,6 +204,7 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
           section={section}
           canWrite={canWrite}
           canPublish={canPublish}
+          canUploadMedia={canUploadMedia}
           onSaved={() => void loadSections({ afterMutation: true })}
           onClose={() => closeDrawer(true)}
           onDirtyChange={(d) => {

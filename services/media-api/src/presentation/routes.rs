@@ -2,7 +2,8 @@ use super::handlers::{self, *};
 use super::state::AppState;
 use crate::application::use_cases::{ConfirmMediaCommand, PresignMediaCommand, UpdateMediaCommand};
 use crate::domain::models::{
-    MediaAsset, MediaContext, MediaStatus, PresignedUpload, TenantQuotaUsage,
+    AssetKind, MediaAsset, MediaContext, MediaStatus, MediaVisibility, PresignedUpload,
+    TenantQuotaUsage,
 };
 use axum::{
     extract::DefaultBodyLimit,
@@ -45,6 +46,8 @@ pub struct HealthStatus {
             PaginatedApiResponse<MediaAsset>,
             ApiResponse<TenantQuotaUsage>,
             MediaAsset,
+            AssetKind,
+            MediaVisibility,
             MediaContext,
             MediaStatus,
             PresignedUpload,

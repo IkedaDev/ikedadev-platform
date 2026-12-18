@@ -69,6 +69,70 @@ impl MediaStatus {
     }
 }
 
+/// High-level asset family governed by `MediaPolicy`.
+/// Today only `Image` is active; `Document`, `Audio`, and `Video` are prepared for future enablement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AssetKind {
+    Image,
+    Document,
+    Audio,
+    Video,
+}
+
+impl AssetKind {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Image => "IMAGE",
+            Self::Document => "DOCUMENT",
+            Self::Audio => "AUDIO",
+            Self::Video => "VIDEO",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, AppError> {
+        match value.trim().to_ascii_uppercase().as_str() {
+            "IMAGE" => Ok(Self::Image),
+            "DOCUMENT" => Ok(Self::Document),
+            "AUDIO" => Ok(Self::Audio),
+            "VIDEO" => Ok(Self::Video),
+            other => Err(AppError::BadRequest(format!(
+                "Invalid asset kind: '{other}'"
+            ))),
+        }
+    }
+}
+
+/// Access visibility for a stored media asset.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum MediaVisibility {
+    #[default]
+    Public,
+    Private,
+}
+
+impl MediaVisibility {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Public => "PUBLIC",
+            Self::Private => "PRIVATE",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, AppError> {
+        match value.trim().to_ascii_uppercase().as_str() {
+            "PUBLIC" => Ok(Self::Public),
+            "PRIVATE" => Ok(Self::Private),
+            other => Err(AppError::BadRequest(format!(
+                "Invalid media visibility: '{other}'"
+            ))),
+        }
+    }
+}
+
 /// Stored media asset entity.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct MediaAsset {
@@ -76,6 +140,8 @@ pub struct MediaAsset {
     pub tenant_id: Uuid,
     pub storage_provider: String,
     pub context: MediaContext,
+    pub asset_kind: AssetKind,
+    pub visibility: MediaVisibility,
     pub status: MediaStatus,
     pub file_name: String,
     pub storage_key: String,
@@ -98,6 +164,8 @@ pub struct PresignedUpload {
     pub asset_id: Uuid,
     pub storage_provider: String,
     pub context: MediaContext,
+    pub asset_kind: AssetKind,
+    pub visibility: MediaVisibility,
     pub storage_key: String,
     pub upload_url: String,
     pub public_url: String,

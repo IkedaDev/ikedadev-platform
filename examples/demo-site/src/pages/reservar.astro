@@ -1,0 +1,234 @@
+---
+import Layout from '../layouts/Layout.astro';
+import { getCatalogItems, getSiteAvailabilityStatus } from '../lib/ikeda';
+import { formatClp } from '../lib/url';
+
+const siteStatus = await getSiteAvailabilityStatus();
+const items = siteStatus.suspended ? [] : await getCatalogItems();
+const services = items.filter((i) => i.item_type === 'SERVICE');
+---
+
+<Layout title="Reservar hora | Kōan Studio" activePath="/reservar">
+  <section class="section">
+    <div class="container">
+      <span class="eyebrow">Agenda en Vivo</span>
+      <h1 class="h1">Reserva tu sesión</h1>
+      <p class="lead">
+        Consulta horarios disponibles sin exponer datos de otros clientes y confirma tu reserva al instante.
+      </p>
+
+      <div class="grid-2" style="align-items: start;">
+        <div class="form-stack">
+          <div class="field">
+            <label for="service-select">1. Selecciona un servicio</label>
+            <select id="service-select">
+              {services.map((srv) => (
+                <option
+                  value={srv.id}
+                  data-duration={srv.item_type === 'SERVICE' ? srv.duration_minutes : 60}
+                >
+                  {srv.name} ({srv.item_type === 'SERVICE' ? `${srv.duration_minutes} min` : '60 min'} · {formatClp(srv.base_price, srv.currency)})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div class="form-stack">
+            <div class="row-between">
+              <strong>2. Elige un horario disponible (próximos 5 días)</strong>
+              <button type="button" id="reload-schedule" class="btn btn-secondary">
+                Actualizar agenda
+              </button>
+            </div>
+            <div id="schedule-container" class="schedule-grid">
+              <div class="alert">Cargando disponibilidad...</div>
+            </div>
+          </div>
+        </div>
+
+        <form id="booking-form" class="card">
+          <div class="card-body form-stack">
+            <h2 class="card-title">3. Tus datos de confirmación</h2>
+            <div id="selected-slot-summary" class="alert">
+              Selecciona primero un bloque horario disponible en la agenda.
+            </div>
+
+            <div class="field">
+              <label for="full_name">Nombre completo</label>
+              <input id="full_name" name="full_name" type="text" required maxlength="120" placeholder="Ej. Camila Rojas" />
+            </div>
+
+            <div class="field">
+              <label for="email">Correo electrónico</label>
+              <input id="email" name="email" type="email" required maxlength="180" placeholder="camila@correo.cl" />
+            </div>
+
+            <div class="field">
+              <label for="phone">Teléfono / WhatsApp</label>
+              <input id="phone" name="phone" type="tel" required maxlength="40" placeholder="+56 9 1234 5678" />
+            </div>
+
+            <div class="field">
+              <label for="notes">Notas opcionales</label>
+              <textarea id="notes" name="notes" rows="2" maxlength="500" placeholder="Alergias, preferencia de presión, etc."></textarea>
+            </div>
+
+            {/* Honeypot anti-bot field */}
+            <div class="hp-field" aria-hidden="true">
+              <label for="website">Website</label>
+              <input id="website" name="website" type="text" tabindex="-1" autocomplete="off" />
+            </div>
+
+            <div id="booking-feedback" role="status"></div>
+
+            <button type="submit" id="submit-booking" class="btn btn-primary" disabled>
+              Confirmar reserva
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <script>
+    const serviceSelect = document.getElementById('service-select') as HTMLSelectElement | null;
+    const scheduleContainer = document.getElementById('schedule-container');
+    const reloadBtn = document.getElementById('reload-schedule');
+    const summaryEl = document.getElementById('selected-slot-summary');
+    const feedbackEl = document.getElementById('booking-feedback');
+    const submitBtn = document.getElementById('submit-booking') as HTMLButtonElement | null;
+    const form = document.getElementById('booking-form') as HTMLFormElement | null;
+
+    let selectedSlot: { date: string; start: string; end: string } | null = null;
+
+    const params = new URLSearchParams(window.location.search);
+    const preselectedService = params.get('service');
+    if (preselectedService && serviceSelect) {
+      serviceSelect.value = preselectedService;
+    }
+
+    function formatIsoDate(offsetDays: number): string {
+      const d = new Date();
+      d.setDate(d.getDate() + offsetDays);
+      return d.toISOString().slice(0, 10);
+    }
+
+    async function loadSchedule() {
+      if (!scheduleContainer || !serviceSelect) return;
+      scheduleContainer.innerHTML = '<div class="alert">Consultando disponibilidad...</div>';
+      selectedSlot = null;
+      if (submitBtn) submitBtn.disabled = true;
+
+      const opt = serviceSelect.selectedOptions[0];
+      const duration = Number(opt?.dataset.duration || '60');
+      const from = formatIsoDate(1);
+      const to = formatIsoDate(5);
+
+      try {
+        const res = await fetch(`/api/schedule?from=${from}&to=${to}&duration=${duration}`);
+        const json = await res.json();
+        if (!res.ok || !json.success) {
+          throw new Error(json.message || 'No se pudo cargar la disponibilidad.');
+        }
+
+        const columns = json.data.columns || [];
+        scheduleContainer.innerHTML = '';
+
+        for (const col of columns) {
+          const colEl = document.createElement('div');
+          colEl.className = 'day-col';
+          const title = document.createElement('strong');
+          title.textContent = col.date;
+          colEl.appendChild(title);
+
+          if (!col.slots || col.slots.length === 0) {
+            const closed = document.createElement('span');
+            closed.className = 'card-desc';
+            closed.textContent = 'Cerrado';
+            colEl.appendChild(closed);
+          } else {
+            for (const slot of col.slots) {
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = `slot-btn ${slot.status === 'busy' ? 'is-busy' : ''}`;
+              btn.textContent = `${slot.start} – ${slot.end}`;
+              btn.disabled = slot.status === 'busy';
+
+              if (slot.status === 'available') {
+                btn.addEventListener('click', () => {
+                  scheduleContainer.querySelectorAll('.slot-btn.is-selected').forEach((el) => {
+                    el.classList.remove('is-selected');
+                  });
+                  btn.classList.add('is-selected');
+                  selectedSlot = { date: col.date, start: slot.start, end: slot.end };
+                  if (summaryEl) {
+                    summaryEl.textContent = `Horario seleccionado: ${col.date} de ${slot.start} a ${slot.end} (America/Santiago)`;
+                  }
+                  if (submitBtn) submitBtn.disabled = false;
+                });
+              }
+              colEl.appendChild(btn);
+            }
+          }
+          scheduleContainer.appendChild(colEl);
+        }
+      } catch (err) {
+        scheduleContainer.innerHTML = `<div class="alert alert-error">${err instanceof Error ? err.message : 'Error al cargar agenda.'}</div>`;
+      }
+    }
+
+    serviceSelect?.addEventListener('change', () => void loadSchedule());
+    reloadBtn?.addEventListener('click', () => void loadSchedule());
+
+    form?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!selectedSlot || !serviceSelect || !submitBtn || !feedbackEl) return;
+
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Confirmando...';
+      feedbackEl.innerHTML = '';
+
+      const formData = new FormData(form);
+      const payload = {
+        serviceId: serviceSelect.value,
+        date: selectedSlot.date,
+        start: selectedSlot.start,
+        end: selectedSlot.end,
+        fullName: String(formData.get('full_name') || ''),
+        email: String(formData.get('email') || ''),
+        phone: String(formData.get('phone') || ''),
+        notes: String(formData.get('notes') || ''),
+        website: String(formData.get('website') || ''),
+      };
+
+      try {
+        const res = await fetch('/api/bookings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const json = await res.json();
+        if (res.status === 409) {
+          feedbackEl.innerHTML =
+            '<div class="alert alert-error">Ese horario acaba de ser tomado. Por favor elige otro bloque disponible.</div>';
+          await loadSchedule();
+          return;
+        }
+        if (!res.ok || !json.success) {
+          throw new Error(json.message || 'No se pudo completar la reserva.');
+        }
+
+        feedbackEl.innerHTML = `<div class="alert alert-success">¡Reserva confirmada! Código: <strong>${json.data.bookingCode}</strong>${json.data.simulated ? ' (modo demo local)' : ''}</div>`;
+        form.reset();
+        await loadSchedule();
+      } catch (err) {
+        feedbackEl.innerHTML = `<div class="alert alert-error">${err instanceof Error ? err.message : 'Error inesperado.'}</div>`;
+      } finally {
+        submitBtn.textContent = 'Confirmar reserva';
+        submitBtn.disabled = !selectedSlot;
+      }
+    });
+
+    void loadSchedule();
+  </script>
+</Layout>

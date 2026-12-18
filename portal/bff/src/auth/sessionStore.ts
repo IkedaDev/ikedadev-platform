@@ -1,15 +1,16 @@
 import crypto from 'node:crypto';
 import { authClient, type NativeAuthTokenResponse } from '../clients/authClient.js';
-import { isPlatformAdmin } from './permissions.js';
+import { canViewAsTarget, isPlatformAdmin } from './permissions.js';
 import { MAX_SESSIONS, MemorySessionStore } from './sessionStore/memorySessionStore.js';
 import type {
   BffSession,
   ImpersonatedTenant,
   SessionStore,
   SessionUser,
+  ViewAsState,
 } from './sessionStore/types.js';
 
-export type { BffSession, ImpersonatedTenant, SessionStore, SessionUser };
+export type { BffSession, ImpersonatedTenant, SessionStore, SessionUser, ViewAsState };
 export { MAX_SESSIONS, MemorySessionStore };
 
 const SESSION_MAX_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours (aligned with cookie maxAge)
@@ -168,6 +169,7 @@ export async function createSession(
     sessionExpiresAt: now + Math.min(SESSION_MAX_TTL_MS, refreshTtlMs),
     homeTenantId,
     impersonatingTenant: null,
+    viewAs: null,
     user: {
       ...extractedUser,
       home_tenant_id: homeTenantId,
@@ -261,6 +263,20 @@ export async function refreshSessionTokens(session: BffSession): Promise<BffSess
     }
   }
 
+  // Preserve active viewAs across proactive token refresh only when tenant matches
+  // and the real admin still passes the full canViewAsTarget matrix.
+  const preservedViewAs =
+    stillExists.viewAs &&
+    activeTenantId !== null &&
+    activeTenantId === stillExists.user.tenant_id &&
+    canViewAsTarget(baseUser.roles, baseUser.id, {
+      id: stillExists.viewAs.userId,
+      roles: stillExists.viewAs.roles,
+      is_active: true,
+    }).ok
+      ? stillExists.viewAs
+      : null;
+
   const updated: BffSession = {
     id: session.id,
     accessToken: activeAccessToken,
@@ -269,6 +285,7 @@ export async function refreshSessionTokens(session: BffSession): Promise<BffSess
     sessionExpiresAt: Math.min(session.sessionExpiresAt, now + refreshTtlMs),
     homeTenantId,
     impersonatingTenant: activeImpersonating,
+    viewAs: preservedViewAs,
     user: {
       ...baseUser,
       tenant_id: activeTenantId,
@@ -385,6 +402,8 @@ export async function switchSessionTenant(
     expiresAt: now + switched.data.expires_in * 1000,
     homeTenantId,
     impersonatingTenant: nextImpersonating,
+    // Never carry over a viewAs user across tenant boundaries
+    viewAs: null,
     user: {
       ...session.user,
       tenant_id: switched.data.tenant_id,
@@ -396,6 +415,36 @@ export async function switchSessionTenant(
 
   await activeStore.set(updated);
   return { ok: true, session: updated };
+}
+
+export async function setSessionViewAs(
+  sessionId: string | undefined,
+  viewAs: ViewAsState,
+): Promise<BffSession | null> {
+  if (!sessionId) return null;
+  const session = await activeStore.get(sessionId);
+  if (!session) return null;
+  const updated: BffSession = {
+    ...session,
+    viewAs,
+  };
+  await activeStore.set(updated);
+  return updated;
+}
+
+export async function clearSessionViewAs(
+  sessionId: string | undefined,
+): Promise<{ session: BffSession | null; previousViewAs: ViewAsState | null }> {
+  if (!sessionId) return { session: null, previousViewAs: null };
+  const session = await activeStore.get(sessionId);
+  if (!session) return { session: null, previousViewAs: null };
+  const previousViewAs = session.viewAs ?? null;
+  const updated: BffSession = {
+    ...session,
+    viewAs: null,
+  };
+  await activeStore.set(updated);
+  return { session: updated, previousViewAs };
 }
 
 /**

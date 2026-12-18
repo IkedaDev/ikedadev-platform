@@ -1,0 +1,69 @@
+---
+import type { Article } from '@ikedadev/sdk';
+import Layout from '../../layouts/Layout.astro';
+import { getBlogPosts, getSiteAvailabilityStatus, isAllowHttpUrls } from '../../lib/ikeda';
+import { sanitizeImageUrl } from '../../lib/url';
+
+export async function getStaticPaths() {
+  const siteStatus = await getSiteAvailabilityStatus();
+  if (siteStatus.suspended) return [];
+
+  const posts = await getBlogPosts();
+  return posts.map((post) => ({
+    params: { slug: post.slug },
+    props: { post },
+  }));
+}
+
+interface Props {
+  post: Article;
+}
+
+const { post } = Astro.props;
+const allowHttp = isAllowHttpUrls();
+const cover = sanitizeImageUrl(post.cover_image_url, allowHttp);
+const ogImage = sanitizeImageUrl(post.seo?.og_image_url || post.cover_image_url, allowHttp);
+---
+
+<Layout
+  title={post.seo?.meta_title || `${post.title} | Kōan Studio`}
+  description={post.seo?.meta_description || post.excerpt || undefined}
+  ogImage={ogImage}
+  canonicalUrl={post.seo?.canonical_url || null}
+  noindex={post.seo?.noindex === true}
+  activePath="/blog"
+>
+  <article class="section">
+    <div class="container">
+      <a class="btn btn-secondary" href="/blog">← Volver al blog</a>
+
+      <header style="margin: 24px 0;">
+        <div class="row-gap">
+          {post.category && <span class="pill">{post.category.name}</span>}
+          <span class="pill">{post.reading_time_minutes} min de lectura</span>
+          {post.author_name_snapshot && <span class="card-desc">Por {post.author_name_snapshot}</span>}
+        </div>
+        <h1 class="h1" style="margin-top: 12px;">{post.title}</h1>
+        {post.excerpt && <p class="lead">{post.excerpt}</p>}
+      </header>
+
+      {cover && (
+        <div class="card" style="margin-bottom: 28px;">
+          <div class="card-media">
+            <img src={cover} alt={post.title} referrerpolicy="no-referrer" />
+          </div>
+        </div>
+      )}
+
+      <div class="prose" set:html={post.content_html} />
+
+      {post.tags && post.tags.length > 0 && (
+        <div class="row-gap" style="margin-top: 28px;">
+          {post.tags.map((t) => (
+            <span class="pill">#{t.name}</span>
+          ))}
+        </div>
+      )}
+    </div>
+  </article>
+</Layout>

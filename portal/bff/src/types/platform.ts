@@ -295,14 +295,51 @@ export type ItemDetails =
       items?: BundleComponent[];
     };
 
-export interface CatalogItemVariant {
+export interface CatalogOptionAxis {
+  key: string;
+  label: string;
+  values: string[];
+}
+
+export interface CatalogVariant {
   id: string;
+  tenant_id: string;
   item_id: string;
   name: string;
   sku: string | null;
   price_override: number | null;
-  duration_override_minutes: number | null;
+  duration_override: number | null;
+  attributes: Record<string, string>;
+  image_url: string | null;
+  display_order: number;
   is_active: boolean;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+export type CatalogItemVariant = CatalogVariant;
+
+export interface CreateCatalogVariantCommand {
+  name: string;
+  sku?: string | null;
+  price_override?: number | null;
+  duration_override?: number | null;
+  attributes?: Record<string, string>;
+  image_url?: string | null;
+  display_order?: number;
+  is_active?: boolean;
+}
+
+export interface UpdateCatalogVariantCommand {
+  name?: string;
+  sku?: string | null;
+  price_override?: number | null;
+  duration_override?: number | null;
+  attributes?: Record<string, string>;
+  image_url?: string | null;
+  display_order?: number;
+  is_active?: boolean;
 }
 
 export interface CatalogItemBase {
@@ -320,7 +357,8 @@ export interface CatalogItemBase {
   tax_included: boolean;
   is_active: boolean;
   metadata: Record<string, unknown>;
-  variants?: CatalogItemVariant[];
+  option_schema?: CatalogOptionAxis[];
+  variants?: CatalogVariant[];
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
@@ -341,6 +379,7 @@ export type CreateCatalogItemCommand = {
   tax_included?: boolean;
   is_active?: boolean;
   metadata?: Record<string, unknown>;
+  option_schema?: CatalogOptionAxis[];
 } & ItemDetails;
 
 export interface UpdateCatalogItemCommand {
@@ -357,6 +396,7 @@ export interface UpdateCatalogItemCommand {
   details?: ItemDetails;
   is_active?: boolean;
   metadata?: Record<string, unknown>;
+  option_schema?: CatalogOptionAxis[];
 }
 
 // ============================================================================
@@ -533,6 +573,7 @@ export interface TenantFeatureFlags {
   telemetry: boolean;
   blog: boolean;
   site_sections: boolean;
+  gallery?: boolean;
   media?: boolean;
   billing?: boolean;
   notifications?: boolean;
@@ -910,12 +951,16 @@ export interface PreviewTokenResponse {
 
 export type MediaContext = 'general' | 'branding' | 'catalog' | 'content' | 'avatars';
 export type MediaStatus = 'PENDING' | 'READY';
+export type MediaAssetKind = 'IMAGE' | 'DOCUMENT' | 'AUDIO' | 'VIDEO';
+export type MediaVisibility = 'PUBLIC' | 'PRIVATE';
 
 export interface MediaAsset {
   id: string;
   tenant_id: string;
   storage_provider: string;
   context: MediaContext;
+  asset_kind: MediaAssetKind;
+  visibility: MediaVisibility;
   status: MediaStatus;
   file_name: string;
   storage_key: string;
@@ -936,6 +981,8 @@ export interface PresignedUpload {
   asset_id: string;
   storage_provider: string;
   context: MediaContext;
+  asset_kind: MediaAssetKind;
+  visibility: MediaVisibility;
   storage_key: string;
   upload_url: string;
   public_url: string;
@@ -1031,6 +1078,56 @@ export interface SiteSection {
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
+}
+
+export type GalleryStatus = 'DRAFT' | 'PUBLISHED';
+export type GallerySeo = ArticleSeo;
+
+export interface GalleryItemMetadata {
+  credit?: string;
+  location?: string;
+  [key: string]: unknown;
+}
+
+export interface GalleryItem {
+  id: string;
+  tenant_id: string;
+  gallery_id: string;
+  title: string | null;
+  caption: string | null;
+  image_url: string;
+  alt_text: string | null;
+  display_order: number;
+  metadata: GalleryItemMetadata;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+export interface Gallery {
+  id: string;
+  tenant_id: string;
+  slug: string;
+  title: string;
+  description: string | null;
+  cover_image_url: string | null;
+  status: GalleryStatus;
+  display_order: number;
+  event_date: string | null;
+  category: string | null;
+  tags: string[];
+  location: string | null;
+  credit: string | null;
+  is_featured: boolean;
+  seo: GallerySeo;
+  metadata: Record<string, unknown>;
+  published_at: string | null;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+  items_count: number;
+  items?: GalleryItem[];
 }
 
 // ============================================================================

@@ -1,5 +1,6 @@
 use crate::domain::models::{
-    validate_gallery_urls, CatalogItem, ItemDetails, NewCatalogItemParams,
+    validate_gallery_urls, validate_option_schema, CatalogItem, CatalogOptionAxis, ItemDetails,
+    NewCatalogItemParams,
 };
 use crate::domain::repositories::{CatalogItemRepository, CategoryRepository};
 use ikeda_core::criteria::Criteria;
@@ -40,6 +41,8 @@ pub struct CreateCatalogItemCommand {
     pub details: ItemDetails,
     pub is_active: Option<bool>,
     pub metadata: Option<serde_json::Value>,
+    #[serde(default)]
+    pub option_schema: Vec<CatalogOptionAxis>,
 }
 
 /// Request payload for partially updating a catalog item.
@@ -66,6 +69,7 @@ pub struct UpdateCatalogItemCommand {
     pub details: Option<ItemDetails>,
     pub is_active: Option<bool>,
     pub metadata: Option<serde_json::Value>,
+    pub option_schema: Option<Vec<CatalogOptionAxis>>,
 }
 
 /// Request payload for batch item lookup (`POST /v1/items/batch`).
@@ -152,6 +156,7 @@ impl CreateCatalogItemUseCase {
                 details: cmd.details,
                 is_active: cmd.is_active.unwrap_or(true),
                 metadata: cmd.metadata.unwrap_or_else(|| serde_json::json!({})),
+                option_schema: cmd.option_schema,
             },
             self.allow_http_urls,
         )?;
@@ -365,6 +370,10 @@ impl UpdateCatalogItemUseCase {
 
         if let Some(metadata) = cmd.metadata {
             item.metadata = metadata;
+        }
+
+        if let Some(raw_schema) = cmd.option_schema {
+            item.option_schema = validate_option_schema(&raw_schema)?;
         }
 
         item.validate_with_options(self.allow_http_urls)?;

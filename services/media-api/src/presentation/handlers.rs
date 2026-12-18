@@ -77,8 +77,10 @@ pub async fn presign_media(
     tag = "Media",
     request_body = ConfirmMediaCommand,
     responses(
-        (status = 200, description = "Media asset marked READY", body = ApiResponse<MediaAsset>),
-        (status = 404, description = "Pending media asset not found")
+        (status = 200, description = "Media asset verified in storage and marked READY", body = ApiResponse<MediaAsset>),
+        (status = 404, description = "Pending media asset not found"),
+        (status = 413, description = "Verified file size exceeds max file size or tenant quota"),
+        (status = 422, description = "Object missing in storage, empty, or binary magic bytes do not match declared MIME")
     )
 )]
 pub async fn confirm_media(
@@ -86,7 +88,14 @@ pub async fn confirm_media(
     ctx: TenantContext,
     Json(cmd): Json<ConfirmMediaCommand>,
 ) -> Result<ApiResponse<MediaAsset>, AppError> {
-    let asset = use_cases::confirm_media(state.media_repo.as_ref(), &ctx, cmd).await?;
+    let asset = use_cases::confirm_media(
+        state.media_repo.as_ref(),
+        state.object_storage.as_ref(),
+        &ctx,
+        cmd,
+        state.default_quotas,
+    )
+    .await?;
     Ok(ApiResponse::ok(asset))
 }
 

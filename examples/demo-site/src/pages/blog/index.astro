@@ -1,0 +1,49 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import { getBlogPosts, getSiteAvailabilityStatus, isAllowHttpUrls } from '../../lib/ikeda';
+import { sanitizeImageUrl } from '../../lib/url';
+
+const siteStatus = await getSiteAvailabilityStatus();
+const allowHttp = isAllowHttpUrls();
+const posts = siteStatus.suspended ? [] : await getBlogPosts();
+---
+
+<Layout title="Blog | Kōan Studio" activePath="/blog">
+  <section class="section">
+    <div class="container">
+      <span class="eyebrow">Blog Editorial</span>
+      <h1 class="h1">Bienestar, ciencia y botánica</h1>
+      <p class="lead">
+        Artículos escritos por nuestro equipo de terapeutas y especialistas en aromaterapia.
+      </p>
+
+      <div class="grid-3">
+        {posts.map((post) => {
+          const img = sanitizeImageUrl(post.cover_image_url, allowHttp);
+          return (
+            <article class="card">
+              {img && (
+                <div class="card-media">
+                  <img src={img} alt={post.title} referrerpolicy="no-referrer" loading="lazy" />
+                </div>
+              )}
+              <div class="card-body">
+                <div class="row-gap">
+                  {post.category && <span class="pill">{post.category.name}</span>}
+                  <span class="pill">{post.reading_time_minutes} min</span>
+                </div>
+                <h2 class="card-title">
+                  <a href={`/blog/${encodeURIComponent(post.slug)}`}>{post.title}</a>
+                </h2>
+                {post.excerpt && <p class="card-desc">{post.excerpt}</p>}
+                <a class="btn btn-secondary" href={`/blog/${encodeURIComponent(post.slug)}`}>
+                  Leer artículo
+                </a>
+              </div>
+            </article>
+          );
+        })}
+      </div>
+    </div>
+  </section>
+</Layout>

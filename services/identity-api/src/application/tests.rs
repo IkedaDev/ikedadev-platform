@@ -883,3 +883,56 @@ async fn test_multi_reason_suspension_overlap_and_overrides() {
     assert!(clean_active.reasons.is_empty());
     assert!(clean_active.primary_reason.is_none());
 }
+
+#[test]
+fn test_gallery_feature_default_and_granular_scopes() {
+    use crate::domain::models::TenantFeatures;
+    use crate::domain::scopes::{
+        api_key_scope_catalog, is_allowed_api_key_scope, is_allowed_user_granular_scope,
+        required_any_feature_for_scope,
+    };
+
+    // Default gallery is opt-in (false)
+    let default_features = TenantFeatures::default();
+    assert!(!default_features.gallery);
+
+    let from_empty = TenantFeatures::from_tenant_config(&serde_json::json!({}));
+    assert!(!from_empty.gallery);
+
+    let from_enabled =
+        TenantFeatures::from_tenant_config(&serde_json::json!({ "features": { "gallery": true } }));
+    assert!(from_enabled.gallery);
+
+    // Scopes whitelist + catalog grouping
+    for scope in [
+        "content:gallery:read",
+        "content:gallery:write",
+        "content:gallery:publish",
+    ] {
+        assert!(is_allowed_api_key_scope(scope));
+        assert!(is_allowed_user_granular_scope(scope));
+        assert_eq!(
+            required_any_feature_for_scope(scope),
+            Some(&["gallery"][..])
+        );
+    }
+
+    assert_eq!(
+        required_any_feature_for_scope("content:webhooks:read"),
+        Some(&["blog", "site_sections", "gallery"][..])
+    );
+
+    let catalog = api_key_scope_catalog();
+    let content_group = catalog
+        .groups
+        .iter()
+        .find(|g| g.api == "content")
+        .expect("content group must exist");
+    let gallery_feature = content_group
+        .features
+        .iter()
+        .find(|f| f.id == "gallery")
+        .expect("gallery feature subgroup must exist");
+    assert_eq!(gallery_feature.feature_flag.as_deref(), Some("gallery"));
+    assert_eq!(gallery_feature.scopes.len(), 3);
+}

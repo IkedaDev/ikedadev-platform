@@ -1,11 +1,13 @@
 import { CriteriaBuilder, resolveCriteria } from '../criteria.js';
-import { IkedaValidationError } from '../errors.js';
+import { IkedaValidationError, isModuleDisabledError } from '../errors.js';
 import { encodePathSegment, type HttpClient } from '../http.js';
 import type {
   Article,
   ArticleStatus,
   ContentCategory,
   ContentTag,
+  Gallery,
+  GalleryStatus,
   PreviewArticle,
   SectionStatus,
   SiteSection,
@@ -22,6 +24,38 @@ export interface ListSectionsParams {
   /** Defaults to `'PUBLISHED'` for safe SSR/SSG storefront rendering. */
   status?: SectionStatus;
 }
+
+export interface ListGalleriesParams {
+  /** Defaults to `'PUBLISHED'` for safe SSR/SSG storefront rendering. */
+  status?: GalleryStatus;
+  /** Optional exact category filter (case-insensitive). */
+  category?: string;
+  /** Optional tag filter (matches albums whose `tags` array contains this tag). */
+  tag?: string;
+  /** Optional filter for featured albums (`is_featured = true|false`). */
+  featured?: boolean;
+  /** Optional 4-digit year filter applied to `event_date` (e.g. `2026`). */
+  year?: number;
+  /** When `true`, embeds ordered `items` in each gallery (default: `false`). */
+  includeItems?: boolean;
+}
+
+export interface GalleryRequestOptions extends RequestOptions {
+  /**
+   * Controls behavior when the tenant is `ACTIVE` but the `gallery` commercial module
+   * is disabled (`403 MODULE_DISABLED`):
+   * - `'empty'` (default): returns `{ notModified: false, data: [] | null, moduleDisabled: true }`.
+   * - `'throw'`: rethrows the `IkedaApiError`.
+   *
+   * Note: `401 Unauthorized` (e.g. suspended tenant) and `5xx`/network errors are ALWAYS rethrown.
+   */
+  onModuleDisabled?: 'empty' | 'throw';
+}
+
+export type GalleryConditionalResult<T> = ConditionalResult<T> & {
+  /** Present and `true` when degraded gracefully from `403 MODULE_DISABLED`. */
+  moduleDisabled?: boolean;
+};
 
 export interface ListArticlesParams {
   page?: number;
@@ -192,5 +226,89 @@ export class ContentModule {
       options,
     });
     return result.data;
+  }
+
+  /**
+   * Lists photo galleries (`GET /v1/galleries`).
+   *
+   * Defaults to `status = 'PUBLISHED'`, enabling `ETag` / `304 Not Modified` caching.
+   * Gracefully degrades on `403 MODULE_DISABLED` by default (`onModuleDisabled: 'empty'`),
+   * while always rethrowing `401 Unauthorized` (suspended tenant) and `5xx`/network errors.
+   */
+  public async getGalleries(
+    params?: ListGalleriesParams,
+    options?: GalleryRequestOptions,
+  ): Promise<GalleryConditionalResult<Gallery[]>> {
+    const status = params?.status ?? 'PUBLISHED';
+    const query: Record<string, string | number | boolean | undefined> = { status };
+    if (params?.category) {
+      query.category = params.category;
+    }
+    if (params?.tag) {
+      query.tag = params.tag;
+    }
+    if (params?.featured !== undefined) {
+      query.featured = params.featured;
+    }
+    if (params?.year !== undefined) {
+      query.year = params.year;
+    }
+    if (params?.includeItems) {
+      query.include_items = true;
+    }
+
+    try {
+      return await this.http.requestConditional<Gallery[]>({
+        service: 'content',
+        method: 'GET',
+        path: '/v1/galleries',
+        query,
+        options,
+      });
+    } catch (err) {
+      if (isModuleDisabledError(err) && options?.onModuleDisabled !== 'throw') {
+        return {
+          notModified: false,
+          data: [],
+          moduleDisabled: true,
+          requestId: err.requestId,
+        };
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Retrieves a single published gallery with its ordered items by kebab-case `slug`
+   * (`GET /v1/galleries/by-slug/{slug}`).
+   *
+   * Supports conditional requests via `options.ifNoneMatch` (`ETag` / `304 Not Modified`).
+   * Gracefully degrades on `403 MODULE_DISABLED` by default (`onModuleDisabled: 'empty'`),
+   * returning `{ notModified: false, data: null, moduleDisabled: true }`, while always
+   * rethrowing `401 Unauthorized` and `5xx`/network errors.
+   */
+  public async getGalleryBySlug(
+    slug: string,
+    options?: GalleryRequestOptions,
+  ): Promise<GalleryConditionalResult<Gallery | null>> {
+    const encodedSlug = encodePathSegment(slug, 'slug');
+    try {
+      return await this.http.requestConditional<Gallery>({
+        service: 'content',
+        method: 'GET',
+        path: `/v1/galleries/by-slug/${encodedSlug}`,
+        options,
+      });
+    } catch (err) {
+      if (isModuleDisabledError(err) && options?.onModuleDisabled !== 'throw') {
+        return {
+          notModified: false,
+          data: null,
+          moduleDisabled: true,
+          requestId: err.requestId,
+        };
+      }
+      throw err;
+    }
   }
 }

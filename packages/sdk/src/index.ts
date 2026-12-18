@@ -19,6 +19,7 @@ export {
   IkedaSecurityError,
   IkedaTimeoutError,
   IkedaValidationError,
+  isModuleDisabledError,
   type IkedaApiErrorOptions,
   type IkedaErrorOptions,
 } from './errors.js';
@@ -31,10 +32,20 @@ export {
   resolveCriteria,
 } from './criteria.js';
 
-export { ContentModule, type ListArticlesParams, type ListSectionsParams } from './modules/content.js';
+export {
+  ContentModule,
+  type GalleryConditionalResult,
+  type GalleryRequestOptions,
+  type ListArticlesParams,
+  type ListGalleriesParams,
+  type ListSectionsParams,
+} from './modules/content.js';
 export { CatalogModule } from './modules/catalog.js';
 export { IdentityModule } from './modules/identity.js';
 export { EventsModule } from './modules/events.js';
+export { CrmModule } from './modules/crm.js';
+export { BookingsModule } from './modules/bookings.js';
+export { MediaModule } from './modules/media.js';
 
 export {
   MONOLITH_SERVICE_PREFIXES,
@@ -63,6 +74,11 @@ export type {
   ArticleStatus,
   ContentCategory,
   ContentTag,
+  Gallery,
+  GalleryItem,
+  GalleryItemMetadata,
+  GallerySeo,
+  GalleryStatus,
   PreviewArticle,
   SectionFieldDefinition,
   SectionFieldType,
@@ -79,6 +95,7 @@ export type {
   CatalogItemBase,
   CatalogItemType,
   CatalogItemVariant,
+  CatalogOptionAxis,
   CatalogVariant,
   ItemDetails,
   ProductCatalogItem,
@@ -104,9 +121,25 @@ export type {
 } from './types/identity.js';
 
 export type {
+  Calendar,
+  CalendarEvent,
+  CalendarEventStatus,
+  CreateCalendarEventPayload,
   GetPublicCalendarScheduleParams,
   PublicCalendarSchedule,
   PublicTimeBlock,
   WorkingHoursInterval,
   WorkingHoursMap,
 } from './types/events.js';
+
+export type { CreateCrmClientPayload, CrmClient } from './types/crm.js';
+
+export type {
+  Booking,
+  BookingItem,
+  BookingItemInput,
+  BookingStatus,
+  CreateBookingPayload,
+} from './types/bookings.js';
+
+export type { ListMediaParams, MediaAsset, MediaContext, MediaStatus } from './types/media.js';

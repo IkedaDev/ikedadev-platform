@@ -1,7 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createIkedaClient } from '../src/index.js';
-import { PREVIEW_NO_STORE_HEADERS, resolvePreview } from '../src/astro/index.js';
-import type { Article, SiteSection } from '../src/index.js';
+import {
+  createIkedaClient,
+  IkedaApiError,
+  isModuleDisabledError,
+  type Article,
+  type Gallery,
+  type SiteSection,
+} from '../src/index.js';
+import {
+  galleriesLoader,
+  LruEtagCache,
+  PREVIEW_NO_STORE_HEADERS,
+  resolvePreview,
+} from '../src/astro/index.js';
 
 const sampleSection: SiteSection = {
   id: '550e8400-e29b-41d4-a716-446655440010',
@@ -195,5 +206,358 @@ describe('ContentModule & Astro preview', () => {
     const sentHeaders = mockFetch.mock.calls[0]?.[1]?.headers as Headers;
     expect(sentHeaders.has('X-Api-Key')).toBe(false);
     expect(sentHeaders.has('Authorization')).toBe(false);
+  });
+
+  it('fetches published galleries, supports includeItems, bySlug and ETag / 304 Not Modified', async () => {
+    const sampleGallery: Gallery = {
+      id: '550e8400-e29b-41d4-a716-446655440030',
+      tenant_id: '550e8400-e29b-41d4-a716-446655440001',
+      slug: 'eventos-2026',
+      title: 'Eventos 2026',
+      description: 'Cobertura fotográfica',
+      cover_image_url: 'https://cdn.example.com/cover.webp',
+      status: 'PUBLISHED',
+      display_order: 0,
+      event_date: null,
+      category: null,
+      tags: [],
+      location: null,
+      credit: null,
+      is_featured: false,
+      seo: { noindex: false },
+      metadata: {},
+      published_at: '2026-12-17T10:00:00Z',
+      updated_by: null,
+      created_at: '2026-12-17T09:00:00Z',
+      updated_at: '2026-12-17T10:00:00Z',
+      deleted_at: null,
+      items_count: 1,
+      items: [
+        {
+          id: '550e8400-e29b-41d4-a716-446655440031',
+          tenant_id: '550e8400-e29b-41d4-a716-446655440001',
+          gallery_id: '550e8400-e29b-41d4-a716-446655440030',
+          title: 'Apertura',
+          caption: 'Escenario principal',
+          image_url: 'https://cdn.example.com/photo-1.webp',
+          alt_text: 'Escenario principal iluminado',
+          display_order: 0,
+          metadata: {},
+          created_at: '2026-12-17T09:10:00Z',
+          updated_at: '2026-12-17T09:10:00Z',
+          deleted_at: null,
+        },
+      ],
+    };
+
+    const mockFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: [sampleGallery],
+            timestamp: '2026-12-17T12:00:00Z',
+          }),
+          {
+            status: 200,
+            headers: {
+              'content-type': 'application/json',
+              etag: '"gal-etag-list-1"',
+              'cache-control': 'public, max-age=60, stale-while-revalidate=300',
+            },
+          },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 304,
+          headers: {
+            etag: '"gal-etag-list-1"',
+            'cache-control': 'public, max-age=60, stale-while-revalidate=300',
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: sampleGallery,
+            timestamp: '2026-12-17T12:00:00Z',
+          }),
+          {
+            status: 200,
+            headers: {
+              'content-type': 'application/json',
+              etag: '"gal-etag-slug-1"',
+              'cache-control': 'public, max-age=60, stale-while-revalidate=300',
+            },
+          },
+        ),
+      );
+
+    const client = createIkedaClient({
+      routing: { mode: 'monolith', baseUrl: 'https://api.ikeda.dev' },
+      auth: { type: 'apiKey', apiKey: 'ik_gallery_read' },
+      fetch: mockFetch,
+    });
+
+    const list = await client.content.getGalleries({ status: 'PUBLISHED', includeItems: true });
+    expect(list.notModified).toBe(false);
+    expect(list.moduleDisabled).toBeUndefined();
+    if (!list.notModified) {
+      expect(list.data).toHaveLength(1);
+      expect(list.data[0]?.slug).toBe('eventos-2026');
+      expect(list.data[0]?.items).toHaveLength(1);
+      expect(list.etag).toBe('"gal-etag-list-1"');
+    }
+    expect(mockFetch.mock.calls[0]?.[0]).toBe(
+      'https://api.ikeda.dev/content/v1/galleries?status=PUBLISHED&include_items=true',
+    );
+
+    const list304 = await client.content.getGalleries(
+      { status: 'PUBLISHED', includeItems: true },
+      { ifNoneMatch: '"gal-etag-list-1"' },
+    );
+    expect(list304.notModified).toBe(true);
+    expect(list304.etag).toBe('"gal-etag-list-1"');
+
+    const bySlug = await client.content.getGalleryBySlug('eventos-2026');
+    expect(bySlug.notModified).toBe(false);
+    if (!bySlug.notModified) {
+      expect(bySlug.data?.title).toBe('Eventos 2026');
+      expect(bySlug.etag).toBe('"gal-etag-slug-1"');
+    }
+  });
+
+  it('gracefully degrades on 403 MODULE_DISABLED, supports onModuleDisabled="throw", and always rethrows 401 Unauthorized', async () => {
+    const moduleDisabledResponse = () =>
+      new Response(
+        JSON.stringify({
+          success: false,
+          message: 'Module gallery is disabled',
+          data: { code: 'MODULE_DISABLED' },
+        }),
+        { status: 403, headers: { 'content-type': 'application/json' } },
+      );
+
+    const unauthorizedResponse = () =>
+      new Response(
+        JSON.stringify({
+          success: false,
+          message: 'Invalid or expired API key',
+        }),
+        { status: 401, headers: { 'content-type': 'application/json' } },
+      );
+
+    const mockFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(moduleDisabledResponse())
+      .mockResolvedValueOnce(moduleDisabledResponse())
+      .mockResolvedValueOnce(moduleDisabledResponse())
+      .mockResolvedValueOnce(unauthorizedResponse())
+      .mockResolvedValueOnce(unauthorizedResponse());
+
+    const client = createIkedaClient({
+      routing: { mode: 'monolith', baseUrl: 'https://api.ikeda.dev' },
+      auth: { type: 'apiKey', apiKey: 'ik_gallery_read' },
+      fetch: mockFetch,
+    });
+
+    // 1. Default graceful degradation for getGalleries -> empty array + moduleDisabled: true
+    const listRes = await client.content.getGalleries();
+    expect(listRes.notModified).toBe(false);
+    expect(listRes.moduleDisabled).toBe(true);
+    if (!listRes.notModified) {
+      expect(listRes.data).toEqual([]);
+    }
+
+    // 2. Default graceful degradation for getGalleryBySlug -> null + moduleDisabled: true
+    const slugRes = await client.content.getGalleryBySlug('eventos-2026');
+    expect(slugRes.notModified).toBe(false);
+    expect(slugRes.moduleDisabled).toBe(true);
+    if (!slugRes.notModified) {
+      expect(slugRes.data).toBeNull();
+    }
+
+    // 3. Explicit onModuleDisabled: 'throw' throws IkedaApiError matched by isModuleDisabledError
+    let caught: unknown;
+    try {
+      await client.content.getGalleries(undefined, { onModuleDisabled: 'throw' });
+    } catch (err) {
+      caught = err;
+    }
+    expect(isModuleDisabledError(caught)).toBe(true);
+    expect(caught).toBeInstanceOf(IkedaApiError);
+
+    // 4. 401 Unauthorized (suspended tenant) is ALWAYS rethrown
+    await expect(client.content.getGalleries()).rejects.toMatchObject({
+      status: 401,
+      code: 'UNAUTHORIZED',
+    });
+    await expect(client.content.getGalleryBySlug('eventos-2026')).rejects.toMatchObject({
+      status: 401,
+      code: 'UNAUTHORIZED',
+    });
+  });
+
+  it('galleriesLoader clears store on 403 MODULE_DISABLED and rethrows 401, while LruEtagCache never caches 403/401', async () => {
+    const storeMap = new Map<string, Record<string, unknown>>();
+    storeMap.set('stale-gallery', { slug: 'stale-gallery' });
+
+    const mockFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: false,
+            message: 'Module gallery is disabled',
+            data: { code: 'MODULE_DISABLED' },
+          }),
+          { status: 403, headers: { 'content-type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: false,
+            message: 'Module gallery is disabled',
+            data: { code: 'MODULE_DISABLED' },
+          }),
+          { status: 403, headers: { 'content-type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: false,
+            message: 'Unauthorized',
+          }),
+          { status: 401, headers: { 'content-type': 'application/json' } },
+        ),
+      );
+
+    const client = createIkedaClient({
+      routing: { mode: 'monolith', baseUrl: 'https://api.ikeda.dev' },
+      auth: { type: 'apiKey', apiKey: 'ik_gallery_read' },
+      fetch: mockFetch,
+    });
+
+    const loader = galleriesLoader({ client });
+    await loader.load({
+      store: {
+        clear: () => storeMap.clear(),
+        set: (entry) => {
+          storeMap.set(entry.id, entry.data);
+          return true;
+        },
+      },
+    });
+    // Store was cleared cleanly without throwing
+    expect(storeMap.size).toBe(0);
+
+    // LruEtagCache must NEVER cache 403 MODULE_DISABLED or 401 Unauthorized
+    const cache = new LruEtagCache({ maxEntries: 50, defaultTtlMs: 60_000 });
+    const cachedDisabled = await cache.getGalleries(client);
+    expect(cachedDisabled.moduleDisabled).toBe(true);
+    expect(cachedDisabled.data).toEqual([]);
+    expect(cache.size).toBe(0);
+
+    await expect(cache.getGalleries(client)).rejects.toMatchObject({
+      status: 401,
+      code: 'UNAUTHORIZED',
+    });
+    expect(cache.size).toBe(0);
+  });
+
+  it('forwards gallery filter params (category, tag, featured, year) and exposes enhanced metadata fields', async () => {
+    const enhancedGallery = {
+      id: '33333333-3333-4333-8333-333333333333',
+      tenant_id: '11111111-1111-4111-8111-111111111111',
+      slug: 'acto-fiestas-patrias-2026',
+      title: 'Acto Fiestas Patrias 2026',
+      description: 'Celebración escolar',
+      cover_image_url: 'https://cdn.ikeda.dev/portada.jpg',
+      status: 'PUBLISHED',
+      display_order: 0,
+      event_date: '2026-09-18',
+      category: 'Actos Escolares',
+      tags: ['2026', 'fiestas-patrias'],
+      location: 'Gimnasio Central',
+      credit: 'Estudio Luz',
+      is_featured: true,
+      seo: {
+        meta_title: 'Acto Fiestas Patrias 2026',
+        meta_description: 'Galería fotográfica del acto escolar.',
+        og_image_url: 'https://cdn.ikeda.dev/og.jpg',
+        noindex: false,
+      },
+      metadata: {},
+      published_at: '2026-09-19T10:00:00Z',
+      updated_by: null,
+      created_at: '2026-09-18T10:00:00Z',
+      updated_at: '2026-09-19T10:00:00Z',
+      deleted_at: null,
+      items_count: 1,
+      items: [
+        {
+          id: '44444444-4444-4444-8444-444444444444',
+          tenant_id: '11111111-1111-4111-8111-111111111111',
+          gallery_id: '33333333-3333-4333-8333-333333333333',
+          title: 'Baile Nacional',
+          caption: 'Presentación de 4° Medio',
+          image_url: 'https://cdn.ikeda.dev/foto-1.jpg',
+          alt_text: 'Estudiantes bailando cueca',
+          display_order: 0,
+          metadata: { credit: 'Estudio Luz', location: 'Escenario Principal' },
+          created_at: '2026-09-18T10:00:00Z',
+          updated_at: '2026-09-18T10:00:00Z',
+          deleted_at: null,
+        },
+      ],
+    };
+
+    const mockFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: [enhancedGallery],
+          timestamp: '2026-12-17T12:00:00Z',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json', etag: '"gal-enh-1"' } },
+      ),
+    );
+
+    const client = createIkedaClient({
+      routing: { mode: 'monolith', baseUrl: 'https://api.ikeda.dev' },
+      auth: { type: 'apiKey', apiKey: 'ik_gallery_read' },
+      fetch: mockFetch,
+    });
+
+    const res = await client.content.getGalleries({
+      status: 'PUBLISHED',
+      category: 'Actos Escolares',
+      tag: 'fiestas-patrias',
+      featured: true,
+      year: 2026,
+      includeItems: true,
+    });
+
+    expect(res.notModified).toBe(false);
+    if (!res.notModified) {
+      expect(res.data).toHaveLength(1);
+      expect(res.data[0]?.credit).toBe('Estudio Luz');
+      expect(res.data[0]?.is_featured).toBe(true);
+      expect(res.data[0]?.event_date).toBe('2026-09-18');
+      expect(res.data[0]?.items?.[0]?.metadata.credit).toBe('Estudio Luz');
+    }
+
+    const calledUrl = String(mockFetch.mock.calls[0]?.[0] ?? '');
+    expect(calledUrl).toContain('status=PUBLISHED');
+    expect(calledUrl).toContain('category=Actos+Escolares');
+    expect(calledUrl).toContain('tag=fiestas-patrias');
+    expect(calledUrl).toContain('featured=true');
+    expect(calledUrl).toContain('year=2026');
+    expect(calledUrl).toContain('include_items=true');
   });
 });

@@ -5,5 +5,6 @@ pub mod webhook_repository;
 pub use catalog_item_repository::{CatalogItemRepository, CatalogItemSearchPage};
 pub use category_repository::CategoryRepository;
 pub use webhook_repository::{
-    CatalogWebhookRepository, CreateCatalogWebhookData, UpdateCatalogWebhookData,
+    CatalogWebhookRepository, CreateCatalogWebhookData, ScheduledFlushDecision,
+    UpdateCatalogWebhookData,
 };

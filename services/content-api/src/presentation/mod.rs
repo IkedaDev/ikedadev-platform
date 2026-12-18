@@ -1,4 +1,5 @@
 pub mod article_handlers;
+pub mod gallery_handlers;
 pub mod routes;
 pub mod section_handlers;
 pub mod state;

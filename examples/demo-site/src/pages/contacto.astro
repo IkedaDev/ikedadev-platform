@@ -1,0 +1,46 @@
+---
+import Layout from '../layouts/Layout.astro';
+import { getPublishedSections, getSiteAvailabilityStatus } from '../lib/ikeda';
+
+const siteStatus = await getSiteAvailabilityStatus();
+const sections = siteStatus.suspended ? {} : await getPublishedSections();
+const contact = (sections.contact?.content ?? {}) as Record<string, string>;
+---
+
+<Layout title="Contacto | Kōan Studio" activePath="/contacto">
+  <section class="section">
+    <div class="container">
+      <span class="eyebrow">Contacto</span>
+      <h1 class="h1">Visítanos en Providencia</h1>
+      <p class="lead">
+        ¿Tienes dudas sobre alguna terapia o producto botánico? Escríbenos o agenda directamente en línea.
+      </p>
+
+      <div class="grid-3">
+        <div class="card">
+          <div class="card-body">
+            <h2 class="card-title">Dirección</h2>
+            <p class="card-desc">{contact.address || 'Av. Providencia 2450, Of. 402, Santiago'}</p>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-body">
+            <h2 class="card-title">Horario</h2>
+            <p class="card-desc">{contact.hours || 'Lun a Vie 09:30–19:30 · Sáb 10:00–14:00'}</p>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-body">
+            <h2 class="card-title">Contacto directo</h2>
+            <p class="card-desc">{contact.phone || '+56 9 8123 4567'}</p>
+            <p class="card-desc">{contact.email || 'hola@koanstudio.cl'}</p>
+          </div>
+        </div>
+      </div>
+
+      <div style="margin-top: 28px;">
+        <a class="btn btn-primary" href="/reservar">Reservar una sesión ahora</a>
+      </div>
+    </div>
+  </section>
+</Layout>

@@ -37,6 +37,7 @@ export interface TenantFeaturesConfig {
   telemetry?: boolean;
   blog?: boolean;
   site_sections?: boolean;
+  gallery?: boolean;
   media?: boolean;
   billing?: boolean;
   /** @deprecated Legacy unified flag kept optional for backwards compatibility. */

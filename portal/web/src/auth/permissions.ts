@@ -3,6 +3,7 @@ import type { NavSection } from '../components/Sidebar';
 import type { AuthUser, BffHealth, MediaContext, TenantFeatures } from '../types/api';
 
 export interface EffectiveFeatures extends TenantFeatures {
+  gallery: boolean;
   media: boolean;
   billing: boolean;
   notifications: boolean;
@@ -34,6 +35,7 @@ export function resolveEffectiveFeatures(
     bookings: features.bookings !== false && isModuleMounted(up?.bookings),
     blog: blogFlag !== false && contentMounted,
     site_sections: siteSectionsFlag !== false && contentMounted,
+    gallery: features.gallery === true && contentMounted,
     media: features.media !== false && isModuleMounted(up?.media),
     telemetry: features.telemetry !== false && isModuleMounted(up?.telemetry),
     billing: features.billing === true && isModuleMounted(up?.billing),
@@ -76,6 +78,9 @@ export type Permission =
   | 'content:sections:read'
   | 'content:sections:write'
   | 'content:sections:publish'
+  | 'content:gallery:read'
+  | 'content:gallery:write'
+  | 'content:gallery:publish'
   | 'content:webhooks:read'
   | 'content:webhooks:write'
   | 'media:read'
@@ -99,6 +104,50 @@ export function isPlatformAdminRoles(roles: string[] | undefined | null): boolea
 
 export function isAdminRoles(roles: string[] | undefined | null): boolean {
   return hasAny(buildRoleSet(roles), ['tenant:admin', 'platform:admin']);
+}
+
+export function formatPrimaryRoleLabel(roles: string[] | undefined | null): string {
+  const set = buildRoleSet(roles);
+  if (set.has('platform:admin') || set.has('*')) return 'Super Admin';
+  if (set.has('tenant:admin')) return 'Administrador';
+  return 'Colaborador';
+}
+
+export interface ViewAsTargetSummary {
+  id: string;
+  roles: string[];
+  is_active: boolean;
+}
+
+/**
+ * UI authorization helper aligned 1:1 with BFF `canViewAsTarget`:
+ * - Only `platform:admin` or `tenant:admin` may preview another user.
+ * - Cannot preview self or inactive users.
+ * - Nobody can preview `platform:admin` or `*`.
+ * - `tenant:admin` (non-platform) can only preview `tenant:member` / collaborators, never another `tenant:admin`.
+ */
+export function canViewAsUser(
+  currentUser: Pick<AuthUser, 'id' | 'roles'> | null | undefined,
+  targetUser: ViewAsTargetSummary | null | undefined,
+): boolean {
+  if (!currentUser || !targetUser) return false;
+  if (!targetUser.is_active) return false;
+  if (targetUser.id === currentUser.id) return false;
+
+  const callerIsPlatform = isPlatformAdminRoles(currentUser.roles);
+  const callerIsAdmin = isAdminRoles(currentUser.roles);
+  if (!callerIsAdmin) return false;
+
+  const targetRoles = buildRoleSet(targetUser.roles);
+  if (targetRoles.has('platform:admin') || targetRoles.has('*')) {
+    return false;
+  }
+
+  if (!callerIsPlatform && targetRoles.has('tenant:admin')) {
+    return false;
+  }
+
+  return true;
 }
 
 export function isSuspendedBillingOnly(user: AuthUser | null | undefined): boolean {
@@ -233,6 +282,33 @@ export function can(user: AuthUser | null | undefined, permission: Permission): 
         ])
       );
 
+    case 'content:gallery:publish':
+      return admin || hasAny(set, ['content:publish', 'content:gallery:publish']);
+
+    case 'content:gallery:write':
+      return (
+        admin ||
+        hasAny(set, [
+          'content:publish',
+          'content:gallery:publish',
+          'content:write',
+          'content:gallery:write',
+        ])
+      );
+
+    case 'content:gallery:read':
+      return (
+        admin ||
+        hasAny(set, [
+          'content:publish',
+          'content:gallery:publish',
+          'content:write',
+          'content:gallery:write',
+          'content:read',
+          'content:gallery:read',
+        ])
+      );
+
     case 'content:webhooks:write':
       return admin || hasAny(set, ['content:publish', 'content:webhooks:write']);
 
@@ -295,6 +371,8 @@ export function canAccessSection(
       return effective.blog && can(user, 'content:blog:read');
     case 'site-sections':
       return effective.site_sections && can(user, 'content:sections:read');
+    case 'gallery':
+      return effective.gallery && can(user, 'content:gallery:read');
     case 'media':
       return effective.media && can(user, 'media:read');
     case 'telemetry':

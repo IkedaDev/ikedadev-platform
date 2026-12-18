@@ -1,8 +1,13 @@
 import type { IkedaClient } from '../client.js';
 import { IkedaValidationError } from '../errors.js';
 import { encodePathSegment } from '../http.js';
-import type { ListSectionsParams } from '../modules/content.js';
-import type { Article, SiteSection } from '../types/content.js';
+import type {
+  GalleryConditionalResult,
+  GalleryRequestOptions,
+  ListGalleriesParams,
+  ListSectionsParams,
+} from '../modules/content.js';
+import type { Article, Gallery, SiteSection } from '../types/content.js';
 import type { ConditionalResult, RequestOptions } from '../types/core.js';
 
 export interface LruEtagCacheOptions {
@@ -40,6 +45,8 @@ export interface CachedResult<T> {
   etag?: string;
   cacheControl?: string;
   requestId?: string;
+  /** Present and `true` when degraded gracefully from `403 MODULE_DISABLED` (never cached). */
+  moduleDisabled?: boolean;
 }
 
 const DEFAULT_MAX_ENTRIES = 200;
@@ -222,7 +229,7 @@ export class LruEtagCache {
     method: string;
     fullUrl: string;
     options?: CachedRequestOptions;
-    fetcher: (ifNoneMatch?: string) => Promise<ConditionalResult<T>>;
+    fetcher: (ifNoneMatch?: string) => Promise<ConditionalResult<T> & { moduleDisabled?: boolean }>;
   }): Promise<CachedResult<T>> {
     const { client, method, fullUrl, options, fetcher } = params;
 
@@ -264,6 +271,21 @@ export class LruEtagCache {
     const response = await fetcher(existing?.etag);
     const ttlMs = options?.ttlMs ?? this.defaultTtlMs;
     const expiresAt = ttlMs !== undefined && ttlMs > 0 ? Date.now() + ttlMs : undefined;
+
+    if (response.moduleDisabled) {
+      // Never cache 403 MODULE_DISABLED responses; evict any previously cached entry.
+      this.delete(tenantScope, method, fullUrl);
+      if (response.notModified) {
+        throw new IkedaValidationError('Unexpected 304 response for disabled module');
+      }
+      return {
+        data: response.data,
+        fromCache: false,
+        revalidated: false,
+        moduleDisabled: true,
+        requestId: response.requestId,
+      };
+    }
 
     if (response.notModified) {
       if (!existing) {
@@ -322,7 +344,7 @@ export class LruEtagCache {
   ): Promise<CachedResult<SiteSection<TContent>[]>> {
     const status = params?.status ?? 'PUBLISHED';
     const fullUrl = client.http.buildUrl('content', '/v1/sections', { status });
-    return this.fetchConditional({
+    return this.fetchConditional<SiteSection<TContent>[]>({
       client,
       method: 'GET',
       fullUrl,
@@ -344,7 +366,7 @@ export class LruEtagCache {
   ): Promise<CachedResult<SiteSection<TContent>>> {
     const encodedKey = encodePathSegment(key, 'key');
     const fullUrl = client.http.buildUrl('content', `/v1/sections/by-key/${encodedKey}`);
-    return this.fetchConditional({
+    return this.fetchConditional<SiteSection<TContent>>({
       client,
       method: 'GET',
       fullUrl,
@@ -364,13 +386,71 @@ export class LruEtagCache {
   ): Promise<CachedResult<Article>> {
     const encodedSlug = encodePathSegment(slug, 'slug');
     const fullUrl = client.http.buildUrl('content', `/v1/articles/by-slug/${encodedSlug}`);
-    return this.fetchConditional({
+    return this.fetchConditional<Article>({
       client,
       method: 'GET',
       fullUrl,
       options,
       fetcher: (ifNoneMatch) =>
         client.content.getArticleBySlug(slug, { ...options, ifNoneMatch }),
+    });
+  }
+
+  /**
+   * Cached wrapper for `client.content.getGalleries()`.
+   * Never caches `403 MODULE_DISABLED` or `401 Unauthorized` responses.
+   */
+  public async getGalleries(
+    client: IkedaClient,
+    params?: ListGalleriesParams,
+    options?: CachedRequestOptions & Pick<GalleryRequestOptions, 'onModuleDisabled'>,
+  ): Promise<CachedResult<Gallery[]>> {
+    const status = params?.status ?? 'PUBLISHED';
+    const query: Record<string, string | number | boolean | undefined> = { status };
+    if (params?.category) {
+      query.category = params.category;
+    }
+    if (params?.tag) {
+      query.tag = params.tag;
+    }
+    if (params?.featured !== undefined) {
+      query.featured = params.featured;
+    }
+    if (params?.year !== undefined) {
+      query.year = params.year;
+    }
+    if (params?.includeItems) {
+      query.include_items = true;
+    }
+    const fullUrl = client.http.buildUrl('content', '/v1/galleries', query);
+    return this.fetchConditional<Gallery[]>({
+      client,
+      method: 'GET',
+      fullUrl,
+      options,
+      fetcher: (ifNoneMatch): Promise<GalleryConditionalResult<Gallery[]>> =>
+        client.content.getGalleries(params, { ...options, ifNoneMatch }),
+    });
+  }
+
+  /**
+   * Cached wrapper for `client.content.getGalleryBySlug()`.
+   * Never caches `403 MODULE_DISABLED` or `401 Unauthorized` responses.
+   */
+  public async getGalleryBySlug(
+    client: IkedaClient,
+    slug: string,
+    options?: CachedRequestOptions & Pick<GalleryRequestOptions, 'onModuleDisabled'>,
+  ): Promise<CachedResult<Gallery | null>> {
+    const encodedSlug = encodePathSegment(slug, 'slug');
+    const fullUrl = client.http.buildUrl('content', `/v1/galleries/by-slug/${encodedSlug}`);
+    return this.fetchConditional<Gallery | null>({
+      client,
+      method: 'GET',
+      fullUrl,
+      options,
+      fetcher: (ifNoneMatch): Promise<GalleryConditionalResult<Gallery | null>> =>
+        client.content.getGalleryBySlug(slug, { ...options, ifNoneMatch }),
     });
   }
 }

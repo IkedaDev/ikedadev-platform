@@ -454,6 +454,10 @@ La plataforma centraliza la publicación y verificación de firma en `crates/ike
 | `LOCAL_MEDIA_SIGNING_SECRET` | Solo si local storage | `dev-local-media-hmac-secret-change-me` | **Secret** | Secreto HMAC (`>= 32` chars). Rechaza el default si `APP_ENV=production|prod`. |
 | `LOCAL_CORS_ORIGIN` | Solo si local storage | `http://localhost:5173` | ConfigMap | Origen CORS permitido para el endpoint PUT local de medios. |
 
+> **Hardening operativo recomendado en Cloudflare R2 (`media-qa.ikedadev.com` / `media.ikedadev.com`):**
+> - **Response Header Transform Rule:** Inyectar `X-Content-Type-Options: nosniff` en todas las respuestas del custom domain de R2 (`media-qa.ikedadev.com` y `media.ikedadev.com`) como defensa en profundidad ante MIME sniffing en navegadores.
+> - **R2 Object Lifecycle Rule:** Configurar una regla de ciclo de vida / expiración o job de reconciliación si en el futuro se separan prefijos temporales, y monitorear objetos huérfanos en estado `PENDING` que el cliente nunca confirmó (la verificación en `POST /v1/media/confirm` ya purga de inmediato los objetos rechazados por tamaño o magic bytes, y `get_usage` expira las reservas `PENDING` a los 15 minutos).
+
 ---
 
 ### 5.5 Módulo `billing-api` (Mercado Pago y Suscripciones SaaS)

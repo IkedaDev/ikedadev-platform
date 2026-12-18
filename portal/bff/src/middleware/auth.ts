@@ -6,6 +6,7 @@ import {
   extractRolesFromClaims,
   extractTenantStatusFromClaims,
   getValidSession,
+  type ViewAsState,
 } from '../auth/sessionStore.js';
 import { isPlatformAdmin } from '../auth/permissions.js';
 import type { RequestContext } from '../clients/http.js';
@@ -14,12 +15,61 @@ import { config } from '../config.js';
 export interface AuthVariables {
   authorization?: string;
   actorId?: string;
+  realActorId?: string;
   tenantId?: string;
   tenantStatus?: string;
   roles?: string[];
+  realRoles?: string[];
+  viewAs?: ViewAsState | null;
   features?: string[];
   requestId?: string;
   authMethod?: 'session' | 'bearer';
+}
+
+/**
+ * Minimal explicit allowlist of read-only `POST` endpoints under `/api/*` permitted
+ * while a server-side `viewAs` preview session is active (Criteria search endpoints).
+ * Every other POST, PUT, PATCH, and DELETE under `/api/*` is rejected with 403 `READ_ONLY_VIEW_AS`.
+ */
+export const READ_ONLY_POST_ALLOWLIST = new Set<string>([
+  '/api/clients/search',
+  '/api/items/search',
+  '/api/notifications/deliveries/search',
+]);
+
+export function readOnlyViewAsResponse(c: Context, targetFullName: string) {
+  return c.json(
+    {
+      success: false,
+      code: 'READ_ONLY_VIEW_AS',
+      message: `Modo solo lectura activo (Viendo como ${targetFullName}). Sal de la vista previa para realizar cambios.`,
+    },
+    403,
+  );
+}
+
+/**
+ * Centralized middleware for `/api/*` mounted right after `requireAuth`.
+ * Blocks every mutating HTTP verb (POST/PUT/PATCH/DELETE) while `viewAs` is active,
+ * except the minimal `READ_ONLY_POST_ALLOWLIST` of pure search POST endpoints.
+ */
+export async function enforceReadOnlyViewAs(c: Context, next: Next) {
+  const viewAs = c.get('viewAs') as ViewAsState | null | undefined;
+  if (!viewAs) {
+    return next();
+  }
+
+  const method = c.req.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+    return next();
+  }
+
+  const normalizedPath = c.req.path.replace(/\/+$/, '') || '/';
+  if (method === 'POST' && READ_ONLY_POST_ALLOWLIST.has(normalizedPath)) {
+    return next();
+  }
+
+  return readOnlyViewAsResponse(c, viewAs.fullName);
 }
 
 /**
@@ -104,11 +154,16 @@ export async function requireAuth(c: Context, next: Next) {
   c.set('authMethod', 'session');
   if (session.user.id) {
     c.set('actorId', session.user.id);
+    c.set('realActorId', session.user.id);
   }
   if (session.user.tenant_id) {
     c.set('tenantId', session.user.tenant_id);
   }
-  c.set('roles', session.user.roles);
+  const activeViewAs = session.viewAs ?? null;
+  const effectiveRoles = activeViewAs ? activeViewAs.roles : session.user.roles;
+  c.set('realRoles', session.user.roles);
+  c.set('viewAs', activeViewAs);
+  c.set('roles', effectiveRoles);
   const accessClaims = decodeJwtPayload(session.accessToken);
   const sessionFeatures = session.user.features ?? extractFeaturesFromClaims(accessClaims);
   if (sessionFeatures !== undefined) {
@@ -122,7 +177,7 @@ export async function requireAuth(c: Context, next: Next) {
 
   if (
     tenantStatus === 'SUSPENDED' &&
-    !isPlatformAdmin(session.user.roles) &&
+    !isPlatformAdmin(effectiveRoles) &&
     !isAllowedForSuspendedTenant(c.req.method, c.req.path)
   ) {
     return suspendedBillingOnlyResponse(c);

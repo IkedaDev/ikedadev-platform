@@ -1,6 +1,7 @@
 import {
   Check,
   Copy,
+  Eye,
   KeyRound,
   ShieldCheck,
   SlidersHorizontal,
@@ -10,7 +11,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { BffApiError, bffClient } from '../api/bffClient';
-import { usePermissions } from '../auth/permissions';
+import { canViewAsUser, usePermissions } from '../auth/permissions';
 import {
   ApiKeyScopeBadges,
   ApiKeyScopeSelector,
@@ -151,9 +152,31 @@ const USER_SCOPE_GROUPS: UserScopeGroup[] = [
     ],
   },
   {
+    id: 'gallery',
+    label: 'Galería',
+    featureKey: 'gallery',
+    options: [
+      {
+        scope: 'content:gallery:read',
+        label: 'Leer',
+        description: 'Consultar galerías publicadas, borradores y sus imágenes.',
+      },
+      {
+        scope: 'content:gallery:write',
+        label: 'Escribir',
+        description: 'Crear y editar galerías e imágenes únicamente en estado borrador (DRAFT).',
+      },
+      {
+        scope: 'content:gallery:publish',
+        label: 'Publicar',
+        description: 'Publicar/despublicar, editar o reordenar galerías publicadas y eliminar galerías.',
+      },
+    ],
+  },
+  {
     id: 'content_webhooks',
     label: 'Deploy Hooks (SSG)',
-    requiresAnyFeature: ['blog', 'site_sections'],
+    requiresAnyFeature: ['blog', 'site_sections', 'gallery'],
     options: [
       {
         scope: 'content:webhooks:read',
@@ -283,6 +306,13 @@ function toggleUserScope(current: string[], scope: string): string[] {
       next.add('content:sections:read');
       next.add('content:sections:write');
     }
+    if (scope === 'content:gallery:write') {
+      next.add('content:gallery:read');
+    }
+    if (scope === 'content:gallery:publish') {
+      next.add('content:gallery:read');
+      next.add('content:gallery:write');
+    }
     if (scope === 'content:webhooks:write') {
       next.add('content:webhooks:read');
     }
@@ -311,6 +341,13 @@ function toggleUserScope(current: string[], scope: string): string[] {
     }
     if (scope === 'content:sections:write') {
       next.delete('content:sections:publish');
+    }
+    if (scope === 'content:gallery:read') {
+      next.delete('content:gallery:write');
+      next.delete('content:gallery:publish');
+    }
+    if (scope === 'content:gallery:write') {
+      next.delete('content:gallery:publish');
     }
     if (scope === 'content:webhooks:read') {
       next.delete('content:webhooks:write');
@@ -881,9 +918,17 @@ function ApiKeyRevealContent({ createdKey }: { createdKey: CreatedApiKey }) {
 
 export interface IdentityViewProps {
   user: AuthUser;
+  viewAsActive?: boolean;
+  startingViewAsUserId?: string | null;
+  onStartViewAs?: (target: TenantUser) => Promise<void> | void;
 }
 
-export function IdentityView({ user }: IdentityViewProps) {
+export function IdentityView({
+  user,
+  viewAsActive = false,
+  startingViewAsUserId = null,
+  onStartViewAs,
+}: IdentityViewProps) {
   const { can, isPlatformAdmin } = usePermissions(user);
   const { settings } = useTheme();
   const canWrite = can('identity:write');
@@ -1185,9 +1230,24 @@ export function IdentityView({ user }: IdentityViewProps) {
             !isSelf &&
             !targetIsPlatformAdmin &&
             (isPlatformAdmin || !targetIsTenantAdmin);
+          const canPreviewUser =
+            !viewAsActive && Boolean(onStartViewAs) && canViewAsUser(user, u);
 
           return (
             <div className="row-xs row-end row-wrap">
+              {canPreviewUser && onStartViewAs && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon={<Eye size={13} />}
+                  onClick={() => void onStartViewAs(u)}
+                  disabled={busyRowId === u.id || Boolean(startingViewAsUserId)}
+                  isLoading={startingViewAsUserId === u.id}
+                  title={`Ver el portal en modo solo lectura como ${u.full_name}`}
+                >
+                  Ver como
+                </Button>
+              )}
               {canEditPermissions && (
                 <Button
                   variant="secondary"
@@ -1219,8 +1279,11 @@ export function IdentityView({ user }: IdentityViewProps) {
       canWrite,
       handleDeleteUser,
       isPlatformAdmin,
+      onStartViewAs,
       openEditUserPermissionsDrawer,
-      user.id,
+      startingViewAsUserId,
+      user,
+      viewAsActive,
     ],
   );
 

@@ -20,7 +20,7 @@
 
 - **Monolito (`ikeda-monolith`):** `default = ["lite"]` (8 módulos incluyendo `billing`, sin `telemetry`); `full = ["lite", "telemetry"]` (todos los 9 módulos). Expone `GET /health` (`ApiResponse<{status,service,version,modules}>`) y `GET /ready` (`200|503`, `{success, data: {status:"ready"|"degraded", service, modules, databases}}`).
 - **Rutas públicas por servicio:** `GET /health` (`ApiResponse<{status,service,version}>`), `GET /openapi.json`, `GET /swagger-ui`. En monolito se prefijan (ej. `/crm/v1/clients`).
-- **Enforcement global de módulos comerciales (`403 MODULE_DISABLED`):** Todos los endpoints protegidos `/v1/*` de los 8 servicios de dominio (`crm`, `catalog`, `events`, `bookings`, `media`, `billing`, `telemetry`, y `content` dividido en `blog` / `site_sections`) verifican mediante `ikeda-core` (`require_feature_layer`) que el módulo comercial esté activo en `tenants.config.features` (tanto para JWT como para `X-Api-Key`). Si el módulo está desactivado, devuelven `403 Forbidden` con `{ "success": false, "code": "MODULE_DISABLED", "message": "..." }`.
+- **Enforcement global de módulos comerciales (`403 MODULE_DISABLED`):** Todos los endpoints protegidos `/v1/*` de los 8 servicios de dominio (`crm`, `catalog`, `events`, `bookings`, `media`, `billing`, `telemetry`, y `content` dividido en `blog` / `site_sections` / `gallery`) verifican mediante `ikeda-core` (`require_feature_layer`) que el módulo comercial esté activo en `tenants.config.features` (tanto para JWT como para `X-Api-Key`). Si el módulo está desactivado, devuelven `403 Forbidden` con `{ "success": false, "code": "MODULE_DISABLED", "message": "..." }`.
   - **Guía para consumidores SSG/SSR (Astro, Next.js, BFFs externos):** Ante `403` con `code: "MODULE_DISABLED"`, el consumidor **debe omitir silenciosamente la sección/módulo del sitio** (en lugar de abortar el build), de modo que el Deploy Hook disparado al desactivar un módulo reconstruya el sitio limpiamente sin esa funcionalidad.
 
 ---
@@ -244,8 +244,9 @@ Scopes: `cat_read` = `catalog:read|write|tenant:admin|platform:admin|tenant:memb
 | `GET /v1/items/{id}` | `cat_read` | — | `200` `Api<CatalogItem>` |
 | `PATCH /v1/items/{id}` | `cat_write` | `UpdateCatalogItemCommand` | `200` `Api<CatalogItem>` |
 | `DELETE /v1/items/{id}` | `cat_write` | — | `200` `Api<Value>` |
-| `POST /v1/items/{id}/variants` | `cat_write` | `{ name, sku?, price_override?, duration_override?, is_active?: true }` | `201` `Api<CatalogItemVariant>` |
-| `PATCH /v1/items/{id}/variants/{vid}` | `cat_write` | `{ name?, sku?, price_override?, duration_override?, is_active? }` | `200` `Api<CatalogItemVariant>` |
+| `GET /v1/items/{id}/variants` | `cat_read` | — | `200` `Api<CatalogItemVariant[]>` (ordenadas por `display_order ASC, created_at ASC`) |
+| `POST /v1/items/{id}/variants` | `cat_write` | `{ name, sku?, price_override?, duration_override?, attributes?: Record<string,string>, image_url? (https, <=2048), display_order?: 0, is_active?: true }` | `201` `Api<CatalogItemVariant>` |
+| `PATCH /v1/items/{id}/variants/{vid}` | `cat_write` | `{ name?, sku??, price_override??, duration_override??, attributes?, image_url??, display_order?, is_active? }` (`null` limpia campos limpiables) | `200` `Api<CatalogItemVariant>` |
 | `DELETE /v1/items/{id}/variants/{vid}` | `cat_write` | — | `200` `Api<Value>` |
 | `GET /v1/webhooks` | `cat_wh_read` | — | `200` `Api<CatalogWebhook[]>` |
 | `POST /v1/webhooks` | `cat_wh_write` | `{ name, target_url (anti-SSRF), events?: string[], is_active?: true, trigger_mode?: "DEBOUNCED", cooldown_seconds?: 300 }` | `201` `Api<CatalogWebhook>` |
@@ -256,17 +257,19 @@ Scopes: `cat_read` = `catalog:read|write|tenant:admin|platform:admin|tenant:memb
 | `POST /v1/webhooks/{id}/flush` | `cat_wh_write` | — (claim atómico de un webhook; no-op si ya limpio) | `200` `Api<WebhookFlushSummary>` |
 | `POST /v1/internal/qstash/flush-webhooks` | Firma `Upstash-Signature` | `{ tenant_id, webhook_id }` | `200` `Api<WebhookFlushSummary>` |
 
-- **Eventos válidos de Deploy Hooks (`catalog_webhooks`):** `catalog.item.changed`, `catalog.category.changed`, `catalog.variant.changed` (todos por defecto). Modos: `DEBOUNCED` (default, `cooldown_seconds` `30..=3600`, default `300`), `MANUAL`, `IMMEDIATE`. Campos de estado en respuesta: `trigger_mode`, `cooldown_seconds`, `pending_since`, `pending_changes_count`, `last_triggered_at`, `last_status_code`.
+- **Eventos válidos de Deploy Hooks (`catalog_webhooks`):** `catalog.item.changed`, `catalog.category.changed`, `catalog.variant.changed` (todos por defecto). Modos: `DEBOUNCED` (default, `cooldown_seconds` `30..=3600`, default `300`; implementa *sliding debounce* diferido en el callback con techo anti-*starvation* `GREATEST(cooldown, LEAST(cooldown * 3, 1800))`, umbral anti-rebote `<= 5s` y protección anti-amplificación ante reintentos QStash), `MANUAL`, `IMMEDIATE`. Campos de estado en respuesta: `trigger_mode`, `cooldown_seconds`, `pending_since`, `pending_changes_count`, `last_triggered_at`, `last_status_code`.
 
 - **`ItemDetails`** (etiquetado `item_type`):
   - `"SERVICE"`: `{ item_type: "SERVICE", duration_minutes (>0), buffer_minutes?: 0 }`
   - `"PRODUCT"`: `{ item_type: "PRODUCT", unit_of_measure?, track_inventory?: false }`
   - `"BUNDLE"`: `{ item_type: "BUNDLE", items?: [{ item_id: Uuid, quantity (>0) }] }`
 - **DTOs:**
-  - `CreateCatalogItemCommand`: `{ name, base_price (>=0), ...ItemDetails (aplanado), category_id?, sku?, description?, image_url? (https, <=2048), gallery_urls?: string[] (<=8), currency?: "CLP", tax_rate_bps?: 0, tax_included?: true, is_active?: true, metadata?: {} }`.
-  - `UpdateCatalogItemCommand`: todos opcionales; `image_url??` (`null`/`""` limpia); **`details?: ItemDetails` va ANIDADO (no aplanado)** en `PATCH`.
-  - `CatalogItem`: `{ id, tenant_id, category_id, sku, name, description, image_url, gallery_urls[], base_price, currency, tax_rate_bps, tax_included, ...ItemDetails (aplanado), is_active, metadata, variants: CatalogItemVariant[], created_at, updated_at, deleted_at }`.
-- **Criteria (`items`):** `id`, `category_id`, `item_type`, `sku`, `name`, `description`, `base_price`, `currency`, `tax_rate_bps`, `tax_included`, `duration_minutes`, `is_active`, `created_at`, `updated_at`, `metadata.<key>`. Orden default: `created_at DESC`.
+  - `CatalogOptionAxis`: `{ key ([a-z0-9_-], 1..=40), label (1..=60), values: string[] (1..=50 únicos, 1..=80 chars) }`.
+  - `CatalogItemVariant`: `{ id, tenant_id, item_id, name, sku?, price_override?, duration_override?, attributes: Record<string,string> (<=10 claves [a-z0-9_-]), image_url?, display_order, is_active, created_at, updated_at, deleted_at? }`.
+  - `CreateCatalogItemCommand`: `{ name, base_price (>=0), ...ItemDetails (aplanado), category_id?, sku?, description?, image_url? (https, <=2048), gallery_urls?: string[] (<=8), currency?: "CLP", tax_rate_bps?: 0, tax_included?: true, is_active?: true, metadata?: {}, option_schema?: CatalogOptionAxis[] (<=5) }`.
+  - `UpdateCatalogItemCommand`: todos opcionales; `image_url??` (`null`/`""` limpia); `option_schema?: CatalogOptionAxis[]`; **`details?: ItemDetails` va ANIDADO (no aplanado)** en `PATCH`.
+  - `CatalogItem`: `{ id, tenant_id, category_id, sku, name, description, image_url, gallery_urls[], base_price, currency, tax_rate_bps, tax_included, ...ItemDetails (aplanado), is_active, metadata, option_schema: CatalogOptionAxis[], variants: CatalogItemVariant[], created_at, updated_at, deleted_at }`.
+- **Criteria (`items`):** `id`, `category_id`, `item_type`, `sku`, `name`, `description`, `base_price`, `currency`, `tax_rate_bps`, `tax_included`, `duration_minutes`, `is_active`, `created_at`, `updated_at`, `metadata.<key>`, `variant_attributes.<key>` (subquery `EXISTS` parametrizada sobre variantes activas no borradas; solo en `filter`, no en `orderBy`). Orden default: `created_at DESC`.
 
 ---
 
@@ -332,9 +335,10 @@ Scopes: `bk_read` = `bookings:read|write|tenant:admin|platform:admin|tenant:memb
 **Patrón 1 API : N Módulos Comerciales:** Antes de validar scopes RBAC, todos los endpoints (excepto `/v1/articles/preview` y callbacks QStash) verifican `TenantContext::require_feature(...)` devolviendo `403 Forbidden` con `code: "MODULE_DISABLED"` si el módulo está apagado (incluso para `tenant:admin` o `X-Api-Key`):
 - **Blog** (`/v1/articles/*`, `/v1/categories/*`, `/v1/tags/*`) exige `features.blog`.
 - **Mi Sitio Web** (`/v1/sections/*`) exige `features.site_sections`.
-- **Deploy Hooks** (`/v1/webhooks/*`) exige `blog` o `site_sections`, y valida en `POST`/`PATCH` que no se suscriban eventos `article.*` sin `blog` ni `section.*` sin `site_sections`.
+- **Galería** (`/v1/galleries/*`) exige `features.gallery` (opt-in, default `false`).
+- **Deploy Hooks** (`/v1/webhooks/*`) exige `blog`, `site_sections` o `gallery`, y valida en `POST`/`PATCH` que no se suscriban eventos `article.*` sin `blog`, `section.*` sin `site_sections` ni `gallery.*` sin `gallery`.
 
-Jerarquía RBAC: `admin` (`tenant:admin|platform:admin`) o `content:publish` habilitan todo dentro de módulos activos. Blog: `blog:publish -> blog:write (+ content:write) -> blog:read (+ content:read)`. Sections: `sections:publish -> sections:write (+ content:write) -> sections:read (+ content:read)`. Webhooks: `webhooks:write (+ content:publish) -> webhooks:read (+ content:read)`.
+Jerarquía RBAC: `admin` (`tenant:admin|platform:admin`) o `content:publish` habilitan todo dentro de módulos activos. Blog: `blog:publish -> blog:write (+ content:write) -> blog:read (+ content:read)`. Sections: `sections:publish -> sections:write (+ content:write) -> sections:read (+ content:read)`. Gallery: `gallery:publish -> gallery:write (+ content:write) -> gallery:read (+ content:read)`. Webhooks: `webhooks:write (+ content:publish) -> webhooks:read (+ content:read)`.
 
 #### A. Blog (Artículos, Revisiones, Preview, Taxonomía)
 | Método y Ruta | Scope | Request / Query | Response (`2xx`) |
@@ -352,7 +356,7 @@ Jerarquía RBAC: `admin` (`tenant:admin|platform:admin`) o `content:publish` hab
 | `POST /v1/articles/{id}/preview-token` | `blog:read` | — | `200` `Api<{token,expires_at,preview_path}>` |
 | `POST /v1/internal/qstash/publish` | `Upstash-Signature` | `ScheduledPublishPayload` | `200` `Api<Article>` |
 | `GET /v1/categories` / `POST` / `PATCH /{id}` / `DELETE /{id}` | `blog:read` / `blog:write` | `Create`: `{ name, slug?, description?, display_order?: 0 }`; `PATCH`: `{ name?, slug?, description??, display_order? }` | `200`/`201`/`204` `ContentCategory` |
-| `GET /v1/tags` / `POST` / `DELETE /{id}` | `blog:read` / `blog:write` | `Create`: `{ name, slug? }` | `200`/`201`/`204` `ContentTag` |
+| `GET /v1/tags` / `POST` / `DELETE /{id}` | `blog:read` / `blog:publish` *(POST/DELETE exigen `content:blog:publish`, `content:publish` o `tenant:admin`)* | `Create`: `{ name, slug? }` | `200`/`201`/`204` `ContentTag` (`403` si `staff`, `409` slug duplicado) |
 
 - `ArticleStatus`: `"DRAFT" | "SCHEDULED" | "PUBLISHED" | "ARCHIVED"` (`PUBLISHED`/`ARCHIVED` no pasan a `SCHEDULED`).
 - `CreateArticleCommand`: `{ title, category_id?, slug?, excerpt?, content_json?, content_html?, cover_image_url?, author_name_snapshot?, seo?: ArticleSeo, metadata?: {}, tag_ids?: Uuid[] }`. `UpdateArticleCommand`: todos opcionales (`category_id??`, `excerpt??`, `cover_image_url??`). `ArticleSeo`: `{ meta_title?, meta_description?, canonical_url?, og_image_url?, noindex?: false }`.
@@ -378,7 +382,28 @@ Jerarquía RBAC: `admin` (`tenant:admin|platform:admin`) o `content:publish` hab
 - **`CreateSectionCommand`:** `{ section_key, title, description?, display_order?: 0, fields_schema?: SectionFieldDefinition[], content?: {}, is_structure_locked?: false }`. `UpdateSectionCommand`: todos opcionales (`description??`).
 - **`SiteSection`:** `{ id, tenant_id, section_key, title, description, display_order, fields_schema[], content, status, is_structure_locked, published_at, updated_by, created_at, updated_at, deleted_at }`.
 
-#### C. Deploy Hooks (`publish_webhooks`)
+#### C. Galería (`galleries` & `gallery_items`)
+| Método y Ruta | Scope / Reglas | Request / Query | Response (`2xx`) |
+| :--- | :--- | :--- | :--- |
+| `GET /v1/galleries` | `gallery:read` | Query `status?: DRAFT\|PUBLISHED`, `category?`, `tag?`, `featured?: bool`, `year?: YYYY`, `include_items?: bool`; `If-None-Match?` | `200` `Api<Gallery[]>` \| `304` (solo `PUBLISHED`) |
+| `GET /v1/galleries/by-slug/{slug}` | `gallery:read` | Header `If-None-Match?` (solo `PUBLISHED`, `404` si `DRAFT`) | `200` `Api<Gallery>` \| `304` (ETag) |
+| `GET /v1/galleries/{id}` | `gallery:read` | — (incluye `items[]` ordenados) | `200` `Api<Gallery>` |
+| `POST /v1/galleries` | `gallery:write` | `CreateGalleryCommand` (crea en `DRAFT`; `event_date`, `category`, `tags` <= 20, `location`, `credit`, `is_featured`, `seo`) | `201` `Api<Gallery>` |
+| `PATCH /v1/galleries/{id}` | `gallery:write` (`publish` si `PUBLISHED`) | `UpdateGalleryCommand` (`description??`, `cover_image_url??`, `event_date??`, `category??`, `tags?`, `location??`, `credit??`, `is_featured?`, `seo?`) | `200` `Api<Gallery>` |
+| `PATCH /v1/galleries/{id}/status` | `gallery:publish` | `{ status: "DRAFT" \| "PUBLISHED" }` (dispara `gallery.published`/`gallery.unpublished`) | `200` `Api<Gallery>` |
+| `DELETE /v1/galleries/{id}` | `gallery:publish` | — (soft delete; dispara `gallery.unpublished` si `PUBLISHED`) | `204` vacío |
+| `POST /v1/galleries/{id}/items` | `gallery:write` (`publish` si `PUBLISHED`) | `CreateGalleryItemCommand` (`image_url` HTTPS <= 2048 chars; auto-portada si `cover_image_url IS NULL`) | `201` `Api<GalleryItem>` |
+| `POST /v1/galleries/{id}/items/batch` | `gallery:write` (`publish` si `PUBLISHED`) | `{ items: CreateGalleryItemCommand[] }` (1..=50 ítems en 1 tx RLS; auto-portada; dispara 1 solo `gallery.updated` si `PUBLISHED`) | `201` `Api<GalleryItem[]>` |
+| `PATCH /v1/galleries/{id}/items/{item_id}` | `gallery:write` (`publish` si `PUBLISHED`) | `UpdateGalleryItemCommand` (`title??`, `caption??`, `alt_text??`, `metadata?` con `credit?`/`location?`) | `200` `Api<GalleryItem>` |
+| `PATCH /v1/galleries/{id}/items/reorder` | `gallery:write` (`publish` si `PUBLISHED`) | `{ item_ids: Uuid[] }` (1..=200, sin duplicados, todos de esa galería; `422` si no) | `200` `Api<GalleryItem[]>` |
+| `DELETE /v1/galleries/{id}/items/{item_id}` | `gallery:write` (`publish` si `PUBLISHED`) | — (soft delete del ítem) | `204` vacío |
+
+- **`Gallery`:** `{ id, tenant_id, slug, title, description, cover_image_url, status: "DRAFT"|"PUBLISHED", display_order, event_date: YYYY-MM-DD|null, category, tags[], location, credit, is_featured, seo: ArticleSeo, metadata, published_at, updated_by, created_at, updated_at, deleted_at, items_count, items?: GalleryItem[] }`.
+- **`GalleryItem`:** `{ id, tenant_id, gallery_id, title, caption, image_url, alt_text, display_order, metadata: { credit?, location?, ... }, created_at, updated_at, deleted_at }`.
+- **Auto-portada inteligente:** al agregar ítems vía `POST /items` o `POST /items/batch`, si `galleries.cover_image_url` es `NULL`, se asigna automáticamente la `image_url` del primer ítem dentro de la misma transacción RLS sin sobreescribir portadas ya definidas.
+- **Webhooks:** mutar/agregar (unitario o batch)/reordenar/eliminar ítems en una galería `PUBLISHED` dispara un único `gallery.updated`; cambios en `DRAFT` nunca disparan Deploy Hooks.
+
+#### D. Deploy Hooks (`publish_webhooks`)
 | Método y Ruta | Scope | Request | Response (`2xx`) |
 | :--- | :--- | :--- | :--- |
 | `GET /v1/webhooks` | `webhooks:read` | — | `200` `Api<PublishWebhook[]>` |
@@ -390,21 +415,22 @@ Jerarquía RBAC: `admin` (`tenant:admin|platform:admin`) o `content:publish` hab
 | `POST /v1/webhooks/{id}/flush` | `webhooks:write` | — (claim atómico de un webhook; no-op si ya limpio) | `200` `Api<WebhookFlushSummary>` |
 | `POST /v1/internal/qstash/flush-webhooks` | Firma `Upstash-Signature` | `{ tenant_id, webhook_id }` | `200` `Api<WebhookFlushSummary>` |
 
-- **Eventos válidos:** `article.published`, `article.updated`, `article.unpublished` (default), `section.published`, `section.updated`, `section.unpublished`.
-- **Modos híbridos (`WebhookTriggerMode`):** `DEBOUNCED` (default para nuevos registros; `cooldown_seconds` `30..=3600`, default `300`; registros previos preservan `IMMEDIATE`), `MANUAL`, `IMMEDIATE`. Respuesta incluye `trigger_mode`, `cooldown_seconds`, `pending_since`, `pending_changes_count`, `last_triggered_at`, `last_status_code`. `WebhookFlushSummary = { flushed_count, results: [{ webhook_id, status_code, ok, flushed_changes }] }`.
+- **Eventos válidos:** `article.published`, `article.updated`, `article.unpublished`, `section.published`, `section.updated`, `section.unpublished`, `gallery.published`, `gallery.updated`, `gallery.unpublished` (defaults filtrados según los módulos activos del tenant).
+- **Modos híbridos (`WebhookTriggerMode`):** `DEBOUNCED` (default para nuevos registros; `cooldown_seconds` `30..=3600`, default `300`; implementa *sliding debounce* diferido en el callback con techo anti-*starvation* `GREATEST(cooldown, LEAST(cooldown * 3, 1800))`, umbral anti-rebote `<= 5s` y protección anti-amplificación ante reintentos QStash; registros previos preservan `IMMEDIATE`), `MANUAL`, `IMMEDIATE`. Respuesta incluye `trigger_mode`, `cooldown_seconds`, `pending_since`, `pending_changes_count`, `last_triggered_at`, `last_status_code`. `WebhookFlushSummary = { flushed_count, results: [{ webhook_id, status_code, ok, flushed_changes }] }`.
 
 ---
 
 ### 4.7 `media-api` (`:8087` | `/media`)
 Jerarquía RBAC: `admin` (`tenant:admin|platform:admin`) -> `media:delete` -> `media:write` -> `media:read`.
 - **Regla de contexto `branding`:** Lectura requiere solo `media:read`. **Presign, Confirm, Update (contexto actual o destino), Delete y Restore sobre `context == "branding"` exigen `tenant:admin` o `platform:admin`** (`403` incluso con `media:write` o `media:delete`).
-- **MIME Whitelist (SIN SVG):** `image/webp`, `image/jpeg`, `image/png`, `image/avif` (`400` si no coincide MIME/extensión).
-- **Cuotas y Errores:** Default `500 MiB` por tenant y `5 MiB` por archivo. Exceder cuota o tamaño máximo en `presign` retorna **`422`** (`size_bytes <= 0` -> `400`); exceder `DefaultBodyLimit` en HTTP retorna **`413`**.
+- **Políticas por `AssetKind` (`MediaPolicy`, SIN SVG):** Cada contexto mapea a los `AssetKind` permitidos (hoy todos aceptan únicamente `IMAGE`: `image/webp`, `image/jpeg`, `image/png`, `image/avif`; `image/svg+xml` estrictamente bloqueado; `400` si no coincide MIME/extensión). `visibility` acepta `"PUBLIC"` por defecto (`"PRIVATE"` retorna `422` mientras no exista bucket privado configurado).
+- **Verificación binaria real en `POST /v1/media/confirm`:** Para activos en estado `PENDING`, `media-api` ejecuta `HEAD` en storage (R2 SigV4 / disco local) para obtener el `Content-Length` real, valida límite por archivo y cuota real excluyendo el propio `asset_id` (`413 Payload Too Large` si excede), lee como máximo los primeros `4096` bytes (`GET` con `Range: bytes=0-4095`) y valida magic bytes (`webp`, `jpeg`, `png`, `avif` incluyendo contenedor ISOBMFF `ftypavif`/`ftypavis`). Ante rechazo, elimina inmediatamente el objeto en storage y el registro `PENDING` (`413`/`422`); en éxito, persiste el `size_bytes` real verificado y marca `READY`.
+- **Cuotas y Errores:** Default `500 MiB` por tenant y `5 MiB` por archivo. Exceder cuota o tamaño máximo en `presign` retorna **`422`** (`size_bytes <= 0` -> `400`); exceder tamaño/cuota real en `confirm` o `DefaultBodyLimit` en HTTP retorna **`413`**.
 
 | Método y Ruta | Scope / Regla | Request / Query | Response (`2xx`) |
 | :--- | :--- | :--- | :--- |
-| `POST /v1/media/presign` | `media:write` (+ admin si `branding`) | `{ file_name, mime_type, size_bytes, context?: "general" }` | `200` `Api<PresignedUpload>` |
-| `POST /v1/media/confirm` | `media:write` (+ admin si `branding`) | `{ asset_id, alt_text? (<=255), width?, height?, metadata? (<=16KiB) }` | `200` `Api<MediaAsset>` |
+| `POST /v1/media/presign` | `media:write` (+ admin si `branding`) | `{ file_name, mime_type, size_bytes, context?: "general", visibility?: "PUBLIC" }` | `200` `Api<PresignedUpload>` |
+| `POST /v1/media/confirm` | `media:write` (+ admin si `branding`) | `{ asset_id, alt_text? (<=255), width?, height?, metadata? (<=16KiB) }` | `200` `Api<MediaAsset>` (`413` cuota/tamaño real, `422` ausente/spoofing) |
 | `GET /v1/media` | `media:read` | Query: `context?, page?: 1, page_size?: 24 (1..=100)` | `200` `Paginated<MediaAsset>` |
 | `POST /v1/media/search` | `media:read` | `Criteria` | `200` `Paginated<MediaAsset>` |
 | `GET /v1/media/quota` | `media:read` | — | `200` `Api<TenantQuotaUsage>` |
@@ -415,11 +441,11 @@ Jerarquía RBAC: `admin` (`tenant:admin|platform:admin`) -> `media:delete` -> `m
 | `PUT /v1/media/local/{tid}/{ctx}/{file}` | Dev local (`ALLOW_LOCAL_MEDIA_STORAGE=true`, firma HMAC `?exp=&sig=`) | Bytes crudos | `200` vacío |
 | `GET /v1/media/local/{tid}/{ctx}/{file}` | Dev local (pública) | — (`Cache-Control: public, max-age=3600`) | `200` bytes imagen |
 
-- **Enums y DTOs:** `MediaContext`: `"general"|"branding"|"catalog"|"content"|"avatars"`. `MediaStatus`: `"PENDING"|"READY"`.
-  - `PresignedUpload`: `{ asset_id, storage_provider, context, storage_key, upload_url, public_url, expires_in_secs }`.
-  - `MediaAsset`: `{ id, tenant_id, storage_provider, context, status, file_name, storage_key, public_url, mime_type, size_bytes, width, height, alt_text, metadata, uploaded_by, created_at, updated_at, deleted_at }`.
+- **Enums y DTOs:** `MediaContext`: `"general"|"branding"|"catalog"|"content"|"avatars"`. `AssetKind`: `"IMAGE"|"DOCUMENT"|"AUDIO"|"VIDEO"`. `MediaVisibility`: `"PUBLIC"|"PRIVATE"`. `MediaStatus`: `"PENDING"|"READY"`.
+  - `PresignedUpload`: `{ asset_id, storage_provider, context, asset_kind, visibility, storage_key, upload_url, public_url, expires_in_secs }`.
+  - `MediaAsset`: `{ id, tenant_id, storage_provider, context, asset_kind, visibility, status, file_name, storage_key, public_url, mime_type, size_bytes, width, height, alt_text, metadata, uploaded_by, created_at, updated_at, deleted_at }`.
   - `TenantQuotaUsage`: `{ used_bytes, max_bytes, available_bytes, max_file_size_bytes, asset_count, usage_percent }`.
-- **Criteria (`media_assets`):** `id`, `context`, `status`, `storage_provider`, `file_name`, `mime_type`, `size_bytes`, `alt_text`, `uploaded_by`, `created_at`, `updated_at`, `metadata.<key>`. Orden default: `created_at DESC`.
+- **Criteria (`media_assets`):** `id`, `context`, `asset_kind`, `visibility`, `status`, `storage_provider`, `file_name`, `mime_type`, `size_bytes`, `alt_text`, `uploaded_by`, `created_at`, `updated_at`, `metadata.<key>`. Orden default: `created_at DESC`.
 
 ---
 

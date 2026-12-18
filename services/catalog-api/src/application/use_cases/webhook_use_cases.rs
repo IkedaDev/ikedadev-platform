@@ -1,7 +1,8 @@
 use crate::application::rbac::{require_catalog_webhooks_read, require_catalog_webhooks_write};
 use crate::domain::models::{CatalogWebhook, CatalogWebhookEvent, ALLOWED_CATALOG_WEBHOOK_EVENTS};
 use crate::domain::repositories::{
-    CatalogWebhookRepository, CreateCatalogWebhookData, UpdateCatalogWebhookData,
+    CatalogWebhookRepository, CreateCatalogWebhookData, ScheduledFlushDecision,
+    UpdateCatalogWebhookData,
 };
 use chrono::Utc;
 use ikeda_core::error::AppError;
@@ -275,20 +276,70 @@ pub async fn flush_webhook_by_id(
 
 pub async fn execute_scheduled_flush(
     repo: &dyn CatalogWebhookRepository,
+    scheduler: &dyn WebhookDelayScheduler,
     payload: WebhookFlushPayload,
 ) -> Result<WebhookFlushSummary, AppError> {
     let mut results = Vec::new();
-    if let Some((hook, flushed_changes)) = repo
-        .claim_pending_by_id(payload.tenant_id, payload.webhook_id)
+    match repo
+        .claim_or_defer_scheduled_flush(payload.tenant_id, payload.webhook_id)
         .await?
     {
-        results.push(deliver_claimed_webhook(repo, hook, flushed_changes, "debounced").await);
-    } else {
-        tracing::info!(
-            tenant_id = %payload.tenant_id,
-            webhook_id = %payload.webhook_id,
-            "Scheduled catalog webhook flush was already published (no-op)"
-        );
+        ScheduledFlushDecision::Claimed {
+            webhook,
+            flushed_changes,
+        } => {
+            results
+                .push(deliver_claimed_webhook(repo, webhook, flushed_changes, "debounced").await);
+        }
+        ScheduledFlushDecision::Defer {
+            delay_seconds,
+            scheduled_for,
+        } => {
+            if let Err(err) = scheduler
+                .schedule_flush(payload.clone(), delay_seconds)
+                .await
+            {
+                tracing::warn!(
+                    tenant_id = %payload.tenant_id,
+                    webhook_id = %payload.webhook_id,
+                    delay_seconds,
+                    error = %err,
+                    "Failed to schedule deferred catalog webhook flush; compensating scheduled_for"
+                );
+                if let Err(comp_err) = repo
+                    .clear_scheduled_for(payload.tenant_id, payload.webhook_id, Some(scheduled_for))
+                    .await
+                {
+                    tracing::warn!(
+                        tenant_id = %payload.tenant_id,
+                        webhook_id = %payload.webhook_id,
+                        error = %comp_err,
+                        "Failed to compensate scheduled_for after deferred catalog schedule error"
+                    );
+                }
+                return Err(err);
+            }
+            tracing::info!(
+                tenant_id = %payload.tenant_id,
+                webhook_id = %payload.webhook_id,
+                delay_seconds,
+                "Deferred catalog webhook flush due to sliding debounce activity"
+            );
+        }
+        ScheduledFlushDecision::AlreadyDeferred => {
+            tracing::info!(
+                tenant_id = %payload.tenant_id,
+                webhook_id = %payload.webhook_id,
+                "Duplicate/retry catalog webhook callback already covered by active deferral (no-op)"
+            );
+        }
+        ScheduledFlushDecision::AlreadyFlushed => {
+            tracing::info!(
+                tenant_id = %payload.tenant_id,
+                webhook_id = %payload.webhook_id,
+                "Scheduled catalog webhook flush was already published (no-op)"
+            );
+        }
     }
 
     Ok(WebhookFlushSummary {
@@ -307,7 +358,7 @@ pub async fn handle_qstash_flush_callback(
     let payload: WebhookFlushPayload = serde_json::from_slice(raw_body)
         .map_err(|e| AppError::BadRequest(format!("Invalid webhook flush payload: {e}")))?;
 
-    execute_scheduled_flush(repo, payload).await
+    execute_scheduled_flush(repo, scheduler, payload).await
 }
 
 /// Fires/queues all active catalog Deploy Hooks subscribed to `event` asynchronously (non-blocking).
@@ -393,8 +444,19 @@ pub fn dispatch_catalog_webhooks_async(
                                     webhook_id = %hook.id,
                                     event = event_name,
                                     error = %err,
-                                    "Failed to schedule debounced catalog deploy hook flush; pending changes remain recoverable via manual flush"
+                                    "Failed to schedule debounced catalog deploy hook flush; clearing scheduled_for so subsequent changes can re-schedule"
                                 );
+                                if let Err(comp_err) = webhook_repo
+                                    .clear_scheduled_for(tenant_id, hook.id, None)
+                                    .await
+                                {
+                                    tracing::warn!(
+                                        tenant_id = %tenant_id,
+                                        webhook_id = %hook.id,
+                                        error = %comp_err,
+                                        "Failed to clear scheduled_for after initial catalog schedule error"
+                                    );
+                                }
                             }
                         }
                         Ok(Some((false, _))) | Ok(None) => {}
@@ -538,6 +600,27 @@ mod tests {
             hook.pending_changes_count += 1;
             Ok(Some((first, hook.cooldown_seconds)))
         }
+        async fn claim_or_defer_scheduled_flush(
+            &self,
+            tenant_id: Uuid,
+            id: Uuid,
+        ) -> Result<ScheduledFlushDecision, AppError> {
+            match self.claim_pending_by_id(tenant_id, id).await? {
+                Some((webhook, flushed_changes)) => Ok(ScheduledFlushDecision::Claimed {
+                    webhook,
+                    flushed_changes,
+                }),
+                None => Ok(ScheduledFlushDecision::AlreadyFlushed),
+            }
+        }
+        async fn clear_scheduled_for(
+            &self,
+            _tenant_id: Uuid,
+            _id: Uuid,
+            _expected_scheduled_for: Option<chrono::DateTime<Utc>>,
+        ) -> Result<(), AppError> {
+            Ok(())
+        }
         async fn claim_pending_by_id(
             &self,
             tenant_id: Uuid,
@@ -674,6 +757,7 @@ mod tests {
         // Delayed QStash callback arrives afterwards -> no-op (0 flushed, no duplicate delivery)
         let cb_res = execute_scheduled_flush(
             repo.as_ref(),
+            scheduler.as_ref(),
             WebhookFlushPayload {
                 tenant_id: tid,
                 webhook_id: hook_id,
@@ -683,5 +767,138 @@ mod tests {
         .unwrap();
         assert_eq!(cb_res.flushed_count, 0);
         assert_eq!(repo.recorded_deliveries.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn defer_compensates_scheduled_for_and_propagates_error_when_scheduler_fails() {
+        struct DeferringRepo {
+            target_ts: chrono::DateTime<Utc>,
+            cleared: Mutex<Vec<Option<chrono::DateTime<Utc>>>>,
+        }
+
+        #[async_trait]
+        impl CatalogWebhookRepository for DeferringRepo {
+            async fn create(
+                &self,
+                _data: CreateCatalogWebhookData,
+            ) -> Result<CatalogWebhook, AppError> {
+                unimplemented!()
+            }
+            async fn list(&self, _tenant_id: Uuid) -> Result<Vec<CatalogWebhook>, AppError> {
+                Ok(vec![])
+            }
+            async fn find_by_id(
+                &self,
+                _tenant_id: Uuid,
+                _id: Uuid,
+            ) -> Result<Option<CatalogWebhook>, AppError> {
+                Ok(None)
+            }
+            async fn find_active_for_event(
+                &self,
+                _tenant_id: Uuid,
+                _event_name: &str,
+            ) -> Result<Vec<CatalogWebhook>, AppError> {
+                Ok(vec![])
+            }
+            async fn update(
+                &self,
+                _tenant_id: Uuid,
+                _id: Uuid,
+                _data: UpdateCatalogWebhookData,
+            ) -> Result<CatalogWebhook, AppError> {
+                unimplemented!()
+            }
+            async fn record_delivery(
+                &self,
+                _tenant_id: Uuid,
+                _id: Uuid,
+                _status_code: i16,
+            ) -> Result<(), AppError> {
+                Ok(())
+            }
+            async fn mark_pending(
+                &self,
+                _tenant_id: Uuid,
+                _id: Uuid,
+            ) -> Result<Option<(bool, i32)>, AppError> {
+                Ok(None)
+            }
+            async fn claim_or_defer_scheduled_flush(
+                &self,
+                _tenant_id: Uuid,
+                _id: Uuid,
+            ) -> Result<ScheduledFlushDecision, AppError> {
+                Ok(ScheduledFlushDecision::Defer {
+                    delay_seconds: 55,
+                    scheduled_for: self.target_ts,
+                })
+            }
+            async fn clear_scheduled_for(
+                &self,
+                _tenant_id: Uuid,
+                _id: Uuid,
+                expected_scheduled_for: Option<chrono::DateTime<Utc>>,
+            ) -> Result<(), AppError> {
+                self.cleared.lock().unwrap().push(expected_scheduled_for);
+                Ok(())
+            }
+            async fn claim_pending_by_id(
+                &self,
+                _tenant_id: Uuid,
+                _id: Uuid,
+            ) -> Result<Option<(CatalogWebhook, i32)>, AppError> {
+                Ok(None)
+            }
+            async fn claim_all_pending(
+                &self,
+                _tenant_id: Uuid,
+            ) -> Result<Vec<(CatalogWebhook, i32)>, AppError> {
+                Ok(vec![])
+            }
+            async fn soft_delete(&self, _tenant_id: Uuid, _id: Uuid) -> Result<(), AppError> {
+                Ok(())
+            }
+        }
+
+        struct FailingScheduler;
+
+        #[async_trait]
+        impl WebhookDelayScheduler for FailingScheduler {
+            async fn schedule_flush(
+                &self,
+                _payload: WebhookFlushPayload,
+                _delay_seconds: u64,
+            ) -> Result<(), AppError> {
+                Err(AppError::InternalServerError(
+                    "QStash unavailable".to_string(),
+                ))
+            }
+            fn verify_callback_signature(
+                &self,
+                _signature_header: &str,
+                _raw_body: &[u8],
+            ) -> Result<(), AppError> {
+                Ok(())
+            }
+        }
+
+        let target_ts = Utc::now() + chrono::Duration::seconds(55);
+        let repo = DeferringRepo {
+            target_ts,
+            cleared: Mutex::new(Vec::new()),
+        };
+        let res = execute_scheduled_flush(
+            &repo,
+            &FailingScheduler,
+            WebhookFlushPayload {
+                tenant_id: Uuid::new_v4(),
+                webhook_id: Uuid::new_v4(),
+            },
+        )
+        .await;
+
+        assert!(matches!(res, Err(AppError::InternalServerError(_))));
+        assert_eq!(repo.cleared.lock().unwrap().as_slice(), &[Some(target_ts)]);
     }
 }

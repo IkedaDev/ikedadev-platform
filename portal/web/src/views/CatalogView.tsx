@@ -1,19 +1,27 @@
-import { Folder, FolderPlus, Image as ImageIcon, Package, Pencil, Plus, Trash2, Upload, Webhook, X } from 'lucide-react';
+import {
+  Folder,
+  FolderPlus,
+  Image as ImageIcon,
+  Package,
+  Pencil,
+  Plus,
+  Trash2,
+  Upload,
+  Webhook,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { BffApiError, bffClient } from '../api/bffClient';
 import { usePermissions } from '../auth/permissions';
+import { CatalogItemEditor } from '../components/catalog/CatalogItemEditor';
 import { DeployHooksPanel } from '../components/shared/DeployHooksPanel';
 import { ExcelImportDrawer } from '../components/shared/ExcelImportDrawer';
 import { ExportMenuButton } from '../components/shared/ExportMenuButton';
-import { useMediaPicker } from '../components/shared/MediaPickerModal';
 import { PendingPublishBanner } from '../components/shared/PendingPublishBanner';
 import { useTheme } from '../context/ThemeProvider';
-import { downloadSpreadsheet, type ImportFieldDefinition } from '../utils/spreadsheet';
 import type {
   AuthUser,
   BulkCatalogItemInput,
   CatalogItem,
-  CatalogItemMutationPayload,
   CatalogItemType,
   Category,
   Criteria,
@@ -21,10 +29,8 @@ import type {
 } from '../types/api';
 import {
   Button,
-  Checkbox,
   DataTable,
   Input,
-  Select,
   StatusBadge,
   Textarea,
   formatMoney,
@@ -33,8 +39,10 @@ import {
   useToast,
   type DataTableColumn,
 } from '../ui';
+import { downloadSpreadsheet, type ImportFieldDefinition } from '../utils/spreadsheet';
 import { sanitizeImageUrl } from '../utils/url';
 
+type CatalogTab = 'items' | 'categories' | 'webhooks';
 type TypeFilter = 'ALL' | CatalogItemType;
 
 const ITEM_TYPE_LABEL: Record<CatalogItemType, string> = {
@@ -49,9 +57,6 @@ const TYPE_FILTER_LABEL: Record<TypeFilter, string> = {
   PRODUCT: 'Productos',
   BUNDLE: 'Paquetes',
 };
-
-const CURRENCY_OPTIONS = ['CLP', 'ARS'];
-const MAX_GALLERY_IMAGES = 8;
 
 interface SafeCatalogImageProps {
   src?: string | null;
@@ -78,22 +83,6 @@ function SafeCatalogImage({ src, alt, fallbackSize = 18 }: SafeCatalogImageProps
   );
 }
 
-interface ItemFormState {
-  name: string;
-  sku: string;
-  description: string;
-  category_id: string;
-  image_url: string;
-  gallery_urls: string[];
-  base_price: string;
-  currency: string;
-  item_type: CatalogItemType;
-  duration_minutes: string;
-  buffer_minutes: string;
-  unit_of_measure: string;
-  track_inventory: boolean;
-}
-
 function slugify(value: string): string {
   return value
     .toLowerCase()
@@ -101,379 +90,6 @@ function slugify(value: string): string {
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '');
-}
-
-interface ItemDrawerFormProps {
-  initialItem: CatalogItem | null;
-  categories: Category[];
-  defaultCurrency: string;
-  canUploadMedia: boolean;
-  onDirtyChange: (dirty: boolean) => void;
-  onSaved: () => void;
-  onCancel: () => void;
-}
-
-function ItemDrawerForm({
-  initialItem,
-  categories,
-  defaultCurrency,
-  canUploadMedia,
-  onDirtyChange,
-  onSaved,
-  onCancel,
-}: ItemDrawerFormProps) {
-  const { toast } = useToast();
-  const { openMediaPicker } = useMediaPicker();
-  const [form, setForm] = useState<ItemFormState>(() =>
-    initialItem
-      ? {
-          name: initialItem.name,
-          sku: initialItem.sku ?? '',
-          description: initialItem.description ?? '',
-          category_id: initialItem.category_id ?? '',
-          image_url: initialItem.image_url ?? '',
-          gallery_urls: initialItem.gallery_urls ?? [],
-          base_price: String(initialItem.base_price),
-          currency: initialItem.currency,
-          item_type: initialItem.item_type,
-          duration_minutes: String(initialItem.duration_minutes ?? 30),
-          buffer_minutes: String(initialItem.buffer_minutes ?? 0),
-          unit_of_measure: initialItem.unit_of_measure ?? 'UNIT',
-          track_inventory: Boolean(initialItem.track_inventory),
-        }
-      : {
-          name: '',
-          sku: '',
-          description: '',
-          category_id: categories[0]?.id ?? '',
-          image_url: '',
-          gallery_urls: [],
-          base_price: '25000',
-          currency: defaultCurrency || 'CLP',
-          item_type: 'SERVICE',
-          duration_minutes: '45',
-          buffer_minutes: '10',
-          unit_of_measure: 'UNIT',
-          track_inventory: true,
-        },
-  );
-  const [saving, setSaving] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
-
-  const currencyList = useMemo(
-    () =>
-      CURRENCY_OPTIONS.includes(form.currency)
-        ? CURRENCY_OPTIONS
-        : [form.currency, ...CURRENCY_OPTIONS],
-    [form.currency],
-  );
-
-  const updateField = <K extends keyof ItemFormState>(key: K, value: ItemFormState[K]) => {
-    setForm((prev) => ({ ...prev, [key]: value }));
-    onDirtyChange(true);
-  };
-
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    setFormError(null);
-
-    if (!form.name.trim()) {
-      setFormError('El nombre es obligatorio.');
-      return;
-    }
-
-    const payload: CatalogItemMutationPayload = {
-      name: form.name.trim(),
-      sku: form.sku.trim() || null,
-      description: form.description.trim() || null,
-      category_id: form.category_id || null,
-      image_url: form.image_url.trim() || null,
-      gallery_urls: form.gallery_urls,
-      base_price: Number(form.base_price) || 0,
-      currency: form.currency.trim().toUpperCase() || defaultCurrency || 'CLP',
-      item_type: form.item_type,
-    };
-
-    if (form.item_type === 'SERVICE') {
-      payload.duration_minutes = Number(form.duration_minutes) || 30;
-      payload.buffer_minutes = Number(form.buffer_minutes) || 0;
-    } else if (form.item_type === 'PRODUCT') {
-      payload.unit_of_measure = form.unit_of_measure.trim() || null;
-      payload.track_inventory = form.track_inventory;
-    } else if (form.item_type === 'BUNDLE') {
-      payload.items = initialItem?.items ?? [];
-    }
-
-    setSaving(true);
-    try {
-      if (initialItem) {
-        await bffClient.updateItem(initialItem.id, payload);
-        toast.success(`"${form.name.trim()}" actualizado.`);
-      } else {
-        await bffClient.createItem(payload);
-        toast.success(`"${form.name.trim()}" agregado al catálogo.`);
-      }
-      onDirtyChange(false);
-      onSaved();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Error guardando ítem';
-      setFormError(msg);
-      if (!(err instanceof BffApiError && err.notified)) {
-        toast.error(msg);
-      }
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <form className="form-grid" onSubmit={handleSubmit}>
-      {formError && (
-        <div className="alert-banner alert-banner-danger" role="alert">
-          <div className="alert-banner-body">{formError}</div>
-        </div>
-      )}
-
-      <Select
-        label="Tipo"
-        required
-        value={form.item_type}
-        onChange={(e) => updateField('item_type', e.target.value as CatalogItemType)}
-      >
-        <option value="SERVICE">Servicio (agendable con duración)</option>
-        <option value="PRODUCT">Producto (físico o digital)</option>
-        <option value="BUNDLE">Paquete (combinación de servicios o productos)</option>
-      </Select>
-
-      <Input
-        label="Nombre"
-        required
-        value={form.name}
-        onChange={(e) => updateField('name', e.target.value)}
-        placeholder="Ej: Consulta Inicial 45 min"
-      />
-
-      <div className="form-grid-2">
-        <Input
-          label="Código interno"
-          value={form.sku}
-          onChange={(e) => updateField('sku', e.target.value)}
-          placeholder="Ej: SRV-CONS-45"
-        />
-        <Select
-          label="Categoría"
-          value={form.category_id}
-          onChange={(e) => updateField('category_id', e.target.value)}
-        >
-          <option value="">Sin categoría</option>
-          {categories.map((cat) => (
-            <option key={cat.id} value={cat.id}>
-              {cat.name}
-            </option>
-          ))}
-        </Select>
-      </div>
-
-      <div className="form-grid-2">
-        <Input
-          label="Precio base"
-          required
-          type="number"
-          min={0}
-          value={form.base_price}
-          onChange={(e) => updateField('base_price', e.target.value)}
-        />
-        <Select
-          label="Moneda"
-          value={form.currency}
-          onChange={(e) => updateField('currency', e.target.value)}
-        >
-          {currencyList.map((curr) => (
-            <option key={curr} value={curr}>
-              {curr}
-            </option>
-          ))}
-        </Select>
-      </div>
-
-      {form.item_type === 'SERVICE' && (
-        <div className="form-grid-2">
-          <Input
-            label="Duración (min)"
-            required
-            type="number"
-            min={1}
-            value={form.duration_minutes}
-            onChange={(e) => updateField('duration_minutes', e.target.value)}
-          />
-          <Input
-            label="Tiempo entre citas (min)"
-            type="number"
-            min={0}
-            value={form.buffer_minutes}
-            onChange={(e) => updateField('buffer_minutes', e.target.value)}
-          />
-        </div>
-      )}
-
-      {form.item_type === 'PRODUCT' && (
-        <div className="stack-sm">
-          <Input
-            label="Unidad de medida"
-            value={form.unit_of_measure}
-            onChange={(e) => updateField('unit_of_measure', e.target.value)}
-            placeholder="Unidad, ml, kg..."
-          />
-          <Checkbox
-            checked={form.track_inventory}
-            onChange={(e) => updateField('track_inventory', e.target.checked)}
-            label="Controlar stock"
-          />
-        </div>
-      )}
-
-      <Textarea
-        label="Descripción"
-        value={form.description}
-        onChange={(e) => updateField('description', e.target.value)}
-        placeholder="Detalle comercial del servicio o producto..."
-      />
-
-      {/* Imagen principal */}
-      <div className="catalog-media-section">
-        <span className="field-label">Imagen principal</span>
-        <div className="catalog-cover-row">
-          <div className="catalog-cover-preview">
-            <SafeCatalogImage
-              src={form.image_url}
-              alt={form.name.trim() || 'Imagen principal del ítem'}
-              fallbackSize={24}
-            />
-          </div>
-          <div className="stack-xs min-w-0">
-            <div className="row-xs row-wrap">
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                icon={<ImageIcon size={14} />}
-                disabled={saving}
-                onClick={() =>
-                  openMediaPicker({
-                    context: 'catalog',
-                    title: 'Imagen principal del ítem',
-                    allowUpload: canUploadMedia,
-                    onSelect: (url) => {
-                      updateField('image_url', url);
-                    },
-                  })
-                }
-              >
-                {canUploadMedia ? 'Elegir / Subir imagen' : 'Elegir imagen'}
-              </Button>
-              {form.image_url && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  icon={<Trash2 size={14} />}
-                  disabled={saving}
-                  onClick={() => updateField('image_url', '')}
-                >
-                  Quitar
-                </Button>
-              )}
-            </div>
-            <span className="text-xs text-muted">
-              Se muestra como portada del ítem en el catálogo.
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {/* Galería adicional */}
-      <div className="catalog-media-section">
-        <div className="row-between row-wrap gap-sm">
-          <span className="field-label">
-            Galería adicional ({form.gallery_urls.length} / {MAX_GALLERY_IMAGES})
-          </span>
-          {form.gallery_urls.length < MAX_GALLERY_IMAGES && (
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              icon={<Plus size={14} />}
-              disabled={saving}
-              onClick={() =>
-                openMediaPicker({
-                  context: 'catalog',
-                  title: 'Añadir imagen a la galería',
-                  allowUpload: canUploadMedia,
-                  onSelect: (url) => {
-                    const trimmed = url.trim();
-                    if (!trimmed) return;
-                    if (form.gallery_urls.includes(trimmed)) {
-                      toast.info('Esta imagen ya está en la galería.');
-                      return;
-                    }
-                    if (form.gallery_urls.length >= MAX_GALLERY_IMAGES) {
-                      toast.error(`Máximo ${MAX_GALLERY_IMAGES} imágenes en la galería.`);
-                      return;
-                    }
-                    updateField('gallery_urls', [...form.gallery_urls, trimmed]);
-                  },
-                })
-              }
-            >
-              Añadir imagen
-            </Button>
-          )}
-        </div>
-
-        {form.gallery_urls.length > 0 ? (
-          <div className="catalog-gallery-grid">
-            {form.gallery_urls.map((url, idx) => (
-              <div key={url} className="catalog-gallery-item">
-                <SafeCatalogImage
-                  src={url}
-                  alt={`Imagen adicional ${idx + 1}`}
-                  fallbackSize={18}
-                />
-                <button
-                  type="button"
-                  className="catalog-gallery-remove"
-                  disabled={saving}
-                  aria-label={`Quitar imagen ${idx + 1} de la galería`}
-                  title="Quitar imagen"
-                  onClick={() =>
-                    updateField(
-                      'gallery_urls',
-                      form.gallery_urls.filter((itemUrl) => itemUrl !== url),
-                    )
-                  }
-                >
-                  <X size={12} />
-                </button>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <span className="text-xs text-muted">
-            Opcional. Agrega hasta {MAX_GALLERY_IMAGES} imágenes secundarias.
-          </span>
-        )}
-      </div>
-
-      <div className="row-end">
-        <Button variant="secondary" type="button" onClick={onCancel} disabled={saving}>
-          Cancelar
-        </Button>
-        <Button variant="primary" type="submit" isLoading={saving}>
-          {initialItem ? 'Guardar cambios' : 'Crear ítem'}
-        </Button>
-      </div>
-    </form>
-  );
 }
 
 interface CategoryDrawerFormProps {
@@ -595,9 +211,11 @@ export function CatalogView({ user }: CatalogViewProps) {
   const { confirm } = useModal();
   const { toast } = useToast();
 
-  const [activeTab, setActiveTab] = useState<'catalog' | 'webhooks'>('catalog');
+  const [activeItem, setActiveItem] = useState<CatalogItem | 'new' | null>(null);
+  const [activeTab, setActiveTab] = useState<CatalogTab>('items');
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('ALL');
   const [searchItem, setSearchItem] = useState('');
+  const [searchCategory, setSearchCategory] = useState('');
   const [categories, setCategories] = useState<Category[]>([]);
   const [items, setItems] = useState<CatalogItem[]>([]);
   const [webhooks, setWebhooks] = useState<PublishWebhook[]>([]);
@@ -608,6 +226,7 @@ export function CatalogView({ user }: CatalogViewProps) {
   const [error, setError] = useState<string | null>(null);
 
   const dirtyRef = useRef(false);
+  const editorDirtyRef = useRef(false);
   const webhookRetryTimersRef = useRef<number[]>([]);
 
   const clearWebhookRetryTimers = useCallback(() => {
@@ -693,6 +312,16 @@ export function CatalogView({ user }: CatalogViewProps) {
     [categories],
   );
 
+  const itemCountByCategory = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of items) {
+      if (item.category_id) {
+        counts.set(item.category_id, (counts.get(item.category_id) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [items]);
+
   const filteredItems = useMemo(() => {
     const q = searchItem.trim().toLowerCase();
     if (!q) return items;
@@ -704,41 +333,38 @@ export function CatalogView({ user }: CatalogViewProps) {
     );
   }, [items, searchItem]);
 
-  const openItemDrawer = useCallback(
-    (item: CatalogItem | null) => {
-      dirtyRef.current = false;
-      openDrawer({
-        title: item ? 'Editar ítem' : 'Nuevo ítem del catálogo',
-        subtitle: item ? item.name : 'Configura un servicio, producto o paquete.',
-        size: 'md',
-        hasUnsavedChanges: () => dirtyRef.current,
-        content: (
-          <ItemDrawerForm
-            initialItem={item}
-            categories={categories}
-            defaultCurrency={settings.locale.currency}
-            canUploadMedia={canUploadCatalogMedia}
-            onDirtyChange={(dirty) => {
-              dirtyRef.current = dirty;
-            }}
-            onCancel={() => closeDrawer(false)}
-            onSaved={() => {
-              closeDrawer(true);
-              void loadData(typeFilter, { afterMutation: true });
-            }}
-          />
-        ),
-      });
+  const filteredCategories = useMemo(() => {
+    const q = searchCategory.trim().toLowerCase();
+    if (!q) return categories;
+    return categories.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        c.slug.toLowerCase().includes(q) ||
+        (c.description && c.description.toLowerCase().includes(q)),
+    );
+  }, [categories, searchCategory]);
+
+  const openItemEditor = useCallback((item: CatalogItem | null) => {
+    editorDirtyRef.current = false;
+    setActiveItem(item ?? 'new');
+  }, []);
+
+  const closeItemEditor = useCallback(
+    async (force = false) => {
+      if (!force && editorDirtyRef.current) {
+        const ok = await confirm({
+          title: 'Cambios sin guardar',
+          message: 'Tienes cambios sin guardar en este ítem. ¿Deseas salir y descartarlos?',
+          variant: 'danger',
+          confirmLabel: 'Salir sin guardar',
+          cancelLabel: 'Seguir editando',
+        });
+        if (!ok) return;
+      }
+      editorDirtyRef.current = false;
+      setActiveItem(null);
     },
-    [
-      openDrawer,
-      closeDrawer,
-      categories,
-      settings.locale.currency,
-      canUploadCatalogMedia,
-      loadData,
-      typeFilter,
-    ],
+    [confirm],
   );
 
   const openCategoryDrawer = useCallback(
@@ -830,13 +456,27 @@ export function CatalogView({ user }: CatalogViewProps) {
         header: 'Categoría',
         sortable: true,
         sortValue: (c) => c.name,
-        render: (c) => <span className="font-semibold">{c.name}</span>,
+        render: (c) => (
+          <div className="stack-xs min-w-0">
+            <span className="font-semibold truncate">{c.name}</span>
+            <span className="text-xs text-muted truncate">/{c.slug}</span>
+          </div>
+        ),
       },
       {
         key: 'description',
         header: 'Descripción',
         hideOnMobile: true,
         render: (c) => <span className="text-sm text-muted">{c.description ?? '—'}</span>,
+      },
+      {
+        key: 'items_count',
+        header: 'Ítems',
+        hideOnMobile: true,
+        render: (c) => {
+          const count = itemCountByCategory.get(c.id) ?? 0;
+          return <StatusBadge label={`${count}`} tone="gray" />;
+        },
       },
       {
         key: 'status',
@@ -880,7 +520,7 @@ export function CatalogView({ user }: CatalogViewProps) {
           ]
         : []),
     ],
-    [busyRowId, canWrite, openCategoryDrawer, handleDeleteCategory],
+    [busyRowId, canWrite, itemCountByCategory, openCategoryDrawer, handleDeleteCategory],
   );
 
   const itemColumns = useMemo<DataTableColumn<CatalogItem>[]>(
@@ -896,7 +536,15 @@ export function CatalogView({ user }: CatalogViewProps) {
               <SafeCatalogImage src={i.image_url} alt={i.name} fallbackSize={18} />
             </div>
             <div className="stack-xs min-w-0">
-              <span className="font-semibold truncate">{i.name}</span>
+              <div className="row-xs row-wrap">
+                <span className="font-semibold truncate">{i.name}</span>
+                {i.variants && i.variants.length > 0 && (
+                  <StatusBadge
+                    label={`${i.variants.length} ${i.variants.length === 1 ? 'variante' : 'variantes'}`}
+                    tone="gray"
+                  />
+                )}
+              </div>
               {(i.sku || (i.gallery_urls && i.gallery_urls.length > 0)) && (
                 <span className="text-xs text-muted truncate">
                   {i.sku ? `Código: ${i.sku}` : ''}
@@ -970,7 +618,7 @@ export function CatalogView({ user }: CatalogViewProps) {
                     variant="secondary"
                     size="sm"
                     icon={<Pencil size={13} />}
-                    onClick={() => openItemDrawer(i)}
+                    onClick={() => openItemEditor(i)}
                     aria-label={`Editar ${i.name}`}
                     title="Editar"
                   />
@@ -990,7 +638,7 @@ export function CatalogView({ user }: CatalogViewProps) {
           ]
         : []),
     ],
-    [busyRowId, canWrite, categoryMap, openItemDrawer, handleDeleteItem],
+    [busyRowId, canWrite, categoryMap, openItemEditor, handleDeleteItem],
   );
 
   const catalogImportFields = useMemo<ImportFieldDefinition[]>(() => {
@@ -1159,7 +807,10 @@ export function CatalogView({ user }: CatalogViewProps) {
 
             const rawBuffer = (values.buffer_minutes ?? '').trim();
             const bufferMinutes = rawBuffer ? Number.parseInt(rawBuffer, 10) : undefined;
-            if (bufferMinutes !== undefined && (!Number.isFinite(bufferMinutes) || bufferMinutes < 0)) {
+            if (
+              bufferMinutes !== undefined &&
+              (!Number.isFinite(bufferMinutes) || bufferMinutes < 0)
+            ) {
               return {
                 error: { field: 'buffer_minutes', message: 'Buffer debe ser >= 0.' },
               };
@@ -1167,9 +818,15 @@ export function CatalogView({ user }: CatalogViewProps) {
 
             const rawTax = (values.tax_rate_bps ?? '').trim();
             const taxRateBps = rawTax ? Number.parseInt(rawTax, 10) : undefined;
-            if (taxRateBps !== undefined && (!Number.isFinite(taxRateBps) || taxRateBps < 0 || taxRateBps > 10000)) {
+            if (
+              taxRateBps !== undefined &&
+              (!Number.isFinite(taxRateBps) || taxRateBps < 0 || taxRateBps > 10000)
+            ) {
               return {
-                error: { field: 'tax_rate_bps', message: 'Impuesto (bps) debe estar entre 0 y 10000.' },
+                error: {
+                  field: 'tax_rate_bps',
+                  message: 'Impuesto (bps) debe estar entre 0 y 10000.',
+                },
               };
             }
 
@@ -1192,7 +849,10 @@ export function CatalogView({ user }: CatalogViewProps) {
             const currency = ((values.currency ?? '').trim() || defaultCurrency).toUpperCase();
             if (!/^[A-Z]{3}$/.test(currency)) {
               return {
-                error: { field: 'currency', message: `Moneda inválida '${currency}' (usa 3 letras ISO 4217).` },
+                error: {
+                  field: 'currency',
+                  message: `Moneda inválida '${currency}' (usa 3 letras ISO 4217).`,
+                },
               };
             }
 
@@ -1229,7 +889,14 @@ export function CatalogView({ user }: CatalogViewProps) {
         />
       ),
     });
-  }, [openDrawer, closeDrawer, catalogImportFields, settings.locale.currency, loadData, typeFilter]);
+  }, [
+    openDrawer,
+    closeDrawer,
+    catalogImportFields,
+    settings.locale.currency,
+    loadData,
+    typeFilter,
+  ]);
 
   const handleExportItems = useCallback(
     async (format: 'xlsx' | 'csv') => {
@@ -1308,16 +975,40 @@ export function CatalogView({ user }: CatalogViewProps) {
     [exporting, searchItem, typeFilter, categoryMap, toast],
   );
 
+  // Full-page workspace editor (same UX pattern as Blog & Gallery)
+  if (activeItem !== null) {
+    return (
+      <CatalogItemEditor
+        initialItem={activeItem === 'new' ? null : activeItem}
+        categories={categories}
+        defaultCurrency={settings.locale.currency}
+        canWrite={canWrite}
+        canUploadMedia={canUploadCatalogMedia}
+        onDirtyChange={(dirty) => {
+          editorDirtyRef.current = dirty;
+        }}
+        onSaved={() => {
+          void loadData(typeFilter, { afterMutation: true });
+        }}
+        onDeleted={() => {
+          void loadData(typeFilter, { afterMutation: true });
+        }}
+        onClose={(force) => void closeItemEditor(Boolean(force))}
+      />
+    );
+  }
+
   return (
     <div className="stack-lg">
       <div className="page-header">
         <div>
           <h1 className="page-title">Catálogo</h1>
           <p className="page-subtitle">
-            Organiza tus categorías, servicios agendables, productos y paquetes.
+            Administra tus productos, servicios agendables, variantes y categorías.
           </p>
         </div>
-        {(canWrite || canExport) && activeTab === 'catalog' && (
+
+        {activeTab === 'items' && (canWrite || canExport) && (
           <div className="page-actions row-wrap">
             {canExport && (
               <ExportMenuButton onExport={handleExportItems} isLoading={exporting} />
@@ -1332,28 +1023,31 @@ export function CatalogView({ user }: CatalogViewProps) {
               </Button>
             )}
             {canWrite && (
-              <>
-                <Button
-                  variant="secondary"
-                  icon={<FolderPlus size={15} />}
-                  onClick={() => openCategoryDrawer(null)}
-                >
-                  Nueva categoría
-                </Button>
-                <Button
-                  variant="primary"
-                  icon={<Plus size={15} />}
-                  onClick={() => openItemDrawer(null)}
-                >
-                  Nuevo ítem
-                </Button>
-              </>
+              <Button
+                variant="primary"
+                icon={<Plus size={15} />}
+                onClick={() => openItemEditor(null)}
+              >
+                Nuevo ítem
+              </Button>
             )}
+          </div>
+        )}
+
+        {activeTab === 'categories' && canWrite && (
+          <div className="page-actions row-wrap">
+            <Button
+              variant="primary"
+              icon={<FolderPlus size={15} />}
+              onClick={() => openCategoryDrawer(null)}
+            >
+              Nueva categoría
+            </Button>
           </div>
         )}
       </div>
 
-      {activeTab === 'catalog' && canWriteWebhooks && (
+      {activeTab !== 'webhooks' && canWriteWebhooks && (
         <PendingPublishBanner
           webhooks={webhooks}
           canPublish={canWriteWebhooks}
@@ -1363,18 +1057,29 @@ export function CatalogView({ user }: CatalogViewProps) {
         />
       )}
 
-      {canReadWebhooks && (
-        <div className="content-tabs" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'catalog'}
-            className={`content-tab ${activeTab === 'catalog' ? 'is-active' : ''}`}
-            onClick={() => setActiveTab('catalog')}
-          >
-            <Package size={15} />
-            <span>Categorías e Ítems</span>
-          </button>
+      {/* Navigation Tabs (matching Blog / ContentView) */}
+      <div className="content-tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'items'}
+          className={`content-tab ${activeTab === 'items' ? 'is-active' : ''}`}
+          onClick={() => setActiveTab('items')}
+        >
+          <Package size={15} />
+          <span>Productos y Servicios ({items.length})</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'categories'}
+          className={`content-tab ${activeTab === 'categories' ? 'is-active' : ''}`}
+          onClick={() => setActiveTab('categories')}
+        >
+          <Folder size={15} />
+          <span>Categorías ({categories.length})</span>
+        </button>
+        {canReadWebhooks && (
           <button
             type="button"
             role="tab"
@@ -1385,8 +1090,8 @@ export function CatalogView({ user }: CatalogViewProps) {
             <Webhook size={15} />
             <span>Deploy Hooks (SSG)</span>
           </button>
-        </div>
-      )}
+        )}
+      </div>
 
       {error && (
         <div className="alert-banner alert-banner-danger" role="alert">
@@ -1394,7 +1099,80 @@ export function CatalogView({ user }: CatalogViewProps) {
         </div>
       )}
 
-      {activeTab === 'webhooks' && canReadWebhooks ? (
+      {activeTab === 'items' && (
+        <DataTable<CatalogItem>
+          columns={itemColumns}
+          data={filteredItems}
+          rowKey={(i) => i.id}
+          isLoading={loading}
+          searchValue={searchItem}
+          onSearchChange={setSearchItem}
+          searchPlaceholder="Buscar por nombre o código..."
+          toolbar={
+            <div className="filter-pills">
+              {(['ALL', 'PRODUCT', 'SERVICE', 'BUNDLE'] as TypeFilter[]).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  className={`pill-btn ${typeFilter === tab ? 'active' : ''}`}
+                  onClick={() => setTypeFilter(tab)}
+                >
+                  {TYPE_FILTER_LABEL[tab]}
+                </button>
+              ))}
+            </div>
+          }
+          emptyTitle="Sin elementos en el catálogo"
+          emptyDescription="Crea tu primer producto, servicio o paquete para comenzar."
+          emptyIcon={<Package size={22} />}
+          emptyAction={
+            canWrite ? (
+              <Button
+                variant="primary"
+                size="sm"
+                icon={<Plus size={14} />}
+                onClick={() => openItemEditor(null)}
+              >
+                Nuevo ítem
+              </Button>
+            ) : undefined
+          }
+        />
+      )}
+
+      {activeTab === 'categories' && (
+        <DataTable<Category>
+          columns={categoryColumns}
+          data={filteredCategories}
+          rowKey={(c) => c.id}
+          isLoading={loading}
+          skeletonRows={4}
+          searchValue={searchCategory}
+          onSearchChange={setSearchCategory}
+          searchPlaceholder="Buscar categorías..."
+          emptyTitle="Sin categorías"
+          emptyDescription={
+            canWrite
+              ? 'Crea categorías para agrupar tus productos y servicios.'
+              : 'Aún no hay categorías disponibles en el catálogo.'
+          }
+          emptyIcon={<Folder size={22} />}
+          emptyAction={
+            canWrite ? (
+              <Button
+                variant="primary"
+                size="sm"
+                icon={<FolderPlus size={14} />}
+                onClick={() => openCategoryDrawer(null)}
+              >
+                Nueva categoría
+              </Button>
+            ) : undefined
+          }
+        />
+      )}
+
+      {activeTab === 'webhooks' && canReadWebhooks && (
         <DeployHooksPanel
           title="Deploy Hooks del Catálogo (SSG)"
           subtitle="Reconstruye tu sitio web cuando cambian precios, servicios, categorías o variantes."
@@ -1415,85 +1193,6 @@ export function CatalogView({ user }: CatalogViewProps) {
           onFlushAll={() => bffClient.flushCatalogWebhooks()}
           onFlushOne={(id) => bffClient.flushCatalogWebhook(id)}
         />
-      ) : (
-        <>
-
-      <div className="stack-sm">
-        <div className="row-between">
-          <h2 className="card-title">Categorías ({categories.length})</h2>
-        </div>
-        <DataTable<Category>
-          columns={categoryColumns}
-          data={categories}
-          rowKey={(c) => c.id}
-          isLoading={loading}
-          skeletonRows={3}
-          emptyTitle="Sin categorías"
-          emptyDescription={
-            canWrite
-              ? 'Crea categorías para agrupar tus servicios y productos.'
-              : 'Aún no hay categorías disponibles en el catálogo.'
-          }
-          emptyIcon={<Folder size={22} />}
-          emptyAction={
-            canWrite ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                icon={<FolderPlus size={14} />}
-                onClick={() => openCategoryDrawer(null)}
-              >
-                Nueva categoría
-              </Button>
-            ) : undefined
-          }
-        />
-      </div>
-
-      <div className="stack-sm">
-        <div className="row-between">
-          <h2 className="card-title">Servicios y productos ({filteredItems.length})</h2>
-        </div>
-        <DataTable<CatalogItem>
-          columns={itemColumns}
-          data={filteredItems}
-          rowKey={(i) => i.id}
-          isLoading={loading}
-          searchValue={searchItem}
-          onSearchChange={setSearchItem}
-          searchPlaceholder="Buscar por nombre o código..."
-          toolbar={
-            <div className="filter-pills">
-              {(['ALL', 'SERVICE', 'PRODUCT', 'BUNDLE'] as TypeFilter[]).map((tab) => (
-                <button
-                  key={tab}
-                  type="button"
-                  className={`pill-btn ${typeFilter === tab ? 'active' : ''}`}
-                  onClick={() => setTypeFilter(tab)}
-                >
-                  {TYPE_FILTER_LABEL[tab]}
-                </button>
-              ))}
-            </div>
-          }
-          emptyTitle="Sin elementos en el catálogo"
-          emptyDescription="No hay ítems que coincidan con el filtro seleccionado."
-          emptyIcon={<Package size={22} />}
-          emptyAction={
-            canWrite ? (
-              <Button
-                variant="primary"
-                size="sm"
-                icon={<Plus size={14} />}
-                onClick={() => openItemDrawer(null)}
-              >
-                Nuevo ítem
-              </Button>
-            ) : undefined
-          }
-        />
-      </div>
-        </>
       )}
     </div>
   );

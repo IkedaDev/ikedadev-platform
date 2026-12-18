@@ -1,6 +1,8 @@
 use crate::application::rbac::{require_webhooks_read, require_webhooks_write};
 use crate::domain::models::{PublishWebhook, WebhookEvent};
-use crate::domain::ports::{CreateWebhookData, UpdateWebhookData, WebhookRepository};
+use crate::domain::ports::{
+    CreateWebhookData, ScheduledFlushDecision, UpdateWebhookData, WebhookRepository,
+};
 use crate::domain::services::{validate_webhook_events, validate_webhook_target_url};
 use chrono::Utc;
 use ikeda_core::error::AppError;
@@ -48,6 +50,8 @@ fn validate_webhook_events_against_features(
             ctx.require_feature("blog")?;
         } else if ev.starts_with("section.") {
             ctx.require_feature("site_sections")?;
+        } else if ev.starts_with("gallery.") {
+            ctx.require_feature("gallery")?;
         }
     }
     Ok(())
@@ -67,6 +71,13 @@ fn default_webhook_events_for_context(ctx: &TenantContext) -> Vec<String> {
             "section.published".to_string(),
             "section.updated".to_string(),
             "section.unpublished".to_string(),
+        ]);
+    }
+    if ctx.has_feature("gallery") {
+        events.extend([
+            "gallery.published".to_string(),
+            "gallery.updated".to_string(),
+            "gallery.unpublished".to_string(),
         ]);
     }
     events
@@ -313,23 +324,75 @@ pub async fn flush_webhook_by_id(
     })
 }
 
-/// Executes an atomic claim + delivery for a delayed flush (invoked by QStash callback or local timer).
+/// Executes an atomic claim-or-defer evaluation for a delayed flush (invoked by QStash callback or local timer).
+/// If additional changes arrived within the sliding window, defers once and schedules a new flush;
+/// if scheduling fails, compensates `scheduled_for = NULL` and returns the error so QStash retries.
 pub async fn execute_scheduled_flush(
     repo: &dyn WebhookRepository,
+    scheduler: &dyn WebhookDelayScheduler,
     payload: WebhookFlushPayload,
 ) -> Result<WebhookFlushSummary, AppError> {
     let mut results = Vec::new();
-    if let Some((hook, flushed_changes)) = repo
-        .claim_pending_by_id(payload.tenant_id, payload.webhook_id)
+    match repo
+        .claim_or_defer_scheduled_flush(payload.tenant_id, payload.webhook_id)
         .await?
     {
-        results.push(deliver_claimed_webhook(repo, hook, flushed_changes, "debounced").await);
-    } else {
-        tracing::info!(
-            tenant_id = %payload.tenant_id,
-            webhook_id = %payload.webhook_id,
-            "Scheduled content webhook flush was already published (no-op)"
-        );
+        ScheduledFlushDecision::Claimed {
+            webhook,
+            flushed_changes,
+        } => {
+            results
+                .push(deliver_claimed_webhook(repo, webhook, flushed_changes, "debounced").await);
+        }
+        ScheduledFlushDecision::Defer {
+            delay_seconds,
+            scheduled_for,
+        } => {
+            if let Err(err) = scheduler
+                .schedule_flush(payload.clone(), delay_seconds)
+                .await
+            {
+                tracing::warn!(
+                    tenant_id = %payload.tenant_id,
+                    webhook_id = %payload.webhook_id,
+                    delay_seconds,
+                    error = %err,
+                    "Failed to schedule deferred content webhook flush; compensating scheduled_for"
+                );
+                if let Err(comp_err) = repo
+                    .clear_scheduled_for(payload.tenant_id, payload.webhook_id, Some(scheduled_for))
+                    .await
+                {
+                    tracing::warn!(
+                        tenant_id = %payload.tenant_id,
+                        webhook_id = %payload.webhook_id,
+                        error = %comp_err,
+                        "Failed to compensate scheduled_for after deferred schedule error"
+                    );
+                }
+                return Err(err);
+            }
+            tracing::info!(
+                tenant_id = %payload.tenant_id,
+                webhook_id = %payload.webhook_id,
+                delay_seconds,
+                "Deferred content webhook flush due to sliding debounce activity"
+            );
+        }
+        ScheduledFlushDecision::AlreadyDeferred => {
+            tracing::info!(
+                tenant_id = %payload.tenant_id,
+                webhook_id = %payload.webhook_id,
+                "Duplicate/retry content webhook callback already covered by active deferral (no-op)"
+            );
+        }
+        ScheduledFlushDecision::AlreadyFlushed => {
+            tracing::info!(
+                tenant_id = %payload.tenant_id,
+                webhook_id = %payload.webhook_id,
+                "Scheduled content webhook flush was already published (no-op)"
+            );
+        }
     }
 
     Ok(WebhookFlushSummary {
@@ -349,7 +412,7 @@ pub async fn handle_qstash_flush_callback(
     let payload: WebhookFlushPayload = serde_json::from_slice(raw_body)
         .map_err(|e| AppError::BadRequest(format!("Invalid webhook flush payload: {e}")))?;
 
-    execute_scheduled_flush(repo, payload).await
+    execute_scheduled_flush(repo, scheduler, payload).await
 }
 
 /// Core hybrid event handler executed asynchronously (fire-and-forget, never blocks mutations).
@@ -425,8 +488,19 @@ async fn handle_event_for_hooks(
                                 webhook_id = %hook.id,
                                 event = event_name,
                                 error = %err,
-                                "Failed to schedule debounced deploy hook flush; pending changes remain recoverable via manual flush"
+                                "Failed to schedule debounced deploy hook flush; clearing scheduled_for so subsequent changes can re-schedule"
                             );
+                            if let Err(comp_err) = webhook_repo
+                                .clear_scheduled_for(tenant_id, hook.id, None)
+                                .await
+                            {
+                                tracing::warn!(
+                                    tenant_id = %tenant_id,
+                                    webhook_id = %hook.id,
+                                    error = %comp_err,
+                                    "Failed to clear scheduled_for after initial schedule error"
+                                );
+                            }
                         }
                     }
                     Ok(Some((false, _))) | Ok(None) => {}
@@ -491,6 +565,36 @@ pub fn dispatch_section_webhooks_async(
             "tenant_id": tenant_id,
             "section_id": section_id,
             "section_key": section_key,
+            "timestamp": Utc::now().to_rfc3339(),
+        });
+        handle_event_for_hooks(
+            webhook_repo,
+            webhook_scheduler,
+            tenant_id,
+            event_name,
+            payload,
+        )
+        .await;
+    });
+}
+
+/// Fires/queues all active tenant Deploy Hooks subscribed to a `gallery.*` event asynchronously.
+pub fn dispatch_gallery_webhooks_async(
+    webhook_repo: Arc<dyn WebhookRepository>,
+    webhook_scheduler: Arc<dyn WebhookDelayScheduler>,
+    tenant_id: Uuid,
+    event: WebhookEvent,
+    gallery_id: Uuid,
+    slug: String,
+) {
+    tokio::spawn(async move {
+        let event_name = event.as_str();
+        let payload = serde_json::json!({
+            "event": event_name,
+            "service": "content",
+            "tenant_id": tenant_id,
+            "gallery_id": gallery_id,
+            "slug": slug,
             "timestamp": Utc::now().to_rfc3339(),
         });
         handle_event_for_hooks(

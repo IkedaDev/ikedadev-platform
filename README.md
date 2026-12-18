@@ -123,7 +123,7 @@ CREATE POLICY tenant_isolation_<tabla> ON <tabla>
 
 ### 🔑 Taxonomía de Scopes Granulares y Módulos Comerciales (`1 API : N Módulos`)
 
-La plataforma desacopla el **servicio técnico (API)** del **módulo comercial (`tenants.config.features`)** aplicando defensa en 3 capas (`portal/web`, `portal/bff` `requireFeature`, y Rust `ctx.require_feature(...)` → `403 MODULE_DISABLED`), 100% stateless desde el claim `features` del JWT o `tenant_features` de `authenticate_api_key`. En `content-api`, **`blog`** y **`site_sections`** se habilitan y comercializan de forma independiente (con fallback legacy desde `features.content`).
+La plataforma desacopla el **servicio técnico (API)** del **módulo comercial (`tenants.config.features`)** aplicando defensa en 3 capas (`portal/web`, `portal/bff` `requireFeature`, y Rust `ctx.require_feature(...)` → `403 MODULE_DISABLED`), 100% stateless desde el claim `features` del JWT o `tenant_features` de `authenticate_api_key`. En `content-api`, **`blog`**, **`site_sections`** y **`gallery`** (opt-in, default `false`) se habilitan y comercializan de forma independiente (con fallback legacy desde `features.content` solo para `blog` y `site_sections`).
 
 `POST /v1/api-keys` exige al menos 1 scope válido perteneciente a la whitelist oficial (`GET /v1/api-keys/scopes`), valida que los módulos asociados estén activos en el tenant (`403 MODULE_DISABLED`) y prohíbe emitir scopes administrativos o comodín (`tenant:admin`, `platform:admin`, `*`):
 
@@ -131,7 +131,8 @@ La plataforma desacopla el **servicio técnico (API)** del **módulo comercial (
 | :--- | :--- | :--- | :--- | :--- |
 | **`content-api`** | `blog` | **Blog** (Artículos, Revisiones, Taxonomías) | `content:blog:read`, `content:blog:write`, `content:blog:publish` | `content:read`, `content:write`, `content:publish` (subordinados a `blog: true`) |
 | **`content-api`** | `site_sections` | **Mi Sitio Web** (`site_sections`) | `content:sections:read`, `content:sections:write`, `content:sections:publish` | `content:read`, `content:write`, `content:publish` (subordinados a `site_sections: true`) |
-| **`content-api`** | `blog` o `site_sections` | **Deploy Hooks** (Webhooks SSG) | `content:webhooks:read`, `content:webhooks:write` | `content:read` (lectura), `content:publish` (lectura y escritura); eventos `article.*`/`section.*` validados por módulo |
+| **`content-api`** | `gallery` (opt-in) | **Galería** (`galleries` + `gallery_items`) | `content:gallery:read`, `content:gallery:write`, `content:gallery:publish` | `content:read`, `content:write`, `content:publish` (subordinados a `gallery: true`) |
+| **`content-api`** | `blog`, `site_sections` o `gallery` | **Deploy Hooks** (Webhooks SSG) | `content:webhooks:read`, `content:webhooks:write` | `content:read` (lectura), `content:publish` (lectura y escritura); eventos `article.*`/`section.*`/`gallery.*` validados por módulo |
 | **`media-api`** | `media` | Biblioteca de Medios | `media:read`, `media:write`, `media:delete` | `tenant:admin` / `platform:admin` (requerido en contexto `branding`) |
 | **`crm-api`** | `crm` | Clientes | `crm:read`, `crm:write` | `tenant:admin` / `platform:admin` |
 | **`catalog-api`** | `catalog` | Categorías, Ítems, Variantes y Deploy Hooks | `catalog:read`, `catalog:write`, `catalog:webhooks:read`, `catalog:webhooks:write` | `tenant:admin` / `platform:admin` |

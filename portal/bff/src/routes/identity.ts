@@ -37,6 +37,10 @@ const ALLOWED_API_KEY_SCOPES = new Set<string>([
   'content:sections:read',
   'content:sections:write',
   'content:sections:publish',
+  // Content — Gallery
+  'content:gallery:read',
+  'content:gallery:write',
+  'content:gallery:publish',
   // Content — Deploy Hooks
   'content:webhooks:read',
   'content:webhooks:write',

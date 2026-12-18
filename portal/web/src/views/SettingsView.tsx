@@ -24,6 +24,8 @@ import type {
 import { BrandLogo, Button, Checkbox, Input, Select, StatusBadge, formatMoney, useToast } from '../ui';
 import { usePermissions } from '../auth/permissions';
 import { useMediaPicker } from '../components/shared/MediaPickerModal';
+import { MediaDropzone } from '../components/shared/MediaDropzone';
+import { filterDroppedFiles, uploadPreparedMediaFile } from '../utils/mediaUpload';
 import { sanitizeLogoUrl } from '../utils/url';
 
 interface SettingsViewProps {
@@ -105,6 +107,11 @@ const FEATURE_MODULES: Array<{
     description: 'Secciones dinámicas y variables estáticas de tu sitio público.',
   },
   {
+    key: 'gallery',
+    label: 'Galería',
+    description: 'Álbumes fotográficos e imágenes públicas para tu sitio web.',
+  },
+  {
     key: 'media',
     label: 'Biblioteca de Medios',
     description: 'Gestión de imágenes, logotipos y activos digitales del negocio.',
@@ -133,6 +140,38 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
   const [locale, setLocale] = useState<TenantLocale>({ ...settings.locale });
   const [features, setFeatures] = useState<TenantFeatures>({ ...settings.features });
   const [saving, setSaving] = useState(false);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+
+  const canDropBrandingLogo = canEditSettings && canWriteMediaContext('branding');
+
+  const handleLogoDrop = async (files: File[]) => {
+    if (!canDropBrandingLogo || saving || uploadingLogo) return;
+    const filtered = filterDroppedFiles(files, {
+      multiple: false,
+      disabled: !canDropBrandingLogo,
+      isUploading: uploadingLogo,
+    });
+    if (filtered.ignoredExtraCount > 0) {
+      toast.info('El logotipo acepta 1 sola imagen; se subirá la primera imagen válida.');
+    }
+    if (filtered.accepted.length === 0) {
+      toast.error(filtered.rejected[0]?.reason ?? 'Archivo no válido.');
+      return;
+    }
+
+    setUploadingLogo(true);
+    try {
+      const { asset } = await uploadPreparedMediaFile(filtered.accepted[0], 'branding');
+      updateBrandingField('logoUrl', asset.public_url);
+      toast.success('Logotipo subido correctamente. Guarda los cambios para aplicarlo.');
+    } catch (err) {
+      if (!(err instanceof BffApiError && err.notified)) {
+        toast.error(err instanceof Error ? err.message : 'No se pudo subir el logotipo.');
+      }
+    } finally {
+      setUploadingLogo(false);
+    }
+  };
   const [copiedLink, setCopiedLink] = useState(false);
 
   const syncedOnceRef = useRef(false);
@@ -189,10 +228,16 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
 
   const handleToggleFeature = (key: keyof TenantFeatures) => {
     if (!canEditModules) return;
-    setFeatures((prev) => ({
-      ...prev,
-      [key]: !prev[key],
-    }));
+    setFeatures((prev) => {
+      const currentlyOn =
+        key === 'gallery' || key === 'billing' || key === 'notifications'
+          ? prev[key] === true
+          : prev[key] !== false;
+      return {
+        ...prev,
+        [key]: !currentlyOn,
+      };
+    });
     onDirtyChange?.(true);
   };
 
@@ -259,8 +304,14 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
     }
   };
 
+  const isFeatureOn = (key: keyof TenantFeatures): boolean => {
+    if (key === 'gallery' || key === 'billing' || key === 'notifications') {
+      return features[key] === true;
+    }
+    return features[key] !== false;
+  };
   const displayName = branding.displayName.trim() || 'Kropy';
-  const enabledCount = FEATURE_MODULES.filter((mod) => features[mod.key] !== false).length;
+  const enabledCount = FEATURE_MODULES.filter((mod) => isFeatureOn(mod.key)).length;
   const safePrimarySwatch = HEX_REGEX.test(branding.primaryColor)
     ? branding.primaryColor
     : KROPY_DEFAULT_BRANDING.primaryColor;
@@ -358,41 +409,58 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
                 </Select>
               </div>
 
-              <div className="input-action-row">
-                <Input
-                  label="URL del logotipo"
-                  type="url"
-                  value={branding.logoUrl}
-                  onChange={(e) => updateBrandingField('logoUrl', e.target.value)}
-                  placeholder="https://tunegocio.com/logo.png"
-                  hint="Si lo dejas vacío o la imagen no carga, mostraremos tus iniciales."
-                  error={
-                    branding.logoUrl.trim() && !sanitizeLogoUrl(branding.logoUrl)
-                      ? 'Usa una URL https:// o una ruta relativa válida (/logo.png)'
-                      : undefined
-                  }
-                  disabled={!canEditSettings}
-                />
-                {canEditSettings && (
-                  <Button
-                    type="button"
-                    size="md"
-                    variant="secondary"
-                    className="input-action-btn"
-                    icon={<ImageIcon size={15} />}
-                    onClick={() =>
-                      openMediaPicker({
-                        context: 'branding',
-                        title: 'Seleccionar logotipo del negocio',
-                        allowUpload: canWriteMediaContext('branding'),
-                        onSelect: (url) => updateBrandingField('logoUrl', url),
-                      })
+              <MediaDropzone
+                variant="overlay"
+                multiple={false}
+                disabled={!canDropBrandingLogo || saving}
+                isUploading={uploadingLogo}
+                uploadingLabel="Optimizando y subiendo logotipo..."
+                overlayLabel="Suelta el logotipo aquí para subirlo"
+                onFilesSelected={(files) => {
+                  void handleLogoDrop(files);
+                }}
+              >
+                <div className="input-action-row">
+                  <Input
+                    label="URL del logotipo"
+                    type="url"
+                    value={branding.logoUrl}
+                    onChange={(e) => updateBrandingField('logoUrl', e.target.value)}
+                    placeholder="https://tunegocio.com/logo.png"
+                    hint={
+                      canDropBrandingLogo
+                        ? 'Arrastra tu logotipo aquí, elige de la galería o pega una URL.'
+                        : 'Si lo dejas vacío o la imagen no carga, mostraremos tus iniciales.'
                     }
-                  >
-                    Galería
-                  </Button>
-                )}
-              </div>
+                    error={
+                      branding.logoUrl.trim() && !sanitizeLogoUrl(branding.logoUrl)
+                        ? 'Usa una URL https:// o una ruta relativa válida (/logo.png)'
+                        : undefined
+                    }
+                    disabled={!canEditSettings}
+                  />
+                  {canEditSettings && (
+                    <Button
+                      type="button"
+                      size="md"
+                      variant="secondary"
+                      className="input-action-btn"
+                      icon={<ImageIcon size={15} />}
+                      disabled={uploadingLogo}
+                      onClick={() =>
+                        openMediaPicker({
+                          context: 'branding',
+                          title: 'Seleccionar logotipo del negocio',
+                          allowUpload: canWriteMediaContext('branding'),
+                          onSelect: (url) => updateBrandingField('logoUrl', url),
+                        })
+                      }
+                    >
+                      Galería
+                    </Button>
+                  )}
+                </div>
+              </MediaDropzone>
 
               <div className="field">
                 <span className="field-label">Paletas sugeridas</span>
@@ -570,7 +638,7 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
 
             <div className="module-toggle-grid">
               {FEATURE_MODULES.map((mod) => {
-                const enabled = features[mod.key] !== false;
+                const enabled = isFeatureOn(mod.key);
                 return (
                   <div
                     key={mod.key}

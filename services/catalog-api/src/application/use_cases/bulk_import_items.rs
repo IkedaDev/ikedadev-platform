@@ -367,6 +367,7 @@ impl BulkImportCatalogItemsUseCase {
                 details,
                 is_active: input.is_active.unwrap_or(true),
                 metadata: input.metadata.unwrap_or_else(|| serde_json::json!({})),
+                option_schema: Vec::new(),
             },
             self.allow_http_urls,
         )

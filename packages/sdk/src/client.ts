@@ -6,10 +6,13 @@ import {
   IkedaValidationError,
 } from './errors.js';
 import { HttpClient, assertUuid, type HttpClientConfig } from './http.js';
+import { BookingsModule } from './modules/bookings.js';
 import { CatalogModule } from './modules/catalog.js';
 import { ContentModule } from './modules/content.js';
+import { CrmModule } from './modules/crm.js';
 import { EventsModule } from './modules/events.js';
 import { IdentityModule } from './modules/identity.js';
+import { MediaModule } from './modules/media.js';
 import type { GetSiteStatusOptions, SiteStatusResult } from './types/identity.js';
 
 export type IkedaClientConfig = HttpClientConfig;
@@ -26,6 +29,9 @@ export class IkedaClient {
   public readonly catalog: CatalogModule;
   public readonly identity: IdentityModule;
   public readonly events: EventsModule;
+  public readonly crm: CrmModule;
+  public readonly bookings: BookingsModule;
+  public readonly media: MediaModule;
 
   constructor(config: IkedaClientConfig) {
     this.http = new HttpClient(config);
@@ -33,6 +39,9 @@ export class IkedaClient {
     this.catalog = new CatalogModule(this.http);
     this.identity = new IdentityModule(this.http);
     this.events = new EventsModule(this.http);
+    this.crm = new CrmModule(this.http);
+    this.bookings = new BookingsModule(this.http);
+    this.media = new MediaModule(this.http);
   }
 
   /**

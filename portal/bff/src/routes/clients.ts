@@ -317,6 +317,9 @@ clientsRoutes.delete('/tags/:id', async (c) => {
 // POST /api/clients/search
 clientsRoutes.post('/search', async (c) => {
   const ctx = getCtx(c);
+  if (!canReadCrm(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para consultar clientes.');
+  }
   const body = (await c.req.json().catch(() => ({}))) as Criteria;
   const result = await crmClient.searchClients(body, ctx);
   return c.json(result);

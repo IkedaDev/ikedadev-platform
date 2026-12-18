@@ -1,4 +1,6 @@
-use crate::domain::models::{MediaAsset, MediaContext, TenantQuotaLimits};
+use crate::domain::models::{
+    AssetKind, MediaAsset, MediaContext, MediaVisibility, TenantQuotaLimits,
+};
 use async_trait::async_trait;
 use ikeda_core::criteria::Criteria;
 use ikeda_core::error::AppError;
@@ -10,6 +12,8 @@ pub struct CreatePendingMediaData {
     pub tenant_id: Uuid,
     pub storage_provider: String,
     pub context: MediaContext,
+    pub asset_kind: AssetKind,
+    pub visibility: MediaVisibility,
     pub file_name: String,
     pub storage_key: String,
     pub public_url: String,
@@ -20,6 +24,7 @@ pub struct CreatePendingMediaData {
 
 #[derive(Debug, Clone)]
 pub struct ConfirmMediaData {
+    pub verified_size_bytes: i64,
     pub alt_text: Option<String>,
     pub width: Option<i32>,
     pub height: Option<i32>,
@@ -41,6 +46,13 @@ pub struct GeneratedPresignedPut {
     pub expires_in_secs: u64,
 }
 
+/// Real metadata returned by `ObjectStoragePort::head_object`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredObjectMetadata {
+    pub content_length: u64,
+    pub content_type: Option<String>,
+}
+
 /// Provider-agnostic Object Storage port (Cloudflare R2 default, BYOS-ready for AWS S3 / GCS / MinIO).
 #[async_trait]
 pub trait ObjectStoragePort: Send + Sync {
@@ -55,7 +67,17 @@ pub trait ObjectStoragePort: Send + Sync {
         size_bytes: i64,
     ) -> Result<GeneratedPresignedPut, AppError>;
 
-    /// Physically deletes an object from storage (invoked only on permanent deletion).
+    /// Fetches real metadata (`Content-Length`, optional `Content-Type`) for a stored object.
+    async fn head_object(&self, storage_key: &str) -> Result<StoredObjectMetadata, AppError>;
+
+    /// Reads at most `max_bytes` from the start of a stored object (used for magic-bytes verification).
+    async fn read_object_prefix(
+        &self,
+        storage_key: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, AppError>;
+
+    /// Physically deletes an object from storage (invoked on permanent deletion or rejected upload cleanup).
     async fn delete_object(&self, storage_key: &str) -> Result<(), AppError>;
 }
 
@@ -96,9 +118,18 @@ pub trait MediaRepository: Send + Sync {
     async fn soft_delete(&self, tenant_id: Uuid, id: Uuid) -> Result<MediaAsset, AppError>;
     async fn restore(&self, tenant_id: Uuid, id: Uuid) -> Result<MediaAsset, AppError>;
     async fn hard_delete(&self, tenant_id: Uuid, id: Uuid) -> Result<MediaAsset, AppError>;
+    /// Deletes a `PENDING` asset row safely (no-op if already `READY` or absent).
+    async fn delete_pending(&self, tenant_id: Uuid, id: Uuid) -> Result<bool, AppError>;
     async fn get_usage(
         &self,
         tenant_id: Uuid,
+        defaults: TenantQuotaLimits,
+    ) -> Result<(i64, i64, TenantQuotaLimits), AppError>;
+    /// Computes tenant storage usage excluding a specific `asset_id` (used during `confirm` quota check).
+    async fn get_usage_excluding_asset(
+        &self,
+        tenant_id: Uuid,
+        exclude_asset_id: Uuid,
         defaults: TenantQuotaLimits,
     ) -> Result<(i64, i64, TenantQuotaLimits), AppError>;
 }

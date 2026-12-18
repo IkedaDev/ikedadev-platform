@@ -126,6 +126,8 @@ pub struct TenantFeatures {
     pub telemetry: bool,
     pub blog: bool,
     pub site_sections: bool,
+    #[serde(default)]
+    pub gallery: bool,
     pub media: bool,
 }
 
@@ -139,6 +141,7 @@ impl Default for TenantFeatures {
             telemetry: true,
             blog: true,
             site_sections: true,
+            gallery: false,
             media: true,
         }
     }
@@ -162,6 +165,7 @@ impl TenantFeatures {
             telemetry: enabled.contains("telemetry"),
             blog: enabled.contains("blog"),
             site_sections: enabled.contains("site_sections"),
+            gallery: enabled.contains("gallery"),
             media: enabled.contains("media"),
         }
     }

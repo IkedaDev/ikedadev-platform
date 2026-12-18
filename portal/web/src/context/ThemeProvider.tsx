@@ -41,8 +41,10 @@ export const KROPY_DEFAULT_SETTINGS: TenantSettings = {
     telemetry: true,
     blog: true,
     site_sections: true,
+    gallery: false,
     media: true,
     billing: false,
+    notifications: false,
   },
 };
 
@@ -222,8 +224,10 @@ function mergeSettings(raw?: Partial<TenantSettings>): TenantSettings {
         rawFeatures?.site_sections ??
         legacyContent ??
         KROPY_DEFAULT_SETTINGS.features.site_sections,
+      gallery: rawFeatures?.gallery ?? KROPY_DEFAULT_SETTINGS.features.gallery,
       media: rawFeatures?.media ?? KROPY_DEFAULT_SETTINGS.features.media,
       billing: rawFeatures?.billing ?? KROPY_DEFAULT_SETTINGS.features.billing,
+      notifications: rawFeatures?.notifications ?? KROPY_DEFAULT_SETTINGS.features.notifications,
     },
   };
 }

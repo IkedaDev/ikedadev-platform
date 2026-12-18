@@ -7,16 +7,17 @@ use base64::Engine;
 use chrono::{Duration, Utc};
 use content_api::application::preview_token::PreviewTokenService;
 use content_api::application::use_cases::{
-    CreateArticleCommand, CreateCategoryCommand, CreateSectionCommand, CreateTagCommand,
-    CreateWebhookCommand, UpdateArticleCommand, UpdateArticleStatusCommand, UpdateSectionCommand,
+    CreateArticleCommand, CreateCategoryCommand, CreateGalleryCommand, CreateGalleryItemCommand,
+    CreateSectionCommand, CreateTagCommand, CreateWebhookCommand, UpdateArticleCommand,
+    UpdateArticleStatusCommand, UpdateGalleryStatusCommand, UpdateSectionCommand,
     UpdateSectionStatusCommand,
 };
 use content_api::domain::models::{
-    ArticleStatus, SectionFieldDefinition, SectionFieldType, SectionStatus,
+    ArticleStatus, GalleryStatus, SectionFieldDefinition, SectionFieldType, SectionStatus,
 };
 use content_api::infrastructure::{
-    NoopScheduler, SqlxApiKeyValidator, SqlxArticleRepository, SqlxSectionRepository,
-    SqlxTaxonomyRepository, SqlxWebhookRepository,
+    NoopScheduler, SqlxApiKeyValidator, SqlxArticleRepository, SqlxGalleryRepository,
+    SqlxSectionRepository, SqlxTaxonomyRepository, SqlxWebhookRepository,
 };
 use content_api::presentation::{create_router, ApiDoc, AppState};
 use ikeda_core::criteria::{
@@ -57,6 +58,14 @@ fn test_content_openapi_spec_generation() {
         "/v1/sections/by-key/{key}",
         "/v1/sections/{id}",
         "/v1/sections/{id}/status",
+        "/v1/galleries",
+        "/v1/galleries/by-slug/{slug}",
+        "/v1/galleries/{id}",
+        "/v1/galleries/{id}/status",
+        "/v1/galleries/{id}/items",
+        "/v1/galleries/{id}/items/batch",
+        "/v1/galleries/{id}/items/reorder",
+        "/v1/galleries/{id}/items/{item_id}",
     ] {
         assert!(
             openapi.paths.paths.contains_key(path),
@@ -87,11 +96,18 @@ async fn test_content_rls_isolation_lifecycle_criteria_and_signed_endpoints() {
     let tenant_a = Uuid::new_v4();
     let tenant_b = Uuid::new_v4();
     let key_a = format!("ik_cnt_a_{}", Uuid::new_v4().simple());
+    let key_a_staff_blog_write = format!("ik_cnt_a_stf_{}", Uuid::new_v4().simple());
     let key_b = format!("ik_cnt_b_{}", Uuid::new_v4().simple());
 
-    for (tid, name, raw_key) in [
-        (tenant_a, "Tenant A Content Key", &key_a),
-        (tenant_b, "Tenant B Content Key", &key_b),
+    for (tid, name, raw_key, scopes) in [
+        (tenant_a, "Tenant A Content Key", &key_a, vec!["*"]),
+        (
+            tenant_a,
+            "Tenant A Staff Blog Writer",
+            &key_a_staff_blog_write,
+            vec!["tenant:member", "content:blog:read", "content:blog:write"],
+        ),
+        (tenant_b, "Tenant B Content Key", &key_b, vec!["*"]),
     ] {
         let mut tx = pool.begin().await.expect("Failed to begin content key tx");
         sqlx::query("SELECT set_config('app.current_tenant', $1, true)")
@@ -102,12 +118,13 @@ async fn test_content_rls_isolation_lifecycle_criteria_and_signed_endpoints() {
         sqlx::query(
             r#"
             INSERT INTO api_keys (tenant_id, name, key_prefix, key_hash, scopes, is_active)
-            VALUES ($1, $2, 'ik_cnt_key', $3, '{"*"}', true)
+            VALUES ($1, $2, 'ik_cnt_key', $3, $4, true)
             "#,
         )
         .bind(tid)
         .bind(name)
         .bind(hash_api_key(raw_key))
+        .bind(&scopes)
         .execute(&mut *tx)
         .await
         .expect("Failed to insert content API key");
@@ -118,6 +135,7 @@ async fn test_content_rls_isolation_lifecycle_criteria_and_signed_endpoints() {
     let state = AppState::new(
         Arc::new(SqlxArticleRepository::new(pool.clone())),
         Arc::new(SqlxSectionRepository::new(pool.clone())),
+        Arc::new(SqlxGalleryRepository::new(pool.clone())),
         Arc::new(SqlxTaxonomyRepository::new(pool.clone())),
         Arc::new(SqlxWebhookRepository::new(pool.clone())),
         Arc::new(NoopScheduler::new(qstash_key)),
@@ -199,6 +217,110 @@ async fn test_content_rls_isolation_lifecycle_criteria_and_signed_endpoints() {
     )
     .unwrap();
     let tag_id = Uuid::parse_str(tag_json["data"]["id"].as_str().unwrap()).unwrap();
+
+    // 1b. Blog Tags RBAC & Duplicate Conflict:
+    // - Duplicate tag slug returns 409 Conflict
+    let res_dup_tag = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/tags")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_a)
+                .body(Body::from(
+                    serde_json::to_string(&CreateTagCommand {
+                        name: "rust".to_string(),
+                        slug: None,
+                    })
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_dup_tag.status(), StatusCode::CONFLICT);
+
+    // - Staff with content:blog:write gets 403 on POST /v1/tags and DELETE /v1/tags/{id},
+    //   but CAN GET /v1/tags and assign existing tags to a DRAFT article.
+    let res_staff_create_tag = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/tags")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_a_staff_blog_write)
+                .body(Body::from(
+                    serde_json::to_string(&CreateTagCommand {
+                        name: "NoPermitida".to_string(),
+                        slug: None,
+                    })
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_staff_create_tag.status(), StatusCode::FORBIDDEN);
+
+    let res_staff_del_tag = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/v1/tags/{tag_id}"))
+                .header(HEADER_API_KEY, &key_a_staff_blog_write)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_staff_del_tag.status(), StatusCode::FORBIDDEN);
+
+    let res_staff_list_tags = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/tags")
+                .header(HEADER_API_KEY, &key_a_staff_blog_write)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_staff_list_tags.status(), StatusCode::OK);
+
+    let res_staff_draft_with_tag = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/articles")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_a_staff_blog_write)
+                .body(Body::from(
+                    serde_json::to_string(&CreateArticleCommand {
+                        title: "Borrador Staff con Etiqueta".to_string(),
+                        category_id: Some(cat_id),
+                        slug: None,
+                        excerpt: None,
+                        content_json: None,
+                        content_html: Some("<p>Contenido borrador</p>".to_string()),
+                        cover_image_url: None,
+                        author_name_snapshot: None,
+                        seo: None,
+                        metadata: None,
+                        tag_ids: vec![tag_id],
+                    })
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_staff_draft_with_tag.status(), StatusCode::CREATED);
 
     let res_wh = app
         .clone()
@@ -672,6 +794,7 @@ async fn test_site_sections_rls_isolation_lifecycle_and_etag() {
     let state = AppState::new(
         Arc::new(SqlxArticleRepository::new(pool.clone())),
         Arc::new(SqlxSectionRepository::new(pool.clone())),
+        Arc::new(SqlxGalleryRepository::new(pool.clone())),
         Arc::new(SqlxTaxonomyRepository::new(pool.clone())),
         Arc::new(SqlxWebhookRepository::new(pool.clone())),
         Arc::new(NoopScheduler::default()),
@@ -943,4 +1066,586 @@ async fn test_site_sections_rls_isolation_lifecycle_and_etag() {
         .await
         .unwrap();
     assert_eq!(res_after_del.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn test_gallery_rls_isolation_caching_and_lifecycle() {
+    let db_url = std::env::var("CONTENT_DATABASE_URL").unwrap_or_else(|_| {
+        "postgres://ikeda_app:ikeda_app_password@localhost:5432/content_db?sslmode=disable"
+            .to_string()
+    });
+
+    let pool = match sqlx::PgPool::connect(&db_url).await {
+        Ok(p) => p,
+        Err(_) => {
+            eprintln!(
+                "PostgreSQL content_db not reachable at {db_url}. Skipping live gallery RLS test."
+            );
+            return;
+        }
+    };
+
+    let galleries_enhanced: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'galleries' AND column_name = 'credit')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap_or(false);
+    if !galleries_enhanced {
+        eprintln!(
+            "Enhanced 'public.galleries' columns not migrated yet in local content_db ({db_url}). Skipping live gallery RLS test."
+        );
+        return;
+    }
+
+    let tenant_a = Uuid::new_v4();
+    let tenant_b = Uuid::new_v4();
+    let key_a = format!("ik_gal_a_{}", Uuid::new_v4().simple());
+    let key_b = format!("ik_gal_b_{}", Uuid::new_v4().simple());
+
+    for (tid, name, raw_key) in [
+        (tenant_a, "Tenant A Gallery Key", &key_a),
+        (tenant_b, "Tenant B Gallery Key", &key_b),
+    ] {
+        let mut tx = pool.begin().await.expect("Failed to begin gallery key tx");
+        sqlx::query("SELECT set_config('app.current_tenant', $1, true)")
+            .bind(tid.to_string())
+            .execute(&mut *tx)
+            .await
+            .expect("Failed to set RLS context");
+        sqlx::query(
+            r#"
+            INSERT INTO api_keys (tenant_id, name, key_prefix, key_hash, scopes, is_active)
+            VALUES ($1, $2, 'ik_gal_key', $3, '{"*"}', true)
+            "#,
+        )
+        .bind(tid)
+        .bind(name)
+        .bind(hash_api_key(raw_key))
+        .execute(&mut *tx)
+        .await
+        .expect("Failed to insert gallery API key");
+        tx.commit().await.expect("Failed to commit gallery key tx");
+    }
+
+    let state = AppState::new(
+        Arc::new(SqlxArticleRepository::new(pool.clone())),
+        Arc::new(SqlxSectionRepository::new(pool.clone())),
+        Arc::new(SqlxGalleryRepository::new(pool.clone())),
+        Arc::new(SqlxTaxonomyRepository::new(pool.clone())),
+        Arc::new(SqlxWebhookRepository::new(pool.clone())),
+        Arc::new(NoopScheduler::with_optional_key(None)),
+        PreviewTokenService::new("integration-test-preview-secret-at-least-32-bytes".to_string()),
+        Arc::new(CachedApiKeyValidator::new(SqlxApiKeyValidator::new(
+            pool.clone(),
+        ))),
+    );
+    let app = create_router(state);
+
+    // 1. Tenant A creates a gallery in DRAFT
+    let create_cmd = CreateGalleryCommand {
+        title: "Eventos 2026".to_string(),
+        slug: Some("eventos-2026".to_string()),
+        description: Some("Album oficial".to_string()),
+        cover_image_url: Some("https://cdn.example.com/cover.webp".to_string()),
+        display_order: Some(0),
+        event_date: None,
+        category: Some("Eventos".to_string()),
+        tags: Some(vec!["2026".to_string()]),
+        location: Some("Auditorio Central".to_string()),
+        credit: Some("Equipo Foto".to_string()),
+        is_featured: Some(true),
+        seo: None,
+        metadata: None,
+    };
+    let res_create = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/galleries")
+                .header(HEADER_API_KEY, &key_a)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&create_cmd).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_create.status(), StatusCode::CREATED);
+    let body_bytes = axum::body::to_bytes(res_create.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let created: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+    let gallery_id = created["data"]["id"].as_str().unwrap().to_string();
+
+    // 2. Tenant A adds an item
+    let item_cmd = CreateGalleryItemCommand {
+        image_url: "https://cdn.example.com/photo1.webp".to_string(),
+        title: Some("Foto 1".to_string()),
+        caption: None,
+        alt_text: Some("Escenario".to_string()),
+        display_order: None,
+        metadata: None,
+    };
+    let res_item = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/v1/galleries/{gallery_id}/items"))
+                .header(HEADER_API_KEY, &key_a)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&item_cmd).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_item.status(), StatusCode::CREATED);
+
+    // 3. Tenant A publishes the gallery
+    let res_pub = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/v1/galleries/{gallery_id}/status"))
+                .header(HEADER_API_KEY, &key_a)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&UpdateGalleryStatusCommand {
+                        status: GalleryStatus::Published,
+                    })
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_pub.status(), StatusCode::OK);
+
+    // 4. Tenant B RLS isolation: empty list, 404 by ID/slug, and 404 on adding item
+    let res_b_list = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/galleries")
+                .header(HEADER_API_KEY, &key_b)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_b_list.status(), StatusCode::OK);
+    let b_list_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res_b_list.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(b_list_json["data"].as_array().unwrap().len(), 0);
+
+    let res_b_id = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/v1/galleries/{gallery_id}"))
+                .header(HEADER_API_KEY, &key_b)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_b_id.status(), StatusCode::NOT_FOUND);
+
+    let res_b_slug = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/galleries/by-slug/eventos-2026")
+                .header(HEADER_API_KEY, &key_b)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_b_slug.status(), StatusCode::NOT_FOUND);
+
+    let res_b_add_item = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/v1/galleries/{gallery_id}/items"))
+                .header(HEADER_API_KEY, &key_b)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&item_cmd).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_b_add_item.status(), StatusCode::NOT_FOUND);
+
+    // 4b. Tenant B cannot batch-add items into Tenant A's gallery (RLS isolation on items/batch)
+    let batch_payload = serde_json::json!({
+        "items": [
+            {
+                "image_url": "https://cdn.example.com/photo-batch-1.webp",
+                "title": "Batch 1",
+                "metadata": { "credit": "Foto Studio", "location": "Sala A" }
+            }
+        ]
+    });
+    let res_b_batch = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/v1/galleries/{gallery_id}/items/batch"))
+                .header(HEADER_API_KEY, &key_b)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&batch_payload).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_b_batch.status(), StatusCode::NOT_FOUND);
+
+    // Tenant A can batch-add items into its own gallery
+    let res_a_batch = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/v1/galleries/{gallery_id}/items/batch"))
+                .header(HEADER_API_KEY, &key_a)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&batch_payload).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_a_batch.status(), StatusCode::CREATED);
+
+    // 5. ETag + Cache-Control + 304 Not Modified on PUBLISHED list & by-slug
+    let res_list_pub = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/galleries?status=PUBLISHED&include_items=true")
+                .header(HEADER_API_KEY, &key_a)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_list_pub.status(), StatusCode::OK);
+    let list_etag = res_list_pub
+        .headers()
+        .get(header::ETAG)
+        .expect("Missing ETag on GET /v1/galleries?status=PUBLISHED")
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(res_list_pub.headers().contains_key(header::CACHE_CONTROL));
+
+    let res_list_304 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/galleries?status=PUBLISHED&include_items=true")
+                .header(HEADER_API_KEY, &key_a)
+                .header(header::IF_NONE_MATCH, &list_etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_list_304.status(), StatusCode::NOT_MODIFIED);
+
+    let res_by_slug = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/galleries/by-slug/eventos-2026")
+                .header(HEADER_API_KEY, &key_a)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_by_slug.status(), StatusCode::OK);
+    let slug_etag = res_by_slug
+        .headers()
+        .get(header::ETAG)
+        .expect("Missing ETag on GET /v1/galleries/by-slug/eventos-2026")
+        .to_str()
+        .unwrap()
+        .to_string();
+
+    let res_slug_304 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/galleries/by-slug/eventos-2026")
+                .header(HEADER_API_KEY, &key_a)
+                .header(header::IF_NONE_MATCH, &slug_etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_slug_304.status(), StatusCode::NOT_MODIFIED);
+
+    // 6. Soft delete -> subsequent GET returns 404
+    let res_del = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/v1/galleries/{gallery_id}"))
+                .header(HEADER_API_KEY, &key_a)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_del.status(), StatusCode::NO_CONTENT);
+
+    let res_after_del = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/v1/galleries/{gallery_id}"))
+                .header(HEADER_API_KEY, &key_a)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_after_del.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn test_content_sliding_debounce_postgres_rls_max_wait_threshold_and_anti_amplification() {
+    use content_api::application::use_cases::webhook_use_cases::{
+        execute_scheduled_flush, flush_all_webhooks,
+    };
+    use content_api::domain::ports::{CreateWebhookData, WebhookRepository};
+    use ikeda_core::tenant::TenantContext;
+    use ikeda_core::webhooks::{WebhookDelayScheduler, WebhookFlushPayload, WebhookTriggerMode};
+    use std::sync::Mutex;
+
+    let db_url = std::env::var("CONTENT_DATABASE_URL").unwrap_or_else(|_| {
+        "postgres://ikeda_app:ikeda_app_password@localhost:5432/content_db?sslmode=disable"
+            .to_string()
+    });
+    let pool = match sqlx::PgPool::connect(&db_url).await {
+        Ok(p) => p,
+        Err(_) => {
+            eprintln!("PostgreSQL content_db not reachable at {db_url}. Skipping live DB test.");
+            return;
+        }
+    };
+
+    struct SpyScheduler {
+        delays: Mutex<Vec<u64>>,
+    }
+
+    #[async_trait::async_trait]
+    impl WebhookDelayScheduler for SpyScheduler {
+        async fn schedule_flush(
+            &self,
+            _payload: WebhookFlushPayload,
+            delay_seconds: u64,
+        ) -> Result<(), ikeda_core::error::AppError> {
+            self.delays.lock().unwrap().push(delay_seconds);
+            Ok(())
+        }
+        fn verify_callback_signature(
+            &self,
+            _signature_header: &str,
+            _raw_body: &[u8],
+        ) -> Result<(), ikeda_core::error::AppError> {
+            Ok(())
+        }
+    }
+
+    let tenant_a = Uuid::new_v4();
+    let tenant_b = Uuid::new_v4();
+    let repo = SqlxWebhookRepository::new(pool.clone());
+    let scheduler = SpyScheduler {
+        delays: Mutex::new(Vec::new()),
+    };
+
+    let hook = repo
+        .create(CreateWebhookData {
+            tenant_id: tenant_a,
+            name: "Sliding Debounce Hook".to_string(),
+            target_url: "https://localhost/blocked-ssrf-fast-test".to_string(),
+            events: vec!["article.published".to_string()],
+            is_active: true,
+            trigger_mode: WebhookTriggerMode::Debounced,
+            cooldown_seconds: 60,
+        })
+        .await
+        .expect("create content webhook");
+
+    // 1. Mark pending twice: 1st returns true, 2nd returns false (no extra initial QStash schedule)
+    let (first, cd) = repo.mark_pending(tenant_a, hook.id).await.unwrap().unwrap();
+    assert!(first);
+    assert_eq!(cd, 60);
+    let (second, _) = repo.mark_pending(tenant_a, hook.id).await.unwrap().unwrap();
+    assert!(!second);
+
+    // Simulate initial QStash callback arriving at t = +60s while a 2nd change arrived at t = +40s
+    // (pending_since = NOW() - 60s, last_change_at = NOW() - 20s, scheduled_for = NOW())
+    {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SELECT set_config('app.current_tenant', $1, true)")
+            .bind(tenant_a.to_string())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query(
+            r#"
+            UPDATE publish_webhooks
+            SET pending_since = NOW() - INTERVAL '60 seconds',
+                last_change_at = NOW() - INTERVAL '20 seconds',
+                scheduled_for = NOW()
+            WHERE id = $1 AND tenant_id = $2
+            "#,
+        )
+        .bind(hook.id)
+        .bind(tenant_a)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    let payload_a = WebhookFlushPayload {
+        tenant_id: tenant_a,
+        webhook_id: hook.id,
+    };
+
+    // 2. Callback defers by ~40s without delivering
+    let res_defer = execute_scheduled_flush(&repo, &scheduler, payload_a.clone())
+        .await
+        .unwrap();
+    assert_eq!(res_defer.flushed_count, 0);
+    {
+        let delays = scheduler.delays.lock().unwrap();
+        assert_eq!(delays.len(), 1);
+        assert!(
+            (38..=42).contains(&delays[0]),
+            "Expected ~40s deferred delay, got {}",
+            delays[0]
+        );
+    }
+
+    // 3. Duplicate / retry callback in the same deferred cycle -> no-op (zero QStash amplification)
+    let res_dup = execute_scheduled_flush(&repo, &scheduler, payload_a.clone())
+        .await
+        .unwrap();
+    assert_eq!(res_dup.flushed_count, 0);
+    assert_eq!(scheduler.delays.lock().unwrap().len(), 1);
+
+    // 4. RLS Isolation: Tenant B cannot see or claim Tenant A's pending webhook
+    let res_rls = execute_scheduled_flush(
+        &repo,
+        &scheduler,
+        WebhookFlushPayload {
+            tenant_id: tenant_b,
+            webhook_id: hook.id,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(res_rls.flushed_count, 0);
+    assert_eq!(scheduler.delays.lock().unwrap().len(), 1);
+
+    // 5. Threshold <= 5s: remaining = 3s -> claims & delivers immediately without re-scheduling
+    {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SELECT set_config('app.current_tenant', $1, true)")
+            .bind(tenant_a.to_string())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query(
+            r#"
+            UPDATE publish_webhooks
+            SET pending_since = NOW() - INTERVAL '80 seconds',
+                last_change_at = NOW() - INTERVAL '57 seconds',
+                scheduled_for = NOW()
+            WHERE id = $1 AND tenant_id = $2
+            "#,
+        )
+        .bind(hook.id)
+        .bind(tenant_a)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    let res_threshold = execute_scheduled_flush(&repo, &scheduler, payload_a.clone())
+        .await
+        .unwrap();
+    assert_eq!(res_threshold.flushed_count, 1);
+    assert_eq!(res_threshold.results[0].flushed_changes, 2);
+    assert_eq!(scheduler.delays.lock().unwrap().len(), 1);
+
+    // 6. Anti-starvation max_wait ceiling (cooldown=60 -> max_wait=180s):
+    // Even if last_change_at = NOW(), pending_since = NOW() - 185s forces immediate flush.
+    repo.mark_pending(tenant_a, hook.id).await.unwrap();
+    {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SELECT set_config('app.current_tenant', $1, true)")
+            .bind(tenant_a.to_string())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query(
+            r#"
+            UPDATE publish_webhooks
+            SET pending_since = NOW() - INTERVAL '185 seconds',
+                last_change_at = NOW(),
+                scheduled_for = NOW()
+            WHERE id = $1 AND tenant_id = $2
+            "#,
+        )
+        .bind(hook.id)
+        .bind(tenant_a)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    let res_max_wait = execute_scheduled_flush(&repo, &scheduler, payload_a.clone())
+        .await
+        .unwrap();
+    assert_eq!(res_max_wait.flushed_count, 1);
+    assert_eq!(scheduler.delays.lock().unwrap().len(), 1);
+
+    // 7. Manual flush vs scheduled callback concurrency -> zero double-fire
+    repo.mark_pending(tenant_a, hook.id).await.unwrap();
+    let admin_ctx = TenantContext::new(tenant_a)
+        .with_scopes(vec!["tenant:admin".to_string()])
+        .with_enabled_features(["blog"]);
+    let manual = flush_all_webhooks(&repo, &admin_ctx).await.unwrap();
+    assert_eq!(manual.flushed_count, 1);
+
+    let after_manual = execute_scheduled_flush(&repo, &scheduler, payload_a.clone())
+        .await
+        .unwrap();
+    assert_eq!(after_manual.flushed_count, 0);
 }

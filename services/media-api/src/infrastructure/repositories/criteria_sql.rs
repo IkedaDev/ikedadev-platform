@@ -10,6 +10,8 @@ fn resolve_media_field(field: &str) -> Result<ResolvedField, AppError> {
     match field.trim() {
         "id" => Ok(ResolvedField::new("id", ColumnKind::Uuid)),
         "context" => Ok(ResolvedField::new("context", ColumnKind::Text)),
+        "asset_kind" => Ok(ResolvedField::new("asset_kind", ColumnKind::Text)),
+        "visibility" => Ok(ResolvedField::new("visibility", ColumnKind::Text)),
         "status" => Ok(ResolvedField::new("status", ColumnKind::Text)),
         "storage_provider" => Ok(ResolvedField::new("storage_provider", ColumnKind::Text)),
         "file_name" => Ok(ResolvedField::new("file_name", ColumnKind::Text)),

@@ -1,0 +1,51 @@
+name: Demo Site CI (Astro Showcase)
+
+on:
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - "examples/demo-site/**"
+      - "packages/sdk/**"
+      - ".github/workflows/demo-site-ci.yml"
+  push:
+    branches: [main, develop]
+    paths:
+      - "examples/demo-site/**"
+      - "packages/sdk/**"
+      - ".github/workflows/demo-site-ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  demo-site:
+    name: Build SDK + Astro Check, Tests & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build Local @ikedadev/sdk
+        working-directory: packages/sdk
+        run: npm ci && npm run build
+
+      - name: Install Demo Site Dependencies
+        working-directory: examples/demo-site
+        run: npm install
+
+      - name: Astro Strict Type Check
+        working-directory: examples/demo-site
+        run: npm run check
+
+      - name: Run Unit Tests
+        working-directory: examples/demo-site
+        run: npm test
+
+      - name: Build Production Site (Fallback Mode)
+        working-directory: examples/demo-site
+        run: npm run build

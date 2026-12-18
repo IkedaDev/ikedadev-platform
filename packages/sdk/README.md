@@ -53,6 +53,17 @@ const services = await ikeda.catalog.searchItems(
     .paginate(1, 20),
 );
 
+// Structured Multi-Axis Variants (e.g. Color x Size) + variant_attributes.<key> filter
+const shirts = await ikeda.catalog.searchItems(
+  criteria()
+    .eq('item_type', 'PRODUCT')
+    .eq('variant_attributes.color', 'Negro')
+    .in('variant_attributes.talla', ['S', 'M', 'L']),
+);
+// Each CatalogItem includes `option_schema: CatalogOptionAxis[]` and
+// `variants: CatalogVariant[]` (ordered by `display_order ASC, created_at ASC`,
+// with `attributes`, `image_url`, `price_override`, `duration_override`, `sku`).
+
 // Identity (Tenant Branding)
 const branding = await ikeda.identity.getTenantBranding(process.env.IKEDA_TENANT_ID!);
 
@@ -104,6 +115,13 @@ const cache = new LruEtagCache({ maxEntries: 200, defaultTtlMs: 30_000 });
 // In an Astro SSR page:
 const { data: hero } = await cache.getSectionByKey(ikeda, 'hero-home');
 const { data: article } = await cache.getArticleBySlug(ikeda, Astro.params.slug!);
+const { data: galleries, moduleDisabled } = await cache.getGalleries(ikeda, {
+  includeItems: true,
+  category: 'Actos Escolares',
+  featured: true,
+  year: 2026,
+});
+const { data: gallery } = await cache.getGalleryBySlug(ikeda, 'eventos-2026');
 
 // Draft preview route (/preview?token=...): always bypasses cache + sets Cache-Control: no-store
 const { article: draft, headers } = await resolvePreview(ikeda, Astro.request);
@@ -116,11 +134,17 @@ for (const [k, v] of Object.entries(headers)) {
 
 ```ts
 import { defineCollection } from 'astro:content';
-import { sectionsLoader, articlesLoader, catalogLoader } from '@ikedadev/sdk/astro';
+import {
+  sectionsLoader,
+  articlesLoader,
+  galleriesLoader,
+  catalogLoader,
+} from '@ikedadev/sdk/astro';
 
 export const collections = {
   sections: defineCollection({ loader: sectionsLoader({ client: ikeda }) }),
   articles: defineCollection({ loader: articlesLoader({ client: ikeda }) }),
+  galleries: defineCollection({ loader: galleriesLoader({ client: ikeda }) }),
   catalog: defineCollection({ loader: catalogLoader({ client: ikeda }) }),
 };
 ```

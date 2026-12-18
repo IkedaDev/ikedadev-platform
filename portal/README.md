@@ -23,7 +23,7 @@ Portal BFF (portal/bff — Hono + Zod + Node 22 :4000)
         ├──► catalog-api   (:8083)  Valida RS256 JWKS + claim `tenant_id` (RLS)
         ├──► bookings-api  (:8084)  Reservas multi-servicio (snapshots + estados + idempotencia)
         ├──► telemetry-api (:8085)  Eventos append-only (`TRACKING` / `AUDIT`), timeline y métricas (RLS)
-        ├──► content-api   (:8086)  Headless CMS (Blog TipTap + Secciones Dinámicas `site_sections`, SSR+SSG, Deploy Hooks, RLS)
+        ├──► content-api   (:8086)  Headless CMS (Blog TipTap + Secciones Dinámicas `site_sections` + Galería `gallery`, SSR+SSG, Deploy Hooks, RLS)
         ├──► media-api     (:8087)  Biblioteca de Medios transversal (Cloudflare R2/BYOS, cuotas, RLS)
         └──► billing-api   (:8088)  Cobros multi-moneda, planes, suscripciones, plataforma SaaS y webhooks firmados de suspensión (RLS)
 ```
@@ -45,7 +45,7 @@ Cada tenant almacena su configuración en la columna JSONB `tenants.config` de `
 
 - **Branding:** `displayName`, `logoUrl`, `primaryColor` (`#RRGGBB`), `accentColor`, `themeMode` (`light` | `dark` | `system`).
 - **Regionalización:** `currency` (`CLP`, `USD`, `EUR`, `MXN`, `ARS`, `COP`, `PEN`), `timezone` y `language` (`es`, `en`).
-- **Feature Toggles de Módulos Comerciales (`features`):** `crm`, `catalog`, `events`, `bookings`, `billing`, `telemetry`, `blog`, `site_sections`, `media` (editables únicamente por `platform:admin`, con fallback retrocompatible desde el flag legacy `content`). Bajo el patrón **1 API técnica : N módulos comerciales**, **Blog** (`features.blog`) y **Mi Sitio Web** (`features.site_sections`) operan como módulos independientes sobre `content-api` (ambos con acceso a su propio panel de **Deploy Hooks** filtrado por eventos activos). Desactivar un módulo oculta su navegación en `portal/web`, bloquea el acceso en el BFF (`requireFeature` → `403 MODULE_DISABLED`) y en Rust (`ctx.require_feature` → `403 MODULE_DISABLED`) sin borrar datos en DB. Al guardar cambios de `features` desde `PATCH /api/settings`, el BFF refresca inmediatamente el JWT de la sesión activa.
+- **Feature Toggles de Módulos Comerciales (`features`):** `crm`, `catalog`, `events`, `bookings`, `billing`, `telemetry`, `blog`, `site_sections`, `gallery` (opt-in, default `false`), `media` (editables únicamente por `platform:admin`, con fallback retrocompatible desde el flag legacy `content` solo para `blog`/`site_sections`). Bajo el patrón **1 API técnica : N módulos comerciales**, **Blog** (`features.blog`), **Mi Sitio Web** (`features.site_sections`) y **Galería** (`features.gallery`) operan como módulos independientes sobre `content-api` (con acceso compartido al panel de **Deploy Hooks** filtrado por eventos activos). Desactivar un módulo oculta su navegación en `portal/web`, bloquea el acceso en el BFF (`requireFeature` → `403 MODULE_DISABLED`) y en Rust (`ctx.require_feature` → `403 MODULE_DISABLED`) sin borrar datos en DB. Al guardar cambios de `features` desde `PATCH /api/settings`, el BFF refresca inmediatamente el JWT de la sesión activa.
 
 ### Endpoints de Configuración y Branding en `portal/bff`
 
@@ -76,6 +76,10 @@ La autenticación es 100% nativa en `services/identity-api` (sin Keycloak):
 - **Emisor lógico:** `JWT_ISSUER=ikeda-identity` (`GET /.well-known/jwks.json`).
 - **Hashing y tokens:** Argon2id en `spawn_blocking`, JWT RS256 (15 min) con rotación de `kid` y claim `features` con los módulos activos del tenant, y refresh tokens opacos (SHA-256 en `refresh_tokens` con RLS y detección de robo por `family_id`).
 - **Sesión BFF:** `portal/bff` guarda la sesión en `SessionStore` (memoria acotada `MAX_SESSIONS=10_000`, lista para Redis) con cookie `ikeda_bff_session` (`HttpOnly`, `SameSite=Lax`, `Secure` en HTTPS).
+- **Modo "Ver como..." (Vista previa en Solo Lectura):**
+  - Disponible en **Equipo y Accesos** (`IdentityView`) para `platform:admin` (sobre `tenant:admin` o `tenant:member` del negocio activo) y `tenant:admin` (solo sobre `tenant:member` de su negocio).
+  - Endpoints BFF: `POST /auth/view-as` (valida usuario activo del tenant real vía `GET /v1/users` con RLS, prohíbe auto-preview, `platform:admin`, `staff`, y `viewAs` encadenado `409`) y `DELETE /auth/view-as` (restaura el contexto real).
+  - Durante la vista previa, el BFF expone los roles efectivos del usuario objetivo para simular fielmente menús, vistas y permisos, bloquea cualquier mutación (`POST`/`PUT`/`PATCH`/`DELETE`) en `/api/*` con `403 READ_ONLY_VIEW_AS` (excepto la allowlist de búsqueda `/api/clients/search`, `/api/items/search` y `/api/notifications/deliveries/search`), limpia el estado en `switch-tenant` / `logout` y registra eventos `AUDIT` (`auth.view_as.started` / `auth.view_as.stopped`) en `telemetry-api` con el `actor_id` del administrador real.
 - **Usuarios demo pre-cargados** (asociados a `demo-tenant`, UUID `11111111-1111-4111-8111-111111111111`):
   - **Admin (`tenant:admin`, `platform:admin`):** `admin@demo.ikedadev.com` / `Admin123!`
   - **Staff (`tenant:member`):** `staff@demo.ikedadev.com` / `Staff123!`

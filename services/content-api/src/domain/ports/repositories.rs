@@ -1,9 +1,10 @@
 use crate::domain::models::{
-    Article, ArticleRevision, ArticleSeo, ArticleStatus, ContentCategory, ContentTag,
-    PublishWebhook, SectionFieldDefinition, SectionStatus, SiteSection,
+    Article, ArticleRevision, ArticleSeo, ArticleStatus, ContentCategory, ContentTag, Gallery,
+    GalleryItem, GallerySeo, GalleryStatus, PublishWebhook, SectionFieldDefinition, SectionStatus,
+    SiteSection,
 };
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use ikeda_core::criteria::Criteria;
 use ikeda_core::error::AppError;
 use uuid::Uuid;
@@ -160,6 +161,25 @@ pub trait TaxonomyRepository: Send + Sync {
     async fn soft_delete_tag(&self, tenant_id: Uuid, id: Uuid) -> Result<(), AppError>;
 }
 
+/// Atomic decision returned by `WebhookRepository::claim_or_defer_scheduled_flush`.
+#[derive(Debug, Clone)]
+pub enum ScheduledFlushDecision {
+    /// Window elapsed (or remaining <= 5s / max_wait reached): batch claimed and ready to deliver.
+    Claimed {
+        webhook: PublishWebhook,
+        flushed_changes: i32,
+    },
+    /// Additional changes arrived within the window: caller must schedule a single deferred QStash flush.
+    Defer {
+        delay_seconds: u64,
+        scheduled_for: DateTime<Utc>,
+    },
+    /// A deferred schedule already covers `target_flush_at` (duplicate/retry callback no-op).
+    AlreadyDeferred,
+    /// No pending changes remain (already flushed manually or by an earlier callback).
+    AlreadyFlushed,
+}
+
 #[async_trait]
 pub trait WebhookRepository: Send + Sync {
     async fn create(&self, data: CreateWebhookData) -> Result<PublishWebhook, AppError>;
@@ -193,6 +213,22 @@ pub trait WebhookRepository: Send + Sync {
         tenant_id: Uuid,
         id: Uuid,
     ) -> Result<Option<(bool, i32)>, AppError>;
+    /// Atomically evaluates a scheduled flush callback using PostgreSQL's clock:
+    /// either claims the batch (when remaining <= 5s or max_wait reached), defers once
+    /// by updating `scheduled_for`, or returns a no-op (`AlreadyDeferred` / `AlreadyFlushed`).
+    async fn claim_or_defer_scheduled_flush(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+    ) -> Result<ScheduledFlushDecision, AppError>;
+    /// Compensation helper clearing `scheduled_for` if QStash scheduling fails.
+    /// When `expected_scheduled_for` is `Some(ts)`, only clears if `scheduled_for = ts`.
+    async fn clear_scheduled_for(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        expected_scheduled_for: Option<DateTime<Utc>>,
+    ) -> Result<(), AppError>;
     /// Atomically claims and resets pending state for a single webhook.
     /// Returns `Some((webhook, flushed_changes))` if it had pending changes.
     async fn claim_pending_by_id(
@@ -262,4 +298,140 @@ pub trait SectionRepository: Send + Sync {
         updated_by: Option<Uuid>,
     ) -> Result<SiteSection, AppError>;
     async fn soft_delete(&self, tenant_id: Uuid, id: Uuid) -> Result<(), AppError>;
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct GalleryListFilter {
+    pub status: Option<GalleryStatus>,
+    pub category: Option<String>,
+    pub tag: Option<String>,
+    pub featured: Option<bool>,
+    pub year: Option<i32>,
+    pub include_items: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct CreateGalleryData {
+    pub tenant_id: Uuid,
+    pub slug: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub cover_image_url: Option<String>,
+    pub display_order: i32,
+    pub event_date: Option<NaiveDate>,
+    pub category: Option<String>,
+    pub tags: Vec<String>,
+    pub location: Option<String>,
+    pub credit: Option<String>,
+    pub is_featured: bool,
+    pub seo: GallerySeo,
+    pub metadata: serde_json::Value,
+    pub updated_by: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UpdateGalleryData {
+    pub title: Option<String>,
+    pub slug: Option<String>,
+    pub description: Option<Option<String>>,
+    pub cover_image_url: Option<Option<String>>,
+    pub display_order: Option<i32>,
+    pub event_date: Option<Option<NaiveDate>>,
+    pub category: Option<Option<String>>,
+    pub tags: Option<Vec<String>>,
+    pub location: Option<Option<String>>,
+    pub credit: Option<Option<String>>,
+    pub is_featured: Option<bool>,
+    pub seo: Option<GallerySeo>,
+    pub metadata: Option<serde_json::Value>,
+    pub updated_by: Option<Uuid>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CreateGalleryItemData {
+    pub tenant_id: Uuid,
+    pub gallery_id: Uuid,
+    pub title: Option<String>,
+    pub caption: Option<String>,
+    pub image_url: String,
+    pub alt_text: Option<String>,
+    pub display_order: Option<i32>,
+    pub metadata: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UpdateGalleryItemData {
+    pub title: Option<Option<String>>,
+    pub caption: Option<Option<String>>,
+    pub image_url: Option<String>,
+    pub alt_text: Option<Option<String>>,
+    pub display_order: Option<i32>,
+    pub metadata: Option<serde_json::Value>,
+}
+
+#[async_trait]
+pub trait GalleryRepository: Send + Sync {
+    async fn create(&self, data: CreateGalleryData) -> Result<Gallery, AppError>;
+    async fn list(
+        &self,
+        tenant_id: Uuid,
+        filter: &GalleryListFilter,
+    ) -> Result<Vec<Gallery>, AppError>;
+    async fn find_by_id(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        include_items: bool,
+    ) -> Result<Option<Gallery>, AppError>;
+    async fn find_published_by_slug(
+        &self,
+        tenant_id: Uuid,
+        slug: &str,
+    ) -> Result<Option<Gallery>, AppError>;
+    async fn update(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        data: UpdateGalleryData,
+    ) -> Result<Gallery, AppError>;
+    async fn update_status(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        status: GalleryStatus,
+        updated_by: Option<Uuid>,
+    ) -> Result<Gallery, AppError>;
+    async fn soft_delete(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        updated_by: Option<Uuid>,
+    ) -> Result<(), AppError>;
+
+    async fn create_item(&self, data: CreateGalleryItemData) -> Result<GalleryItem, AppError>;
+    async fn create_items_batch(
+        &self,
+        tenant_id: Uuid,
+        gallery_id: Uuid,
+        items: Vec<CreateGalleryItemData>,
+    ) -> Result<Vec<GalleryItem>, AppError>;
+    async fn update_item(
+        &self,
+        tenant_id: Uuid,
+        gallery_id: Uuid,
+        item_id: Uuid,
+        data: UpdateGalleryItemData,
+    ) -> Result<GalleryItem, AppError>;
+    async fn reorder_items(
+        &self,
+        tenant_id: Uuid,
+        gallery_id: Uuid,
+        item_ids: &[Uuid],
+    ) -> Result<Vec<GalleryItem>, AppError>;
+    async fn soft_delete_item(
+        &self,
+        tenant_id: Uuid,
+        gallery_id: Uuid,
+        item_id: Uuid,
+    ) -> Result<(), AppError>;
 }

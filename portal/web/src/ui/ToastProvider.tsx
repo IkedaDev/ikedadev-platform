@@ -100,6 +100,15 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     const unregister = registerGlobalErrorNotifier((err: BffApiError) => {
       if (err.status === 0) {
         toast.error(err.message, { title: 'Sin conexión con el servidor', duration: 5000 });
+      } else if (err.status === 403 && err.code === 'READ_ONLY_VIEW_AS') {
+        toast.warning(
+          err.message ||
+            'Modo solo lectura activo. Sal de la vista previa para realizar cambios.',
+          {
+            title: 'Modo solo lectura',
+            duration: 5000,
+          },
+        );
       } else if (err.status === 403) {
         toast.warning(err.message || 'No tienes permisos para realizar esta acción.', {
           title: 'Permisos insuficientes',

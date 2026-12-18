@@ -12,23 +12,37 @@ use media_api::application::use_cases::{
     ConfirmMediaCommand, PresignMediaCommand, UpdateMediaCommand,
 };
 use media_api::domain::models::{MediaContext, TenantQuotaLimits};
-use media_api::domain::ports::{GeneratedPresignedPut, ObjectStoragePort};
+use media_api::domain::ports::{GeneratedPresignedPut, ObjectStoragePort, StoredObjectMetadata};
 use media_api::infrastructure::{SqlxApiKeyValidator, SqlxMediaRepository};
 use media_api::presentation::{create_router, ApiDoc, AppState};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
 use utoipa::OpenApi;
 use uuid::Uuid;
 
 struct SpyObjectStorage {
+    objects: Mutex<HashMap<String, Vec<u8>>>,
     deleted_keys: Mutex<Vec<String>>,
 }
 
 impl SpyObjectStorage {
     fn new() -> Self {
         Self {
+            objects: Mutex::new(HashMap::new()),
             deleted_keys: Mutex::new(Vec::new()),
         }
+    }
+
+    fn put_object(&self, storage_key: &str, bytes: Vec<u8>) {
+        self.objects
+            .lock()
+            .unwrap()
+            .insert(storage_key.to_string(), bytes);
+    }
+
+    fn has_object(&self, storage_key: &str) -> bool {
+        self.objects.lock().unwrap().contains_key(storage_key)
     }
 }
 
@@ -52,13 +66,61 @@ impl ObjectStoragePort for SpyObjectStorage {
         })
     }
 
+    async fn head_object(&self, storage_key: &str) -> Result<StoredObjectMetadata, AppError> {
+        let map = self.objects.lock().unwrap();
+        let bytes = map
+            .get(storage_key)
+            .ok_or_else(|| AppError::UnprocessableEntity {
+                message: "Uploaded object was not found in storage".to_string(),
+                errors: Vec::new(),
+            })?;
+        Ok(StoredObjectMetadata {
+            content_length: bytes.len() as u64,
+            content_type: None,
+        })
+    }
+
+    async fn read_object_prefix(
+        &self,
+        storage_key: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, AppError> {
+        if max_bytes == 0 {
+            return Ok(Vec::new());
+        }
+        let map = self.objects.lock().unwrap();
+        let bytes = map
+            .get(storage_key)
+            .ok_or_else(|| AppError::UnprocessableEntity {
+                message: "Uploaded object was not found in storage".to_string(),
+                errors: Vec::new(),
+            })?;
+        let end = bytes.len().min(max_bytes);
+        Ok(bytes[..end].to_vec())
+    }
+
     async fn delete_object(&self, storage_key: &str) -> Result<(), AppError> {
+        self.objects.lock().unwrap().remove(storage_key);
         self.deleted_keys
             .lock()
             .unwrap()
             .push(storage_key.to_string());
         Ok(())
     }
+}
+
+fn make_valid_webp_bytes(total_len: usize) -> Vec<u8> {
+    let header = b"RIFF\x24\x00\x00\x00WEBPVP8 \x18\x00\x00\x00\x30\x01\x00\x9d\x01\x2a";
+    let mut out = vec![0u8; total_len.max(header.len())];
+    out[..header.len()].copy_from_slice(header);
+    out
+}
+
+fn make_valid_png_bytes(total_len: usize) -> Vec<u8> {
+    let header = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01";
+    let mut out = vec![0u8; total_len.max(header.len())];
+    out[..header.len()].copy_from_slice(header);
+    out
 }
 
 #[test]
@@ -171,7 +233,7 @@ async fn test_media_rls_rbac_quotas_lifecycle_and_criteria_on_postgres() {
         .unwrap();
     assert_eq!(res_unauth.status(), StatusCode::UNAUTHORIZED);
 
-    // 2. Staff CAN presign + confirm in `content` context
+    // 2. Staff CAN presign + confirm in `content` context; confirm persists REAL storage size (199_500 != 200_000)
     let res_presign = app
         .clone()
         .oneshot(
@@ -186,6 +248,7 @@ async fn test_media_rls_rbac_quotas_lifecycle_and_criteria_on_postgres() {
                         mime_type: "image/webp".to_string(),
                         size_bytes: 200_000,
                         context: Some(MediaContext::Content),
+                        visibility: None,
                     })
                     .unwrap(),
                 ))
@@ -204,6 +267,11 @@ async fn test_media_rls_rbac_quotas_lifecycle_and_criteria_on_postgres() {
     let storage_key = presign_json["data"]["storage_key"].as_str().unwrap();
     assert!(storage_key.starts_with(&format!("tenants/{tenant_a}/content/")));
     assert!(!storage_key.contains(".."));
+    assert_eq!(presign_json["data"]["asset_kind"], "IMAGE");
+    assert_eq!(presign_json["data"]["visibility"], "PUBLIC");
+
+    // Simulate client uploading real WebP binary (199_500 bytes)
+    spy_storage.put_object(storage_key, make_valid_webp_bytes(199_500));
 
     let res_confirm = app
         .clone()
@@ -228,6 +296,152 @@ async fn test_media_rls_rbac_quotas_lifecycle_and_criteria_on_postgres() {
         .await
         .unwrap();
     assert_eq!(res_confirm.status(), StatusCode::OK);
+    let confirm_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res_confirm.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(confirm_json["data"]["status"], "READY");
+    assert_eq!(confirm_json["data"]["size_bytes"], 199_500);
+    assert_eq!(confirm_json["data"]["asset_kind"], "IMAGE");
+    assert_eq!(confirm_json["data"]["visibility"], "PUBLIC");
+
+    // 2b. MIME Spoofing: presign as image/webp, upload SVG/HTML bytes -> confirm returns 422 and deletes object + PENDING row
+    let res_spoof_presign = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/media/presign")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_a_staff)
+                .body(Body::from(
+                    serde_json::to_string(&PresignMediaCommand {
+                        file_name: "fake.webp".to_string(),
+                        mime_type: "image/webp".to_string(),
+                        size_bytes: 128,
+                        context: Some(MediaContext::General),
+                        visibility: None,
+                    })
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_spoof_presign.status(), StatusCode::OK);
+    let spoof_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res_spoof_presign.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let spoof_id = Uuid::parse_str(spoof_json["data"]["asset_id"].as_str().unwrap()).unwrap();
+    let spoof_key = spoof_json["data"]["storage_key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    spy_storage.put_object(
+        &spoof_key,
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"alert(1)\"></svg>".to_vec(),
+    );
+
+    let res_spoof_confirm = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/media/confirm")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_a_staff)
+                .body(Body::from(
+                    serde_json::to_string(&ConfirmMediaCommand {
+                        asset_id: spoof_id,
+                        alt_text: None,
+                        width: None,
+                        height: None,
+                        metadata: None,
+                    })
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_spoof_confirm.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        !spy_storage.has_object(&spoof_key),
+        "Spoofed object must be deleted from storage"
+    );
+
+    // 2c. Size / Quota Spoofing: presign declaring 100 bytes, upload 350_000 bytes (> 300_000 max_file_size_bytes) -> 413 + deleted
+    let res_oversize_presign = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/media/presign")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_a_staff)
+                .body(Body::from(
+                    serde_json::to_string(&PresignMediaCommand {
+                        file_name: "oversize.webp".to_string(),
+                        mime_type: "image/webp".to_string(),
+                        size_bytes: 100,
+                        context: Some(MediaContext::General),
+                        visibility: None,
+                    })
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_oversize_presign.status(), StatusCode::OK);
+    let oversize_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res_oversize_presign.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let oversize_id = Uuid::parse_str(oversize_json["data"]["asset_id"].as_str().unwrap()).unwrap();
+    let oversize_key = oversize_json["data"]["storage_key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    spy_storage.put_object(&oversize_key, make_valid_webp_bytes(350_000));
+
+    let res_oversize_confirm = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/media/confirm")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_a_staff)
+                .body(Body::from(
+                    serde_json::to_string(&ConfirmMediaCommand {
+                        asset_id: oversize_id,
+                        alt_text: None,
+                        width: None,
+                        height: None,
+                        metadata: None,
+                    })
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_oversize_confirm.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(
+        !spy_storage.has_object(&oversize_key),
+        "Oversized object must be deleted from storage"
+    );
+
+    // Clear spy deleted_keys before testing soft/permanent delete below
+    spy_storage.deleted_keys.lock().unwrap().clear();
 
     // 3. RBAC: Staff CANNOT presign `branding`, patch to `branding`, delete, permanent delete, or restore -> 403
     let res_staff_branding = app
@@ -244,6 +458,7 @@ async fn test_media_rls_rbac_quotas_lifecycle_and_criteria_on_postgres() {
                         mime_type: "image/png".to_string(),
                         size_bytes: 50_000,
                         context: Some(MediaContext::Branding),
+                        visibility: None,
                     })
                     .unwrap(),
                 ))
@@ -313,6 +528,7 @@ async fn test_media_rls_rbac_quotas_lifecycle_and_criteria_on_postgres() {
                         mime_type: "image/png".to_string(),
                         size_bytes: 150_000,
                         context: Some(MediaContext::Branding),
+                        visibility: None,
                     })
                     .unwrap(),
                 ))
@@ -328,7 +544,10 @@ async fn test_media_rls_rbac_quotas_lifecycle_and_criteria_on_postgres() {
     )
     .unwrap();
     let branding_id = Uuid::parse_str(b_json["data"]["asset_id"].as_str().unwrap()).unwrap();
-    let _ = app
+    let branding_key = b_json["data"]["storage_key"].as_str().unwrap();
+    spy_storage.put_object(branding_key, make_valid_png_bytes(150_000));
+
+    let res_branding_confirm = app
         .clone()
         .oneshot(
             Request::builder()
@@ -350,8 +569,9 @@ async fn test_media_rls_rbac_quotas_lifecycle_and_criteria_on_postgres() {
         )
         .await
         .unwrap();
+    assert_eq!(res_branding_confirm.status(), StatusCode::OK);
 
-    // 5. Quota check (200_000 + 150_000 = 350_000 used of 500_000) -> requesting 200_000 exceeds 500_000 -> 422
+    // 5. Quota check (199_500 + 150_000 = 349_500 used of 500_000) -> requesting 200_000 exceeds 500_000 -> 422
     let res_quota_exceeded = app
         .clone()
         .oneshot(
@@ -366,6 +586,7 @@ async fn test_media_rls_rbac_quotas_lifecycle_and_criteria_on_postgres() {
                         mime_type: "image/webp".to_string(),
                         size_bytes: 200_000,
                         context: Some(MediaContext::General),
+                        visibility: None,
                     })
                     .unwrap(),
                 ))

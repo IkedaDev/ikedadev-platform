@@ -1,6 +1,6 @@
 import type { IkedaClient } from '../client.js';
 import { CriteriaBuilder } from '../criteria.js';
-import type { ArticleStatus, SectionStatus } from '../types/content.js';
+import type { ArticleStatus, GalleryStatus, SectionStatus } from '../types/content.js';
 import type { Criteria, RequestOptions } from '../types/core.js';
 
 /**
@@ -29,6 +29,14 @@ export interface AstroContentLoader {
 export interface SectionsLoaderOptions {
   client: IkedaClient;
   status?: SectionStatus;
+  requestOptions?: Omit<RequestOptions, 'ifNoneMatch'>;
+}
+
+export interface GalleriesLoaderOptions {
+  client: IkedaClient;
+  status?: GalleryStatus;
+  /** Defaults to `true` so each Astro collection entry embeds its ordered `items`. */
+  includeItems?: boolean;
   requestOptions?: Omit<RequestOptions, 'ifNoneMatch'>;
 }
 
@@ -71,6 +79,47 @@ export function sectionsLoader(options: SectionsLoaderOptions): AstroContentLoad
         const data = section as unknown as Record<string, unknown>;
         context.store.set({
           id: section.section_key,
+          data,
+          digest: context.generateDigest?.(data),
+        });
+      }
+    },
+  };
+}
+
+/**
+ * Astro Content Layer loader for photo `Gallery` albums (`content-api`).
+ * Indexes entries by `slug` and embeds ordered `items` by default.
+ *
+ * On `403 MODULE_DISABLED` (active tenant with `gallery` module turned off),
+ * clears the store and exits cleanly without failing the Astro build.
+ * `401 Unauthorized` (suspended tenant) and `5xx`/network errors are rethrown.
+ */
+export function galleriesLoader(options: GalleriesLoaderOptions): AstroContentLoader {
+  return {
+    name: 'ikeda-galleries-loader',
+    async load(context: AstroLoaderContext): Promise<void> {
+      const result = await options.client.content.getGalleries(
+        {
+          status: options.status ?? 'PUBLISHED',
+          includeItems: options.includeItems ?? true,
+        },
+        { ...options.requestOptions, onModuleDisabled: 'empty' },
+      );
+
+      if (result.moduleDisabled) {
+        context.store.clear();
+        context.logger?.info('IkedaDev gallery module is disabled for this tenant; cleared gallery store.');
+        return;
+      }
+
+      if (result.notModified) return;
+
+      context.store.clear();
+      for (const gallery of result.data) {
+        const data = gallery as unknown as Record<string, unknown>;
+        context.store.set({
+          id: gallery.slug,
           data,
           digest: context.generateDigest?.(data),
         });

@@ -1,0 +1,98 @@
+---
+import '../styles/global.css';
+import { getPublishedSections, getSiteAvailabilityStatus } from '../lib/ikeda';
+
+export interface Props {
+  title?: string;
+  description?: string;
+  ogImage?: string | null;
+  canonicalUrl?: string | null;
+  noindex?: boolean;
+  activePath?: string;
+}
+
+const {
+  title = 'Kōan Studio — Bienestar, Terapias & Tienda Botánica',
+  description = 'Terapias corporales, aromaterapia clínica y cosmética botánica artesanal en Santiago.',
+  ogImage = null,
+  canonicalUrl = null,
+  noindex = false,
+  activePath = '/',
+} = Astro.props;
+
+const siteStatus = await getSiteAvailabilityStatus();
+const isSuspended = siteStatus.suspended;
+const sections = isSuspended ? {} : await getPublishedSections();
+const contact = (sections.contact?.content ?? {}) as Record<string, string>;
+---
+
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{isSuspended ? 'Sitio temporalmente fuera de servicio' : title}</title>
+    <meta name="description" content={description} />
+    {(isSuspended || noindex) && <meta name="robots" content="noindex, nofollow" />}
+    {canonicalUrl && !isSuspended && <link rel="canonical" href={canonicalUrl} />}
+    {ogImage && !isSuspended && <meta property="og:image" content={ogImage} />}
+  </head>
+  <body>
+    {isSuspended ? (
+      <main class="suspended-shell">
+        <div class="suspended-card">
+          <span class="eyebrow">Kōan Studio</span>
+          {siteStatus.reason === 'MAINTENANCE' ? (
+            <>
+              <h1 class="h2">Sitio en mantenimiento programado</h1>
+              <p class="card-desc">
+                Estamos realizando mejoras en nuestra plataforma. Volveremos a estar en línea muy pronto.
+              </p>
+            </>
+          ) : (
+            <>
+              <h1 class="h2">Sitio web temporalmente fuera de servicio</h1>
+              <p class="card-desc">
+                Este espacio se encuentra temporalmente no disponible. Si eres el administrador del negocio, revisa el estado de tu plan en el portal.
+              </p>
+            </>
+          )}
+        </div>
+      </main>
+    ) : (
+      <>
+        <header class="site-header">
+          <div class="container header-inner">
+            <a class="brand" href="/">Kōan Studio</a>
+            <nav class="nav-links" aria-label="Navegación principal">
+              <a href="/" class={activePath === '/' ? 'active' : ''}>Inicio</a>
+              <a href="/servicios" class={activePath === '/servicios' ? 'active' : ''}>Servicios</a>
+              <a href="/productos" class={activePath === '/productos' ? 'active' : ''}>Productos</a>
+              <a href="/galeria" class={activePath === '/galeria' ? 'active' : ''}>Galería</a>
+              <a href="/blog" class={activePath === '/blog' ? 'active' : ''}>Blog</a>
+              <a href="/contacto" class={activePath === '/contacto' ? 'active' : ''}>Contacto</a>
+              <a href="/reservar" class="btn btn-primary">Reservar hora</a>
+            </nav>
+          </div>
+        </header>
+
+        <main>
+          <slot />
+        </main>
+
+        <footer class="site-footer">
+          <div class="container row-between">
+            <div>
+              <strong>Kōan Studio</strong> — Bienestar, Terapias &amp; Tienda Botánica
+              {contact.address && <div>{contact.address}</div>}
+            </div>
+            <div>
+              {contact.hours && <div>{contact.hours}</div>}
+              {contact.email && <div>{contact.email}</div>}
+            </div>
+          </div>
+        </footer>
+      </>
+    )}
+  </body>
+</html>

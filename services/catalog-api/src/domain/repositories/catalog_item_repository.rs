@@ -41,6 +41,12 @@ pub trait CatalogItemRepository: Send + Sync {
 
     async fn soft_delete(&self, tenant_id: Uuid, id: Uuid) -> Result<bool, AppError>;
 
+    async fn list_variants(
+        &self,
+        tenant_id: Uuid,
+        item_id: Uuid,
+    ) -> Result<Vec<CatalogItemVariant>, AppError>;
+
     async fn add_variant(
         &self,
         tenant_id: Uuid,

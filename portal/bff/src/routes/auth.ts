@@ -1,18 +1,25 @@
 import { Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { z } from 'zod';
-import { isPlatformAdmin } from '../auth/permissions.js';
+import { canViewAsTarget, isPlatformAdmin, isTenantAdmin } from '../auth/permissions.js';
 import {
+  clearSessionViewAs,
   createSession,
   deleteSession,
   forceRefreshSession,
   getValidSession,
+  setSessionViewAs,
   switchSessionTenant,
   updateSessionUserFlag,
+  type BffSession,
+  type SessionUser,
+  type ViewAsState,
 } from '../auth/sessionStore.js';
 import { authClient } from '../clients/authClient.js';
+import { identityClient } from '../clients/identityClient.js';
 import { telemetryClient } from '../clients/telemetryClient.js';
 import { config, parseAllowedOrigins } from '../config.js';
+import { readOnlyViewAsResponse } from '../middleware/auth.js';
 import { dispatchPasswordResetEmail } from '../notifications/passwordResetEmail.js';
 
 const IS_HTTPS = config.BFF_PUBLIC_URL.startsWith('https://');
@@ -55,6 +62,78 @@ const resetPasswordSchema = z.object({
 
 const UNIFORM_FORGOT_PASSWORD_MESSAGE =
   'Si el correo está registrado en una cuenta activa, recibirás un enlace para restablecer tu contraseña en los próximos minutos.';
+
+const viewAsSchema = z.object({
+  user_id: z.string().uuid('user_id debe ser un UUID válido'),
+});
+
+export function buildAuthMePayload(session: BffSession) {
+  const activeViewAs = session.viewAs ?? null;
+  const effectiveUser: SessionUser = activeViewAs
+    ? {
+        ...session.user,
+        id: activeViewAs.userId,
+        email: activeViewAs.email,
+        name: activeViewAs.fullName,
+        roles: activeViewAs.roles,
+        must_change_password: false,
+      }
+    : session.user;
+
+  return {
+    authenticated: true as const,
+    user: effectiveUser,
+    viewAs: activeViewAs
+      ? {
+          active: true as const,
+          targetUser: {
+            id: activeViewAs.userId,
+            email: activeViewAs.email,
+            fullName: activeViewAs.fullName,
+            roles: activeViewAs.roles,
+          },
+          startedAt: activeViewAs.startedAt,
+        }
+      : null,
+    realUser: activeViewAs
+      ? {
+          id: session.user.id,
+          email: session.user.email,
+          name: session.user.name,
+          roles: session.user.roles,
+        }
+      : null,
+    expiresAt: new Date(session.expiresAt).toISOString(),
+  };
+}
+
+function emitViewAsAuditEvent(
+  eventName: 'auth.view_as.started' | 'auth.view_as.stopped',
+  session: BffSession,
+  target: ViewAsState,
+  extraProperties?: Record<string, unknown>,
+) {
+  telemetryClient.emitAuditEventAsync(
+    {
+      event_name: eventName,
+      resource_type: 'user',
+      resource_id: target.userId,
+      properties: {
+        target_user_id: target.userId,
+        target_email: target.email,
+        target_roles: target.roles,
+        ...(extraProperties ?? {}),
+      },
+    },
+    {
+      authorization: `Bearer ${session.accessToken}`,
+      actorId: session.user.id,
+      tenantId: session.user.tenant_id ?? undefined,
+      roles: session.user.roles,
+      authMethod: 'session',
+    },
+  );
+}
 
 export const authRoutes = new Hono();
 
@@ -163,11 +242,7 @@ authRoutes.post('/login', async (c) => {
     maxAge: 60 * 60 * 8, // 8 hours
   });
 
-  return c.json({
-    authenticated: true,
-    user: session.user,
-    expiresAt: new Date(session.expiresAt).toISOString(),
-  });
+  return c.json(buildAuthMePayload(session));
 });
 
 // POST /auth/refresh — Forces an immediate refresh against identity-api to pick up live tenant_status/features
@@ -192,11 +267,7 @@ authRoutes.post('/refresh', async (c) => {
     return c.json({ authenticated: false, user: null }, 401);
   }
 
-  return c.json({
-    authenticated: true,
-    user: refreshed.user,
-    expiresAt: new Date(refreshed.expiresAt).toISOString(),
-  });
+  return c.json(buildAuthMePayload(refreshed));
 });
 
 // GET /auth/me — Returns current authenticated user profile (auto-refreshes token if needed)
@@ -209,40 +280,7 @@ authRoutes.get('/me', async (c) => {
     return c.json({ authenticated: false, user: null }, 401);
   }
 
-  return c.json({
-    authenticated: true,
-    user: session.user,
-    expiresAt: new Date(session.expiresAt).toISOString(),
-  });
-});
-
-// POST /auth/refresh — Forces an immediate refresh against identity-api to pick up live tenant_status/features
-authRoutes.post('/refresh', async (c) => {
-  const origin = c.req.header('Origin');
-  if (origin && !ALLOWED_ORIGINS.includes(origin)) {
-    return c.json(
-      {
-        success: false,
-        code: 'FORBIDDEN_ORIGIN',
-        message: 'Origen no permitido para actualizar sesión.',
-      },
-      403,
-    );
-  }
-
-  const sessionId = getCookie(c, config.SESSION_COOKIE_NAME);
-  const refreshed = await forceRefreshSession(sessionId);
-
-  if (!refreshed) {
-    deleteCookie(c, config.SESSION_COOKIE_NAME, { path: '/', secure: IS_HTTPS });
-    return c.json({ authenticated: false, user: null }, 401);
-  }
-
-  return c.json({
-    authenticated: true,
-    user: refreshed.user,
-    expiresAt: new Date(refreshed.expiresAt).toISOString(),
-  });
+  return c.json(buildAuthMePayload(session));
 });
 
 // POST /auth/logout — Revokes refresh token in identity-api and destroys BFF session
@@ -302,6 +340,9 @@ authRoutes.post('/change-password', async (c) => {
         },
         401,
       );
+    }
+    if (session.viewAs) {
+      return readOnlyViewAsResponse(c, session.viewAs.fullName);
     }
     authorization = `Bearer ${session.accessToken}`;
     currentRefreshToken = session.refreshToken;
@@ -400,6 +441,7 @@ authRoutes.post('/switch-tenant', async (c) => {
     );
   }
 
+  const previousViewAs = session.viewAs ?? null;
   const result = await switchSessionTenant(session, parsed.data.target_tenant_id);
   if (!result.ok) {
     return c.json(
@@ -413,6 +455,11 @@ authRoutes.post('/switch-tenant', async (c) => {
   }
 
   const updated = result.session;
+  if (previousViewAs) {
+    emitViewAsAuditEvent('auth.view_as.stopped', session, previousViewAs, {
+      reason: 'switch_tenant',
+    });
+  }
   const isImpersonating = Boolean(updated.impersonatingTenant);
 
   telemetryClient.emitAuditEventAsync(
@@ -435,11 +482,207 @@ authRoutes.post('/switch-tenant', async (c) => {
     },
   );
 
-  return c.json({
-    authenticated: true,
-    user: updated.user,
-    expiresAt: new Date(updated.expiresAt).toISOString(),
+  return c.json(buildAuthMePayload(updated));
+});
+
+// POST /auth/view-as — Activates server-side read-only preview as another active user in the current tenant
+authRoutes.post('/view-as', async (c) => {
+  const origin = c.req.header('Origin');
+  if (origin && !ALLOWED_ORIGINS.includes(origin)) {
+    return c.json(
+      {
+        success: false,
+        code: 'FORBIDDEN_ORIGIN',
+        message: 'Origen no permitido.',
+      },
+      403,
+    );
+  }
+
+  const sessionId = getCookie(c, config.SESSION_COOKIE_NAME);
+  const session = await getValidSession(sessionId);
+  if (!session) {
+    return c.json(
+      {
+        success: false,
+        code: 'UNAUTHENTICATED',
+        message: 'Sesión expirada o no autenticada.',
+      },
+      401,
+    );
+  }
+
+  // Always authorize strictly against the real authenticated admin
+  if (!isTenantAdmin(session.user.roles)) {
+    return c.json(
+      {
+        success: false,
+        code: 'FORBIDDEN',
+        message: 'Solo un administrador puede activar el modo de vista previa.',
+      },
+      403,
+    );
+  }
+
+  if (
+    session.user.tenant_status?.toUpperCase() === 'SUSPENDED' &&
+    !isPlatformAdmin(session.user.roles)
+  ) {
+    return c.json(
+      {
+        success: false,
+        code: 'TENANT_SUSPENDED_BILLING_ONLY',
+        message:
+          'Tu cuenta se encuentra suspendida por pago pendiente. Regulariza tu suscripción en Mi Plan para reactivar el acceso.',
+      },
+      403,
+    );
+  }
+
+  // Prevent chained viewAs sessions so audit trails never drop a stop event
+  if (session.viewAs) {
+    return c.json(
+      {
+        success: false,
+        code: 'VIEW_AS_ALREADY_ACTIVE',
+        message:
+          'Ya tienes una vista previa activa. Sal de la vista previa actual antes de ver como otro usuario.',
+      },
+      409,
+    );
+  }
+
+  const rawBody = await c.req.json().catch(() => null);
+  const parsed = viewAsSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message ?? 'user_id inválido.',
+      },
+      422,
+    );
+  }
+
+  if (parsed.data.user_id === session.user.id) {
+    return c.json(
+      {
+        success: false,
+        code: 'VIEW_AS_SELF_FORBIDDEN',
+        message: 'No puedes previsualizar tu propia cuenta.',
+      },
+      422,
+    );
+  }
+
+  // Query real tenant users from identity-api under RLS using the real admin's Bearer JWT
+  const tenantUsers = await identityClient.listUsers({
+    authorization: `Bearer ${session.accessToken}`,
+    actorId: session.user.id,
+    tenantId: session.user.tenant_id ?? undefined,
+    roles: session.user.roles,
+    authMethod: 'session',
   });
+
+  const target = tenantUsers.find((u) => u.id === parsed.data.user_id);
+  if (!target) {
+    return c.json(
+      {
+        success: false,
+        code: 'NOT_FOUND',
+        message: 'El usuario indicado no pertenece al negocio activo o no existe.',
+      },
+      404,
+    );
+  }
+
+  const check = canViewAsTarget(session.user.roles, session.user.id, {
+    id: target.id,
+    roles: target.roles,
+    is_active: target.is_active,
+  });
+  if (!check.ok) {
+    return c.json(
+      {
+        success: false,
+        code: check.code,
+        message: check.message,
+      },
+      check.status,
+    );
+  }
+
+  const nextViewAs: ViewAsState = {
+    userId: target.id,
+    email: target.email,
+    fullName: target.full_name || target.email,
+    roles: [...target.roles],
+    startedAt: new Date().toISOString(),
+  };
+
+  const updated = await setSessionViewAs(session.id, nextViewAs);
+  if (!updated) {
+    return c.json(
+      {
+        success: false,
+        code: 'UNAUTHENTICATED',
+        message: 'Sesión expirada o no autenticada.',
+      },
+      401,
+    );
+  }
+
+  emitViewAsAuditEvent('auth.view_as.started', updated, nextViewAs);
+  return c.json(buildAuthMePayload(updated));
+});
+
+// DELETE /auth/view-as — Exits read-only preview and restores real admin context
+authRoutes.delete('/view-as', async (c) => {
+  const origin = c.req.header('Origin');
+  if (origin && !ALLOWED_ORIGINS.includes(origin)) {
+    return c.json(
+      {
+        success: false,
+        code: 'FORBIDDEN_ORIGIN',
+        message: 'Origen no permitido.',
+      },
+      403,
+    );
+  }
+
+  const sessionId = getCookie(c, config.SESSION_COOKIE_NAME);
+  const session = await getValidSession(sessionId);
+  if (!session) {
+    return c.json(
+      {
+        success: false,
+        code: 'UNAUTHENTICATED',
+        message: 'Sesión expirada o no autenticada.',
+      },
+      401,
+    );
+  }
+
+  const { session: updated, previousViewAs } = await clearSessionViewAs(session.id);
+  if (!updated) {
+    return c.json(
+      {
+        success: false,
+        code: 'UNAUTHENTICATED',
+        message: 'Sesión expirada o no autenticada.',
+      },
+      401,
+    );
+  }
+
+  if (previousViewAs) {
+    emitViewAsAuditEvent('auth.view_as.stopped', updated, previousViewAs, {
+      reason: 'manual_exit',
+    });
+  }
+
+  return c.json(buildAuthMePayload(updated));
 });
 
 // POST /auth/forgot-password — Public, anti-enumeration password reset request

@@ -12,7 +12,13 @@ import { AppLayout } from './components/AppLayout';
 import { ChangePasswordForm } from './components/auth/ChangePasswordModal';
 import type { NavSection } from './components/Sidebar';
 import { useTheme } from './context/ThemeProvider';
-import type { AuthUser, BffHealth, Client } from './types/api';
+import type {
+  AuthUser,
+  BffHealth,
+  Client,
+  TenantUser,
+  ViewAsSessionState,
+} from './types/api';
 import { Button, Skeleton, useDrawer, useModal, useToast } from './ui';
 import { BillingView } from './views/BillingView';
 import { BookingsView } from './views/BookingsView';
@@ -20,6 +26,7 @@ import { CatalogView } from './views/CatalogView';
 import { ClientsView } from './views/ClientsView';
 import { ContentView } from './views/ContentView';
 import { DashboardView } from './views/DashboardView';
+import { GalleryView } from './views/GalleryView';
 import { IdentityView } from './views/IdentityView';
 import { LoginView } from './views/LoginView';
 import { MediaView } from './views/MediaView';
@@ -39,6 +46,9 @@ export function App() {
   const { toast, clearToasts } = useToast();
   const [section, setSection] = useState<NavSection>('dashboard');
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [viewAs, setViewAs] = useState<ViewAsSessionState | null>(null);
+  const [startingViewAsUserId, setStartingViewAsUserId] = useState<string | null>(null);
+  const [exitingViewAs, setExitingViewAs] = useState(false);
   const [authChecked, setAuthChecked] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [health, setHealth] = useState<BffHealth | null>(null);
@@ -74,6 +84,9 @@ export function App() {
     clearToasts();
     setSection('dashboard');
     setUser(null);
+    setViewAs(null);
+    setStartingViewAsUserId(null);
+    setExitingViewAs(false);
     tracker.reset();
     try {
       window.localStorage.clear();
@@ -112,11 +125,14 @@ export function App() {
       const res = await bffClient.getMe();
       if (res.authenticated && res.user) {
         setUser(res.user);
+        setViewAs(res.viewAs ?? null);
       } else {
         setUser(null);
+        setViewAs(null);
       }
     } catch {
       setUser(null);
+      setViewAs(null);
     } finally {
       setAuthChecked(true);
     }
@@ -159,10 +175,11 @@ export function App() {
     }
   }, [user, suspendedBillingOnly, section, settings.features, health]);
 
-  // Preserve telemetry page view tracking on navigation (only when effective telemetry is enabled and permitted)
+  // Preserve telemetry page view tracking on navigation (only when effective telemetry is enabled, permitted, and NOT in read-only viewAs mode)
   const effectiveFeatures = resolveEffectiveFeatures(settings.features, health);
   const telemetryTrackingAllowed =
     Boolean(user) &&
+    !viewAs?.active &&
     !suspendedBillingOnly &&
     health !== null &&
     !settingsLoading &&
@@ -262,6 +279,7 @@ export function App() {
 
   const handleLoginSuccess = useCallback((loggedUser: AuthUser) => {
     setAuthError(null);
+    setViewAs(null);
     setUser(loggedUser);
   }, []);
 
@@ -288,6 +306,7 @@ export function App() {
       const res = await bffClient.refreshSession();
       if (res.authenticated && res.user) {
         setUser(res.user);
+        setViewAs(res.viewAs ?? null);
         await reloadSettings({ allowUnauthenticated: false });
         if (!isSuspendedBillingOnly(res.user)) {
           setSection('dashboard');
@@ -327,6 +346,7 @@ export function App() {
         clearModals();
         clearToasts();
         tracker.reset();
+        setViewAs(res.viewAs ?? null);
         setUser(res.user);
         if (res.user.impersonating_tenant) {
           setSection('dashboard');
@@ -345,6 +365,85 @@ export function App() {
     },
     [switchingTenant, closeDrawer, clearModals, clearToasts, toast],
   );
+
+  const handleStartViewAs = useCallback(
+    async (target: TenantUser) => {
+      if (startingViewAsUserId || exitingViewAs) return;
+      setStartingViewAsUserId(target.id);
+      try {
+        const res = await bffClient.startViewAs(target.id);
+        if (!res.authenticated || !res.user) {
+          throw new Error('No se pudo activar la vista previa.');
+        }
+        settingsDirtyRef.current = false;
+        platformManageDirtyRef.current = false;
+        setPendingBookingClient(null);
+        closeDrawer(true);
+        clearModals();
+        clearToasts();
+        tracker.reset();
+        setViewAs(res.viewAs ?? null);
+        setUser(res.user);
+        if (isSuspendedBillingOnly(res.user)) {
+          setSection('my-plan');
+        } else if (!canAccessSection(res.user, section, settings.features, health)) {
+          setSection('dashboard');
+        }
+        toast.info(
+          `Viendo el portal como "${target.full_name}" en modo solo lectura.`,
+          { title: 'Vista previa activa' },
+        );
+      } catch (err) {
+        if (!(err instanceof BffApiError && err.notified)) {
+          toast.error(
+            err instanceof Error ? err.message : 'No se pudo activar el modo vista previa.',
+          );
+        }
+      } finally {
+        setStartingViewAsUserId(null);
+      }
+    },
+    [
+      startingViewAsUserId,
+      exitingViewAs,
+      closeDrawer,
+      clearModals,
+      clearToasts,
+      section,
+      settings.features,
+      health,
+      toast,
+    ],
+  );
+
+  const handleExitViewAs = useCallback(async () => {
+    if (exitingViewAs) return;
+    setExitingViewAs(true);
+    try {
+      const res = await bffClient.stopViewAs();
+      if (!res.authenticated || !res.user) {
+        throw new Error('No se pudo salir del modo vista previa.');
+      }
+      settingsDirtyRef.current = false;
+      platformManageDirtyRef.current = false;
+      setPendingBookingClient(null);
+      closeDrawer(true);
+      clearModals();
+      clearToasts();
+      tracker.reset();
+      setViewAs(null);
+      setUser(res.user);
+      toast.info('Volviste a tu cuenta con tus permisos habituales.');
+    } catch (err) {
+      if (!(err instanceof BffApiError && err.notified)) {
+        toast.error(
+          err instanceof Error ? err.message : 'No se pudo salir de la vista previa.',
+        );
+      }
+    } finally {
+      setExitingViewAs(false);
+    }
+  }, [exitingViewAs, closeDrawer, clearModals, clearToasts, toast]);
 
   const exitResetRoute = useCallback((nextMode: 'login' | 'forgot') => {
     setLoginInitialMode(nextMode);
@@ -396,18 +495,23 @@ export function App() {
 
   return (
     <AppLayout
-      key={`${user.tenant_id ?? 'no-tenant'}:${user.id}`}
+      key={`${user.tenant_id ?? 'no-tenant'}:${user.id}:${viewAs?.targetUser.id ?? 'self'}`}
       active={section}
       onSelect={(next) => {
         void handleSelectSection(next);
       }}
       user={user}
+      viewAs={viewAs}
       onLogout={handleLogout}
       onChangePassword={() => openChangePasswordModal(false)}
       onExitImpersonation={() => {
         void handleSwitchTenant(null);
       }}
       exitingImpersonation={switchingTenant}
+      onExitViewAs={() => {
+        void handleExitViewAs();
+      }}
+      exitingViewAs={exitingViewAs}
       health={health}
       healthLoading={healthLoading}
       onRefreshHealth={checkHealth}
@@ -481,13 +585,21 @@ export function App() {
         canAccessSection(user, 'site-sections', settings.features, health) && (
           <SiteSectionsView user={user} />
         )}
+      {section === 'gallery' && canAccessSection(user, 'gallery', settings.features, health) && (
+        <GalleryView user={user} />
+      )}
       {section === 'media' && canAccessSection(user, 'media', settings.features, health) && (
         <MediaView user={user} />
       )}
       {section === 'telemetry' &&
         canAccessSection(user, 'telemetry', settings.features, health) && <TelemetryView />}
       {section === 'identity' && canAccessSection(user, 'identity', settings.features, health) && (
-        <IdentityView user={user} />
+        <IdentityView
+          user={user}
+          viewAsActive={Boolean(viewAs?.active)}
+          startingViewAsUserId={startingViewAsUserId}
+          onStartViewAs={handleStartViewAs}
+        />
       )}
       {section === 'settings' && canAccessSection(user, 'settings', settings.features, health) && (
         <SettingsView user={user} onDirtyChange={handleSettingsDirtyChange} />

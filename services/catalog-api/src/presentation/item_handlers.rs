@@ -341,6 +341,13 @@ mod tests {
         async fn soft_delete(&self, _t: Uuid, _id: Uuid) -> Result<bool, AppError> {
             Ok(true)
         }
+        async fn list_variants(
+            &self,
+            _t: Uuid,
+            _item_id: Uuid,
+        ) -> Result<Vec<CatalogItemVariant>, AppError> {
+            Ok(Vec::new())
+        }
         async fn add_variant(
             &self,
             _t: Uuid,
@@ -433,6 +440,21 @@ mod tests {
             _id: Uuid,
         ) -> Result<Option<(bool, i32)>, AppError> {
             Ok(None)
+        }
+        async fn claim_or_defer_scheduled_flush(
+            &self,
+            _tenant_id: Uuid,
+            _id: Uuid,
+        ) -> Result<crate::domain::repositories::ScheduledFlushDecision, AppError> {
+            Ok(crate::domain::repositories::ScheduledFlushDecision::AlreadyFlushed)
+        }
+        async fn clear_scheduled_for(
+            &self,
+            _tenant_id: Uuid,
+            _id: Uuid,
+            _expected_scheduled_for: Option<chrono::DateTime<chrono::Utc>>,
+        ) -> Result<(), AppError> {
+            Ok(())
         }
         async fn claim_pending_by_id(
             &self,

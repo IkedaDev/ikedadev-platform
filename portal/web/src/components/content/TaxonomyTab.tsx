@@ -8,6 +8,7 @@ export interface TaxonomyTabProps {
   categories: ContentCategory[];
   tags: ContentTag[];
   canWrite: boolean;
+  canManageTags?: boolean;
   onRefresh: () => void;
 }
 
@@ -93,7 +94,13 @@ function CategoryForm({
   );
 }
 
-export function TaxonomyTab({ categories, tags, canWrite, onRefresh }: TaxonomyTabProps) {
+export function TaxonomyTab({
+  categories,
+  tags,
+  canWrite,
+  canManageTags = false,
+  onRefresh,
+}: TaxonomyTabProps) {
   const { openDrawer, closeDrawer } = useDrawer();
   const { confirm } = useModal();
   const { toast } = useToast();
@@ -137,7 +144,7 @@ export function TaxonomyTab({ categories, tags, canWrite, onRefresh }: TaxonomyT
 
   const handleCreateTag = async (e: FormEvent) => {
     e.preventDefault();
-    if (!newTagName.trim()) return;
+    if (!canManageTags || !newTagName.trim() || creatingTag) return;
     setCreatingTag(true);
     try {
       await bffClient.createContentTag({ name: newTagName.trim() });
@@ -152,7 +159,7 @@ export function TaxonomyTab({ categories, tags, canWrite, onRefresh }: TaxonomyT
   };
 
   const handleDeleteTag = async (tag: ContentTag) => {
-    if (!canWrite || busyRowId) return;
+    if (!canManageTags || busyRowId) return;
     const ok = await confirm({
       title: 'Eliminar etiqueta',
       message: `¿Eliminar la etiqueta "#${tag.name}"? Se desvinculará de los artículos asociados.`,
@@ -238,7 +245,7 @@ export function TaxonomyTab({ categories, tags, canWrite, onRefresh }: TaxonomyT
           <p className="card-subtitle">Palabras clave reutilizables para filtrado y SEO</p>
         </div>
 
-        {canWrite && (
+        {canManageTags && (
           <form className="row-sm" onSubmit={handleCreateTag}>
             <Input
               placeholder="Ej: Rust, SEO, Tutorial..."
@@ -260,13 +267,17 @@ export function TaxonomyTab({ categories, tags, canWrite, onRefresh }: TaxonomyT
 
         <div className="chip-list taxonomy-tag-list">
           {tags.length === 0 ? (
-            <p className="text-sm text-muted">Aún no hay etiquetas creadas.</p>
+            <p className="text-sm text-muted">
+              {canManageTags
+                ? 'Aún no hay etiquetas creadas.'
+                : 'Aún no hay etiquetas creadas. Un administrador puede crear etiquetas para el blog.'}
+            </p>
           ) : (
             tags.map((tag) => (
               <span key={tag.id} className="tag-chip">
                 <Tag size={12} />
                 <span>{tag.name}</span>
-                {canWrite && (
+                {canManageTags && (
                   <button
                     type="button"
                     className="tag-chip-del"

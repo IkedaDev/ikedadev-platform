@@ -6,6 +6,7 @@ import {
   FileText,
   Globe,
   Image as ImageIcon,
+  Images,
   LayoutDashboard,
   Mail,
   Package,
@@ -31,6 +32,7 @@ export type NavSection =
   | 'notifications'
   | 'content'
   | 'site-sections'
+  | 'gallery'
   | 'media'
   | 'telemetry'
   | 'identity'
@@ -85,6 +87,13 @@ export const NAV_ITEMS: NavItemConfig[] = [
     label: 'Mi Sitio Web',
     icon: Globe,
     featureKey: 'site_sections',
+    section: 'main',
+  },
+  {
+    id: 'gallery',
+    label: 'Galería',
+    icon: Images,
+    featureKey: 'gallery',
     section: 'main',
   },
   {

@@ -87,6 +87,13 @@ impl CatalogItemRepository for DummyItemRepo {
     async fn soft_delete(&self, _tenant_id: Uuid, _id: Uuid) -> Result<bool, AppError> {
         Ok(false)
     }
+    async fn list_variants(
+        &self,
+        _tenant_id: Uuid,
+        _item_id: Uuid,
+    ) -> Result<Vec<CatalogItemVariant>, AppError> {
+        Ok(Vec::new())
+    }
     async fn add_variant(
         &self,
         _tenant_id: Uuid,
@@ -159,6 +166,21 @@ impl CatalogWebhookRepository for DummyWebhookRepo {
         _id: Uuid,
     ) -> Result<Option<(bool, i32)>, AppError> {
         Ok(None)
+    }
+    async fn claim_or_defer_scheduled_flush(
+        &self,
+        _tenant_id: Uuid,
+        _id: Uuid,
+    ) -> Result<catalog_api::domain::repositories::ScheduledFlushDecision, AppError> {
+        Ok(catalog_api::domain::repositories::ScheduledFlushDecision::AlreadyFlushed)
+    }
+    async fn clear_scheduled_for(
+        &self,
+        _tenant_id: Uuid,
+        _id: Uuid,
+        _expected_scheduled_for: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<(), AppError> {
+        Ok(())
     }
     async fn claim_pending_by_id(
         &self,

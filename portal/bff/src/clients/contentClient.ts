@@ -6,6 +6,9 @@ import type {
   ContentCategory,
   ContentTag,
   Criteria,
+  Gallery,
+  GalleryItem,
+  GalleryStatus,
   PaginatedApiResponse,
   PreviewTokenResponse,
   PublishWebhook,
@@ -241,5 +244,128 @@ export const contentClient = {
 
   deleteSection(id: string, ctx?: RequestContext): Promise<void> {
     return http.request<void>('DELETE', `/v1/sections/${encodeURIComponent(id)}`, { ctx });
+  },
+
+  // Galleries
+  listGalleries(
+    params?: {
+      status?: GalleryStatus;
+      category?: string;
+      tag?: string;
+      featured?: boolean;
+      year?: number;
+      include_items?: boolean;
+    },
+    ctx?: RequestContext,
+  ): Promise<Gallery[]> {
+    const query = new URLSearchParams();
+    if (params?.status) query.set('status', params.status);
+    if (params?.category) query.set('category', params.category);
+    if (params?.tag) query.set('tag', params.tag);
+    if (params?.featured !== undefined) query.set('featured', String(params.featured));
+    if (params?.year !== undefined) query.set('year', String(params.year));
+    if (params?.include_items) query.set('include_items', 'true');
+    const qs = query.toString();
+    return http.requestData<Gallery[]>('GET', `/v1/galleries${qs ? `?${qs}` : ''}`, { ctx });
+  },
+
+  getGallery(id: string, ctx?: RequestContext): Promise<Gallery> {
+    return http.requestData<Gallery>('GET', `/v1/galleries/${encodeURIComponent(id)}`, { ctx });
+  },
+
+  getGalleryBySlug(slug: string, ctx?: RequestContext): Promise<Gallery> {
+    return http.requestData<Gallery>(
+      'GET',
+      `/v1/galleries/by-slug/${encodeURIComponent(slug)}`,
+      { ctx },
+    );
+  },
+
+  createGallery(payload: Record<string, unknown>, ctx?: RequestContext): Promise<Gallery> {
+    return http.requestData<Gallery>('POST', '/v1/galleries', { body: payload, ctx });
+  },
+
+  updateGallery(
+    id: string,
+    payload: Record<string, unknown>,
+    ctx?: RequestContext,
+  ): Promise<Gallery> {
+    return http.requestData<Gallery>('PATCH', `/v1/galleries/${encodeURIComponent(id)}`, {
+      body: payload,
+      ctx,
+    });
+  },
+
+  updateGalleryStatus(
+    id: string,
+    payload: { status: GalleryStatus },
+    ctx?: RequestContext,
+  ): Promise<Gallery> {
+    return http.requestData<Gallery>(
+      'PATCH',
+      `/v1/galleries/${encodeURIComponent(id)}/status`,
+      { body: payload, ctx },
+    );
+  },
+
+  deleteGallery(id: string, ctx?: RequestContext): Promise<void> {
+    return http.request<void>('DELETE', `/v1/galleries/${encodeURIComponent(id)}`, { ctx });
+  },
+
+  addGalleryItem(
+    galleryId: string,
+    payload: Record<string, unknown>,
+    ctx?: RequestContext,
+  ): Promise<GalleryItem> {
+    return http.requestData<GalleryItem>(
+      'POST',
+      `/v1/galleries/${encodeURIComponent(galleryId)}/items`,
+      { body: payload, ctx },
+    );
+  },
+
+  addGalleryItemsBatch(
+    galleryId: string,
+    items: Array<Record<string, unknown>>,
+    ctx?: RequestContext,
+  ): Promise<GalleryItem[]> {
+    return http.requestData<GalleryItem[]>(
+      'POST',
+      `/v1/galleries/${encodeURIComponent(galleryId)}/items/batch`,
+      { body: { items }, ctx },
+    );
+  },
+
+  updateGalleryItem(
+    galleryId: string,
+    itemId: string,
+    payload: Record<string, unknown>,
+    ctx?: RequestContext,
+  ): Promise<GalleryItem> {
+    return http.requestData<GalleryItem>(
+      'PATCH',
+      `/v1/galleries/${encodeURIComponent(galleryId)}/items/${encodeURIComponent(itemId)}`,
+      { body: payload, ctx },
+    );
+  },
+
+  reorderGalleryItems(
+    galleryId: string,
+    itemIds: string[],
+    ctx?: RequestContext,
+  ): Promise<GalleryItem[]> {
+    return http.requestData<GalleryItem[]>(
+      'PATCH',
+      `/v1/galleries/${encodeURIComponent(galleryId)}/items/reorder`,
+      { body: { item_ids: itemIds }, ctx },
+    );
+  },
+
+  deleteGalleryItem(galleryId: string, itemId: string, ctx?: RequestContext): Promise<void> {
+    return http.request<void>(
+      'DELETE',
+      `/v1/galleries/${encodeURIComponent(galleryId)}/items/${encodeURIComponent(itemId)}`,
+      { ctx },
+    );
   },
 };

@@ -19,7 +19,7 @@ pub use item_use_cases::{
     SearchCatalogItemsUseCase, UpdateCatalogItemCommand, UpdateCatalogItemUseCase, MAX_BATCH_IDS,
 };
 pub use variant_use_cases::{
-    CreateVariantCommand, CreateVariantUseCase, DeleteVariantUseCase, UpdateVariantCommand,
-    UpdateVariantUseCase,
+    CreateVariantCommand, CreateVariantUseCase, DeleteVariantUseCase, ListVariantsUseCase,
+    UpdateVariantCommand, UpdateVariantUseCase,
 };
 pub use webhook_use_cases::{CreateCatalogWebhookCommand, UpdateCatalogWebhookCommand};

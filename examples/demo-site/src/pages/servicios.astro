@@ -1,0 +1,52 @@
+---
+import Layout from '../layouts/Layout.astro';
+import { getCatalogItems, getSiteAvailabilityStatus, isAllowHttpUrls } from '../lib/ikeda';
+import { formatClp, sanitizeImageUrl } from '../lib/url';
+
+const siteStatus = await getSiteAvailabilityStatus();
+const allowHttp = isAllowHttpUrls();
+const items = siteStatus.suspended ? [] : await getCatalogItems();
+const services = items.filter((i) => i.item_type === 'SERVICE' || i.item_type === 'BUNDLE');
+---
+
+<Layout title="Servicios & Terapias | Kōan Studio" activePath="/servicios">
+  <section class="section">
+    <div class="container">
+      <span class="eyebrow">Terapias &amp; Packs</span>
+      <h1 class="h1">Servicios agendables</h1>
+      <p class="lead">
+        Elige la sesión que mejor se adapte a tu cuerpo y reserva directamente en nuestra agenda en tiempo real.
+      </p>
+
+      <div class="grid-3">
+        {services.map((srv) => {
+          const img = sanitizeImageUrl(srv.image_url, allowHttp);
+          return (
+            <article class="card">
+              {img && (
+                <div class="card-media">
+                  <img src={img} alt={srv.name} referrerpolicy="no-referrer" loading="lazy" />
+                </div>
+              )}
+              <div class="card-body">
+                <div class="row-between">
+                  <span class="pill">
+                    {srv.item_type === 'SERVICE' ? `${srv.duration_minutes} min` : 'Pack / Bundle'}
+                  </span>
+                  <span class="price">{formatClp(srv.base_price, srv.currency)}</span>
+                </div>
+                <h2 class="card-title">{srv.name}</h2>
+                {srv.description && <p class="card-desc">{srv.description}</p>}
+                {srv.item_type === 'SERVICE' && (
+                  <a class="btn btn-primary" href={`/reservar?service=${encodeURIComponent(srv.id)}`}>
+                    Reservar hora
+                  </a>
+                )}
+              </div>
+            </article>
+          );
+        })}
+      </div>
+    </div>
+  </section>
+</Layout>

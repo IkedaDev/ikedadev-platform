@@ -16,6 +16,8 @@ import type {
   CalendarEventRecord,
   CatalogItem,
   CatalogItemMutationPayload,
+  CatalogVariant,
+  CatalogVariantMutationPayload,
   Category,
   Client,
   ClientBookingsHistory,
@@ -35,10 +37,16 @@ import type {
   EmailDelivery,
   EmailProviderConfig,
   EnrichedBooking,
+  Gallery,
+  GalleryItem,
+  GalleryItemMetadata,
+  GallerySeo,
+  GalleryStatus,
   Invoice,
   MediaAsset,
   MediaContext,
   MediaQuotaUsage,
+  MediaVisibility,
   MyPlanResponse,
   NotifyExpiringPlatformResult,
   OnboardTenantPayload,
@@ -279,6 +287,13 @@ export const bffClient = {
     request<AuthMeResponse>('POST', '/auth/switch-tenant', {
       body: { target_tenant_id: targetTenantId },
     }),
+
+  startViewAs: (userId: string) =>
+    request<AuthMeResponse>('POST', '/auth/view-as', {
+      body: { user_id: userId },
+    }),
+
+  stopViewAs: () => request<AuthMeResponse>('DELETE', '/auth/view-as'),
 
   changePassword: (payload: { current_password: string; new_password: string }) =>
     request<{ success: boolean; message: string }>('POST', '/auth/change-password', {
@@ -561,6 +576,47 @@ export const bffClient = {
   },
 
   deleteItem: (id: string) => request<{ success: boolean }>('DELETE', `/api/items/${id}`),
+
+  getItem: async (id: string): Promise<CatalogItem> => {
+    const res = await request<{ success: boolean; data: CatalogItem }>('GET', `/api/items/${id}`);
+    return res.data;
+  },
+
+  listItemVariants: async (itemId: string): Promise<CatalogVariant[]> => {
+    const res = await request<{ success: boolean; data: CatalogVariant[] }>(
+      'GET',
+      `/api/items/${itemId}/variants`,
+    );
+    return res.data;
+  },
+
+  createItemVariant: async (
+    itemId: string,
+    payload: CatalogVariantMutationPayload & { name: string },
+  ): Promise<CatalogVariant> => {
+    const res = await request<{ success: boolean; data: CatalogVariant }>(
+      'POST',
+      `/api/items/${itemId}/variants`,
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  updateItemVariant: async (
+    itemId: string,
+    variantId: string,
+    payload: CatalogVariantMutationPayload,
+  ): Promise<CatalogVariant> => {
+    const res = await request<{ success: boolean; data: CatalogVariant }>(
+      'PATCH',
+      `/api/items/${itemId}/variants/${variantId}`,
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  deleteItemVariant: (itemId: string, variantId: string) =>
+    request<{ success: boolean }>('DELETE', `/api/items/${itemId}/variants/${variantId}`),
 
   bulkImportItems: async (payload: {
     duplicate_mode: DuplicateMode;
@@ -1015,6 +1071,7 @@ export const bffClient = {
     mime_type: string;
     size_bytes: number;
     context?: MediaContext;
+    visibility?: MediaVisibility;
   }) => {
     const res = await request<{ success: boolean; data: PresignedUpload }>(
       'POST',
@@ -1460,6 +1517,169 @@ export const bffClient = {
 
   deleteSiteSection: (id: string) =>
     request<{ success: boolean }>('DELETE', `/api/content/sections/${encodeURIComponent(id)}`),
+
+  // Galleries
+  listGalleries: async (params?: {
+    status?: GalleryStatus;
+    category?: string;
+    tag?: string;
+    featured?: boolean;
+    year?: number;
+    include_items?: boolean;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.status) query.set('status', params.status);
+    if (params?.category) query.set('category', params.category);
+    if (params?.tag) query.set('tag', params.tag);
+    if (params?.featured !== undefined) query.set('featured', params.featured ? 'true' : 'false');
+    if (params?.year !== undefined) query.set('year', String(params.year));
+    if (params?.include_items) query.set('include_items', 'true');
+    const qs = query.toString();
+    const res = await request<{ success: boolean; data: Gallery[] }>(
+      'GET',
+      `/api/content/galleries${qs ? `?${qs}` : ''}`,
+    );
+    return res.data;
+  },
+
+  getGallery: async (id: string) => {
+    const res = await request<{ success: boolean; data: Gallery }>(
+      'GET',
+      `/api/content/galleries/${encodeURIComponent(id)}`,
+    );
+    return res.data;
+  },
+
+  createGallery: async (payload: {
+    title: string;
+    slug?: string;
+    description?: string | null;
+    cover_image_url?: string | null;
+    display_order?: number;
+    event_date?: string | null;
+    category?: string | null;
+    tags?: string[];
+    location?: string | null;
+    credit?: string | null;
+    is_featured?: boolean;
+    seo?: GallerySeo;
+    metadata?: Record<string, unknown>;
+  }) => {
+    const res = await request<{ success: boolean; data: Gallery }>('POST', '/api/content/galleries', {
+      body: payload,
+    });
+    return res.data;
+  },
+
+  updateGallery: async (
+    id: string,
+    payload: {
+      title?: string;
+      slug?: string;
+      description?: string | null;
+      cover_image_url?: string | null;
+      display_order?: number;
+      event_date?: string | null;
+      category?: string | null;
+      tags?: string[];
+      location?: string | null;
+      credit?: string | null;
+      is_featured?: boolean;
+      seo?: GallerySeo;
+      metadata?: Record<string, unknown>;
+    },
+  ) => {
+    const res = await request<{ success: boolean; data: Gallery }>(
+      'PATCH',
+      `/api/content/galleries/${encodeURIComponent(id)}`,
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  updateGalleryStatus: async (id: string, status: GalleryStatus) => {
+    const res = await request<{ success: boolean; data: Gallery }>(
+      'PATCH',
+      `/api/content/galleries/${encodeURIComponent(id)}/status`,
+      { body: { status } },
+    );
+    return res.data;
+  },
+
+  deleteGallery: (id: string) =>
+    request<{ success: boolean }>('DELETE', `/api/content/galleries/${encodeURIComponent(id)}`),
+
+  addGalleryItem: async (
+    galleryId: string,
+    payload: {
+      image_url: string;
+      title?: string | null;
+      caption?: string | null;
+      alt_text?: string | null;
+      display_order?: number;
+      metadata?: GalleryItemMetadata;
+    },
+  ) => {
+    const res = await request<{ success: boolean; data: GalleryItem }>(
+      'POST',
+      `/api/content/galleries/${encodeURIComponent(galleryId)}/items`,
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  addGalleryItemsBatch: async (
+    galleryId: string,
+    items: Array<{
+      image_url: string;
+      title?: string | null;
+      caption?: string | null;
+      alt_text?: string | null;
+      metadata?: GalleryItemMetadata;
+    }>,
+  ) => {
+    const res = await request<{ success: boolean; data: GalleryItem[] }>(
+      'POST',
+      `/api/content/galleries/${encodeURIComponent(galleryId)}/items/batch`,
+      { body: { items } },
+    );
+    return res.data;
+  },
+
+  updateGalleryItem: async (
+    galleryId: string,
+    itemId: string,
+    payload: {
+      image_url?: string;
+      title?: string | null;
+      caption?: string | null;
+      alt_text?: string | null;
+      display_order?: number;
+      metadata?: GalleryItemMetadata;
+    },
+  ) => {
+    const res = await request<{ success: boolean; data: GalleryItem }>(
+      'PATCH',
+      `/api/content/galleries/${encodeURIComponent(galleryId)}/items/${encodeURIComponent(itemId)}`,
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  reorderGalleryItems: async (galleryId: string, itemIds: string[]) => {
+    const res = await request<{ success: boolean; data: GalleryItem[] }>(
+      'PATCH',
+      `/api/content/galleries/${encodeURIComponent(galleryId)}/items/reorder`,
+      { body: { item_ids: itemIds } },
+    );
+    return res.data;
+  },
+
+  deleteGalleryItem: (galleryId: string, itemId: string) =>
+    request<{ success: boolean }>(
+      'DELETE',
+      `/api/content/galleries/${encodeURIComponent(galleryId)}/items/${encodeURIComponent(itemId)}`,
+    ),
 
   // =========================================================================
   // Billing (Gateways, Plans, Subscriptions, Invoices, Checkouts, Refunds)
