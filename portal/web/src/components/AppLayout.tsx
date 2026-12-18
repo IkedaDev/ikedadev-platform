@@ -1,6 +1,7 @@
-import { ArrowLeft, Building2 } from 'lucide-react';
+import { ArrowLeft, Building2, Eye } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import type { AuthUser, BffHealth } from '../types/api';
+import { formatPrimaryRoleLabel } from '../auth/permissions';
+import type { AuthUser, BffHealth, ViewAsSessionState } from '../types/api';
 import { Button } from '../ui';
 import { Sidebar, type NavSection } from './Sidebar';
 import { Topbar } from './Topbar';
@@ -9,10 +10,13 @@ export interface AppLayoutProps {
   active: NavSection;
   onSelect: (section: NavSection) => void;
   user: AuthUser;
+  viewAs?: ViewAsSessionState | null;
   onLogout: () => void;
   onChangePassword: () => void;
   onExitImpersonation?: () => void;
   exitingImpersonation?: boolean;
+  onExitViewAs?: () => void;
+  exitingViewAs?: boolean;
   health: BffHealth | null;
   healthLoading: boolean;
   onRefreshHealth: () => void;
@@ -23,10 +27,13 @@ export function AppLayout({
   active,
   onSelect,
   user,
+  viewAs = null,
   onLogout,
   onChangePassword,
   onExitImpersonation,
   exitingImpersonation = false,
+  onExitViewAs,
+  exitingViewAs = false,
   health,
   healthLoading,
   onRefreshHealth,
@@ -34,6 +41,7 @@ export function AppLayout({
 }: AppLayoutProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const impersonating = user.impersonating_tenant;
+  const viewAsRoleLabel = viewAs ? formatPrimaryRoleLabel(viewAs.targetUser.roles) : '';
 
   return (
     <div className="app-shell">
@@ -51,6 +59,7 @@ export function AppLayout({
         <Topbar
           active={active}
           user={user}
+          viewAsActive={Boolean(viewAs?.active)}
           onSelect={onSelect}
           onLogout={onLogout}
           onChangePassword={onChangePassword}
@@ -75,6 +84,32 @@ export function AppLayout({
                 onClick={onExitImpersonation}
               >
                 Volver a mi negocio
+              </Button>
+            )}
+          </div>
+        )}
+        {viewAs?.active && (
+          <div className="view-as-banner" role="status" aria-live="polite">
+            <div className="view-as-banner-info">
+              <Eye size={16} className="view-as-banner-icon" aria-hidden="true" />
+              <div className="view-as-banner-meta">
+                <span>
+                  Viendo como: <strong>{viewAs.targetUser.fullName}</strong> ({viewAsRoleLabel}) ·{' '}
+                  <span className="view-as-readonly-pill">Solo lectura</span>
+                </span>
+                <span className="view-as-banner-email">{viewAs.targetUser.email}</span>
+              </div>
+            </div>
+            {onExitViewAs && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                icon={<ArrowLeft size={14} />}
+                isLoading={exitingViewAs}
+                onClick={onExitViewAs}
+              >
+                Volver a mi cuenta
               </Button>
             )}
           </div>

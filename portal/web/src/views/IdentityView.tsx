@@ -1,6 +1,7 @@
 import {
   Check,
   Copy,
+  Eye,
   KeyRound,
   ShieldCheck,
   SlidersHorizontal,
@@ -10,7 +11,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { BffApiError, bffClient } from '../api/bffClient';
-import { usePermissions } from '../auth/permissions';
+import { canViewAsUser, usePermissions } from '../auth/permissions';
 import {
   ApiKeyScopeBadges,
   ApiKeyScopeSelector,
@@ -917,9 +918,17 @@ function ApiKeyRevealContent({ createdKey }: { createdKey: CreatedApiKey }) {
 
 export interface IdentityViewProps {
   user: AuthUser;
+  viewAsActive?: boolean;
+  startingViewAsUserId?: string | null;
+  onStartViewAs?: (target: TenantUser) => Promise<void> | void;
 }
 
-export function IdentityView({ user }: IdentityViewProps) {
+export function IdentityView({
+  user,
+  viewAsActive = false,
+  startingViewAsUserId = null,
+  onStartViewAs,
+}: IdentityViewProps) {
   const { can, isPlatformAdmin } = usePermissions(user);
   const { settings } = useTheme();
   const canWrite = can('identity:write');
@@ -1221,9 +1230,24 @@ export function IdentityView({ user }: IdentityViewProps) {
             !isSelf &&
             !targetIsPlatformAdmin &&
             (isPlatformAdmin || !targetIsTenantAdmin);
+          const canPreviewUser =
+            !viewAsActive && Boolean(onStartViewAs) && canViewAsUser(user, u);
 
           return (
             <div className="row-xs row-end row-wrap">
+              {canPreviewUser && onStartViewAs && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon={<Eye size={13} />}
+                  onClick={() => void onStartViewAs(u)}
+                  disabled={busyRowId === u.id || Boolean(startingViewAsUserId)}
+                  isLoading={startingViewAsUserId === u.id}
+                  title={`Ver el portal en modo solo lectura como ${u.full_name}`}
+                >
+                  Ver como
+                </Button>
+              )}
               {canEditPermissions && (
                 <Button
                   variant="secondary"
@@ -1255,8 +1279,11 @@ export function IdentityView({ user }: IdentityViewProps) {
       canWrite,
       handleDeleteUser,
       isPlatformAdmin,
+      onStartViewAs,
       openEditUserPermissionsDrawer,
-      user.id,
+      startingViewAsUserId,
+      user,
+      viewAsActive,
     ],
   );
 

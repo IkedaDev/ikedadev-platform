@@ -46,9 +46,31 @@ export interface TenantSelectionOption {
   name: string;
 }
 
+export interface ViewAsTargetUser {
+  id: string;
+  email: string;
+  fullName: string;
+  roles: string[];
+}
+
+export interface ViewAsSessionState {
+  active: true;
+  targetUser: ViewAsTargetUser;
+  startedAt: string;
+}
+
+export interface RealSessionUser {
+  id: string;
+  email: string;
+  name: string;
+  roles: string[];
+}
+
 export interface AuthMeResponse {
   authenticated: boolean;
   user: AuthUser | null;
+  viewAs?: ViewAsSessionState | null;
+  realUser?: RealSessionUser | null;
   expiresAt?: string;
 }
 

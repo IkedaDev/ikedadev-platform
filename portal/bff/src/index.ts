@@ -16,7 +16,7 @@ import { mediaClient } from './clients/mediaClient.js';
 import { notificationsClient } from './clients/notificationsClient.js';
 import { telemetryClient } from './clients/telemetryClient.js';
 import { config, parseAllowedOrigins, resolveCorsOrigin } from './config.js';
-import { requireAuth } from './middleware/auth.js';
+import { enforceReadOnlyViewAs, requireAuth } from './middleware/auth.js';
 import { requestIdMiddleware } from './middleware/requestId.js';
 import { authRoutes } from './routes/auth.js';
 import { billingRoutes, platformBillingGatewaysRoutes } from './routes/billing.js';
@@ -127,6 +127,8 @@ app.route('/internal/cron', internalCronRoutes);
 
 // Protect all other `/api/*` endpoints with native session/JWT authentication
 app.use('/api/*', requireAuth);
+// Enforce read-only guard while a server-side `viewAs` preview session is active
+app.use('/api/*', enforceReadOnlyViewAs);
 
 // Commercial module (feature) guards per domain prefix (fail-fast before proxying to Rust)
 // `/api/content/*` applies its own granular `blog` / `site_sections` / `gallery` guards inside contentRoutes.

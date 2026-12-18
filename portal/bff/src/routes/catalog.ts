@@ -397,6 +397,9 @@ export const itemsRoutes = new Hono();
 // POST /api/items/search
 itemsRoutes.post('/search', async (c) => {
   const ctx = getCtx(c);
+  if (!canReadCatalog(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para consultar el catálogo.');
+  }
   const criteria = (await c.req.json().catch(() => ({}))) as Criteria;
   const result = await catalogClient.searchItems(criteria, ctx);
   return c.json(result);

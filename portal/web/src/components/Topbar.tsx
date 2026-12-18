@@ -9,6 +9,7 @@ import { NAV_ITEMS, type NavSection } from './Sidebar';
 export interface TopbarProps {
   active: NavSection;
   user: AuthUser;
+  viewAsActive?: boolean;
   onSelect: (section: NavSection) => void;
   onLogout: () => void;
   onChangePassword: () => void;
@@ -27,6 +28,7 @@ function getUserInitials(name: string, email: string): string {
 export function Topbar({
   active,
   user,
+  viewAsActive = false,
   onSelect,
   onLogout,
   onChangePassword,
@@ -134,18 +136,20 @@ export function Topbar({
                     Ajustes
                   </Button>
                 )}
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  block
-                  icon={<KeyRound size={14} />}
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onChangePassword();
-                  }}
-                >
-                  Cambiar contraseña
-                </Button>
+                {!viewAsActive && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    block
+                    icon={<KeyRound size={14} />}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onChangePassword();
+                    }}
+                  >
+                    Cambiar contraseña
+                  </Button>
+                )}
                 <Button
                   variant="secondary"
                   size="sm"

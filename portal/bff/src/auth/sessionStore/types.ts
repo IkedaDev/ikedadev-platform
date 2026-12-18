@@ -4,6 +4,14 @@ export interface ImpersonatedTenant {
   name: string;
 }
 
+export interface ViewAsState {
+  userId: string;
+  email: string;
+  fullName: string;
+  roles: string[];
+  startedAt: string;
+}
+
 export interface SessionUser {
   id: string;
   email: string;
@@ -26,6 +34,7 @@ export interface BffSession {
   sessionExpiresAt: number; // Absolute BFF session expiration (Unix timestamp in ms)
   homeTenantId?: string | null;
   impersonatingTenant?: ImpersonatedTenant | null;
+  viewAs?: ViewAsState | null;
   user: SessionUser;
 }
 

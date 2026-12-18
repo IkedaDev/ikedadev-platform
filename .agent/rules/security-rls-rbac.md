@@ -23,6 +23,11 @@
 - `GET /api/settings` debe permanecer accesible para `staff` (requerido por `ThemeProvider` para branding y `tenant.features`); solo `PATCH /api/settings` exige `tenant:admin` o `platform:admin`.
 - `sessionStore` debe mantenerse detrás de la interfaz `SessionStore` (memoria acotada `MAX_SESSIONS=10_000`, lista para Redis/Upstash).
 - Pre-validación ligera en BFF: usa `portal/bff/src/auth/permissions.ts` leyendo `ctx.roles` desde memoria sin roundtrips extra.
+- **Modo "Ver como..." (Vista previa en Solo Lectura — P0):**
+  - El estado `viewAs` (`{ userId, email, fullName, roles, startedAt }`) reside exclusivamente en `BffSession` (`sessionStore.ts`); nunca se aceptan roles ni flags desde el navegador.
+  - `POST /auth/view-as` valida contra la identidad real (`session.user`), verifica `GET /v1/users` (RLS del tenant activo), rechaza `viewAs` encadenado (`409`), auto-preview (`422`), usuarios inactivos (`422`), `platform:admin`/`*` (`403`), `staff` (`403`) y `tenant:admin` → `tenant:admin` (`403`).
+  - `enforceReadOnlyViewAs` bloquea en `/api/*` todo `POST`/`PUT`/`PATCH`/`DELETE` con `403 READ_ONLY_VIEW_AS` (sin llamar al upstream), permitiendo solo la allowlist explícita de `POST` de búsqueda (`/api/clients/search`, `/api/items/search`, `/api/notifications/deliveries/search`, normalizando barras finales) bajo los `roles` efectivos del objetivo.
+  - `refreshSessionTokens` revalida `canViewAsTarget` y el `tenant_id` activo; `switchSessionTenant` limpia `viewAs` atómicamente; inicio y salida emiten auditoría `AUDIT` (`auth.view_as.started` / `auth.view_as.stopped`) en `telemetry-api` con `actorId` del admin real.
 
 ## 4. Controles Específicos de `content-api`, `media-api` y Calidad Rust
 - **Cero `.unwrap()`, `.expect()`, `todo!()` o `panic!()`** fuera de `#[cfg(test)]`.

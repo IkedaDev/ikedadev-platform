@@ -288,6 +288,13 @@ export const bffClient = {
       body: { target_tenant_id: targetTenantId },
     }),
 
+  startViewAs: (userId: string) =>
+    request<AuthMeResponse>('POST', '/auth/view-as', {
+      body: { user_id: userId },
+    }),
+
+  stopViewAs: () => request<AuthMeResponse>('DELETE', '/auth/view-as'),
+
   changePassword: (payload: { current_password: string; new_password: string }) =>
     request<{ success: boolean; message: string }>('POST', '/auth/change-password', {
       body: payload,

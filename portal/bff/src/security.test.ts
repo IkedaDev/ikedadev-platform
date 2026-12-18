@@ -38,7 +38,8 @@ import { createInternalBillingWebhookRoutes } from './routes/internalBillingWebh
 import { mediaRoutes } from './routes/media.js';
 import { myPlanRoutes, platformBillingRoutes } from './routes/platformBilling.js';
 import { platformTenantsRoutes } from './routes/platformTenants.js';
-import { requireAuth } from './middleware/auth.js';
+import { enforceReadOnlyViewAs, requireAuth } from './middleware/auth.js';
+import { notificationsRoutes } from './routes/notifications.js';
 import {
   resetSubscriptionNotificationHook,
   setSubscriptionNotificationHook,
@@ -3860,6 +3861,574 @@ describe('contentRoutes — Blog Tags RBAC (publish/admin required for create & 
         body: JSON.stringify({ name: 'Guías' }),
       });
       assert.equal(res.status, 201, `Expected 201 for roles ${roles.join(',')}`);
+    }
+  });
+});
+
+describe('Read-Only View-As Mode (P0 AppSec)', () => {
+  const ADMIN_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const PLATFORM_ADMIN_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const OTHER_PLATFORM_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const OTHER_TENANT_ADMIN_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  const MEMBER_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+  const INACTIVE_MEMBER_ID = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+  const MISSING_USER_ID = '12121212-1212-4212-8212-121212121212';
+
+  function makeUnsignedJwt(payload: Record<string, unknown>): string {
+    const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+    const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+    return `${header}.${body}.sig`;
+  }
+
+  function makeViewAsTestApp() {
+    const app = new Hono();
+    app.route('/auth', authRoutes);
+    app.use('/api/*', requireAuth);
+    app.use('/api/*', enforceReadOnlyViewAs);
+    app.route('/api/clients', clientsRoutes);
+    app.route('/api/items', itemsRoutes);
+    app.route('/api/identity', identityRoutes);
+    app.route('/api/telemetry', telemetryRoutes);
+    app.route('/api/notifications', notificationsRoutes);
+    return app;
+  }
+
+  const TENANT_USERS_FIXTURE = [
+    {
+      id: ADMIN_ID,
+      tenant_id: TENANT_A_ID,
+      email: 'admin@acme.test',
+      full_name: 'Admin Principal',
+      roles: ['tenant:admin'],
+      is_active: true,
+      created_at: '2026-01-01T00:00:00.000Z',
+    },
+    {
+      id: OTHER_TENANT_ADMIN_ID,
+      tenant_id: TENANT_A_ID,
+      email: 'admin2@acme.test',
+      full_name: 'Segundo Admin',
+      roles: ['tenant:admin'],
+      is_active: true,
+      created_at: '2026-01-01T00:00:00.000Z',
+    },
+    {
+      id: OTHER_PLATFORM_ID,
+      tenant_id: TENANT_A_ID,
+      email: 'super@ikeda.test',
+      full_name: 'Super Admin',
+      roles: ['platform:admin', 'tenant:admin'],
+      is_active: true,
+      created_at: '2026-01-01T00:00:00.000Z',
+    },
+    {
+      id: MEMBER_ID,
+      tenant_id: TENANT_A_ID,
+      email: 'staff@acme.test',
+      full_name: 'Ana Colaboradora',
+      roles: ['tenant:member', 'crm:write'],
+      is_active: true,
+      created_at: '2026-01-01T00:00:00.000Z',
+    },
+    {
+      id: INACTIVE_MEMBER_ID,
+      tenant_id: TENANT_A_ID,
+      email: 'inactive@acme.test',
+      full_name: 'Usuario Inactivo',
+      roles: ['tenant:member'],
+      is_active: false,
+      created_at: '2026-01-01T00:00:00.000Z',
+    },
+  ];
+
+  afterEach(() => {
+    clearAllSessionsForTest();
+  });
+
+  it('allows tenant:admin -> tenant:member, updates /auth/me, emits AUDIT with real actorId, and exits cleanly', async () => {
+    const auditCalls: Array<{ payload: unknown; actorId?: string }> = [];
+    const origEmit = telemetryClient.emitAuditEventAsync;
+    telemetryClient.emitAuditEventAsync = ((payload, ctx) => {
+      auditCalls.push({ payload, actorId: ctx?.actorId });
+    }) as typeof telemetryClient.emitAuditEventAsync;
+
+    try {
+      const token = makeUnsignedJwt({
+        sub: ADMIN_ID,
+        tenant_id: TENANT_A_ID,
+        roles: ['tenant:admin'],
+        features: ['crm', 'catalog', 'telemetry', 'notifications'],
+        tenant_status: 'ACTIVE',
+      });
+      const session = await createSession({
+        access_token: token,
+        refresh_token: 'ref-admin',
+        expires_in: 900,
+        refresh_expires_in: 3600,
+        token_type: 'Bearer',
+        user: {
+          id: ADMIN_ID,
+          email: 'admin@acme.test',
+          full_name: 'Admin Principal',
+          tenant_id: TENANT_A_ID,
+          roles: ['tenant:admin'],
+          features: ['crm', 'catalog', 'telemetry', 'notifications'],
+          tenant_status: 'ACTIVE',
+        },
+      });
+
+      globalThis.fetch = (async (input: unknown) => {
+        const url = String(input);
+        if (url.includes('/v1/users')) {
+          return new Response(JSON.stringify({ success: true, data: TENANT_USERS_FIXTURE }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ success: true, data: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch;
+
+      const app = makeViewAsTestApp();
+      const cookieHeader = `${config.SESSION_COOKIE_NAME}=${session.id}`;
+
+      // Activate viewAs
+      const startRes = await app.request('/auth/view-as', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+        body: JSON.stringify({ user_id: MEMBER_ID }),
+      });
+      assert.equal(startRes.status, 200);
+      const startBody = (await startRes.json()) as {
+        user: { id: string; roles: string[] };
+        viewAs: { active: boolean; targetUser: { id: string; fullName: string } } | null;
+        realUser: { id: string; roles: string[] } | null;
+      };
+      assert.equal(startBody.user.id, MEMBER_ID);
+      assert.deepEqual(startBody.user.roles, ['tenant:member', 'crm:write']);
+      assert.equal(startBody.viewAs?.active, true);
+      assert.equal(startBody.viewAs?.targetUser.fullName, 'Ana Colaboradora');
+      assert.equal(startBody.realUser?.id, ADMIN_ID);
+
+      // Chained viewAs rejected with 409
+      const chainedRes = await app.request('/auth/view-as', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+        body: JSON.stringify({ user_id: MEMBER_ID }),
+      });
+      assert.equal(chainedRes.status, 409);
+
+      // GET /auth/me reflects active viewAs
+      const meRes = await app.request('/auth/me', { headers: { Cookie: cookieHeader } });
+      assert.equal(meRes.status, 200);
+      const meBody = (await meRes.json()) as { user: { id: string }; viewAs: { active: boolean } | null };
+      assert.equal(meBody.user.id, MEMBER_ID);
+      assert.equal(meBody.viewAs?.active, true);
+
+      // Exit viewAs restores real admin
+      const stopRes = await app.request('/auth/view-as', {
+        method: 'DELETE',
+        headers: { Cookie: cookieHeader },
+      });
+      assert.equal(stopRes.status, 200);
+      const stopBody = (await stopRes.json()) as {
+        user: { id: string; roles: string[] };
+        viewAs: null;
+        realUser: null;
+      };
+      assert.equal(stopBody.user.id, ADMIN_ID);
+      assert.deepEqual(stopBody.user.roles, ['tenant:admin']);
+      assert.equal(stopBody.viewAs, null);
+      assert.equal(stopBody.realUser, null);
+
+      assert.equal(auditCalls.length, 2);
+      assert.equal(auditCalls[0]?.actorId, ADMIN_ID);
+      assert.equal((auditCalls[0]?.payload as { event_name: string }).event_name, 'auth.view_as.started');
+      assert.equal(auditCalls[1]?.actorId, ADMIN_ID);
+      assert.equal((auditCalls[1]?.payload as { event_name: string }).event_name, 'auth.view_as.stopped');
+    } finally {
+      telemetryClient.emitAuditEventAsync = origEmit;
+    }
+  });
+
+  it('allows platform:admin -> tenant:admin and platform:admin -> tenant:member', async () => {
+    const token = makeUnsignedJwt({
+      sub: PLATFORM_ADMIN_ID,
+      tenant_id: TENANT_A_ID,
+      roles: ['platform:admin', 'tenant:admin'],
+      features: ['crm'],
+    });
+    const session = await createSession({
+      access_token: token,
+      refresh_token: 'ref-plat',
+      expires_in: 900,
+      refresh_expires_in: 3600,
+      token_type: 'Bearer',
+      user: {
+        id: PLATFORM_ADMIN_ID,
+        email: 'plat@ikeda.test',
+        full_name: 'Platform Admin',
+        tenant_id: TENANT_A_ID,
+        roles: ['platform:admin', 'tenant:admin'],
+      },
+    });
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ success: true, data: TENANT_USERS_FIXTURE }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch;
+
+    const app = makeViewAsTestApp();
+    const cookieHeader = `${config.SESSION_COOKIE_NAME}=${session.id}`;
+
+    // platform:admin -> tenant:admin (200)
+    const res1 = await app.request('/auth/view-as', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+      body: JSON.stringify({ user_id: OTHER_TENANT_ADMIN_ID }),
+    });
+    assert.equal(res1.status, 200);
+
+    // Exit, then platform:admin -> tenant:member (200)
+    await app.request('/auth/view-as', { method: 'DELETE', headers: { Cookie: cookieHeader } });
+    const res2 = await app.request('/auth/view-as', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+      body: JSON.stringify({ user_id: MEMBER_ID }),
+    });
+    assert.equal(res2.status, 200);
+  });
+
+  it('enforces all P0 viewAs rejections: tenant:admin->tenant:admin (403), any->platform:admin (403), self (422), staff (403), inactive (422), missing (404)', async () => {
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ success: true, data: TENANT_USERS_FIXTURE }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch;
+
+    const app = makeViewAsTestApp();
+
+    // 1. tenant:admin session checks
+    const adminSession = await createSession({
+      access_token: makeUnsignedJwt({
+        sub: ADMIN_ID,
+        tenant_id: TENANT_A_ID,
+        roles: ['tenant:admin'],
+      }),
+      refresh_token: 'ref-1',
+      expires_in: 900,
+      refresh_expires_in: 3600,
+      token_type: 'Bearer',
+      user: {
+        id: ADMIN_ID,
+        email: 'admin@acme.test',
+        full_name: 'Admin Principal',
+        tenant_id: TENANT_A_ID,
+        roles: ['tenant:admin'],
+      },
+    });
+    const adminCookie = `${config.SESSION_COOKIE_NAME}=${adminSession.id}`;
+
+    // tenant:admin -> another tenant:admin (403)
+    const rAdminToAdmin = await app.request('/auth/view-as', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ user_id: OTHER_TENANT_ADMIN_ID }),
+    });
+    assert.equal(rAdminToAdmin.status, 403);
+
+    // tenant:admin -> platform:admin (403)
+    const rAdminToPlatform = await app.request('/auth/view-as', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ user_id: OTHER_PLATFORM_ID }),
+    });
+    assert.equal(rAdminToPlatform.status, 403);
+
+    // self-preview (422)
+    const rSelf = await app.request('/auth/view-as', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ user_id: ADMIN_ID }),
+    });
+    assert.equal(rSelf.status, 422);
+
+    // inactive user (422)
+    const rInactive = await app.request('/auth/view-as', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ user_id: INACTIVE_MEMBER_ID }),
+    });
+    assert.equal(rInactive.status, 422);
+
+    // missing user (404)
+    const rMissing = await app.request('/auth/view-as', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ user_id: MISSING_USER_ID }),
+    });
+    assert.equal(rMissing.status, 404);
+
+    // 2. platform:admin -> platform:admin (403)
+    const platSession = await createSession({
+      access_token: makeUnsignedJwt({
+        sub: PLATFORM_ADMIN_ID,
+        tenant_id: TENANT_A_ID,
+        roles: ['platform:admin'],
+      }),
+      refresh_token: 'ref-2',
+      expires_in: 900,
+      refresh_expires_in: 3600,
+      token_type: 'Bearer',
+      user: {
+        id: PLATFORM_ADMIN_ID,
+        email: 'plat@ikeda.test',
+        full_name: 'Platform Admin',
+        tenant_id: TENANT_A_ID,
+        roles: ['platform:admin'],
+      },
+    });
+    const rPlatToPlat = await app.request('/auth/view-as', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: `${config.SESSION_COOKIE_NAME}=${platSession.id}`,
+      },
+      body: JSON.stringify({ user_id: OTHER_PLATFORM_ID }),
+    });
+    assert.equal(rPlatToPlat.status, 403);
+
+    // 3. staff -> anyone (403)
+    const staffSession = await createSession({
+      access_token: makeUnsignedJwt({
+        sub: MEMBER_ID,
+        tenant_id: TENANT_A_ID,
+        roles: ['tenant:member', 'crm:write'],
+      }),
+      refresh_token: 'ref-3',
+      expires_in: 900,
+      refresh_expires_in: 3600,
+      token_type: 'Bearer',
+      user: {
+        id: MEMBER_ID,
+        email: 'staff@acme.test',
+        full_name: 'Ana Colaboradora',
+        tenant_id: TENANT_A_ID,
+        roles: ['tenant:member', 'crm:write'],
+      },
+    });
+    const rStaff = await app.request('/auth/view-as', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: `${config.SESSION_COOKIE_NAME}=${staffSession.id}`,
+      },
+      body: JSON.stringify({ user_id: ADMIN_ID }),
+    });
+    assert.equal(rStaff.status, 403);
+  });
+
+  it('blocks POST/PATCH/PUT/DELETE writes with 403 READ_ONLY_VIEW_AS without calling upstream, while allowing read-only POST allowlist with RBAC', async () => {
+    let upstreamCalls = 0;
+    const session = await createSession({
+      access_token: makeUnsignedJwt({
+        sub: ADMIN_ID,
+        tenant_id: TENANT_A_ID,
+        roles: ['tenant:admin'],
+        features: ['crm', 'catalog', 'telemetry', 'notifications'],
+      }),
+      refresh_token: 'ref-ro',
+      expires_in: 900,
+      refresh_expires_in: 3600,
+      token_type: 'Bearer',
+      user: {
+        id: ADMIN_ID,
+        email: 'admin@acme.test',
+        full_name: 'Admin Principal',
+        tenant_id: TENANT_A_ID,
+        roles: ['tenant:admin'],
+        features: ['crm', 'catalog', 'telemetry', 'notifications'],
+      },
+    });
+
+    globalThis.fetch = (async (input: unknown) => {
+      const url = String(input);
+      if (url.includes('/v1/users')) {
+        return new Response(JSON.stringify({ success: true, data: TENANT_USERS_FIXTURE }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      upstreamCalls += 1;
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: [],
+          pagination: { page: 1, limit: 20, total_items: 0, total_pages: 0 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const app = makeViewAsTestApp();
+    const cookieHeader = `${config.SESSION_COOKIE_NAME}=${session.id}`;
+
+    // Start viewAs as Ana Colaboradora (roles: ['tenant:member', 'crm:write'] — NO notifications:read, NO telemetry:read, NO identity:read)
+    const startRes = await app.request('/auth/view-as', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+      body: JSON.stringify({ user_id: MEMBER_ID }),
+    });
+    assert.equal(startRes.status, 200);
+    upstreamCalls = 0;
+
+    // 1. Blocked mutating verbs (POST create, PATCH, PUT, DELETE, POST telemetry/track, POST change-password)
+    const writeRequests: Array<[string, string, unknown?]> = [
+      ['POST', '/api/clients', { full_name: 'Bloqueado' }],
+      ['PATCH', `/api/clients/${TENANT_A_ID}`, { full_name: 'Bloqueado' }],
+      ['PUT', '/api/notifications/config', {}],
+      ['DELETE', `/api/clients/${TENANT_A_ID}`],
+      ['POST', '/api/telemetry/track', { events: [] }],
+      ['POST', '/auth/change-password', { current_password: 'x', new_password: 'newpassword1' }],
+    ];
+
+    for (const [method, path, body] of writeRequests) {
+      const res = await app.request(path, {
+        method,
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+      assert.equal(res.status, 403, `Expected 403 for ${method} ${path}`);
+      const json = (await res.json()) as { code: string };
+      assert.equal(json.code, 'READ_ONLY_VIEW_AS', `Expected READ_ONLY_VIEW_AS for ${method} ${path}`);
+    }
+    assert.equal(upstreamCalls, 0, 'No upstream call should occur for blocked writes');
+
+    // 2. Allowlisted POST /api/clients/search (with and without trailing slash) succeeds for tenant:member
+    const searchRes = await app.request('/api/clients/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+      body: JSON.stringify({}),
+    });
+    assert.equal(searchRes.status, 200);
+    assert.equal(upstreamCalls, 1);
+
+    const searchTrailingRes = await app.request('/api/clients/search/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+      body: JSON.stringify({}),
+    });
+    // enforceReadOnlyViewAs normalizes trailing slashes so it does NOT reject with 403 READ_ONLY_VIEW_AS
+    assert.notEqual(searchTrailingRes.status, 403);
+
+    // 3. Allowlisted POST /api/notifications/deliveries/search is still rejected by RBAC (403 FORBIDDEN) because target lacks notifications:read
+    const notifSearchRes = await app.request('/api/notifications/deliveries/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+      body: JSON.stringify({}),
+    });
+    assert.equal(notifSearchRes.status, 403);
+    const notifSearchJson = (await notifSearchRes.json()) as { code: string };
+    assert.equal(notifSearchJson.code, 'FORBIDDEN');
+    assert.equal(upstreamCalls, 1);
+
+    // 4. GET endpoints restricted by RBAC fail with 403 FORBIDDEN for the simulated collaborator
+    const identityRes = await app.request('/api/identity/users', {
+      headers: { Cookie: cookieHeader },
+    });
+    assert.equal(identityRes.status, 403);
+
+    const telemetryRes = await app.request('/api/telemetry/events', {
+      headers: { Cookie: cookieHeader },
+    });
+    assert.equal(telemetryRes.status, 403);
+    assert.equal(upstreamCalls, 1);
+  });
+
+  it('clears viewAs atomically when platform:admin calls POST /auth/switch-tenant', async () => {
+    const origSwitch = authClient.switchTenant;
+    const origEmit = telemetryClient.emitAuditEventAsync;
+    const emittedEvents: string[] = [];
+
+    telemetryClient.emitAuditEventAsync = ((payload) => {
+      emittedEvents.push(payload.event_name);
+    }) as typeof telemetryClient.emitAuditEventAsync;
+
+    authClient.switchTenant = (async () => ({
+      kind: 'ok' as const,
+      data: {
+        access_token: makeUnsignedJwt({
+          sub: PLATFORM_ADMIN_ID,
+          tenant_id: TENANT_B_ID,
+          roles: ['platform:admin', 'tenant:admin'],
+          features: ['crm'],
+        }),
+        expires_in: 900,
+        token_type: 'Bearer',
+        tenant_id: TENANT_B_ID,
+        tenant_slug: 'tenant-b',
+        tenant_name: 'Tenant B',
+      },
+    })) as typeof authClient.switchTenant;
+
+    try {
+      const session = await createSession({
+        access_token: makeUnsignedJwt({
+          sub: PLATFORM_ADMIN_ID,
+          tenant_id: TENANT_A_ID,
+          roles: ['platform:admin', 'tenant:admin'],
+          features: ['crm'],
+        }),
+        refresh_token: 'ref-switch',
+        expires_in: 900,
+        refresh_expires_in: 3600,
+        token_type: 'Bearer',
+        user: {
+          id: PLATFORM_ADMIN_ID,
+          email: 'plat@ikeda.test',
+          full_name: 'Platform Admin',
+          tenant_id: TENANT_A_ID,
+          roles: ['platform:admin', 'tenant:admin'],
+        },
+      });
+
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ success: true, data: TENANT_USERS_FIXTURE }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })) as typeof fetch;
+
+      const app = makeViewAsTestApp();
+      const cookieHeader = `${config.SESSION_COOKIE_NAME}=${session.id}`;
+
+      const startRes = await app.request('/auth/view-as', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+        body: JSON.stringify({ user_id: MEMBER_ID }),
+      });
+      assert.equal(startRes.status, 200);
+
+      const switchRes = await app.request('/auth/switch-tenant', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+        body: JSON.stringify({ target_tenant_id: TENANT_B_ID }),
+      });
+      assert.equal(switchRes.status, 200);
+      const switchBody = (await switchRes.json()) as {
+        user: { id: string; tenant_id: string };
+        viewAs: null;
+      };
+      assert.equal(switchBody.user.id, PLATFORM_ADMIN_ID);
+      assert.equal(switchBody.user.tenant_id, TENANT_B_ID);
+      assert.equal(switchBody.viewAs, null);
+      assert.ok(emittedEvents.includes('auth.view_as.started'));
+      assert.ok(emittedEvents.includes('auth.view_as.stopped'));
+    } finally {
+      authClient.switchTenant = origSwitch;
+      telemetryClient.emitAuditEventAsync = origEmit;
     }
   });
 });

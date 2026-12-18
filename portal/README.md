@@ -76,6 +76,10 @@ La autenticación es 100% nativa en `services/identity-api` (sin Keycloak):
 - **Emisor lógico:** `JWT_ISSUER=ikeda-identity` (`GET /.well-known/jwks.json`).
 - **Hashing y tokens:** Argon2id en `spawn_blocking`, JWT RS256 (15 min) con rotación de `kid` y claim `features` con los módulos activos del tenant, y refresh tokens opacos (SHA-256 en `refresh_tokens` con RLS y detección de robo por `family_id`).
 - **Sesión BFF:** `portal/bff` guarda la sesión en `SessionStore` (memoria acotada `MAX_SESSIONS=10_000`, lista para Redis) con cookie `ikeda_bff_session` (`HttpOnly`, `SameSite=Lax`, `Secure` en HTTPS).
+- **Modo "Ver como..." (Vista previa en Solo Lectura):**
+  - Disponible en **Equipo y Accesos** (`IdentityView`) para `platform:admin` (sobre `tenant:admin` o `tenant:member` del negocio activo) y `tenant:admin` (solo sobre `tenant:member` de su negocio).
+  - Endpoints BFF: `POST /auth/view-as` (valida usuario activo del tenant real vía `GET /v1/users` con RLS, prohíbe auto-preview, `platform:admin`, `staff`, y `viewAs` encadenado `409`) y `DELETE /auth/view-as` (restaura el contexto real).
+  - Durante la vista previa, el BFF expone los roles efectivos del usuario objetivo para simular fielmente menús, vistas y permisos, bloquea cualquier mutación (`POST`/`PUT`/`PATCH`/`DELETE`) en `/api/*` con `403 READ_ONLY_VIEW_AS` (excepto la allowlist de búsqueda `/api/clients/search`, `/api/items/search` y `/api/notifications/deliveries/search`), limpia el estado en `switch-tenant` / `logout` y registra eventos `AUDIT` (`auth.view_as.started` / `auth.view_as.stopped`) en `telemetry-api` con el `actor_id` del administrador real.
 - **Usuarios demo pre-cargados** (asociados a `demo-tenant`, UUID `11111111-1111-4111-8111-111111111111`):
   - **Admin (`tenant:admin`, `platform:admin`):** `admin@demo.ikedadev.com` / `Admin123!`
   - **Staff (`tenant:member`):** `staff@demo.ikedadev.com` / `Staff123!`

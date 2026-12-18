@@ -20,6 +20,80 @@ export function isTenantAdmin(roles: string[] | undefined): boolean {
   return hasAnyRole(roles, ['tenant:admin', 'platform:admin']);
 }
 
+export interface ViewAsTargetCandidate {
+  id: string;
+  roles: string[];
+  is_active: boolean;
+}
+
+export type ViewAsValidationResult =
+  | { ok: true }
+  | { ok: false; status: 403 | 422; code: string; message: string };
+
+/**
+ * Enforces the P0 authorization matrix for read-only "View As" preview:
+ * - Only `platform:admin` or `tenant:admin` may initiate `viewAs`.
+ * - Nobody can preview themselves (`422`).
+ * - Target user must be active (`422`).
+ * - Nobody can preview a `platform:admin` or wildcard `*` user (`403`).
+ * - A `tenant:admin` (non-platform) can only preview `tenant:member` / staff users, never another `tenant:admin` (`403`).
+ */
+export function canViewAsTarget(
+  realRoles: string[] | undefined,
+  realUserId: string,
+  target: ViewAsTargetCandidate,
+): ViewAsValidationResult {
+  const callerIsPlatform = isPlatformAdmin(realRoles);
+  const callerIsAdmin = isTenantAdmin(realRoles);
+  if (!callerIsAdmin) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'FORBIDDEN',
+      message: 'Solo un administrador puede activar el modo de vista previa.',
+    };
+  }
+
+  if (target.id === realUserId) {
+    return {
+      ok: false,
+      status: 422,
+      code: 'VIEW_AS_SELF_FORBIDDEN',
+      message: 'No puedes previsualizar tu propia cuenta.',
+    };
+  }
+
+  if (!target.is_active) {
+    return {
+      ok: false,
+      status: 422,
+      code: 'VIEW_AS_INACTIVE_USER',
+      message: 'No puedes previsualizar un usuario inactivo.',
+    };
+  }
+
+  const targetRoles = normalizeRoles(target.roles);
+  if (targetRoles.has('platform:admin') || targetRoles.has('*')) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'VIEW_AS_FORBIDDEN_TARGET',
+      message: 'No está permitido previsualizar a un administrador de plataforma.',
+    };
+  }
+
+  if (!callerIsPlatform && targetRoles.has('tenant:admin')) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'VIEW_AS_FORBIDDEN_TARGET',
+      message: 'Un administrador de negocio solo puede previsualizar a colaboradores.',
+    };
+  }
+
+  return { ok: true };
+}
+
 export function canReadIdentityUsers(roles: string[] | undefined): boolean {
   return isTenantAdmin(roles);
 }
