@@ -1,7 +1,10 @@
 import {
   Check,
+  ChevronDown,
   Copy,
+  Download,
   Edit3,
+  FileJson,
   Globe,
   Layers,
   Lock,
@@ -11,18 +14,21 @@ import {
   Sliders,
   Trash2,
   Undo2,
+  Upload,
   Webhook,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { bffClient } from '../api/bffClient';
+import { BffApiError, bffClient } from '../api/bffClient';
 import { usePermissions } from '../auth/permissions';
 import { WebhooksTab } from '../components/content/WebhooksTab';
+import { SectionBlueprintImportDrawer } from '../components/sections/SectionBlueprintImportDrawer';
 import { SectionContentDrawer } from '../components/sections/SectionContentDrawer';
 import { SectionSchemaDrawer } from '../components/sections/SectionSchemaDrawer';
 import { PendingPublishBanner } from '../components/shared/PendingPublishBanner';
 import type { AuthUser, PublishWebhook, SectionStatus, SiteSection } from '../types/api';
 import {
   Button,
+  Checkbox,
   EmptyState,
   Skeleton,
   StatusBadge,
@@ -47,7 +53,7 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
   const canManageWebhooks = can('content:webhooks:write');
 
   const { openDrawer, closeDrawer } = useDrawer();
-  const { confirm } = useModal();
+  const { confirm, openModal, closeModal } = useModal();
   const { toast } = useToast();
   const drawerDirtyRef = useRef(false);
   const webhookRetryTimersRef = useRef<number[]>([]);
@@ -60,6 +66,26 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
   const [statusFilter, setStatusFilter] = useState<'ALL' | SectionStatus>('ALL');
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [blueprintMenuOpen, setBlueprintMenuOpen] = useState(false);
+  const blueprintMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!blueprintMenuOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (blueprintMenuRef.current && !blueprintMenuRef.current.contains(e.target as Node)) {
+        setBlueprintMenuOpen(false);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setBlueprintMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    window.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('keydown', handleEscape);
+    };
+  }, [blueprintMenuOpen]);
 
   const clearWebhookRetryTimers = useCallback(() => {
     for (const timerId of webhookRetryTimersRef.current) {
@@ -149,6 +175,113 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
     } catch {
       toast.error('No se pudo copiar la clave al portapapeles.');
     }
+  };
+
+  const openImportBlueprintDrawer = () => {
+    drawerDirtyRef.current = false;
+    openDrawer({
+      title: 'Importar blueprint de secciones',
+      subtitle: 'Crea secciones faltantes o sincroniza la estructura sin perder el contenido del cliente.',
+      size: 'lg',
+      hasUnsavedChanges: () => drawerDirtyRef.current,
+      content: (
+        <SectionBlueprintImportDrawer
+          existingSections={sections}
+          onImported={() => void loadSections({ afterMutation: true })}
+          onClose={() => closeDrawer(true)}
+          onDirtyChange={(d) => {
+            drawerDirtyRef.current = d;
+          }}
+        />
+      ),
+    });
+  };
+
+  const openExportBlueprintModal = () => {
+    let includeContentChoice = true;
+    let exporting = false;
+
+    const ExportDialogContent = () => {
+      const [includeContent, setIncludeContent] = useState(true);
+      const [busy, setBusy] = useState(false);
+
+      const handleDownload = async () => {
+        if (exporting || busy) return;
+        exporting = true;
+        setBusy(true);
+        try {
+          const blueprint = await bffClient.exportSiteSectionsBlueprint(includeContentChoice);
+          const blob = new Blob([JSON.stringify(blueprint, null, 2)], {
+            type: 'application/json;charset=utf-8',
+          });
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = 'sections.blueprint.json';
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          URL.revokeObjectURL(url);
+          toast.success(
+            `Blueprint exportado (${blueprint.sections.length} ${blueprint.sections.length === 1 ? 'sección' : 'secciones'}).`,
+          );
+          closeModal(modalId);
+        } catch (err) {
+          if (!(err instanceof BffApiError && err.notified)) {
+            toast.error(err instanceof Error ? err.message : 'No se pudo exportar el blueprint.');
+          }
+        } finally {
+          exporting = false;
+          setBusy(false);
+        }
+      };
+
+      return (
+        <div className="stack-md">
+          <p className="text-sm text-secondary">
+            Descarga el archivo <code>sections.blueprint.json</code> (<code>schema_version: 1</code>)
+            con la estructura de todas las secciones dinámicas del negocio activo.
+          </p>
+          <Checkbox
+            label="Incluir contenido actual de las secciones"
+            description="Desmarca esta opción si solo deseas exportar la estructura (fields_schema) como plantilla limpia."
+            checked={includeContent}
+            onChange={(e) => {
+              includeContentChoice = e.target.checked;
+              setIncludeContent(e.target.checked);
+            }}
+            disabled={busy}
+          />
+          <div className="row-end row-wrap gap-sm">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => closeModal(modalId)}
+              disabled={busy}
+            >
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              icon={<Download size={14} />}
+              isLoading={busy}
+              onClick={() => void handleDownload()}
+            >
+              Descargar JSON
+            </Button>
+          </div>
+        </div>
+      );
+    };
+
+    const modalId = openModal({
+      title: 'Exportar blueprint JSON',
+      size: 'sm',
+      content: <ExportDialogContent />,
+    });
   };
 
   const openCreateSchema = () => {
@@ -273,24 +406,79 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
 
   return (
     <div className="stack-lg">
-      <div className="page-header row-between row-wrap gap-md">
-        <div>
+      <div className="page-header">
+        <div className="page-header-copy">
           <h1 className="page-title">Mi Sitio Web</h1>
           <p className="page-subtitle">
             Administra las secciones dinámicas de tu sitio público (Portada, Nosotros, Contacto,
             FAQs) de forma independiente al Blog.
           </p>
         </div>
-        <div className="row-sm row-wrap">
+        <div className="row-xs row-wrap">
           <Button
             variant="ghost"
             size="sm"
-            icon={<RefreshCw size={15} />}
+            icon={<RefreshCw size={15} className={loading ? 'btn-spinner' : ''} />}
             onClick={() => void loadSections()}
             disabled={loading}
-          >
-            Actualizar
-          </Button>
+            title="Actualizar secciones"
+            aria-label="Actualizar secciones"
+          />
+          {isPlatformAdmin && (
+            <div className="action-menu-wrap" ref={blueprintMenuRef}>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                icon={<FileJson size={15} />}
+                onClick={() => setBlueprintMenuOpen((prev) => !prev)}
+                disabled={loading}
+                aria-expanded={blueprintMenuOpen}
+                aria-haspopup="menu"
+              >
+                <span>Blueprint</span>
+                <ChevronDown size={14} aria-hidden="true" />
+              </Button>
+              {blueprintMenuOpen && (
+                <div className="action-menu-dropdown" role="menu">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="action-menu-item"
+                    onClick={() => {
+                      setBlueprintMenuOpen(false);
+                      openImportBlueprintDrawer();
+                    }}
+                  >
+                    <Upload size={15} aria-hidden="true" />
+                    <span className="action-menu-item-copy">
+                      <span className="action-menu-item-title">Importar JSON</span>
+                      <span className="action-menu-item-desc">
+                        Cargar o sincronizar estructura
+                      </span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="action-menu-item"
+                    onClick={() => {
+                      setBlueprintMenuOpen(false);
+                      openExportBlueprintModal();
+                    }}
+                  >
+                    <Download size={15} aria-hidden="true" />
+                    <span className="action-menu-item-copy">
+                      <span className="action-menu-item-title">Exportar JSON</span>
+                      <span className="action-menu-item-desc">
+                        Descargar sections.blueprint.json
+                      </span>
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
           {canPublish && (
             <Button
               variant="primary"

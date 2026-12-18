@@ -42,6 +42,8 @@ import type {
   GalleryItemMetadata,
   GallerySeo,
   GalleryStatus,
+  ImportSectionsPayload,
+  ImportSectionsResult,
   Invoice,
   MediaAsset,
   MediaContext,
@@ -73,6 +75,7 @@ import type {
   SectionStatus,
   SendEmailPayload,
   SiteSection,
+  SiteSectionBlueprint,
   SubscriptionLifecycleEvent,
   SubscriptionPlan,
   UpsertEmailProviderConfigPayload,
@@ -1517,6 +1520,26 @@ export const bffClient = {
 
   deleteSiteSection: (id: string) =>
     request<{ success: boolean }>('DELETE', `/api/content/sections/${encodeURIComponent(id)}`),
+
+  exportSiteSectionsBlueprint: async (includeContent = true): Promise<SiteSectionBlueprint> => {
+    const res = await request<{ success: boolean; data: SiteSectionBlueprint }>(
+      'GET',
+      '/api/content/sections/export',
+      { query: { include_content: includeContent ? 'true' : 'false' } },
+    );
+    return res.data;
+  },
+
+  importSiteSectionsBlueprint: async (
+    payload: ImportSectionsPayload,
+  ): Promise<ImportSectionsResult> => {
+    const res = await request<{ success: boolean; data: ImportSectionsResult }>(
+      'POST',
+      '/api/content/sections/import',
+      { body: payload },
+    );
+    return res.data;
+  },
 
   // Galleries
   listGalleries: async (params?: {

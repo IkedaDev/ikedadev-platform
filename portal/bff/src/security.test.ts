@@ -4432,3 +4432,125 @@ describe('Read-Only View-As Mode (P0 AppSec)', () => {
     }
   });
 });
+
+describe('Site Sections Blueprint Export/Import (platform:admin only, Zod, AUDIT)', () => {
+  it('blocks tenant:admin and staff with 403 on GET /api/content/sections/export and POST /api/content/sections/import', async () => {
+    let fetchCount = 0;
+    globalThis.fetch = (async () => {
+      fetchCount += 1;
+      return new Response(JSON.stringify({ success: true, data: {} }), { status: 200 });
+    }) as typeof fetch;
+
+    for (const roles of [['tenant:admin'], ['tenant:member', 'content:sections:publish']]) {
+      const app = new Hono();
+      app.use('/api/content/*', async (c, next) => {
+        c.set('tenantId' as never, TENANT_A_ID as never);
+        c.set('roles' as never, roles as never);
+        c.set('features' as never, ['site_sections'] as never);
+        c.set('authMethod' as never, 'session' as never);
+        c.set('authorization' as never, 'Bearer non-platform-jwt' as never);
+        await next();
+      });
+      app.route('/api/content', contentRoutes);
+
+      const resExport = await app.request('/api/content/sections/export');
+      assert.equal(resExport.status, 403);
+
+      const resImport = await app.request('/api/content/sections/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          schema_version: 1,
+          sections: [{ section_key: 'hero', title: 'Hero', fields_schema: [] }],
+        }),
+      });
+      assert.equal(resImport.status, 403);
+    }
+    assert.equal(fetchCount, 0);
+  });
+
+  it('validates blueprint Zod constraints (schema_version=1, max 50 sections), forwards Bearer only, and emits 1 AUDIT event', async () => {
+    const auditEvents: Array<{ event_name: string; properties?: Record<string, unknown> }> = [];
+    const origEmit = telemetryClient.emitAuditEventAsync;
+    telemetryClient.emitAuditEventAsync = ((payload) => {
+      auditEvents.push({ event_name: payload.event_name, properties: payload.properties });
+    }) as typeof telemetryClient.emitAuditEventAsync;
+
+    let capturedHeaders: Record<string, string> = {};
+    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+      capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: { created: 1, updated: 0, skipped: 0, section_keys: ['hero'] },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    try {
+      const app = new Hono();
+      app.use('/api/content/*', async (c, next) => {
+        c.set('tenantId' as never, TENANT_A_ID as never);
+        c.set('roles' as never, ['platform:admin', 'tenant:admin'] as never);
+        c.set('features' as never, ['site_sections'] as never);
+        c.set('authMethod' as never, 'session' as never);
+        c.set('authorization' as never, 'Bearer platform-jwt' as never);
+        await next();
+      });
+      app.route('/api/content', contentRoutes);
+
+      // Invalid schema_version -> 422
+      const badVer = await app.request('/api/content/sections/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          schema_version: 2,
+          sections: [{ section_key: 'hero', title: 'Hero', fields_schema: [] }],
+        }),
+      });
+      assert.equal(badVer.status, 422);
+
+      // >50 sections -> 422
+      const tooMany = await app.request('/api/content/sections/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          schema_version: 1,
+          sections: Array.from({ length: 51 }, (_, i) => ({
+            section_key: `sec-${i}`,
+            title: `Sec ${i}`,
+            fields_schema: [],
+          })),
+        }),
+      });
+      assert.equal(tooMany.status, 422);
+
+      // Valid import -> 200, Bearer only, 1 AUDIT event
+      const okRes = await app.request('/api/content/sections/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          schema_version: 1,
+          template: 'barbershop-v1',
+          mode: 'SYNC_SCHEMA',
+          include_content: true,
+          overwrite_existing_content: false,
+          sections: [{ section_key: 'hero', title: 'Hero', fields_schema: [] }],
+        }),
+      });
+      assert.equal(okRes.status, 200);
+      assert.equal(capturedHeaders['Authorization'], 'Bearer platform-jwt');
+      assert.equal(
+        Object.keys(capturedHeaders).some((k) => k.toLowerCase() === 'x-api-key'),
+        false,
+      );
+      assert.equal(auditEvents.length, 1);
+      assert.equal(auditEvents[0]?.event_name, 'content.sections.blueprint_imported');
+      assert.equal(auditEvents[0]?.properties?.mode, 'SYNC_SCHEMA');
+      assert.equal(auditEvents[0]?.properties?.created, 1);
+    } finally {
+      telemetryClient.emitAuditEventAsync = origEmit;
+    }
+  });
+});

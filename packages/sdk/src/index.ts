@@ -68,6 +68,8 @@ export {
   type ValidationErrorDetail,
 } from './types/core.js';
 
+export { SITE_SECTION_BLUEPRINT_SCHEMA_VERSION } from './types/content.js';
+
 export type {
   Article,
   ArticleSeo,
@@ -79,11 +81,15 @@ export type {
   GalleryItemMetadata,
   GallerySeo,
   GalleryStatus,
+  ImportSectionsResult,
   PreviewArticle,
   SectionFieldDefinition,
   SectionFieldType,
+  SectionImportMode,
   SectionStatus,
   SiteSection,
+  SiteSectionBlueprint,
+  SiteSectionBlueprintItem,
 } from './types/content.js';
 
 export type {

@@ -1080,6 +1080,42 @@ export interface SiteSection {
   deleted_at: string | null;
 }
 
+export type SectionImportMode = 'CREATE_ONLY' | 'SYNC_SCHEMA';
+
+export interface SiteSectionBlueprintItem {
+  section_key: string;
+  title: string;
+  description?: string | null;
+  display_order?: number;
+  fields_schema: SectionFieldDefinition[];
+  content?: Record<string, unknown> | null;
+  status?: SectionStatus;
+  is_structure_locked?: boolean;
+}
+
+export interface SiteSectionBlueprint {
+  schema_version: 1;
+  template?: string;
+  exported_at: string;
+  sections: SiteSectionBlueprintItem[];
+}
+
+export interface ImportSectionsPayload {
+  schema_version: number;
+  template?: string;
+  mode?: SectionImportMode;
+  include_content?: boolean;
+  overwrite_existing_content?: boolean;
+  sections: SiteSectionBlueprintItem[];
+}
+
+export interface ImportSectionsResult {
+  created: number;
+  updated: number;
+  skipped: number;
+  section_keys: string[];
+}
+
 export type GalleryStatus = 'DRAFT' | 'PUBLISHED';
 export type GallerySeo = ArticleSeo;
 

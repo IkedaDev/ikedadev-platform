@@ -656,6 +656,79 @@ impl crate::domain::ports::SectionRepository for MockSectionRepo {
     async fn soft_delete(&self, _tenant_id: Uuid, _id: Uuid) -> Result<(), AppError> {
         Ok(())
     }
+
+    async fn import_blueprint(
+        &self,
+        tenant_id: Uuid,
+        mode: crate::domain::models::SectionImportMode,
+        overwrite_existing_content: bool,
+        allow_http_urls: bool,
+        _updated_by: Option<Uuid>,
+        items: Vec<crate::domain::ports::ImportSectionPreparedItem>,
+    ) -> Result<crate::domain::ports::ImportBlueprintOutcome, AppError> {
+        use crate::domain::models::{ImportSectionsResult, SectionImportMode, SectionStatus};
+        use crate::domain::section_services::validate_and_sanitize_content;
+
+        let mut guard = self.section.lock().unwrap();
+        let mut created = 0usize;
+        let mut updated = 0usize;
+        let mut skipped = 0usize;
+        let mut section_keys = Vec::new();
+        let mut published_webhook_target = None;
+
+        for item in items {
+            if guard.tenant_id == tenant_id && guard.section_key == item.section_key {
+                match mode {
+                    SectionImportMode::CreateOnly => {
+                        skipped += 1;
+                    }
+                    SectionImportMode::SyncSchema => {
+                        guard.title = item.title;
+                        guard.description = item.description;
+                        guard.display_order = item.display_order;
+                        guard.fields_schema = item.fields_schema.clone();
+                        guard.is_structure_locked = item.is_structure_locked;
+                        if overwrite_existing_content {
+                            let raw = item
+                                .raw_overwrite_content
+                                .unwrap_or_else(|| serde_json::json!({}));
+                            guard.content = validate_and_sanitize_content(
+                                &item.fields_schema,
+                                &raw,
+                                guard.status == SectionStatus::Published,
+                                allow_http_urls,
+                            )?;
+                        }
+                        guard.updated_at = Utc::now();
+                        updated += 1;
+                        if guard.status == SectionStatus::Published
+                            && published_webhook_target.is_none()
+                        {
+                            published_webhook_target = Some((guard.id, item.section_key.clone()));
+                        }
+                        section_keys.push(item.section_key);
+                    }
+                }
+            } else {
+                created += 1;
+                if item.new_status == SectionStatus::Published && published_webhook_target.is_none()
+                {
+                    published_webhook_target = Some((Uuid::new_v4(), item.section_key.clone()));
+                }
+                section_keys.push(item.section_key);
+            }
+        }
+
+        Ok(crate::domain::ports::ImportBlueprintOutcome {
+            result: ImportSectionsResult {
+                created,
+                updated,
+                skipped,
+                section_keys,
+            },
+            published_webhook_target,
+        })
+    }
 }
 
 fn sample_section(
@@ -2855,4 +2928,295 @@ async fn test_content_sliding_debounce_defer_compensation_on_scheduler_failure()
     assert!(matches!(res, Err(AppError::InternalServerError(_))));
     let cleared = repo.cleared_expected.lock().unwrap();
     assert_eq!(cleared.as_slice(), &[Some(expected_ts)]);
+}
+
+#[tokio::test]
+async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and_appsec() {
+    use crate::application::use_cases::{section_use_cases, ImportSectionsCommand};
+    use crate::domain::models::{
+        SectionFieldDefinition, SectionFieldType, SectionImportMode, SectionStatus,
+        SiteSectionBlueprintItem, SITE_SECTION_BLUEPRINT_SCHEMA_VERSION,
+    };
+
+    let tenant_id = Uuid::new_v4();
+    let existing = sample_section(tenant_id, SectionStatus::Published, true);
+    let original_content = existing.content.clone();
+    let repo = MockSectionRepo {
+        section: Mutex::new(existing),
+    };
+    let webhook_repo = Arc::new(MockWebhookRepo);
+    let scheduler = Arc::new(ikeda_core::webhooks::InMemoryWebhookScheduler::new(
+        Arc::new(|_| Box::pin(async {})),
+        None,
+    ));
+
+    // 1. tenant:admin and staff receive 403 Forbidden on export and import
+    for scopes in [
+        vec!["tenant:admin".to_string()],
+        vec![
+            "tenant:member".to_string(),
+            "content:sections:publish".to_string(),
+        ],
+    ] {
+        let non_platform_ctx = TenantContext::new(tenant_id)
+            .with_scopes(scopes)
+            .with_enabled_features(["site_sections"]);
+        assert!(matches!(
+            section_use_cases::export_sections(&repo, &non_platform_ctx, true).await,
+            Err(AppError::Forbidden(_))
+        ));
+        let cmd = ImportSectionsCommand {
+            schema_version: SITE_SECTION_BLUEPRINT_SCHEMA_VERSION,
+            template: Some("barbershop-v1".to_string()),
+            mode: SectionImportMode::CreateOnly,
+            include_content: true,
+            overwrite_existing_content: false,
+            sections: vec![SiteSectionBlueprintItem {
+                section_key: "about".to_string(),
+                title: "Nosotros".to_string(),
+                description: None,
+                display_order: 1,
+                fields_schema: vec![],
+                content: None,
+                status: SectionStatus::Draft,
+                is_structure_locked: true,
+            }],
+        };
+        assert!(matches!(
+            section_use_cases::import_sections(
+                &repo,
+                webhook_repo.clone(),
+                scheduler.clone(),
+                &non_platform_ctx,
+                cmd,
+                false,
+            )
+            .await,
+            Err(AppError::Forbidden(_))
+        ));
+    }
+
+    let platform_ctx = TenantContext::new(tenant_id)
+        .with_scopes(vec!["platform:admin".to_string()])
+        .with_enabled_features(["site_sections"]);
+
+    // 2. Export works with and without content
+    let exported_with = section_use_cases::export_sections(&repo, &platform_ctx, true)
+        .await
+        .unwrap();
+    assert_eq!(exported_with.schema_version, 1);
+    assert_eq!(exported_with.sections.len(), 1);
+    assert!(exported_with.sections[0].content.is_some());
+
+    let exported_without = section_use_cases::export_sections(&repo, &platform_ctx, false)
+        .await
+        .unwrap();
+    assert!(exported_without.sections[0].content.is_none());
+
+    // 3. Invalid schema_version -> 422
+    let bad_version = section_use_cases::import_sections(
+        &repo,
+        webhook_repo.clone(),
+        scheduler.clone(),
+        &platform_ctx,
+        ImportSectionsCommand {
+            schema_version: 99,
+            template: None,
+            mode: SectionImportMode::CreateOnly,
+            include_content: true,
+            overwrite_existing_content: false,
+            sections: vec![],
+        },
+        false,
+    )
+    .await;
+    assert!(matches!(
+        bad_version,
+        Err(AppError::UnprocessableEntity { .. })
+    ));
+
+    // 4. Duplicate section_key in same blueprint -> 422
+    let dup_key = section_use_cases::import_sections(
+        &repo,
+        webhook_repo.clone(),
+        scheduler.clone(),
+        &platform_ctx,
+        ImportSectionsCommand {
+            schema_version: 1,
+            template: None,
+            mode: SectionImportMode::CreateOnly,
+            include_content: true,
+            overwrite_existing_content: false,
+            sections: vec![
+                SiteSectionBlueprintItem {
+                    section_key: "About Us".to_string(),
+                    title: "A".to_string(),
+                    description: None,
+                    display_order: 1,
+                    fields_schema: vec![],
+                    content: None,
+                    status: SectionStatus::Draft,
+                    is_structure_locked: true,
+                },
+                SiteSectionBlueprintItem {
+                    section_key: "about-us".to_string(),
+                    title: "B".to_string(),
+                    description: None,
+                    display_order: 2,
+                    fields_schema: vec![],
+                    content: None,
+                    status: SectionStatus::Draft,
+                    is_structure_locked: true,
+                },
+            ],
+        },
+        false,
+    )
+    .await;
+    assert!(matches!(dup_key, Err(AppError::UnprocessableEntity { .. })));
+
+    // 5. Unsafe javascript: URL -> 422
+    let bad_url = section_use_cases::import_sections(
+        &repo,
+        webhook_repo.clone(),
+        scheduler.clone(),
+        &platform_ctx,
+        ImportSectionsCommand {
+            schema_version: 1,
+            template: None,
+            mode: SectionImportMode::CreateOnly,
+            include_content: true,
+            overwrite_existing_content: false,
+            sections: vec![SiteSectionBlueprintItem {
+                section_key: "cta".to_string(),
+                title: "CTA".to_string(),
+                description: None,
+                display_order: 1,
+                fields_schema: vec![SectionFieldDefinition {
+                    key: "link".to_string(),
+                    label: "Link".to_string(),
+                    field_type: SectionFieldType::Url,
+                    required: false,
+                    placeholder: None,
+                    help_text: None,
+                    fields: None,
+                }],
+                content: Some(serde_json::json!({ "link": "javascript:alert(1)" })),
+                status: SectionStatus::Draft,
+                is_structure_locked: true,
+            }],
+        },
+        false,
+    )
+    .await;
+    assert!(matches!(bad_url, Err(AppError::UnprocessableEntity { .. })));
+
+    // 6. CREATE_ONLY skips existing 'hero' and creates 'faq' (sanitizing richtext XSS)
+    let create_only = section_use_cases::import_sections(
+        &repo,
+        webhook_repo.clone(),
+        scheduler.clone(),
+        &platform_ctx,
+        ImportSectionsCommand {
+            schema_version: 1,
+            template: Some("clinic-v1".to_string()),
+            mode: SectionImportMode::CreateOnly,
+            include_content: true,
+            overwrite_existing_content: false,
+            sections: vec![
+                SiteSectionBlueprintItem {
+                    section_key: "hero".to_string(),
+                    title: "New Hero Title".to_string(),
+                    description: None,
+                    display_order: 0,
+                    fields_schema: vec![],
+                    content: Some(serde_json::json!({ "headline": "SHOULD NOT OVERWRITE" })),
+                    status: SectionStatus::Published,
+                    is_structure_locked: true,
+                },
+                SiteSectionBlueprintItem {
+                    section_key: "faq".to_string(),
+                    title: "FAQ".to_string(),
+                    description: None,
+                    display_order: 2,
+                    fields_schema: vec![SectionFieldDefinition {
+                        key: "body".to_string(),
+                        label: "Contenido".to_string(),
+                        field_type: SectionFieldType::Richtext,
+                        required: false,
+                        placeholder: None,
+                        help_text: None,
+                        fields: None,
+                    }],
+                    content: Some(serde_json::json!({
+                        "body": { "json": {}, "html": "<p>Hola</p><script>alert(1)</script>" }
+                    })),
+                    status: SectionStatus::Draft,
+                    is_structure_locked: true,
+                },
+            ],
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(create_only.created, 1);
+    assert_eq!(create_only.updated, 0);
+    assert_eq!(create_only.skipped, 1);
+    assert_eq!(repo.section.lock().unwrap().content, original_content);
+
+    // 7. SYNC_SCHEMA updates fields_schema & title of 'hero' while preserving live client content
+    let sync_res = section_use_cases::import_sections(
+        &repo,
+        webhook_repo.clone(),
+        scheduler.clone(),
+        &platform_ctx,
+        ImportSectionsCommand {
+            schema_version: 1,
+            template: Some("clinic-v1".to_string()),
+            mode: SectionImportMode::SyncSchema,
+            include_content: true,
+            overwrite_existing_content: false,
+            sections: vec![SiteSectionBlueprintItem {
+                section_key: "hero".to_string(),
+                title: "Hero Sincronizado".to_string(),
+                description: Some("Estructura actualizada".to_string()),
+                display_order: 5,
+                fields_schema: vec![
+                    SectionFieldDefinition {
+                        key: "headline".to_string(),
+                        label: "Titular".to_string(),
+                        field_type: SectionFieldType::Text,
+                        required: true,
+                        placeholder: None,
+                        help_text: None,
+                        fields: None,
+                    },
+                    SectionFieldDefinition {
+                        key: "subtitle".to_string(),
+                        label: "Subtítulo".to_string(),
+                        field_type: SectionFieldType::Text,
+                        required: false,
+                        placeholder: None,
+                        help_text: None,
+                        fields: None,
+                    },
+                ],
+                content: Some(serde_json::json!({ "headline": "MUST NOT OVERWRITE CLIENT" })),
+                status: SectionStatus::Draft,
+                is_structure_locked: true,
+            }],
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(sync_res.created, 0);
+    assert_eq!(sync_res.updated, 1);
+    assert_eq!(sync_res.skipped, 0);
+    let synced = repo.section.lock().unwrap().clone();
+    assert_eq!(synced.title, "Hero Sincronizado");
+    assert_eq!(synced.fields_schema.len(), 2);
+    assert_eq!(synced.content, original_content);
+    assert_eq!(synced.status, SectionStatus::Published);
 }

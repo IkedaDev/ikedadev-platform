@@ -1,11 +1,16 @@
 use crate::application::rbac::{
-    has_sections_publish, is_platform_admin, require_sections_publish, require_sections_read,
-    require_sections_write,
+    has_sections_publish, is_platform_admin, require_platform_admin_sections,
+    require_sections_publish, require_sections_read, require_sections_write,
 };
 use crate::application::use_cases::webhook_use_cases::dispatch_section_webhooks_async;
-use crate::domain::models::{SectionFieldDefinition, SectionStatus, SiteSection, WebhookEvent};
+use crate::domain::models::{
+    ImportSectionsResult, SectionFieldDefinition, SectionImportMode, SectionStatus, SiteSection,
+    SiteSectionBlueprint, SiteSectionBlueprintItem, WebhookEvent, MAX_BLUEPRINT_SECTIONS,
+    SITE_SECTION_BLUEPRINT_SCHEMA_VERSION,
+};
 use crate::domain::ports::{
-    CreateSectionData, SectionRepository, UpdateSectionData, WebhookRepository,
+    CreateSectionData, ImportSectionPreparedItem, SectionRepository, UpdateSectionData,
+    WebhookRepository,
 };
 use crate::domain::section_services::{
     normalize_section_key, validate_and_sanitize_content, validate_fields_schema,
@@ -15,6 +20,7 @@ use ikeda_core::error::AppError;
 use ikeda_core::tenant::TenantContext;
 use ikeda_core::webhooks::WebhookDelayScheduler;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::sync::Arc;
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -53,6 +59,25 @@ pub struct UpdateSectionCommand {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct UpdateSectionStatusCommand {
     pub status: SectionStatus,
+}
+
+const fn default_include_content() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ImportSectionsCommand {
+    #[serde(alias = "schemaVersion")]
+    pub schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    #[serde(default)]
+    pub mode: SectionImportMode,
+    #[serde(default = "default_include_content")]
+    pub include_content: bool,
+    #[serde(default)]
+    pub overwrite_existing_content: bool,
+    pub sections: Vec<SiteSectionBlueprintItem>,
 }
 
 fn parse_actor_uuid(ctx: &TenantContext) -> Option<Uuid> {
@@ -412,4 +437,179 @@ pub async fn delete_section(
     }
 
     Ok(())
+}
+
+/// Exports all non-deleted `site_sections` of the active tenant as a portable JSON blueprint (`schema_version: 1`).
+/// Restricted strictly to `platform:admin` + `site_sections` feature.
+pub async fn export_sections(
+    repo: &dyn SectionRepository,
+    ctx: &TenantContext,
+    include_content: bool,
+) -> Result<SiteSectionBlueprint, AppError> {
+    require_platform_admin_sections(ctx)?;
+
+    let sections = repo.list(ctx.tenant_id, None).await?;
+    let items = sections
+        .into_iter()
+        .map(|s| SiteSectionBlueprintItem {
+            section_key: s.section_key,
+            title: s.title,
+            description: s.description,
+            display_order: s.display_order,
+            fields_schema: s.fields_schema,
+            content: if include_content {
+                Some(s.content)
+            } else {
+                None
+            },
+            status: s.status,
+            is_structure_locked: s.is_structure_locked,
+        })
+        .collect();
+
+    Ok(SiteSectionBlueprint {
+        schema_version: SITE_SECTION_BLUEPRINT_SCHEMA_VERSION,
+        template: None,
+        exported_at: Utc::now(),
+        sections: items,
+    })
+}
+
+fn unprocessable(message: impl Into<String>) -> AppError {
+    AppError::UnprocessableEntity {
+        message: message.into(),
+        errors: Vec::new(),
+    }
+}
+
+/// Atomically imports a JSON blueprint (`schema_version: 1`) into the active tenant's `site_sections`.
+/// Restricted strictly to `platform:admin` + `site_sections` feature.
+/// Never deletes existing sections; in `SYNC_SCHEMA` preserves live client `content` unless
+/// `overwrite_existing_content == true`.
+pub async fn import_sections(
+    repo: &dyn SectionRepository,
+    webhook_repo: Arc<dyn WebhookRepository>,
+    webhook_scheduler: Arc<dyn WebhookDelayScheduler>,
+    ctx: &TenantContext,
+    cmd: ImportSectionsCommand,
+    allow_http_urls: bool,
+) -> Result<ImportSectionsResult, AppError> {
+    require_platform_admin_sections(ctx)?;
+
+    if cmd.schema_version != SITE_SECTION_BLUEPRINT_SCHEMA_VERSION {
+        return Err(unprocessable(format!(
+            "Unsupported blueprint schema_version {}; expected {SITE_SECTION_BLUEPRINT_SCHEMA_VERSION}",
+            cmd.schema_version
+        )));
+    }
+
+    if cmd.sections.is_empty() {
+        return Err(unprocessable("Blueprint must contain at least 1 section"));
+    }
+
+    if cmd.sections.len() > MAX_BLUEPRINT_SECTIONS {
+        return Err(unprocessable(format!(
+            "Blueprint cannot exceed {MAX_BLUEPRINT_SECTIONS} sections"
+        )));
+    }
+
+    let mut seen_keys = HashSet::with_capacity(cmd.sections.len());
+    let mut prepared = Vec::with_capacity(cmd.sections.len());
+
+    for (idx, item) in cmd.sections.into_iter().enumerate() {
+        let section_key = normalize_section_key(&item.section_key)
+            .map_err(|e| unprocessable(format!("sections[{idx}].section_key: {e}")))?;
+
+        if !seen_keys.insert(section_key.clone()) {
+            return Err(unprocessable(format!(
+                "Duplicate section_key '{section_key}' inside blueprint"
+            )));
+        }
+
+        let title = item.title.trim().to_string();
+        if title.is_empty() || title.len() > 255 {
+            return Err(unprocessable(format!(
+                "sections[{idx}] ('{section_key}'): title must be between 1 and 255 characters"
+            )));
+        }
+
+        let description = item
+            .description
+            .map(|d| d.trim().to_string())
+            .filter(|d| !d.is_empty());
+
+        let fields_schema = validate_fields_schema(&item.fields_schema)
+            .map_err(|e| unprocessable(format!("sections[{idx}] ('{section_key}'): {e}")))?;
+
+        let has_required_fields = fields_schema.iter().any(|f| f.required);
+        let (new_status, new_content) = if cmd.include_content {
+            let raw_content = item
+                .content
+                .clone()
+                .unwrap_or_else(|| serde_json::json!({}));
+            let enforce_required = item.status == SectionStatus::Published;
+            let clean = validate_and_sanitize_content(
+                &fields_schema,
+                &raw_content,
+                enforce_required,
+                allow_http_urls,
+            )
+            .map_err(|e| unprocessable(format!("sections[{idx}] ('{section_key}'): {e}")))?;
+            (item.status, clean)
+        } else {
+            // Without initial content, avoid creating an empty PUBLISHED section when required fields exist.
+            let safe_status = if item.status == SectionStatus::Published && has_required_fields {
+                SectionStatus::Draft
+            } else {
+                item.status
+            };
+            (safe_status, serde_json::json!({}))
+        };
+
+        // Pre-validate overwrite content when explicitly requested so invalid URLs/richtext fail before DB writes.
+        if cmd.overwrite_existing_content && cmd.mode == SectionImportMode::SyncSchema {
+            let raw_overwrite = item
+                .content
+                .clone()
+                .unwrap_or_else(|| serde_json::json!({}));
+            validate_and_sanitize_content(&fields_schema, &raw_overwrite, false, allow_http_urls)
+                .map_err(|e| unprocessable(format!("sections[{idx}] ('{section_key}'): {e}")))?;
+        }
+
+        prepared.push(ImportSectionPreparedItem {
+            section_key,
+            title,
+            description,
+            display_order: item.display_order,
+            fields_schema,
+            new_content,
+            new_status,
+            raw_overwrite_content: item.content,
+            is_structure_locked: item.is_structure_locked,
+        });
+    }
+
+    let outcome = repo
+        .import_blueprint(
+            ctx.tenant_id,
+            cmd.mode,
+            cmd.overwrite_existing_content,
+            allow_http_urls,
+            parse_actor_uuid(ctx),
+            prepared,
+        )
+        .await?;
+
+    if let Some((section_id, section_key)) = outcome.published_webhook_target {
+        dispatch_section_webhooks_async(
+            webhook_repo,
+            webhook_scheduler,
+            ctx.tenant_id,
+            WebhookEvent::SectionUpdated,
+            section_id,
+            section_key,
+        );
+    }
+
+    Ok(outcome.result)
 }

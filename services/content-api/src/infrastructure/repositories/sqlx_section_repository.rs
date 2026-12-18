@@ -1,5 +1,11 @@
-use crate::domain::models::{SectionFieldDefinition, SectionStatus, SiteSection};
-use crate::domain::ports::{CreateSectionData, SectionRepository, UpdateSectionData};
+use crate::domain::models::{
+    ImportSectionsResult, SectionFieldDefinition, SectionImportMode, SectionStatus, SiteSection,
+};
+use crate::domain::ports::{
+    CreateSectionData, ImportBlueprintOutcome, ImportSectionPreparedItem, SectionRepository,
+    UpdateSectionData,
+};
+use crate::domain::section_services::validate_and_sanitize_content;
 use crate::infrastructure::database::{begin_tenant_tx, map_sqlx_error};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -357,5 +363,190 @@ impl SectionRepository for SqlxSectionRepository {
         })?;
 
         Ok(())
+    }
+
+    async fn import_blueprint(
+        &self,
+        tenant_id: Uuid,
+        mode: SectionImportMode,
+        overwrite_existing_content: bool,
+        allow_http_urls: bool,
+        updated_by: Option<Uuid>,
+        items: Vec<ImportSectionPreparedItem>,
+    ) -> Result<ImportBlueprintOutcome, AppError> {
+        let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
+        let now = Utc::now();
+
+        let mut created = 0usize;
+        let mut updated = 0usize;
+        let mut skipped = 0usize;
+        let mut section_keys = Vec::with_capacity(items.len());
+        let mut published_webhook_target: Option<(Uuid, String)> = None;
+
+        for item in items {
+            let existing: Option<(Uuid, String)> = sqlx::query_as(
+                r#"
+                SELECT id, status
+                FROM site_sections
+                WHERE tenant_id = $1 AND section_key = $2 AND deleted_at IS NULL
+                FOR UPDATE
+                "#,
+            )
+            .bind(tenant_id)
+            .bind(&item.section_key)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| map_sqlx_error(e, "Failed to lookup site section during import"))?;
+
+            match existing {
+                None => {
+                    let schema_json = serde_json::to_value(&item.fields_schema).map_err(|e| {
+                        AppError::BadRequest(format!("Failed to serialize fields_schema: {e}"))
+                    })?;
+                    let published_at = if item.new_status == SectionStatus::Published {
+                        Some(now)
+                    } else {
+                        None
+                    };
+
+                    let inserted_id: Uuid = sqlx::query_scalar(
+                        r#"
+                        INSERT INTO site_sections (
+                            tenant_id, section_key, title, description, display_order,
+                            fields_schema, content, status, is_structure_locked,
+                            published_at, updated_by
+                        )
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                        RETURNING id
+                        "#,
+                    )
+                    .bind(tenant_id)
+                    .bind(&item.section_key)
+                    .bind(&item.title)
+                    .bind(&item.description)
+                    .bind(item.display_order)
+                    .bind(&schema_json)
+                    .bind(&item.new_content)
+                    .bind(item.new_status.as_str())
+                    .bind(item.is_structure_locked)
+                    .bind(published_at)
+                    .bind(updated_by)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(|e| map_sqlx_error(e, "Failed to insert imported site section"))?;
+
+                    created += 1;
+                    if item.new_status == SectionStatus::Published
+                        && published_webhook_target.is_none()
+                    {
+                        published_webhook_target = Some((inserted_id, item.section_key.clone()));
+                    }
+                    section_keys.push(item.section_key);
+                }
+                Some((existing_id, existing_status_raw)) => match mode {
+                    SectionImportMode::CreateOnly => {
+                        skipped += 1;
+                    }
+                    SectionImportMode::SyncSchema => {
+                        let existing_status = SectionStatus::parse(&existing_status_raw)
+                            .unwrap_or(SectionStatus::Draft);
+                        let schema_json =
+                            serde_json::to_value(&item.fields_schema).map_err(|e| {
+                                AppError::BadRequest(format!(
+                                    "Failed to serialize fields_schema: {e}"
+                                ))
+                            })?;
+
+                        if overwrite_existing_content {
+                            let raw_content = item
+                                .raw_overwrite_content
+                                .unwrap_or_else(|| serde_json::json!({}));
+                            let sanitized_content = validate_and_sanitize_content(
+                                &item.fields_schema,
+                                &raw_content,
+                                existing_status == SectionStatus::Published,
+                                allow_http_urls,
+                            )?;
+                            sqlx::query(
+                                r#"
+                                UPDATE site_sections
+                                SET title = $3,
+                                    description = $4,
+                                    display_order = $5,
+                                    fields_schema = $6,
+                                    content = $7,
+                                    is_structure_locked = $8,
+                                    updated_by = COALESCE($9, updated_by),
+                                    updated_at = NOW()
+                                WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL
+                                "#,
+                            )
+                            .bind(tenant_id)
+                            .bind(existing_id)
+                            .bind(&item.title)
+                            .bind(&item.description)
+                            .bind(item.display_order)
+                            .bind(&schema_json)
+                            .bind(&sanitized_content)
+                            .bind(item.is_structure_locked)
+                            .bind(updated_by)
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(|e| {
+                                map_sqlx_error(e, "Failed to sync site section with content")
+                            })?;
+                        } else {
+                            sqlx::query(
+                                r#"
+                                UPDATE site_sections
+                                SET title = $3,
+                                    description = $4,
+                                    display_order = $5,
+                                    fields_schema = $6,
+                                    is_structure_locked = $7,
+                                    updated_by = COALESCE($8, updated_by),
+                                    updated_at = NOW()
+                                WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL
+                                "#,
+                            )
+                            .bind(tenant_id)
+                            .bind(existing_id)
+                            .bind(&item.title)
+                            .bind(&item.description)
+                            .bind(item.display_order)
+                            .bind(&schema_json)
+                            .bind(item.is_structure_locked)
+                            .bind(updated_by)
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(|e| map_sqlx_error(e, "Failed to sync site section schema"))?;
+                        }
+
+                        updated += 1;
+                        if existing_status == SectionStatus::Published
+                            && published_webhook_target.is_none()
+                        {
+                            published_webhook_target =
+                                Some((existing_id, item.section_key.clone()));
+                        }
+                        section_keys.push(item.section_key);
+                    }
+                },
+            }
+        }
+
+        tx.commit().await.map_err(|e| {
+            AppError::DatabaseError(format!("Failed to commit import site_sections: {e}"))
+        })?;
+
+        Ok(ImportBlueprintOutcome {
+            result: ImportSectionsResult {
+                created,
+                updated,
+                skipped,
+                section_keys,
+            },
+            published_webhook_target,
+        })
     }
 }

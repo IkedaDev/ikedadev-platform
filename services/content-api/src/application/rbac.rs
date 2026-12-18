@@ -198,6 +198,19 @@ pub fn require_sections_publish(ctx: &TenantContext) -> Result<(), AppError> {
     }
 }
 
+/// Enforces strict `platform:admin` access for Site Sections blueprint export/import
+/// (`site_sections` feature + `platform:admin` role).
+pub fn require_platform_admin_sections(ctx: &TenantContext) -> Result<(), AppError> {
+    ctx.require_feature("site_sections")?;
+    if is_platform_admin(ctx) {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden(
+            "Only platform:admin can export or import site section blueprints".to_string(),
+        ))
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Granular Gallery helpers (`gallery`)
 // ---------------------------------------------------------------------------
