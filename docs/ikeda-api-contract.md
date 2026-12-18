@@ -368,6 +368,8 @@ Jerarquía RBAC: `admin` (`tenant:admin|platform:admin`) o `content:publish` hab
 | :--- | :--- | :--- | :--- |
 | `GET /v1/sections` | `sections:read` | Query `status?: DRAFT\|PUBLISHED`; `If-None-Match?` | `200` `Api<SiteSection[]>` \| `304` (solo `PUBLISHED`) |
 | `POST /v1/sections` | `sections:publish` (`platform:admin` si `is_structure_locked:true`) | `CreateSectionCommand` (crea en `DRAFT`) | `201` `Api<SiteSection>` |
+| `GET /v1/sections/export` | `platform:admin` (estricto) + `features.site_sections` | Query `include_content?: bool` (default `true`) | `200` `Api<SiteSectionBlueprint>` (`schema_version: 1`, `template?`, `exported_at`, `sections[]`) |
+| `POST /v1/sections/import` | `platform:admin` (estricto) + `features.site_sections` | `ImportSectionsCommand` (`schema_version: 1`, `template?`, `mode?: CREATE_ONLY\|SYNC_SCHEMA`, `include_content?: bool`, `overwrite_existing_content?: bool` [default `false`], `sections[]` máx. 50; `422` si versión/duplicados/URLs inválidos) | `200` `Api<ImportSectionsResult>` (`{ created, updated, skipped, section_keys }`) |
 | `GET /v1/sections/by-key/{key}` | `sections:read` | Header `If-None-Match?` (solo `PUBLISHED`, `404` si `DRAFT`) | `200` `Api<SiteSection>` \| `304` (ETag) |
 | `GET /v1/sections/{id}` | `sections:read` | — | `200` `Api<SiteSection>` |
 | `PATCH /v1/sections/{id}` | `sections:write`* | `UpdateSectionCommand` | `200` `Api<SiteSection>` |

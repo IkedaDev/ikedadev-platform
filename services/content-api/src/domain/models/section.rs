@@ -83,3 +83,67 @@ pub struct SiteSection {
     pub updated_at: DateTime<Utc>,
     pub deleted_at: Option<DateTime<Utc>>,
 }
+
+/// Supported schema version for Site Section JSON blueprints.
+pub const SITE_SECTION_BLUEPRINT_SCHEMA_VERSION: u32 = 1;
+
+/// Maximum number of sections allowed in a single blueprint import request (anti-DoS).
+pub const MAX_BLUEPRINT_SECTIONS: usize = 50;
+
+/// Portable, tenant-agnostic definition of a single section inside a JSON blueprint.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SiteSectionBlueprintItem {
+    pub section_key: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub display_order: i32,
+    #[serde(default)]
+    pub fields_schema: Vec<SectionFieldDefinition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<serde_json::Value>,
+    #[serde(default = "default_blueprint_status")]
+    pub status: SectionStatus,
+    #[serde(default = "default_blueprint_structure_locked")]
+    pub is_structure_locked: bool,
+}
+
+const fn default_blueprint_status() -> SectionStatus {
+    SectionStatus::Draft
+}
+
+const fn default_blueprint_structure_locked() -> bool {
+    true
+}
+
+/// Portable JSON Blueprint (`schema_version: 1`) for exporting/importing `site_sections`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SiteSectionBlueprint {
+    #[serde(alias = "schemaVersion")]
+    pub schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    pub exported_at: DateTime<Utc>,
+    pub sections: Vec<SiteSectionBlueprintItem>,
+}
+
+/// Merge strategy for `POST /v1/sections/import`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum SectionImportMode {
+    /// Creates missing sections and skips any `section_key` already present in the tenant.
+    #[default]
+    CreateOnly,
+    /// Creates missing sections and updates schema/metadata on existing ones without touching client content.
+    SyncSchema,
+}
+
+/// Summary returned by `POST /v1/sections/import`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ImportSectionsResult {
+    pub created: usize,
+    pub updated: usize,
+    pub skipped: usize,
+    pub section_keys: Vec<String>,
+}

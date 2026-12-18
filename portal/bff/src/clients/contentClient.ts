@@ -9,11 +9,14 @@ import type {
   Gallery,
   GalleryItem,
   GalleryStatus,
+  ImportSectionsPayload,
+  ImportSectionsResult,
   PaginatedApiResponse,
   PreviewTokenResponse,
   PublishWebhook,
   SectionStatus,
   SiteSection,
+  SiteSectionBlueprint,
   WebhookFlushSummary,
   WebhookTestResult,
 } from '../types/platform.js';
@@ -244,6 +247,24 @@ export const contentClient = {
 
   deleteSection(id: string, ctx?: RequestContext): Promise<void> {
     return http.request<void>('DELETE', `/v1/sections/${encodeURIComponent(id)}`, { ctx });
+  },
+
+  exportSections(includeContent: boolean, ctx?: RequestContext): Promise<SiteSectionBlueprint> {
+    return http.requestData<SiteSectionBlueprint>(
+      'GET',
+      `/v1/sections/export?include_content=${includeContent ? 'true' : 'false'}`,
+      { ctx },
+    );
+  },
+
+  importSections(
+    payload: ImportSectionsPayload,
+    ctx?: RequestContext,
+  ): Promise<ImportSectionsResult> {
+    return http.requestData<ImportSectionsResult>('POST', '/v1/sections/import', {
+      body: payload,
+      ctx,
+    });
   },
 
   // Galleries

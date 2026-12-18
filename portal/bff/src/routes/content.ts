@@ -195,6 +195,41 @@ const updateSectionStatusSchema = z.object({
   status: z.enum(['DRAFT', 'PUBLISHED']),
 });
 
+const blueprintSectionItemSchema = z.object({
+  section_key: z.string().trim().min(1, 'La clave de sección es obligatoria').max(100),
+  title: z.string().trim().min(1, 'El título es obligatorio').max(255),
+  description: z.string().max(1000).optional().nullable(),
+  display_order: z.coerce.number().int().optional().default(0),
+  fields_schema: z.array(sectionFieldDefinitionSchema).max(50).optional().default([]),
+  content: z.record(z.unknown()).optional().nullable(),
+  status: z.enum(['DRAFT', 'PUBLISHED']).optional().default('DRAFT'),
+  is_structure_locked: z.boolean().optional().default(true),
+});
+
+const importSectionsBlueprintSchema = z
+  .object({
+    schema_version: z.coerce.number().int().optional(),
+    schemaVersion: z.coerce.number().int().optional(),
+    template: z.string().trim().max(120).optional().nullable(),
+    mode: z.enum(['CREATE_ONLY', 'SYNC_SCHEMA']).optional().default('CREATE_ONLY'),
+    include_content: z.boolean().optional().default(true),
+    overwrite_existing_content: z.boolean().optional().default(false),
+    sections: z
+      .array(blueprintSectionItemSchema)
+      .min(1, 'El blueprint debe incluir al menos 1 sección')
+      .max(50, 'El blueprint no puede superar 50 secciones'),
+  })
+  .superRefine((data, ctx) => {
+    const version = data.schema_version ?? data.schemaVersion;
+    if (version !== 1) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['schema_version'],
+        message: 'Versión de blueprint no soportada (se esperaba schema_version: 1).',
+      });
+    }
+  });
+
 const safeRequiredImageUrlSchema = z
   .string()
   .trim()
@@ -922,6 +957,73 @@ contentRoutes.get('/sections', async (c) => {
   }
   const data = await contentClient.listSections(rawStatus as SectionStatus | undefined, ctx);
   return c.json({ success: true, data });
+});
+
+contentRoutes.get('/sections/export', async (c) => {
+  const ctx = getCtx(c);
+  if (!isPlatformAdmin(ctx.roles)) {
+    return forbiddenResponse(
+      c,
+      'Solo un administrador de plataforma puede exportar blueprints de secciones.',
+    );
+  }
+  const rawInclude = c.req.query('include_content')?.trim().toLowerCase();
+  const includeContent = rawInclude !== 'false' && rawInclude !== '0';
+  const blueprint = await contentClient.exportSections(includeContent, ctx);
+  return c.json({ success: true, data: blueprint });
+});
+
+contentRoutes.post('/sections/import', async (c) => {
+  const ctx = getCtx(c);
+  if (!isPlatformAdmin(ctx.roles)) {
+    return forbiddenResponse(
+      c,
+      'Solo un administrador de plataforma puede importar blueprints de secciones.',
+    );
+  }
+  const raw = await c.req.json().catch(() => null);
+  const parsed = importSectionsBlueprintSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message:
+          parsed.error.issues[0]?.message ?? 'Blueprint de secciones inválido.',
+        details: parsed.error.flatten().fieldErrors,
+      },
+      422,
+    );
+  }
+
+  const schemaVersion = parsed.data.schema_version ?? parsed.data.schemaVersion ?? 1;
+  const payload = {
+    schema_version: schemaVersion,
+    ...(parsed.data.template ? { template: parsed.data.template } : {}),
+    mode: parsed.data.mode,
+    include_content: parsed.data.include_content,
+    overwrite_existing_content: parsed.data.overwrite_existing_content,
+    sections: parsed.data.sections,
+  };
+
+  const result = await contentClient.importSections(payload, ctx);
+
+  telemetryClient.emitAuditEventAsync(
+    {
+      event_name: 'content.sections.blueprint_imported',
+      resource_type: 'site_section',
+      properties: {
+        mode: payload.mode,
+        template: payload.template ?? null,
+        created: result.created,
+        updated: result.updated,
+        skipped: result.skipped,
+      },
+    },
+    ctx,
+  );
+
+  return c.json({ success: true, data: result });
 });
 
 contentRoutes.get('/sections/by-key/:key', async (c) => {

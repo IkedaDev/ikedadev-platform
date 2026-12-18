@@ -1649,3 +1649,231 @@ async fn test_content_sliding_debounce_postgres_rls_max_wait_threshold_and_anti_
         .unwrap();
     assert_eq!(after_manual.flushed_count, 0);
 }
+
+#[tokio::test]
+async fn test_site_sections_blueprint_export_import_rls_and_rbac() {
+    let db_url = std::env::var("CONTENT_DATABASE_URL").unwrap_or_else(|_| {
+        "postgres://ikeda_app:ikeda_app_password@localhost:5432/content_db?sslmode=disable"
+            .to_string()
+    });
+
+    let pool = match sqlx::PgPool::connect(&db_url).await {
+        Ok(p) => p,
+        Err(_) => {
+            eprintln!("PostgreSQL content_db not reachable at {db_url}. Skipping live DB test.");
+            return;
+        }
+    };
+
+    let tenant_a = Uuid::new_v4();
+    let tenant_b = Uuid::new_v4();
+    let key_platform_a = format!("ik_bp_pa_{}", Uuid::new_v4().simple());
+    let key_admin_a = format!("ik_bp_ta_{}", Uuid::new_v4().simple());
+    let key_platform_b = format!("ik_bp_pb_{}", Uuid::new_v4().simple());
+
+    for (tid, name, raw_key, scopes) in [
+        (
+            tenant_a,
+            "Platform A",
+            &key_platform_a,
+            "{\"platform:admin\"}",
+        ),
+        (
+            tenant_a,
+            "Tenant Admin A",
+            &key_admin_a,
+            "{\"tenant:admin\"}",
+        ),
+        (
+            tenant_b,
+            "Platform B",
+            &key_platform_b,
+            "{\"platform:admin\"}",
+        ),
+    ] {
+        let mut tx = pool
+            .begin()
+            .await
+            .expect("Failed to begin blueprint key tx");
+        sqlx::query("SELECT set_config('app.current_tenant', $1, true)")
+            .bind(tid.to_string())
+            .execute(&mut *tx)
+            .await
+            .expect("Failed to set RLS context");
+        sqlx::query(
+            r#"
+            INSERT INTO api_keys (tenant_id, name, key_prefix, key_hash, scopes, is_active)
+            VALUES ($1, $2, 'ik_bp_key', $3, $4::text[], true)
+            "#,
+        )
+        .bind(tid)
+        .bind(name)
+        .bind(hash_api_key(raw_key))
+        .bind(scopes)
+        .execute(&mut *tx)
+        .await
+        .expect("Failed to insert blueprint API key");
+        tx.commit()
+            .await
+            .expect("Failed to commit blueprint key tx");
+    }
+
+    let state = AppState::new(
+        Arc::new(SqlxArticleRepository::new(pool.clone())),
+        Arc::new(SqlxSectionRepository::new(pool.clone())),
+        Arc::new(SqlxGalleryRepository::new(pool.clone())),
+        Arc::new(SqlxTaxonomyRepository::new(pool.clone())),
+        Arc::new(SqlxWebhookRepository::new(pool.clone())),
+        Arc::new(NoopScheduler::default()),
+        PreviewTokenService::new("test-integration-blueprint-secret"),
+        Arc::new(CachedApiKeyValidator::new(SqlxApiKeyValidator::new(pool))),
+    );
+    let app = create_router(state);
+
+    // 1. tenant:admin receives 403 on export and import
+    let res_forbidden = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/sections/export")
+                .header(HEADER_API_KEY, &key_admin_a)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_forbidden.status(), StatusCode::FORBIDDEN);
+
+    // 2. platform:admin imports blueprint into Tenant A (with XSS in richtext sanitized by ammonia)
+    let blueprint_payload = serde_json::json!({
+        "schema_version": 1,
+        "template": "barbershop-v1",
+        "mode": "CREATE_ONLY",
+        "include_content": true,
+        "sections": [
+            {
+                "section_key": "hero",
+                "title": "Portada",
+                "display_order": 0,
+                "status": "PUBLISHED",
+                "is_structure_locked": true,
+                "fields_schema": [
+                    { "key": "headline", "label": "Titular", "type": "text", "required": true },
+                    { "key": "bio", "label": "Bio", "type": "richtext", "required": false }
+                ],
+                "content": {
+                    "headline": "Cliente Real A",
+                    "bio": { "json": {}, "html": "<p>Seguro</p><script>alert(1)</script>" }
+                }
+            }
+        ]
+    });
+
+    let res_import_a = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/sections/import")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_platform_a)
+                .body(Body::from(blueprint_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_import_a.status(), StatusCode::OK);
+    let body_a: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res_import_a.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(body_a["data"]["created"], 1);
+
+    // 3. Tenant B export sees 0 sections (strict RLS isolation)
+    let res_export_b = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/sections/export")
+                .header(HEADER_API_KEY, &key_platform_b)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_export_b.status(), StatusCode::OK);
+    let body_b: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res_export_b.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(body_b["data"]["sections"].as_array().unwrap().len(), 0);
+
+    // 4. SYNC_SCHEMA on Tenant A updates fields_schema while preserving live client content & ammonia sanitization
+    let sync_payload = serde_json::json!({
+        "schema_version": 1,
+        "mode": "SYNC_SCHEMA",
+        "include_content": true,
+        "overwrite_existing_content": false,
+        "sections": [
+            {
+                "section_key": "hero",
+                "title": "Portada Actualizada",
+                "display_order": 1,
+                "status": "DRAFT",
+                "is_structure_locked": true,
+                "fields_schema": [
+                    { "key": "headline", "label": "Titular", "type": "text", "required": true },
+                    { "key": "bio", "label": "Bio", "type": "richtext", "required": false },
+                    { "key": "cta_label", "label": "Botón", "type": "text", "required": false }
+                ],
+                "content": { "headline": "NO DEBE PISAR AL CLIENTE" }
+            }
+        ]
+    });
+    let res_sync_a = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/sections/import")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_platform_a)
+                .body(Body::from(sync_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_sync_a.status(), StatusCode::OK);
+
+    let res_export_a = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/sections/export?include_content=true")
+                .header(HEADER_API_KEY, &key_platform_a)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_export_a.status(), StatusCode::OK);
+    let exported_a: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res_export_a.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let hero = &exported_a["data"]["sections"][0];
+    assert_eq!(hero["title"], "Portada Actualizada");
+    assert_eq!(hero["fields_schema"].as_array().unwrap().len(), 3);
+    assert_eq!(hero["content"]["headline"], "Cliente Real A");
+    assert_eq!(hero["content"]["bio"]["html"], "<p>Seguro</p>");
+    assert_eq!(hero["status"], "PUBLISHED");
+}

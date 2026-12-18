@@ -1,8 +1,11 @@
 use super::state::AppState;
 use crate::application::use_cases::{
-    section_use_cases, CreateSectionCommand, UpdateSectionCommand, UpdateSectionStatusCommand,
+    section_use_cases, CreateSectionCommand, ImportSectionsCommand, UpdateSectionCommand,
+    UpdateSectionStatusCommand,
 };
-use crate::domain::models::{SectionStatus, SiteSection};
+use crate::domain::models::{
+    ImportSectionsResult, SectionStatus, SiteSection, SiteSectionBlueprint,
+};
 use axum::{
     extract::{Path, Query, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
@@ -17,6 +20,11 @@ use uuid::Uuid;
 #[derive(Debug, Deserialize)]
 pub struct ListSectionsQuery {
     pub status: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ExportSectionsQuery {
+    pub include_content: Option<bool>,
 }
 
 fn build_etag(input: &str) -> String {
@@ -292,4 +300,56 @@ pub async fn delete_section(
     )
     .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/sections/export",
+    tag = "Site Sections",
+    params(
+        ("include_content" = Option<bool>, Query, description = "Whether to include current section content in the exported blueprint (default: true)")
+    ),
+    responses(
+        (status = 200, description = "Portable JSON blueprint (schema_version: 1) of all tenant site sections", body = ApiResponse<SiteSectionBlueprint>),
+        (status = 403, description = "Forbidden: platform:admin required or site_sections module disabled (MODULE_DISABLED)")
+    )
+)]
+pub async fn export_sections(
+    State(state): State<AppState>,
+    ctx: TenantContext,
+    Query(query): Query<ExportSectionsQuery>,
+) -> Result<ApiResponse<SiteSectionBlueprint>, AppError> {
+    let include_content = query.include_content.unwrap_or(true);
+    let blueprint =
+        section_use_cases::export_sections(state.section_repo.as_ref(), &ctx, include_content)
+            .await?;
+    Ok(ApiResponse::ok(blueprint))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/sections/import",
+    tag = "Site Sections",
+    request_body = ImportSectionsCommand,
+    responses(
+        (status = 200, description = "Blueprint imported atomically into the active tenant", body = ApiResponse<ImportSectionsResult>),
+        (status = 403, description = "Forbidden: platform:admin required or site_sections module disabled (MODULE_DISABLED)"),
+        (status = 422, description = "Validation error (unsupported schema_version, >50 sections, duplicate section_key, invalid fields_schema, unsafe URLs)")
+    )
+)]
+pub async fn import_sections(
+    State(state): State<AppState>,
+    ctx: TenantContext,
+    Json(cmd): Json<ImportSectionsCommand>,
+) -> Result<ApiResponse<ImportSectionsResult>, AppError> {
+    let result = section_use_cases::import_sections(
+        state.section_repo.as_ref(),
+        state.webhook_repo.clone(),
+        state.webhook_scheduler.clone(),
+        &ctx,
+        cmd,
+        state.allow_http_urls,
+    )
+    .await?;
+    Ok(ApiResponse::ok(result))
 }

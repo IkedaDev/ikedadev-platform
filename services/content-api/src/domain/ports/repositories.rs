@@ -1,7 +1,7 @@
 use crate::domain::models::{
     Article, ArticleRevision, ArticleSeo, ArticleStatus, ContentCategory, ContentTag, Gallery,
-    GalleryItem, GallerySeo, GalleryStatus, PublishWebhook, SectionFieldDefinition, SectionStatus,
-    SiteSection,
+    GalleryItem, GallerySeo, GalleryStatus, ImportSectionsResult, PublishWebhook,
+    SectionFieldDefinition, SectionImportMode, SectionStatus, SiteSection,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, Utc};
@@ -269,6 +269,29 @@ pub struct UpdateSectionData {
     pub updated_by: Option<Uuid>,
 }
 
+#[derive(Debug, Clone)]
+pub struct ImportSectionPreparedItem {
+    pub section_key: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub display_order: i32,
+    pub fields_schema: Vec<SectionFieldDefinition>,
+    /// Pre-validated/sanitized content to store when creating a new section.
+    pub new_content: serde_json::Value,
+    /// Status to store when creating a new section.
+    pub new_status: SectionStatus,
+    /// Optional raw content from blueprint (used only if `overwrite_existing_content == true` in `SyncSchema`).
+    pub raw_overwrite_content: Option<serde_json::Value>,
+    pub is_structure_locked: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImportBlueprintOutcome {
+    pub result: ImportSectionsResult,
+    /// Representative `(section_id, section_key)` if at least one `PUBLISHED` section was created or updated.
+    pub published_webhook_target: Option<(Uuid, String)>,
+}
+
 #[async_trait]
 pub trait SectionRepository: Send + Sync {
     async fn create(&self, data: CreateSectionData) -> Result<SiteSection, AppError>;
@@ -298,6 +321,15 @@ pub trait SectionRepository: Send + Sync {
         updated_by: Option<Uuid>,
     ) -> Result<SiteSection, AppError>;
     async fn soft_delete(&self, tenant_id: Uuid, id: Uuid) -> Result<(), AppError>;
+    async fn import_blueprint(
+        &self,
+        tenant_id: Uuid,
+        mode: SectionImportMode,
+        overwrite_existing_content: bool,
+        allow_http_urls: bool,
+        updated_by: Option<Uuid>,
+        items: Vec<ImportSectionPreparedItem>,
+    ) -> Result<ImportBlueprintOutcome, AppError>;
 }
 
 #[derive(Debug, Clone, Default)]

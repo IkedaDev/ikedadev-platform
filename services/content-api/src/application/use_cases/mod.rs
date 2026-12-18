@@ -13,7 +13,7 @@ pub use gallery_use_cases::{
     UpdateGalleryStatusCommand,
 };
 pub use section_use_cases::{
-    CreateSectionCommand, UpdateSectionCommand, UpdateSectionStatusCommand,
+    CreateSectionCommand, ImportSectionsCommand, UpdateSectionCommand, UpdateSectionStatusCommand,
 };
 pub use taxonomy_use_cases::{CreateCategoryCommand, CreateTagCommand, UpdateCategoryCommand};
 pub use webhook_use_cases::{CreateWebhookCommand, UpdateWebhookCommand};

@@ -8,15 +8,16 @@ use crate::application::preview_token::PreviewTokenResponse;
 use crate::application::use_cases::{
     BatchCreateGalleryItemsCommand, CreateArticleCommand, CreateCategoryCommand,
     CreateGalleryCommand, CreateGalleryItemCommand, CreateSectionCommand, CreateTagCommand,
-    CreateWebhookCommand, ReorderGalleryItemsCommand, UpdateArticleCommand,
+    CreateWebhookCommand, ImportSectionsCommand, ReorderGalleryItemsCommand, UpdateArticleCommand,
     UpdateArticleStatusCommand, UpdateCategoryCommand, UpdateGalleryCommand,
     UpdateGalleryItemCommand, UpdateGalleryStatusCommand, UpdateSectionCommand,
     UpdateSectionStatusCommand, UpdateWebhookCommand,
 };
 use crate::domain::models::{
     Article, ArticleRevision, ArticleSeo, ArticleStatus, ContentCategory, ContentTag, Gallery,
-    GalleryItem, GalleryStatus, PublishWebhook, SectionFieldDefinition, SectionFieldType,
-    SectionStatus, SiteSection, WebhookEvent,
+    GalleryItem, GalleryStatus, ImportSectionsResult, PublishWebhook, SectionFieldDefinition,
+    SectionFieldType, SectionImportMode, SectionStatus, SiteSection, SiteSectionBlueprint,
+    SiteSectionBlueprintItem, WebhookEvent,
 };
 use axum::{
     extract::DefaultBodyLimit,
@@ -71,6 +72,8 @@ pub struct HealthStatus {
         webhook_handlers::flush_webhook,
         webhook_handlers::qstash_flush_webhooks_callback,
         section_handlers::list_sections,
+        section_handlers::export_sections,
+        section_handlers::import_sections,
         section_handlers::get_section_by_key,
         section_handlers::get_section,
         section_handlers::create_section,
@@ -108,6 +111,8 @@ pub struct HealthStatus {
             ApiResponse<WebhookFlushSummary>,
             ApiResponse<SiteSection>,
             ApiResponse<Vec<SiteSection>>,
+            ApiResponse<SiteSectionBlueprint>,
+            ApiResponse<ImportSectionsResult>,
             ApiResponse<Gallery>,
             ApiResponse<Vec<Gallery>>,
             ApiResponse<GalleryItem>,
@@ -126,6 +131,10 @@ pub struct HealthStatus {
             WebhookFlushItemResult,
             WebhookFlushSummary,
             SiteSection,
+            SiteSectionBlueprint,
+            SiteSectionBlueprintItem,
+            SectionImportMode,
+            ImportSectionsResult,
             SectionStatus,
             SectionFieldType,
             SectionFieldDefinition,
@@ -141,6 +150,7 @@ pub struct HealthStatus {
             CreateWebhookCommand,
             UpdateWebhookCommand,
             CreateSectionCommand,
+            ImportSectionsCommand,
             UpdateSectionCommand,
             UpdateSectionStatusCommand,
             CreateGalleryCommand,
@@ -241,6 +251,8 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
 
     let sections_routes = Router::new()
         .route("/v1/sections", get(list_sections).post(create_section))
+        .route("/v1/sections/export", get(export_sections))
+        .route("/v1/sections/import", post(import_sections))
         .route("/v1/sections/by-key/{key}", get(get_section_by_key))
         .route(
             "/v1/sections/{id}",

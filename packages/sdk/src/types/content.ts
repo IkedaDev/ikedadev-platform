@@ -53,6 +53,52 @@ export interface SiteSection<TContent extends Record<string, unknown> = Record<s
 }
 
 /**
+ * Current supported schema version for portable Site Section JSON blueprints.
+ */
+export const SITE_SECTION_BLUEPRINT_SCHEMA_VERSION = 1 as const;
+
+/**
+ * Merge strategy for `POST /v1/sections/import`.
+ */
+export type SectionImportMode = 'CREATE_ONLY' | 'SYNC_SCHEMA';
+
+/**
+ * Portable, tenant-agnostic definition of a single dynamic section inside a JSON blueprint.
+ */
+export interface SiteSectionBlueprintItem<
+  TContent extends Record<string, unknown> = Record<string, unknown>,
+> {
+  section_key: string;
+  title: string;
+  description?: string | null;
+  display_order?: number;
+  fields_schema: SectionFieldDefinition[];
+  content?: TContent | null;
+  status?: SectionStatus;
+  is_structure_locked?: boolean;
+}
+
+/**
+ * Portable JSON Blueprint (`schema_version: 1`) for `site_sections` export/import.
+ */
+export interface SiteSectionBlueprint {
+  schema_version: typeof SITE_SECTION_BLUEPRINT_SCHEMA_VERSION;
+  template?: string;
+  exported_at?: string;
+  sections: SiteSectionBlueprintItem[];
+}
+
+/**
+ * Summary returned by `POST /v1/sections/import`.
+ */
+export interface ImportSectionsResult {
+  created: number;
+  updated: number;
+  skipped: number;
+  section_keys: string[];
+}
+
+/**
  * Editorial lifecycle status of an article (`services/content-api/src/domain/models/article.rs`).
  */
 export type ArticleStatus = 'DRAFT' | 'SCHEDULED' | 'PUBLISHED' | 'ARCHIVED';
