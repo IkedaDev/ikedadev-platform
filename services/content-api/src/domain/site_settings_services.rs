@@ -28,7 +28,8 @@ fn unprocessable(message: impl Into<String>) -> AppError {
     }
 }
 
-/// Validates and normalizes `template_id` (1..=100 chars, ASCII alphanumeric, `_` or `-`).
+/// Validates and normalizes `template_id` (1..=100 chars, ASCII alphanumeric, `_`, `-`, or single `/` namespace separator).
+/// Rejects leading/trailing `/`, consecutive `//`, and `..` path traversal patterns.
 pub fn validate_template_id(raw: &str) -> Result<String, AppError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_TEMPLATE_ID_LEN {
@@ -36,12 +37,15 @@ pub fn validate_template_id(raw: &str) -> Result<String, AppError> {
             "template_id must be between 1 and {MAX_TEMPLATE_ID_LEN} characters"
         )));
     }
-    if !trimmed
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    if trimmed.starts_with('/')
+        || trimmed.ends_with('/')
+        || trimmed.contains("//")
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '/')
     {
         return Err(unprocessable(format!(
-            "template_id '{trimmed}' may only contain ASCII letters, digits, '_' or '-'"
+            "template_id '{trimmed}' may only contain ASCII letters, digits, '_', '-' or '/' namespace segments"
         )));
     }
     Ok(trimmed.to_string())

@@ -3386,7 +3386,7 @@ async fn site_settings_partial_merge_clearing_and_validation() {
         &repo,
         &platform_ctx,
         PutSiteSettingsSchemaCommand {
-            template_id: "barber-pro".to_string(),
+            template_id: "portfolio/minimal".to_string(),
             schema_version: Some(1),
             settings_schema: schema,
         },
@@ -3394,8 +3394,25 @@ async fn site_settings_partial_merge_clearing_and_validation() {
     )
     .await
     .unwrap();
+    assert_eq!(created.template_id.as_deref(), Some("portfolio/minimal"));
     assert_eq!(created.values["primary_color"], "#1a73e8");
     assert_eq!(created.values["theme_mode"], "light");
+
+    // Reject path-traversal / malformed template_id values
+    for bad_tpl in ["/leading", "trailing/", "a//b", "../etc"] {
+        let err_tpl = site_settings_use_cases::put_site_settings_schema(
+            &repo,
+            &platform_ctx,
+            PutSiteSettingsSchemaCommand {
+                template_id: bad_tpl.to_string(),
+                schema_version: Some(1),
+                settings_schema: vec![],
+            },
+            false,
+        )
+        .await;
+        assert!(matches!(err_tpl, Err(AppError::UnprocessableEntity { .. })));
+    }
 
     let patched = site_settings_use_cases::patch_site_settings(
         &repo,
