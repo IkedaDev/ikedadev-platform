@@ -6,6 +6,7 @@ import {
   type Article,
   type Gallery,
   type SiteSection,
+  type SiteSettings,
 } from '../src/index.js';
 import {
   galleriesLoader,
@@ -559,5 +560,102 @@ describe('ContentModule & Astro preview', () => {
     expect(calledUrl).toContain('featured=true');
     expect(calledUrl).toContain('year=2026');
     expect(calledUrl).toContain('include_items=true');
+  });
+
+  it('fetches template site_settings with ETag / 304 Not Modified and propagates 403 MODULE_DISABLED', async () => {
+    const sampleSettings: SiteSettings<{ primary_color: string; theme_mode: string }> = {
+      tenant_id: '550e8400-e29b-41d4-a716-446655440001',
+      template_id: 'barber-modern',
+      schema_version: 1,
+      settings_schema: [
+        {
+          key: 'primary_color',
+          label: 'Color primario',
+          type: 'color',
+          group: 'Colores',
+          default: '#1a73e8',
+        },
+        {
+          key: 'theme_mode',
+          label: 'Tema',
+          type: 'select',
+          group: 'Apariencia',
+          default: 'light',
+          options: [
+            { value: 'light', label: 'Claro' },
+            { value: 'dark', label: 'Oscuro' },
+          ],
+        },
+      ],
+      values: { primary_color: '#0f172a', theme_mode: 'dark' },
+      updated_by: null,
+      created_at: '2026-12-18T10:00:00Z',
+      updated_at: '2026-12-18T11:00:00Z',
+    };
+
+    const mockFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: sampleSettings,
+            timestamp: '2026-12-18T12:00:00Z',
+          }),
+          {
+            status: 200,
+            headers: {
+              'content-type': 'application/json',
+              etag: '"site-settings-etag-1"',
+              'cache-control': 'public, max-age=60, stale-while-revalidate=300',
+            },
+          },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 304,
+          headers: {
+            etag: '"site-settings-etag-1"',
+            'cache-control': 'public, max-age=60, stale-while-revalidate=300',
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: false,
+            message: 'Module site_sections is disabled for this tenant',
+            data: { code: 'MODULE_DISABLED' },
+          }),
+          { status: 403, headers: { 'content-type': 'application/json' } },
+        ),
+      );
+
+    const client = createIkedaClient({
+      routing: { mode: 'monolith', baseUrl: 'https://api.ikeda.dev' },
+      auth: { type: 'apiKey', apiKey: 'ik_content_read' },
+      fetch: mockFetch,
+    });
+
+    const first = await client.content.getSiteSettings<{
+      primary_color: string;
+      theme_mode: string;
+    }>();
+    expect(first.notModified).toBe(false);
+    if (!first.notModified) {
+      expect(first.data.template_id).toBe('barber-modern');
+      expect(first.data.values.primary_color).toBe('#0f172a');
+      expect(first.etag).toBe('"site-settings-etag-1"');
+    }
+    expect(mockFetch.mock.calls[0]?.[0]).toBe('https://api.ikeda.dev/content/v1/site-settings');
+
+    const second = await client.content.getSiteSettings({ ifNoneMatch: '"site-settings-etag-1"' });
+    expect(second.notModified).toBe(true);
+    expect(second.etag).toBe('"site-settings-etag-1"');
+
+    await expect(client.content.getSiteSettings()).rejects.toSatisfy(
+      (err: unknown) => err instanceof IkedaApiError && isModuleDisabledError(err),
+    );
   });
 });

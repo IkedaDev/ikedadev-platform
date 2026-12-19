@@ -40,8 +40,9 @@ export const ikeda = createIkedaClient({
   timeoutMs: 10_000,
 });
 
-// Content (Site Sections + Blog)
+// Content (Site Sections + Site Settings + Blog)
 const sections = await ikeda.content.listSections({ status: 'PUBLISHED' });
+const siteSettings = await ikeda.content.getSiteSettings();
 const articles = await ikeda.content.listArticles({ page: 1, limit: 10 });
 
 // Catalog (Services, Products, Bundles)

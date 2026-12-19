@@ -2944,6 +2944,7 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
     let repo = MockSectionRepo {
         section: Mutex::new(existing),
     };
+    let settings_repo = MockSiteSettingsRepo::default();
     let webhook_repo = Arc::new(MockWebhookRepo);
     let scheduler = Arc::new(ikeda_core::webhooks::InMemoryWebhookScheduler::new(
         Arc::new(|_| Box::pin(async {})),
@@ -2962,7 +2963,8 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
             .with_scopes(scopes)
             .with_enabled_features(["site_sections"]);
         assert!(matches!(
-            section_use_cases::export_sections(&repo, &non_platform_ctx, true).await,
+            section_use_cases::export_sections(&repo, &settings_repo, &non_platform_ctx, true)
+                .await,
             Err(AppError::Forbidden(_))
         ));
         let cmd = ImportSectionsCommand {
@@ -2981,10 +2983,12 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
                 status: SectionStatus::Draft,
                 is_structure_locked: true,
             }],
+            settings: None,
         };
         assert!(matches!(
             section_use_cases::import_sections(
                 &repo,
+                &settings_repo,
                 webhook_repo.clone(),
                 scheduler.clone(),
                 &non_platform_ctx,
@@ -3001,21 +3005,24 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
         .with_enabled_features(["site_sections"]);
 
     // 2. Export works with and without content
-    let exported_with = section_use_cases::export_sections(&repo, &platform_ctx, true)
-        .await
-        .unwrap();
+    let exported_with =
+        section_use_cases::export_sections(&repo, &settings_repo, &platform_ctx, true)
+            .await
+            .unwrap();
     assert_eq!(exported_with.schema_version, 1);
     assert_eq!(exported_with.sections.len(), 1);
     assert!(exported_with.sections[0].content.is_some());
 
-    let exported_without = section_use_cases::export_sections(&repo, &platform_ctx, false)
-        .await
-        .unwrap();
+    let exported_without =
+        section_use_cases::export_sections(&repo, &settings_repo, &platform_ctx, false)
+            .await
+            .unwrap();
     assert!(exported_without.sections[0].content.is_none());
 
     // 3. Invalid schema_version -> 422
     let bad_version = section_use_cases::import_sections(
         &repo,
+        &settings_repo,
         webhook_repo.clone(),
         scheduler.clone(),
         &platform_ctx,
@@ -3026,6 +3033,7 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
             include_content: true,
             overwrite_existing_content: false,
             sections: vec![],
+            settings: None,
         },
         false,
     )
@@ -3038,6 +3046,7 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
     // 4. Duplicate section_key in same blueprint -> 422
     let dup_key = section_use_cases::import_sections(
         &repo,
+        &settings_repo,
         webhook_repo.clone(),
         scheduler.clone(),
         &platform_ctx,
@@ -3069,6 +3078,7 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
                     is_structure_locked: true,
                 },
             ],
+            settings: None,
         },
         false,
     )
@@ -3078,6 +3088,7 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
     // 5. Unsafe javascript: URL -> 422
     let bad_url = section_use_cases::import_sections(
         &repo,
+        &settings_repo,
         webhook_repo.clone(),
         scheduler.clone(),
         &platform_ctx,
@@ -3105,6 +3116,7 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
                 status: SectionStatus::Draft,
                 is_structure_locked: true,
             }],
+            settings: None,
         },
         false,
     )
@@ -3114,6 +3126,7 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
     // 6. CREATE_ONLY skips existing 'hero' and creates 'faq' (sanitizing richtext XSS)
     let create_only = section_use_cases::import_sections(
         &repo,
+        &settings_repo,
         webhook_repo.clone(),
         scheduler.clone(),
         &platform_ctx,
@@ -3155,6 +3168,7 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
                     is_structure_locked: true,
                 },
             ],
+            settings: None,
         },
         false,
     )
@@ -3168,6 +3182,7 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
     // 7. SYNC_SCHEMA updates fields_schema & title of 'hero' while preserving live client content
     let sync_res = section_use_cases::import_sections(
         &repo,
+        &settings_repo,
         webhook_repo.clone(),
         scheduler.clone(),
         &platform_ctx,
@@ -3206,6 +3221,7 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
                 status: SectionStatus::Draft,
                 is_structure_locked: true,
             }],
+            settings: None,
         },
         false,
     )
@@ -3219,4 +3235,262 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
     assert_eq!(synced.fields_schema.len(), 2);
     assert_eq!(synced.content, original_content);
     assert_eq!(synced.status, SectionStatus::Published);
+}
+
+#[derive(Default)]
+struct MockSiteSettingsRepo {
+    inner: Mutex<Option<crate::domain::models::SiteSettings>>,
+}
+
+#[async_trait]
+impl crate::domain::ports::SiteSettingsRepository for MockSiteSettingsRepo {
+    async fn find_by_tenant(
+        &self,
+        tenant_id: Uuid,
+    ) -> Result<Option<crate::domain::models::SiteSettings>, AppError> {
+        let guard = self.inner.lock().unwrap();
+        Ok(guard.as_ref().filter(|s| s.tenant_id == tenant_id).cloned())
+    }
+
+    async fn upsert(
+        &self,
+        data: crate::domain::ports::UpsertSiteSettingsData,
+    ) -> Result<crate::domain::models::SiteSettings, AppError> {
+        let now = chrono::Utc::now();
+        let settings = crate::domain::models::SiteSettings {
+            tenant_id: data.tenant_id,
+            template_id: Some(data.template_id),
+            schema_version: data.schema_version,
+            settings_schema: data.settings_schema,
+            values: data.values,
+            updated_by: data.updated_by,
+            created_at: Some(now),
+            updated_at: Some(now),
+        };
+        *self.inner.lock().unwrap() = Some(settings.clone());
+        Ok(settings)
+    }
+
+    async fn update_values(
+        &self,
+        tenant_id: Uuid,
+        values: serde_json::Value,
+        updated_by: Option<Uuid>,
+    ) -> Result<crate::domain::models::SiteSettings, AppError> {
+        let mut guard = self.inner.lock().unwrap();
+        let Some(ref mut current) = *guard else {
+            return Err(AppError::UnprocessableEntity {
+                message: "No site_settings schema is configured".to_string(),
+                errors: Vec::new(),
+            });
+        };
+        if current.tenant_id != tenant_id {
+            return Err(AppError::NotFound("Not found".to_string()));
+        }
+        current.values = values;
+        current.updated_by = updated_by;
+        current.updated_at = Some(chrono::Utc::now());
+        Ok(current.clone())
+    }
+}
+
+#[tokio::test]
+async fn site_settings_partial_merge_clearing_and_validation() {
+    use crate::application::use_cases::{
+        site_settings_use_cases, PatchSiteSettingsCommand, PutSiteSettingsSchemaCommand,
+    };
+    use crate::domain::models::{
+        SiteSettingFieldDefinition, SiteSettingFieldType, SiteSettingOption,
+    };
+
+    let tenant_id = Uuid::new_v4();
+    let repo = MockSiteSettingsRepo::default();
+    let webhook_repo = Arc::new(MockWebhookRepo);
+    let scheduler = Arc::new(ikeda_core::webhooks::InMemoryWebhookScheduler::new(
+        Arc::new(|_| Box::pin(async {})),
+        None,
+    ));
+
+    let platform_ctx = TenantContext::new(tenant_id)
+        .with_scopes(vec!["platform:admin".to_string()])
+        .with_enabled_features(["site_sections"]);
+    let admin_ctx = TenantContext::new(tenant_id)
+        .with_scopes(vec!["tenant:admin".to_string()])
+        .with_enabled_features(["site_sections"]);
+
+    let schema = vec![
+        SiteSettingFieldDefinition {
+            key: "primary_color".to_string(),
+            label: "Color primario".to_string(),
+            field_type: SiteSettingFieldType::Color,
+            group: Some("Colores".to_string()),
+            default: Some(serde_json::json!("#1a73e8")),
+            placeholder: None,
+            help_text: None,
+            options: None,
+            min: None,
+            max: None,
+            max_length: None,
+        },
+        SiteSettingFieldDefinition {
+            key: "theme_mode".to_string(),
+            label: "Tema".to_string(),
+            field_type: SiteSettingFieldType::Select,
+            group: Some("Apariencia".to_string()),
+            default: Some(serde_json::json!("light")),
+            placeholder: None,
+            help_text: None,
+            options: Some(vec![
+                SiteSettingOption {
+                    value: "light".to_string(),
+                    label: "Claro".to_string(),
+                },
+                SiteSettingOption {
+                    value: "dark".to_string(),
+                    label: "Oscuro".to_string(),
+                },
+            ]),
+            min: None,
+            max: None,
+            max_length: None,
+        },
+        SiteSettingFieldDefinition {
+            key: "logo_url".to_string(),
+            label: "Logo".to_string(),
+            field_type: SiteSettingFieldType::Image,
+            group: Some("Marca".to_string()),
+            default: None,
+            placeholder: None,
+            help_text: None,
+            options: None,
+            min: None,
+            max: None,
+            max_length: None,
+        },
+        SiteSettingFieldDefinition {
+            key: "tagline".to_string(),
+            label: "Eslogan".to_string(),
+            field_type: SiteSettingFieldType::Text,
+            group: Some("Marca".to_string()),
+            default: None,
+            placeholder: None,
+            help_text: None,
+            options: None,
+            min: None,
+            max: None,
+            max_length: Some(80),
+        },
+    ];
+
+    let created = site_settings_use_cases::put_site_settings_schema(
+        &repo,
+        &platform_ctx,
+        PutSiteSettingsSchemaCommand {
+            template_id: "barber-pro".to_string(),
+            schema_version: Some(1),
+            settings_schema: schema,
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(created.values["primary_color"], "#1a73e8");
+    assert_eq!(created.values["theme_mode"], "light");
+
+    let patched = site_settings_use_cases::patch_site_settings(
+        &repo,
+        webhook_repo.clone(),
+        scheduler.clone(),
+        &admin_ctx,
+        PatchSiteSettingsCommand {
+            values: serde_json::json!({
+                "primary_color": "#0f0",
+                "logo_url": "http://localhost:8087/v1/media/local/logo.webp",
+                "tagline": "Tu estilo"
+            }),
+        },
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(patched.values["primary_color"], "#0f0");
+    assert_eq!(patched.values["theme_mode"], "light");
+    assert_eq!(
+        patched.values["logo_url"],
+        "http://localhost:8087/v1/media/local/logo.webp"
+    );
+
+    let cleared = site_settings_use_cases::patch_site_settings(
+        &repo,
+        webhook_repo.clone(),
+        scheduler.clone(),
+        &admin_ctx,
+        PatchSiteSettingsCommand {
+            values: serde_json::json!({
+                "logo_url": "",
+                "tagline": null
+            }),
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(cleared.values["logo_url"].is_null());
+    assert!(cleared.values["tagline"].is_null());
+    assert_eq!(cleared.values["primary_color"], "#0f0");
+
+    let err_http = site_settings_use_cases::patch_site_settings(
+        &repo,
+        webhook_repo.clone(),
+        scheduler.clone(),
+        &admin_ctx,
+        PatchSiteSettingsCommand {
+            values: serde_json::json!({
+                "logo_url": "http://localhost:8087/v1/media/local/logo.webp"
+            }),
+        },
+        false,
+    )
+    .await;
+    assert!(matches!(
+        err_http,
+        Err(AppError::UnprocessableEntity { .. })
+    ));
+
+    // MODULE_DISABLED when site_sections feature is off
+    let disabled_ctx = TenantContext::new(tenant_id)
+        .with_scopes(vec!["platform:admin".to_string()])
+        .with_enabled_features(["blog"]);
+    assert!(matches!(
+        site_settings_use_cases::get_site_settings(&repo, &disabled_ctx).await,
+        Err(AppError::ModuleDisabled(_))
+    ));
+    assert!(matches!(
+        site_settings_use_cases::put_site_settings_schema(
+            &repo,
+            &disabled_ctx,
+            PutSiteSettingsSchemaCommand {
+                template_id: "t1".to_string(),
+                schema_version: Some(1),
+                settings_schema: vec![],
+            },
+            false,
+        )
+        .await,
+        Err(AppError::ModuleDisabled(_))
+    ));
+    assert!(matches!(
+        site_settings_use_cases::patch_site_settings(
+            &repo,
+            webhook_repo,
+            scheduler,
+            &disabled_ctx,
+            PatchSiteSettingsCommand {
+                values: serde_json::json!({}),
+            },
+            false,
+        )
+        .await,
+        Err(AppError::ModuleDisabled(_))
+    ));
 }

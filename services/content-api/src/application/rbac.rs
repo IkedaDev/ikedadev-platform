@@ -211,6 +211,19 @@ pub fn require_platform_admin_sections(ctx: &TenantContext) -> Result<(), AppErr
     }
 }
 
+/// Enforces strict `platform:admin` access for editing `site_settings` schema
+/// (`site_sections` feature + `platform:admin` role).
+pub fn require_platform_admin_site_settings(ctx: &TenantContext) -> Result<(), AppError> {
+    ctx.require_feature("site_sections")?;
+    if is_platform_admin(ctx) {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden(
+            "Only platform:admin can modify site_settings schema".to_string(),
+        ))
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Granular Gallery helpers (`gallery`)
 // ---------------------------------------------------------------------------

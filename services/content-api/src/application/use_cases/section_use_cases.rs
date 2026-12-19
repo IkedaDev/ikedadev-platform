@@ -2,18 +2,23 @@ use crate::application::rbac::{
     has_sections_publish, is_platform_admin, require_platform_admin_sections,
     require_sections_publish, require_sections_read, require_sections_write,
 };
-use crate::application::use_cases::webhook_use_cases::dispatch_section_webhooks_async;
+use crate::application::use_cases::webhook_use_cases::{
+    dispatch_section_webhooks_async, dispatch_site_settings_webhooks_async,
+};
 use crate::domain::models::{
     ImportSectionsResult, SectionFieldDefinition, SectionImportMode, SectionStatus, SiteSection,
-    SiteSectionBlueprint, SiteSectionBlueprintItem, WebhookEvent, MAX_BLUEPRINT_SECTIONS,
-    SITE_SECTION_BLUEPRINT_SCHEMA_VERSION,
+    SiteSectionBlueprint, SiteSectionBlueprintItem, SiteSettingsBlueprint, WebhookEvent,
+    MAX_BLUEPRINT_SECTIONS, SITE_SECTION_BLUEPRINT_SCHEMA_VERSION,
 };
 use crate::domain::ports::{
-    CreateSectionData, ImportSectionPreparedItem, SectionRepository, UpdateSectionData,
-    WebhookRepository,
+    CreateSectionData, ImportSectionPreparedItem, SectionRepository, SiteSettingsRepository,
+    UpdateSectionData, UpsertSiteSettingsData, WebhookRepository,
 };
 use crate::domain::section_services::{
     normalize_section_key, validate_and_sanitize_content, validate_fields_schema,
+};
+use crate::domain::site_settings_services::{
+    merge_defaults_preserving_values, validate_settings_schema, validate_template_id,
 };
 use chrono::Utc;
 use ikeda_core::error::AppError;
@@ -78,6 +83,8 @@ pub struct ImportSectionsCommand {
     #[serde(default)]
     pub overwrite_existing_content: bool,
     pub sections: Vec<SiteSectionBlueprintItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<SiteSettingsBlueprint>,
 }
 
 fn parse_actor_uuid(ctx: &TenantContext) -> Option<Uuid> {
@@ -440,9 +447,11 @@ pub async fn delete_section(
 }
 
 /// Exports all non-deleted `site_sections` of the active tenant as a portable JSON blueprint (`schema_version: 1`).
+/// Also includes `settings` when the tenant has `site_settings` configured.
 /// Restricted strictly to `platform:admin` + `site_sections` feature.
 pub async fn export_sections(
     repo: &dyn SectionRepository,
+    site_settings_repo: &dyn SiteSettingsRepository,
     ctx: &TenantContext,
     include_content: bool,
 ) -> Result<SiteSectionBlueprint, AppError> {
@@ -467,11 +476,26 @@ pub async fn export_sections(
         })
         .collect();
 
+    let settings = site_settings_repo
+        .find_by_tenant(ctx.tenant_id)
+        .await?
+        .map(|s| SiteSettingsBlueprint {
+            template_id: s.template_id.unwrap_or_else(|| "default".to_string()),
+            schema_version: Some(s.schema_version),
+            schema: s.settings_schema,
+            values: if include_content {
+                Some(s.values)
+            } else {
+                None
+            },
+        });
+
     Ok(SiteSectionBlueprint {
         schema_version: SITE_SECTION_BLUEPRINT_SCHEMA_VERSION,
-        template: None,
+        template: settings.as_ref().map(|s| s.template_id.clone()),
         exported_at: Utc::now(),
         sections: items,
+        settings,
     })
 }
 
@@ -486,8 +510,10 @@ fn unprocessable(message: impl Into<String>) -> AppError {
 /// Restricted strictly to `platform:admin` + `site_sections` feature.
 /// Never deletes existing sections; in `SYNC_SCHEMA` preserves live client `content` unless
 /// `overwrite_existing_content == true`.
+#[allow(clippy::too_many_arguments)]
 pub async fn import_sections(
     repo: &dyn SectionRepository,
+    site_settings_repo: &dyn SiteSettingsRepository,
     webhook_repo: Arc<dyn WebhookRepository>,
     webhook_scheduler: Arc<dyn WebhookDelayScheduler>,
     ctx: &TenantContext,
@@ -512,6 +538,39 @@ pub async fn import_sections(
             "Blueprint cannot exceed {MAX_BLUEPRINT_SECTIONS} sections"
         )));
     }
+
+    // Pre-validate optional blueprint `settings` before any DB writes so invalid schemas fail atomically.
+    let prepared_settings = if let Some(bp_settings) = cmd.settings {
+        let template_id = validate_template_id(&bp_settings.template_id)?;
+        let schema_version = bp_settings.schema_version.unwrap_or(1);
+        if schema_version < 1 {
+            return Err(unprocessable("settings.schema_version must be >= 1"));
+        }
+        let validated_schema = validate_settings_schema(&bp_settings.schema, allow_http_urls)?;
+        let existing_settings = site_settings_repo.find_by_tenant(ctx.tenant_id).await?;
+        let seed_values = if cmd.include_content || cmd.overwrite_existing_content {
+            bp_settings.values.as_ref()
+        } else {
+            None
+        };
+        let merged_values = merge_defaults_preserving_values(
+            &validated_schema,
+            existing_settings.as_ref().map(|e| &e.values),
+            seed_values,
+            cmd.overwrite_existing_content,
+            allow_http_urls,
+        )?;
+        Some(UpsertSiteSettingsData {
+            tenant_id: ctx.tenant_id,
+            template_id,
+            schema_version,
+            settings_schema: validated_schema,
+            values: merged_values,
+            updated_by: parse_actor_uuid(ctx),
+        })
+    } else {
+        None
+    };
 
     let mut seen_keys = HashSet::with_capacity(cmd.sections.len());
     let mut prepared = Vec::with_capacity(cmd.sections.len());
@@ -600,15 +659,31 @@ pub async fn import_sections(
         )
         .await?;
 
+    let mut dispatched_webhook = false;
     if let Some((section_id, section_key)) = outcome.published_webhook_target {
         dispatch_section_webhooks_async(
-            webhook_repo,
-            webhook_scheduler,
+            webhook_repo.clone(),
+            webhook_scheduler.clone(),
             ctx.tenant_id,
             WebhookEvent::SectionUpdated,
             section_id,
             section_key,
         );
+        dispatched_webhook = true;
+    }
+
+    if let Some(settings_data) = prepared_settings {
+        let template_id = settings_data.template_id.clone();
+        site_settings_repo.upsert(settings_data).await?;
+        if !dispatched_webhook {
+            dispatch_site_settings_webhooks_async(
+                webhook_repo,
+                webhook_scheduler,
+                ctx.tenant_id,
+                WebhookEvent::SectionUpdated,
+                template_id,
+            );
+        }
     }
 
     Ok(outcome.result)

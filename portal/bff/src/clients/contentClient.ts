@@ -17,6 +17,8 @@ import type {
   SectionStatus,
   SiteSection,
   SiteSectionBlueprint,
+  SiteSettingFieldDefinition,
+  SiteSettings,
   WebhookFlushSummary,
   WebhookTestResult,
 } from '../types/platform.js';
@@ -262,6 +264,35 @@ export const contentClient = {
     ctx?: RequestContext,
   ): Promise<ImportSectionsResult> {
     return http.requestData<ImportSectionsResult>('POST', '/v1/sections/import', {
+      body: payload,
+      ctx,
+    });
+  },
+
+  // Site Settings (Schema-Driven Template Design Configuration)
+  getSiteSettings(ctx?: RequestContext): Promise<SiteSettings> {
+    return http.requestData<SiteSettings>('GET', '/v1/site-settings', { ctx });
+  },
+
+  putSiteSettingsSchema(
+    payload: {
+      template_id: string;
+      schema_version?: number;
+      settings_schema: SiteSettingFieldDefinition[];
+    },
+    ctx?: RequestContext,
+  ): Promise<SiteSettings> {
+    return http.requestData<SiteSettings>('PUT', '/v1/site-settings/schema', {
+      body: payload,
+      ctx,
+    });
+  },
+
+  updateSiteSettings(
+    payload: { values: Record<string, unknown> },
+    ctx?: RequestContext,
+  ): Promise<SiteSettings> {
+    return http.requestData<SiteSettings>('PATCH', '/v1/site-settings', {
       body: payload,
       ctx,
     });

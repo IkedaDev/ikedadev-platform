@@ -79,6 +79,69 @@ export interface SiteSectionBlueprintItem<
 }
 
 /**
+ * Supported schema-driven template design field types for `site_settings.settings_schema`.
+ */
+export type SiteSettingFieldType =
+  | 'color'
+  | 'select'
+  | 'boolean'
+  | 'text'
+  | 'number'
+  | 'image'
+  | 'url';
+
+/**
+ * Option entry for `select` fields in `site_settings.settings_schema`.
+ */
+export interface SiteSettingOption {
+  value: string;
+  label: string;
+}
+
+/**
+ * Definition of a single configurable template design parameter inside `site_settings.settings_schema`.
+ */
+export interface SiteSettingFieldDefinition {
+  key: string;
+  label: string;
+  type: SiteSettingFieldType;
+  group?: string;
+  default?: unknown;
+  placeholder?: string;
+  help_text?: string;
+  options?: SiteSettingOption[];
+  min?: number;
+  max?: number;
+  max_length?: number;
+}
+
+/**
+ * Per-tenant schema-driven template design configuration (`site_settings`).
+ */
+export interface SiteSettings<TValues extends Record<string, unknown> = Record<string, unknown>> {
+  tenant_id: string;
+  template_id: string | null;
+  schema_version: number;
+  settings_schema: SiteSettingFieldDefinition[];
+  values: TValues;
+  updated_by: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+/**
+ * Optional template design settings block embedded in portable JSON Blueprints (`schema_version: 1`).
+ */
+export interface SiteSettingsBlueprint<
+  TValues extends Record<string, unknown> = Record<string, unknown>,
+> {
+  template_id: string;
+  schema_version?: number;
+  schema: SiteSettingFieldDefinition[];
+  values?: TValues | null;
+}
+
+/**
  * Portable JSON Blueprint (`schema_version: 1`) for `site_sections` export/import.
  */
 export interface SiteSectionBlueprint {
@@ -86,6 +149,7 @@ export interface SiteSectionBlueprint {
   template?: string;
   exported_at?: string;
   sections: SiteSectionBlueprintItem[];
+  settings?: SiteSettingsBlueprint;
 }
 
 /**

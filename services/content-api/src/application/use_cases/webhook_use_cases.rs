@@ -578,6 +578,36 @@ pub fn dispatch_section_webhooks_async(
     });
 }
 
+/// Fires/queues all active tenant Deploy Hooks subscribed to `section.updated`
+/// when template design settings (`site_settings`) are updated.
+pub fn dispatch_site_settings_webhooks_async(
+    webhook_repo: Arc<dyn WebhookRepository>,
+    webhook_scheduler: Arc<dyn WebhookDelayScheduler>,
+    tenant_id: Uuid,
+    event: WebhookEvent,
+    template_id: String,
+) {
+    tokio::spawn(async move {
+        let event_name = event.as_str();
+        let payload = serde_json::json!({
+            "event": event_name,
+            "service": "content",
+            "tenant_id": tenant_id,
+            "resource": "site_settings",
+            "template_id": template_id,
+            "timestamp": Utc::now().to_rfc3339(),
+        });
+        handle_event_for_hooks(
+            webhook_repo,
+            webhook_scheduler,
+            tenant_id,
+            event_name,
+            payload,
+        )
+        .await;
+    });
+}
+
 /// Fires/queues all active tenant Deploy Hooks subscribed to a `gallery.*` event asynchronously.
 pub fn dispatch_gallery_webhooks_async(
     webhook_repo: Arc<dyn WebhookRepository>,

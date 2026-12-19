@@ -90,6 +90,11 @@ export type {
   SiteSection,
   SiteSectionBlueprint,
   SiteSectionBlueprintItem,
+  SiteSettingFieldDefinition,
+  SiteSettingFieldType,
+  SiteSettingOption,
+  SiteSettings,
+  SiteSettingsBlueprint,
 } from './types/content.js';
 
 export type {
