@@ -20,10 +20,10 @@ resolve_databases_from_features() {
         feat="$(printf '%s' "$feat" | tr -d '[:space:]')"
         case "$feat" in
             full)
-                dbs="$dbs events_db crm_db identity_db catalog_db bookings_db content_db media_db billing_db notifications_db telemetry_db offers_db"
+                dbs="$dbs events_db crm_db identity_db catalog_db bookings_db content_db media_db billing_db notifications_db offers_db telemetry_db"
                 ;;
             lite)
-                dbs="$dbs events_db crm_db identity_db catalog_db bookings_db content_db media_db billing_db notifications_db"
+                dbs="$dbs events_db crm_db identity_db catalog_db bookings_db content_db media_db billing_db notifications_db offers_db"
                 ;;
             identity)      dbs="$dbs identity_db" ;;
             crm)           dbs="$dbs crm_db" ;;

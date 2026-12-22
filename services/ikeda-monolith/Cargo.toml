@@ -7,8 +7,8 @@ license.workspace = true
 
 [features]
 default = ["lite"]
-lite = ["identity", "crm", "events", "catalog", "bookings", "content", "media", "billing", "notifications"]
-full = ["lite", "telemetry", "offers"]
+lite = ["identity", "crm", "events", "catalog", "bookings", "content", "media", "billing", "notifications", "offers"]
+full = ["lite", "telemetry"]
 identity = ["dep:identity-api"]
 crm = ["dep:crm-api"]
 events = ["dep:events-api"]
