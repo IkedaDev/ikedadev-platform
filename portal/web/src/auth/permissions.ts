@@ -72,6 +72,8 @@ export type Permission =
   | 'offers:read'
   | 'offers:redeem'
   | 'offers:write'
+  | 'offers:webhooks:read'
+  | 'offers:webhooks:write'
   | 'telemetry:read'
   | 'telemetry:write'
   | 'content:read'
@@ -237,6 +239,12 @@ export function can(user: AuthUser | null | undefined, permission: Permission): 
 
     case 'offers:read':
       return admin || hasAny(set, ['offers:write', 'offers:redeem', 'offers:read']);
+
+    case 'offers:webhooks:write':
+      return admin || hasAny(set, ['offers:webhooks:write']);
+
+    case 'offers:webhooks:read':
+      return admin || hasAny(set, ['offers:webhooks:write', 'offers:webhooks:read']);
 
     case 'telemetry:read':
       return admin || hasAny(set, ['telemetry:read']);

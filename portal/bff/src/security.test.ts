@@ -4989,6 +4989,45 @@ describe('[BFF-OFFERS] Offers API Routes — RBAC, Zod Validation, ViewAs & Auth
         },
         timestamp: new Date().toISOString(),
       }),
+      listWebhooks: async () => [],
+      createWebhook: async (payload: Record<string, unknown>) => ({
+        id: OFFER_ID,
+        tenant_id: TENANT_A_ID,
+        name: String(payload.name ?? 'Hook'),
+        target_url: String(payload.target_url ?? 'https://example.com/hook'),
+        events: (payload.events as string[]) ?? ['offer.created'],
+        is_active: true,
+        trigger_mode: (payload.trigger_mode as 'DEBOUNCED') ?? 'DEBOUNCED',
+        cooldown_seconds: Number(payload.cooldown_seconds ?? 300),
+        pending_since: null,
+        pending_changes_count: 0,
+        last_triggered_at: null,
+        last_status_code: null,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        deleted_at: null,
+      }),
+      updateWebhook: async (id: string, payload: Record<string, unknown>) => ({
+        id,
+        tenant_id: TENANT_A_ID,
+        name: String(payload.name ?? 'Hook'),
+        target_url: String(payload.target_url ?? 'https://example.com/hook'),
+        events: (payload.events as string[]) ?? ['offer.created'],
+        is_active: true,
+        trigger_mode: 'DEBOUNCED' as const,
+        cooldown_seconds: 300,
+        pending_since: null,
+        pending_changes_count: 0,
+        last_triggered_at: null,
+        last_status_code: null,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        deleted_at: null,
+      }),
+      deleteWebhook: async () => {},
+      testWebhook: async (id: string) => ({ webhook_id: id, status_code: 200, ok: true }),
+      flushAllWebhooks: async () => ({ flushed_count: 1, results: [] }),
+      flushWebhook: async () => ({ flushed_count: 1, results: [] }),
     };
 
     const mockCatalogClient = {
@@ -5253,5 +5292,110 @@ describe('[BFF-OFFERS] Offers API Routes — RBAC, Zod Validation, ViewAs & Auth
     });
     assert.equal(manualOkRes.status, 200);
     assert.equal(capturedManuals[0]?.lines[0]?.unit_price, 15000);
+  });
+
+  it('enforces RBAC, Zod validation, and viewAs on /api/offers/webhooks/* and expected totals on /redeem', async () => {
+    // Plain offers:write cannot read or manage webhooks
+    const writerApp = buildOffersTestApp({ roles: ['offers:write'] });
+    assert.equal((await writerApp.request('/api/offers/webhooks')).status, 403);
+    assert.equal(
+      (
+        await writerApp.request('/api/offers/webhooks/flush', {
+          method: 'POST',
+        })
+      ).status,
+      403,
+    );
+
+    // offers:webhooks:read can list but cannot create/flush
+    const hookReaderApp = buildOffersTestApp({ roles: ['offers:webhooks:read'] });
+    assert.equal((await hookReaderApp.request('/api/offers/webhooks')).status, 200);
+    assert.equal(
+      (
+        await hookReaderApp.request('/api/offers/webhooks', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: 'Astro Pages',
+            target_url: 'https://api.cloudflare.com/client/v4/pages/webhooks/deploy_hooks/abc',
+          }),
+        })
+      ).status,
+      403,
+    );
+
+    // offers:webhooks:write validates payload via Zod and allows create + flush
+    const hookWriterApp = buildOffersTestApp({ roles: ['offers:webhooks:write'] });
+    const badEventRes = await hookWriterApp.request('/api/offers/webhooks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Bad Hook',
+        target_url: 'https://api.cloudflare.com/client/v4/pages/webhooks/deploy_hooks/abc',
+        events: ['catalog.item.changed'],
+      }),
+    });
+    assert.equal(badEventRes.status, 422);
+
+    const okCreateRes = await hookWriterApp.request('/api/offers/webhooks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Astro Pages',
+        target_url: 'https://api.cloudflare.com/client/v4/pages/webhooks/deploy_hooks/abc',
+        events: ['offer.created', 'offer.updated'],
+        trigger_mode: 'DEBOUNCED',
+        cooldown_seconds: 120,
+      }),
+    });
+    assert.equal(okCreateRes.status, 201);
+
+    const okFlushRes = await hookWriterApp.request('/api/offers/webhooks/flush', {
+      method: 'POST',
+    });
+    assert.equal(okFlushRes.status, 200);
+
+    // viewAs blocks webhook mutations/flush while allowing GET /webhooks
+    const viewAsApp = buildOffersTestApp({ roles: ['tenant:admin'], viewAs: true });
+    assert.equal((await viewAsApp.request('/api/offers/webhooks')).status, 200);
+    const viewAsFlush = await viewAsApp.request('/api/offers/webhooks/flush', {
+      method: 'POST',
+    });
+    assert.equal(viewAsFlush.status, 403);
+    assert.equal(((await viewAsFlush.json()) as { code: string }).code, 'READ_ONLY_VIEW_AS');
+
+    // /api/offers/redeem forwards optional expected_discount_total and expected_final_total and rejects negative values
+    const capturedRedeems: Array<{ expected_discount_total?: number; expected_final_total?: number }> =
+      [];
+    const redeemApp = buildOffersTestApp({
+      roles: ['offers:redeem', 'catalog:read'],
+      onRedeem: (cmd) => {
+        capturedRedeems.push(cmd as (typeof capturedRedeems)[number]);
+      },
+    });
+    const negExpected = await redeemApp.request('/api/offers/redeem', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'idem-neg' },
+      body: JSON.stringify({
+        items: [{ item_id: ITEM_ID, quantity: 1 }],
+        reference_type: 'ORDER',
+        expected_final_total: -10,
+      }),
+    });
+    assert.equal(negExpected.status, 422);
+
+    const okExpected = await redeemApp.request('/api/offers/redeem', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'idem-ok-expected' },
+      body: JSON.stringify({
+        items: [{ item_id: ITEM_ID, quantity: 1 }],
+        reference_type: 'ORDER',
+        expected_discount_total: 2500,
+        expected_final_total: 17500,
+      }),
+    });
+    assert.equal(okExpected.status, 200);
+    assert.equal(capturedRedeems[0]?.expected_discount_total, 2500);
+    assert.equal(capturedRedeems[0]?.expected_final_total, 17500);
   });
 });

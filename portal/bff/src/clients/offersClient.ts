@@ -6,11 +6,14 @@ import type {
   Offer,
   OfferEvaluationResult,
   OfferRedemption,
+  OfferWebhook,
   PaginatedApiResponse,
   PublicActiveOffer,
   RedeemOffersUpstreamCommand,
   RedeemOffersUpstreamResponse,
   UpdateOfferCommand,
+  WebhookFlushSummary,
+  WebhookTestResult,
 } from '../types/platform.js';
 import { ServiceHttpClient, type RequestContext } from './http.js';
 
@@ -45,6 +48,17 @@ export interface OffersClientPort {
     params: { page?: number; limit?: number },
     ctx?: RequestContext,
   ) => Promise<PaginatedApiResponse<OfferRedemption>>;
+  listWebhooks: (ctx?: RequestContext) => Promise<OfferWebhook[]>;
+  createWebhook: (payload: Record<string, unknown>, ctx?: RequestContext) => Promise<OfferWebhook>;
+  updateWebhook: (
+    id: string,
+    payload: Record<string, unknown>,
+    ctx?: RequestContext,
+  ) => Promise<OfferWebhook>;
+  deleteWebhook: (id: string, ctx?: RequestContext) => Promise<void>;
+  testWebhook: (id: string, ctx?: RequestContext) => Promise<WebhookTestResult>;
+  flushAllWebhooks: (ctx?: RequestContext) => Promise<WebhookFlushSummary>;
+  flushWebhook: (id: string, ctx?: RequestContext) => Promise<WebhookFlushSummary>;
 }
 
 export const offersClient: OffersClientPort = {
@@ -111,6 +125,45 @@ export const offersClient: OffersClientPort = {
     return http.request<PaginatedApiResponse<OfferRedemption>>(
       'GET',
       `/v1/offers/${encodeURIComponent(offerId)}/redemptions${suffix}`,
+      { ctx },
+    );
+  },
+
+  listWebhooks(ctx) {
+    return http.requestData<OfferWebhook[]>('GET', '/v1/webhooks', { ctx });
+  },
+
+  createWebhook(payload, ctx) {
+    return http.requestData<OfferWebhook>('POST', '/v1/webhooks', { body: payload, ctx });
+  },
+
+  updateWebhook(id, payload, ctx) {
+    return http.requestData<OfferWebhook>('PATCH', `/v1/webhooks/${encodeURIComponent(id)}`, {
+      body: payload,
+      ctx,
+    });
+  },
+
+  deleteWebhook(id, ctx) {
+    return http.request<void>('DELETE', `/v1/webhooks/${encodeURIComponent(id)}`, { ctx });
+  },
+
+  testWebhook(id, ctx) {
+    return http.requestData<WebhookTestResult>(
+      'POST',
+      `/v1/webhooks/${encodeURIComponent(id)}/test`,
+      { ctx },
+    );
+  },
+
+  flushAllWebhooks(ctx) {
+    return http.requestData<WebhookFlushSummary>('POST', '/v1/webhooks/flush', { ctx });
+  },
+
+  flushWebhook(id, ctx) {
+    return http.requestData<WebhookFlushSummary>(
+      'POST',
+      `/v1/webhooks/${encodeURIComponent(id)}/flush`,
       { ctx },
     );
   },

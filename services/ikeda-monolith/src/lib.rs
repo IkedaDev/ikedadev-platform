@@ -422,6 +422,8 @@ pub async fn build_from_env(lazy_pools: bool) -> Result<MonolithApp, AppError> {
 
     #[cfg(feature = "offers")]
     {
+        let mut cfg = offers_api::Config::from_env();
+        cfg.db_max_connections = max_conns;
         let pool = make_pool(
             &module_db_url("OFFERS_DATABASE_URL", "offers_db"),
             max_conns,
@@ -430,6 +432,7 @@ pub async fn build_from_env(lazy_pools: bool) -> Result<MonolithApp, AppError> {
         .await?;
         let module = offers_api::build_with_pool(
             pool,
+            &cfg,
             shared_auth.clone(),
             RouterOptions::nested("/offers"),
         );

@@ -405,3 +405,73 @@ fn test_rbac_hierarchy_and_etag_determinism() {
     assert!(etag1.starts_with('"') && etag1.ends_with('"'));
     let _: DateTime<Utc> = Utc::now();
 }
+
+#[test]
+fn test_redeem_request_hash_backwards_compatible_with_optional_expected_totals() {
+    use crate::application::rbac::{require_offers_webhooks_read, require_offers_webhooks_write};
+    use crate::application::use_cases::redemption_use_cases::compute_redeem_request_hash;
+    use crate::domain::models::RedemptionReferenceType;
+
+    let item_id = Uuid::new_v4();
+    let lines = vec![EvaluationLineInput {
+        item_id,
+        variant_id: None,
+        category_id: None,
+        unit_price: 15_000,
+        quantity: 2,
+        currency: "CLP".to_string(),
+    }];
+
+    let hash_none = compute_redeem_request_hash(
+        &lines,
+        Some("SAVE10"),
+        None,
+        RedemptionReferenceType::Order,
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let hash_with_expected = compute_redeem_request_hash(
+        &lines,
+        Some("SAVE10"),
+        None,
+        RedemptionReferenceType::Order,
+        None,
+        None,
+        Some(3_000),
+        Some(27_000),
+    )
+    .unwrap();
+    let hash_with_expected_same = compute_redeem_request_hash(
+        &lines,
+        Some("SAVE10"),
+        None,
+        RedemptionReferenceType::Order,
+        None,
+        None,
+        Some(3_000),
+        Some(27_000),
+    )
+    .unwrap();
+
+    assert_ne!(hash_none, hash_with_expected);
+    assert_eq!(hash_with_expected, hash_with_expected_same);
+
+    // Webhook RBAC strictly requires offers:webhooks:* or admin (never plain offers:write)
+    let tid = Uuid::new_v4();
+    let writer = TenantContext::new(tid).with_scopes(vec!["offers:write".to_string()]);
+    let hook_reader = TenantContext::new(tid).with_scopes(vec!["offers:webhooks:read".to_string()]);
+    let hook_writer =
+        TenantContext::new(tid).with_scopes(vec!["offers:webhooks:write".to_string()]);
+    let admin = TenantContext::new(tid).with_scopes(vec!["tenant:admin".to_string()]);
+
+    assert!(require_offers_webhooks_read(&writer).is_err());
+    assert!(require_offers_webhooks_write(&writer).is_err());
+    assert!(require_offers_webhooks_read(&hook_reader).is_ok());
+    assert!(require_offers_webhooks_write(&hook_reader).is_err());
+    assert!(require_offers_webhooks_read(&hook_writer).is_ok());
+    assert!(require_offers_webhooks_write(&hook_writer).is_ok());
+    assert!(require_offers_webhooks_write(&admin).is_ok());
+}

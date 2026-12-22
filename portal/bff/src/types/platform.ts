@@ -1829,6 +1829,8 @@ export interface RedeemOffersUpstreamCommand {
   reference_type: RedemptionReferenceType;
   reference_id?: string;
   schedule_at?: string;
+  expected_discount_total?: number;
+  expected_final_total?: number;
   metadata?: Record<string, unknown>;
 }
 
@@ -1836,3 +1838,5 @@ export interface RedeemOffersUpstreamResponse {
   replayed: boolean;
   redemptions: OfferRedemption[];
 }
+
+export type OfferWebhook = PublishWebhook;

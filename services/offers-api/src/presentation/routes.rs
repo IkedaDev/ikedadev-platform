@@ -1,13 +1,14 @@
 use super::offer_handlers::{self, *};
 use super::state::AppState;
+use super::webhook_handlers::{self, *};
 use crate::application::use_cases::{
-    CreateOfferCommand, EvaluateOffersCommand, RedeemOffersCommand, RedeemOffersResponse,
-    UpdateOfferCommand,
+    CreateOfferCommand, CreateOfferWebhookCommand, EvaluateOffersCommand, RedeemOffersCommand,
+    RedeemOffersResponse, UpdateOfferCommand, UpdateOfferWebhookCommand,
 };
 use crate::domain::models::{
     DiscountType, Offer, OfferConditionsV1, OfferRedemption, OfferSchedule, OfferTarget,
-    OfferTargetInput, OfferType, PublicActiveOffer, RedemptionReferenceType, RedemptionStatus,
-    ScheduleWindow, TargetScopeType,
+    OfferTargetInput, OfferType, OfferWebhook, OfferWebhookEvent, PublicActiveOffer,
+    RedemptionReferenceType, RedemptionStatus, ScheduleWindow, TargetScopeType,
 };
 use crate::domain::services::{
     AppliedOfferLineBreakdown, AppliedOfferSummary, CouponStatus, EvaluatedLine,
@@ -15,10 +16,13 @@ use crate::domain::services::{
 };
 use axum::{
     extract::DefaultBodyLimit,
-    routing::{get, post},
+    routing::{get, patch, post},
     Json, Router,
 };
 use ikeda_core::prelude::*;
+use ikeda_core::webhooks::{
+    WebhookFlushItemResult, WebhookFlushSummary, WebhookTestResult, WebhookTriggerMode,
+};
 use ikeda_core::RouterOptions;
 use serde::{Deserialize, Serialize};
 use utoipa::{OpenApi, ToSchema};
@@ -46,7 +50,15 @@ pub struct HealthStatus {
         offer_handlers::evaluate_offers_handler,
         offer_handlers::redeem_offers_handler,
         offer_handlers::reverse_redemption_handler,
-        offer_handlers::list_offer_redemptions_handler
+        offer_handlers::list_offer_redemptions_handler,
+        webhook_handlers::create_webhook,
+        webhook_handlers::list_webhooks,
+        webhook_handlers::update_webhook,
+        webhook_handlers::delete_webhook,
+        webhook_handlers::test_webhook,
+        webhook_handlers::flush_all_webhooks,
+        webhook_handlers::flush_webhook,
+        webhook_handlers::qstash_flush_webhooks_callback
     ),
     components(
         schemas(
@@ -57,6 +69,10 @@ pub struct HealthStatus {
             ApiResponse<OfferEvaluationResult>,
             ApiResponse<RedeemOffersResponse>,
             ApiResponse<OfferRedemption>,
+            ApiResponse<OfferWebhook>,
+            ApiResponse<Vec<OfferWebhook>>,
+            ApiResponse<WebhookTestResult>,
+            ApiResponse<WebhookFlushSummary>,
             PaginatedApiResponse<Offer>,
             PaginatedApiResponse<OfferRedemption>,
             Offer,
@@ -72,6 +88,14 @@ pub struct HealthStatus {
             OfferRedemption,
             RedemptionStatus,
             RedemptionReferenceType,
+            OfferWebhook,
+            OfferWebhookEvent,
+            WebhookTriggerMode,
+            WebhookTestResult,
+            WebhookFlushItemResult,
+            WebhookFlushSummary,
+            CreateOfferWebhookCommand,
+            UpdateOfferWebhookCommand,
             CreateOfferCommand,
             UpdateOfferCommand,
             EvaluateOffersCommand,
@@ -98,7 +122,9 @@ pub struct HealthStatus {
         (name = "Health", description = "Service lifecycle and liveness endpoints"),
         (name = "Offers", description = "Multi-tenant promotions & coupons management"),
         (name = "Evaluation & Redemption", description = "Pure cart evaluation, transactional redemption with idempotency, and quota reversal"),
-        (name = "Public Storefront", description = "Public active automatic promotions with ETag/304 caching")
+        (name = "Public Storefront", description = "Public active automatic promotions with ETag/304 caching"),
+        (name = "Deploy Hooks", description = "Hybrid SSG Deploy Hooks (IMMEDIATE, DEBOUNCED, MANUAL) for public promotions with anti-SSRF protection"),
+        (name = "Internal", description = "Signed Upstash QStash internal callbacks")
     ),
     info(
         title = "IkedaDev Offers API",
@@ -161,11 +187,25 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
             "/v1/offers/{id}/redemptions",
             get(list_offer_redemptions_handler),
         )
+        // SSG Deploy Hooks (public promotions)
+        .route("/v1/webhooks", post(create_webhook).get(list_webhooks))
+        .route("/v1/webhooks/flush", post(flush_all_webhooks))
+        .route(
+            "/v1/webhooks/{id}",
+            patch(update_webhook).delete(delete_webhook),
+        )
+        .route("/v1/webhooks/{id}/test", post(test_webhook))
+        .route("/v1/webhooks/{id}/flush", post(flush_webhook))
         .layer(require_feature_layer(&state, "offers"));
 
     Router::new()
         .route("/health", get(health_check))
         .merge(protected)
+        // Internal QStash callback (signed via Upstash-Signature, outside feature layer)
+        .route(
+            "/v1/internal/qstash/flush-webhooks",
+            post(qstash_flush_webhooks_callback),
+        )
         .route("/openapi.json", get(move || async move { Json(openapi) }))
         .route(
             "/swagger-ui",

@@ -65,6 +65,17 @@ pub enum AppError {
     #[error("Conflict: {0}")]
     Conflict(String),
 
+    /// 409 Conflict with a machine-readable error code and structured details payload.
+    #[error("Conflict ({code}): {message}")]
+    ConflictWithCode {
+        /// Machine-readable conflict error code (e.g. `"OFFER_PRICE_CHANGED"`).
+        code: String,
+        /// Human-readable message explaining the conflict.
+        message: String,
+        /// Structured JSON details payload for programmatic client handling.
+        details: serde_json::Value,
+    },
+
     /// 413 Payload Too Large: Request body or uploaded object exceeds configured size/quota limits.
     #[error("Payload too large: {0}")]
     PayloadTooLarge(String),
@@ -100,7 +111,7 @@ impl AppError {
             Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             Self::Forbidden(_) | Self::ModuleDisabled(_) => StatusCode::FORBIDDEN,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
-            Self::Conflict(_) => StatusCode::CONFLICT,
+            Self::Conflict(_) | Self::ConflictWithCode { .. } => StatusCode::CONFLICT,
             Self::PayloadTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             Self::UnprocessableEntity { .. } => StatusCode::UNPROCESSABLE_ENTITY,
             Self::TooManyRequests(_) => StatusCode::TOO_MANY_REQUESTS,
@@ -122,7 +133,9 @@ impl AppError {
             | Self::Conflict(msg)
             | Self::PayloadTooLarge(msg)
             | Self::TooManyRequests(msg) => msg.clone(),
-            Self::UnprocessableEntity { message, .. } => message.clone(),
+            Self::UnprocessableEntity { message, .. } | Self::ConflictWithCode { message, .. } => {
+                message.clone()
+            }
             Self::InternalServerError(_) | Self::DatabaseError(_) => {
                 "An unexpected internal error occurred. Please try again later.".to_string()
             }
@@ -137,6 +150,19 @@ impl AppError {
         Self::UnprocessableEntity {
             message: message.into(),
             errors: errors.into_iter().collect(),
+        }
+    }
+
+    /// Creates a 409 Conflict error with a machine-readable error code and structured details.
+    pub fn conflict_with_code(
+        code: impl Into<String>,
+        message: impl Into<String>,
+        details: serde_json::Value,
+    ) -> Self {
+        Self::ConflictWithCode {
+            code: code.into(),
+            message: message.into(),
+            details,
         }
     }
 }
@@ -172,6 +198,9 @@ impl IntoResponse for AppError {
             }
             Self::ModuleDisabled(_) => {
                 ApiResponse::error_with_code("MODULE_DISABLED", message, serde_json::Value::Null)
+            }
+            Self::ConflictWithCode { code, details, .. } => {
+                ApiResponse::error_with_code(code, message, details)
             }
             _ => ApiResponse::error_with_data(message, serde_json::Value::Null),
         };

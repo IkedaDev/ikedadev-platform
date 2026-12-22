@@ -1,4 +1,14 @@
-import { Calculator, Clock, Edit3, Globe, History, Plus, Tag, Trash2 } from 'lucide-react';
+import {
+  Calculator,
+  Clock,
+  Edit3,
+  Globe,
+  History,
+  Plus,
+  Tag,
+  Trash2,
+  Webhook,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BffApiError, bffClient } from '../api/bffClient';
 import { resolveEffectiveFeatures, usePermissions } from '../auth/permissions';
@@ -10,8 +20,17 @@ import {
   formatOfferValidityStatus,
   formatScheduleSummary,
 } from '../components/offers/offerFormatters';
+import { DeployHooksPanel } from '../components/shared/DeployHooksPanel';
+import { PendingPublishBanner } from '../components/shared/PendingPublishBanner';
 import { useTheme } from '../context/ThemeProvider';
-import type { AuthUser, BffHealth, Criteria, Offer, OfferType } from '../types/api';
+import type {
+  AuthUser,
+  BffHealth,
+  Criteria,
+  Offer,
+  OfferType,
+  PublishWebhook,
+} from '../types/api';
 import {
   Button,
   DataTable,
@@ -29,6 +48,8 @@ export interface OffersViewProps {
   health: BffHealth | null;
 }
 
+type OffersTab = 'offers' | 'webhooks';
+
 export function OffersView({ user, health }: OffersViewProps) {
   const { settings } = useTheme();
   const { can } = usePermissions(user);
@@ -36,9 +57,12 @@ export function OffersView({ user, health }: OffersViewProps) {
   const { confirm } = useModal();
   const { toast } = useToast();
   const formDirtyRef = useRef(false);
+  const webhookRetryTimersRef = useRef<number[]>([]);
 
   const canWrite = can('offers:write');
   const canRedeem = can('offers:redeem');
+  const canReadWebhooks = can('offers:webhooks:read');
+  const canWriteWebhooks = can('offers:webhooks:write');
   const effectiveFeatures = useMemo(
     () => resolveEffectiveFeatures(settings.features, health),
     [settings.features, health],
@@ -47,8 +71,11 @@ export function OffersView({ user, health }: OffersViewProps) {
   const crmAvailable = effectiveFeatures.crm && can('crm:read');
   const hasBookingsOrEvents = effectiveFeatures.bookings || effectiveFeatures.events;
 
+  const [activeTab, setActiveTab] = useState<OffersTab>('offers');
   const [offers, setOffers] = useState<Offer[]>([]);
   const [loading, setLoading] = useState(true);
+  const [webhooks, setWebhooks] = useState<PublishWebhook[]>([]);
+  const [webhooksLoading, setWebhooksLoading] = useState(false);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [total, setTotal] = useState(0);
@@ -56,6 +83,55 @@ export function OffersView({ user, health }: OffersViewProps) {
   const [typeFilter, setTypeFilter] = useState<'ALL' | OfferType>('ALL');
   const [activeFilter, setActiveFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL');
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
+
+  const clearWebhookRetryTimers = useCallback(() => {
+    for (const timerId of webhookRetryTimersRef.current) {
+      window.clearTimeout(timerId);
+    }
+    webhookRetryTimersRef.current = [];
+  }, []);
+
+  useEffect(() => {
+    return () => clearWebhookRetryTimers();
+  }, [clearWebhookRetryTimers]);
+
+  const loadWebhooks = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (!canReadWebhooks) return;
+      if (!opts?.silent) setWebhooksLoading(true);
+      try {
+        const data = await bffClient.listOfferWebhooks();
+        setWebhooks(data);
+      } catch {
+        // non-blocking; global toast handles unexpected errors
+      } finally {
+        if (!opts?.silent) setWebhooksLoading(false);
+      }
+    },
+    [canReadWebhooks],
+  );
+
+  const refreshWebhooksAfterMutation = useCallback(() => {
+    if (!canReadWebhooks) return;
+    clearWebhookRetryTimers();
+    void loadWebhooks({ silent: true });
+    // Async Rust webhook dispatch runs in tokio::spawn; re-poll shortly to reflect pending count
+    const timerId = window.setTimeout(() => {
+      void loadWebhooks({ silent: true });
+    }, 500);
+    webhookRetryTimersRef.current.push(timerId);
+  }, [canReadWebhooks, clearWebhookRetryTimers, loadWebhooks]);
+
+  useEffect(() => {
+    if (canReadWebhooks) {
+      void loadWebhooks();
+    } else {
+      setWebhooks([]);
+      if (activeTab === 'webhooks') {
+        setActiveTab('offers');
+      }
+    }
+  }, [canReadWebhooks, loadWebhooks, activeTab]);
 
   const loadOffers = useCallback(
     async (targetPage = page) => {
@@ -137,6 +213,7 @@ export function OffersView({ user, health }: OffersViewProps) {
             formDirtyRef.current = false;
             closeDrawer(true);
             void loadOffers(existing ? page : 1);
+            refreshWebhooksAfterMutation();
           }}
           onCancel={() => closeDrawer()}
         />
@@ -192,6 +269,9 @@ export function OffersView({ user, health }: OffersViewProps) {
       await bffClient.deleteOffer(offer.id);
       toast.success('Oferta eliminada correctamente.');
       void loadOffers(page);
+      if (offer.offer_type === 'PROMOTION' && offer.is_public) {
+        refreshWebhooksAfterMutation();
+      }
     } catch (err) {
       if (!(err instanceof BffApiError && err.notified)) {
         toast.error('No se pudo eliminar la oferta.');
@@ -327,83 +407,141 @@ export function OffersView({ user, health }: OffersViewProps) {
             Administra promociones automáticas, códigos promocionales y horarios Happy Hour.
           </p>
         </div>
-        <div className="page-actions row-wrap">
-          <Button
-            type="button"
-            variant="secondary"
-            icon={<Calculator size={16} />}
-            onClick={openSimulatorDrawer}
-          >
-            Simular descuento
-          </Button>
-          {canWrite && (
+        {activeTab === 'offers' && (
+          <div className="page-actions row-wrap">
             <Button
               type="button"
-              variant="primary"
-              icon={<Plus size={16} />}
-              onClick={() => openCreateOrEditDrawer()}
+              variant="secondary"
+              icon={<Calculator size={16} />}
+              onClick={openSimulatorDrawer}
             >
-              Nueva oferta
+              Simular descuento
             </Button>
-          )}
-        </div>
+            {canWrite && (
+              <Button
+                type="button"
+                variant="primary"
+                icon={<Plus size={16} />}
+                onClick={() => openCreateOrEditDrawer()}
+              >
+                Nueva oferta
+              </Button>
+            )}
+          </div>
+        )}
       </div>
 
-      <DataTable
-        columns={columns}
-        data={offers}
-        rowKey={(row) => row.id}
-        isLoading={loading}
-        searchValue={search}
-        onSearchChange={setSearch}
-        searchPlaceholder="Buscar por nombre o código…"
-        page={page}
-        totalPages={totalPages}
-        total={total}
-        onPageChange={(nextPage) => {
-          setPage(nextPage);
-          void loadOffers(nextPage);
-        }}
-        emptyIcon={<Tag size={28} />}
-        emptyTitle="Sin ofertas configuradas"
-        emptyDescription="Crea tu primera promoción automática, cupón de descuento o campaña Happy Hour."
-        emptyAction={
-          canWrite ? (
-            <Button
-              type="button"
-              variant="primary"
-              icon={<Plus size={16} />}
-              onClick={() => openCreateOrEditDrawer()}
-            >
-              Crear primera oferta
-            </Button>
-          ) : undefined
-        }
-        toolbar={
-          <div className="row-sm row-wrap">
-            <Select
-              aria-label="Filtrar por tipo"
-              value={typeFilter}
-              onChange={(e) => setTypeFilter(e.target.value as 'ALL' | OfferType)}
-            >
-              <option value="ALL">Todos los tipos</option>
-              <option value="PROMOTION">Promociones</option>
-              <option value="COUPON">Cupones</option>
-            </Select>
-            <Select
-              aria-label="Filtrar por estado"
-              value={activeFilter}
-              onChange={(e) =>
-                setActiveFilter(e.target.value as 'ALL' | 'ACTIVE' | 'INACTIVE')
-              }
-            >
-              <option value="ALL">Todos los estados</option>
-              <option value="ACTIVE">Activas</option>
-              <option value="INACTIVE">Inactivas</option>
-            </Select>
-          </div>
-        }
-      />
+      {activeTab !== 'webhooks' && canReadWebhooks && canWriteWebhooks && (
+        <PendingPublishBanner
+          webhooks={webhooks}
+          canPublish={canWriteWebhooks}
+          onFlushAll={() => bffClient.flushOfferWebhooks()}
+          onFlushed={() => void loadWebhooks()}
+          scopeLabel="de ofertas públicas"
+        />
+      )}
+
+      {canReadWebhooks && (
+        <div className="content-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'offers'}
+            className={`content-tab ${activeTab === 'offers' ? 'is-active' : ''}`}
+            onClick={() => setActiveTab('offers')}
+          >
+            <Tag size={15} />
+            <span>Ofertas y Cupones ({total})</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'webhooks'}
+            className={`content-tab ${activeTab === 'webhooks' ? 'is-active' : ''}`}
+            onClick={() => setActiveTab('webhooks')}
+          >
+            <Webhook size={15} />
+            <span>Deploy Hooks (SSG)</span>
+          </button>
+        </div>
+      )}
+
+      {activeTab === 'offers' && (
+        <DataTable
+          columns={columns}
+          data={offers}
+          rowKey={(row) => row.id}
+          isLoading={loading}
+          searchValue={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="Buscar por nombre o código…"
+          page={page}
+          totalPages={totalPages}
+          total={total}
+          onPageChange={(nextPage) => {
+            setPage(nextPage);
+            void loadOffers(nextPage);
+          }}
+          emptyIcon={<Tag size={28} />}
+          emptyTitle="Sin ofertas configuradas"
+          emptyDescription="Crea tu primera promoción automática, cupón de descuento o campaña Happy Hour."
+          emptyAction={
+            canWrite ? (
+              <Button
+                type="button"
+                variant="primary"
+                icon={<Plus size={16} />}
+                onClick={() => openCreateOrEditDrawer()}
+              >
+                Crear primera oferta
+              </Button>
+            ) : undefined
+          }
+          toolbar={
+            <div className="row-sm row-wrap">
+              <Select
+                aria-label="Filtrar por tipo"
+                value={typeFilter}
+                onChange={(e) => setTypeFilter(e.target.value as 'ALL' | OfferType)}
+              >
+                <option value="ALL">Todos los tipos</option>
+                <option value="PROMOTION">Promociones</option>
+                <option value="COUPON">Cupones</option>
+              </Select>
+              <Select
+                aria-label="Filtrar por estado"
+                value={activeFilter}
+                onChange={(e) =>
+                  setActiveFilter(e.target.value as 'ALL' | 'ACTIVE' | 'INACTIVE')
+                }
+              >
+                <option value="ALL">Todos los estados</option>
+                <option value="ACTIVE">Activas</option>
+                <option value="INACTIVE">Inactivas</option>
+              </Select>
+            </div>
+          }
+        />
+      )}
+
+      {activeTab === 'webhooks' && canReadWebhooks && (
+        <DeployHooksPanel
+          title="Deploy Hooks de Ofertas (SSG)"
+          subtitle="Reconstruye tu sitio web automáticamente cuando creas, editas o eliminas promociones públicas. Los cupones privados no disparan despliegues."
+          scopeLabel="de ofertas públicas"
+          availableEvents={['offer.created', 'offer.updated', 'offer.deleted']}
+          webhooks={webhooks}
+          loading={webhooksLoading}
+          canWrite={canWriteWebhooks}
+          onRefresh={() => void loadWebhooks()}
+          onCreate={(payload) => bffClient.createOfferWebhook(payload)}
+          onUpdate={(id, payload) => bffClient.updateOfferWebhook(id, payload)}
+          onDelete={(id) => bffClient.deleteOfferWebhook(id)}
+          onTest={(id) => bffClient.testOfferWebhook(id)}
+          onFlushAll={() => bffClient.flushOfferWebhooks()}
+          onFlushOne={(id) => bffClient.flushOfferWebhook(id)}
+        />
+      )}
     </div>
   );
 }

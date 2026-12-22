@@ -703,6 +703,28 @@ impl OfferRepository for SqlxOfferRepository {
         };
         let evaluation = evaluate_offers(&eval_input, &promotions, coupon.as_ref(), &counts)?;
 
+        // Anti-price-drift check: abort transaction BEFORE quota consumption or empty-offers 422
+        let discount_mismatch = input
+            .expected_discount_total
+            .is_some_and(|expected| expected != evaluation.discount_total);
+        let final_mismatch = input
+            .expected_final_total
+            .is_some_and(|expected| expected != evaluation.final_total);
+        if discount_mismatch || final_mismatch {
+            return Err(AppError::conflict_with_code(
+                "OFFER_PRICE_CHANGED",
+                "Offer pricing changed since quote evaluation; please re-evaluate the cart before payment",
+                serde_json::json!({
+                    "expected_discount_total": input.expected_discount_total,
+                    "actual_discount_total": evaluation.discount_total,
+                    "expected_final_total": input.expected_final_total,
+                    "actual_final_total": evaluation.final_total,
+                    "subtotal": evaluation.subtotal,
+                    "currency": evaluation.currency,
+                }),
+            ));
+        }
+
         // If an explicit coupon was submitted, it MUST be applied in /redeem
         if input.coupon_code.is_some() {
             if let Some(status) = evaluation.coupon_status {

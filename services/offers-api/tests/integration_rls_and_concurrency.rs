@@ -10,15 +10,18 @@ use ikeda_core::tenant::{ApiKeyValidator, AuthenticatedKey};
 use offers_api::create_router;
 use offers_api::domain::models::{
     DiscountType, Offer, OfferConditionsV1, OfferRedemption, OfferSchedule, OfferTarget,
-    OfferTargetInput, OfferType, PublicActiveOffer, RedemptionReferenceType, RedemptionStatus,
-    ScheduleWindow, TargetScopeType,
+    OfferTargetInput, OfferType, OfferWebhook, PublicActiveOffer, RedemptionReferenceType,
+    RedemptionStatus, ScheduleWindow, TargetScopeType,
 };
 use offers_api::domain::repositories::{
-    CreateOfferData, OfferRedemptionCounts, OfferRepository, RedemptionExecutionInput,
-    RedemptionExecutionResult, UpdateOfferData,
+    CreateOfferData, CreateOfferWebhookData, OfferRedemptionCounts, OfferRepository,
+    OfferWebhookRepository, RedemptionExecutionInput, RedemptionExecutionResult,
+    ScheduledFlushDecision, UpdateOfferData, UpdateOfferWebhookData,
 };
 use offers_api::domain::services::EvaluationLineInput;
-use offers_api::infrastructure::{create_pool, DatabaseConfig, SqlxOfferRepository};
+use offers_api::infrastructure::{
+    create_pool, DatabaseConfig, SqlxOfferRepository, SqlxOfferWebhookRepository,
+};
 use offers_api::presentation::AppState;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -126,6 +129,86 @@ impl OfferRepository for StubOfferRepo {
     }
 }
 
+struct StubOfferWebhookRepo;
+
+#[async_trait]
+impl OfferWebhookRepository for StubOfferWebhookRepo {
+    async fn create(&self, _data: CreateOfferWebhookData) -> Result<OfferWebhook, AppError> {
+        Err(AppError::InternalServerError("stub".into()))
+    }
+    async fn list(&self, _tenant_id: Uuid) -> Result<Vec<OfferWebhook>, AppError> {
+        Ok(Vec::new())
+    }
+    async fn find_by_id(
+        &self,
+        _tenant_id: Uuid,
+        _id: Uuid,
+    ) -> Result<Option<OfferWebhook>, AppError> {
+        Ok(None)
+    }
+    async fn find_active_for_event(
+        &self,
+        _tenant_id: Uuid,
+        _event_name: &str,
+    ) -> Result<Vec<OfferWebhook>, AppError> {
+        Ok(Vec::new())
+    }
+    async fn update(
+        &self,
+        _tenant_id: Uuid,
+        _id: Uuid,
+        _data: UpdateOfferWebhookData,
+    ) -> Result<OfferWebhook, AppError> {
+        Err(AppError::InternalServerError("stub".into()))
+    }
+    async fn record_delivery(
+        &self,
+        _tenant_id: Uuid,
+        _id: Uuid,
+        _status_code: i16,
+    ) -> Result<(), AppError> {
+        Ok(())
+    }
+    async fn mark_pending(
+        &self,
+        _tenant_id: Uuid,
+        _id: Uuid,
+    ) -> Result<Option<(bool, i32)>, AppError> {
+        Ok(None)
+    }
+    async fn claim_or_defer_scheduled_flush(
+        &self,
+        _tenant_id: Uuid,
+        _id: Uuid,
+    ) -> Result<ScheduledFlushDecision, AppError> {
+        Ok(ScheduledFlushDecision::AlreadyFlushed)
+    }
+    async fn clear_scheduled_for(
+        &self,
+        _tenant_id: Uuid,
+        _id: Uuid,
+        _expected_scheduled_for: Option<DateTime<Utc>>,
+    ) -> Result<(), AppError> {
+        Ok(())
+    }
+    async fn claim_pending_by_id(
+        &self,
+        _tenant_id: Uuid,
+        _id: Uuid,
+    ) -> Result<Option<(OfferWebhook, i32)>, AppError> {
+        Ok(None)
+    }
+    async fn claim_all_pending(
+        &self,
+        _tenant_id: Uuid,
+    ) -> Result<Vec<(OfferWebhook, i32)>, AppError> {
+        Ok(Vec::new())
+    }
+    async fn soft_delete(&self, _tenant_id: Uuid, _id: Uuid) -> Result<(), AppError> {
+        Ok(())
+    }
+}
+
 #[tokio::test]
 async fn test_http_module_disabled_and_active_offers_etag_304() {
     let tid = Uuid::new_v4();
@@ -172,10 +255,12 @@ async fn test_http_module_disabled_and_active_offers_etag_304() {
         Arc::new(StubOfferRepo {
             public_offers: vec![sample_public.clone()],
         }),
+        Arc::new(StubOfferWebhookRepo),
         disabled_validator,
     ));
 
     let res = app_disabled
+        .clone()
         .oneshot(
             Request::builder()
                 .uri("/v1/offers/active")
@@ -204,6 +289,7 @@ async fn test_http_module_disabled_and_active_offers_etag_304() {
         Arc::new(StubOfferRepo {
             public_offers: vec![sample_public],
         }),
+        Arc::new(StubOfferWebhookRepo),
         enabled_validator,
     ));
 
@@ -266,6 +352,26 @@ async fn test_http_module_disabled_and_active_offers_etag_304() {
         .await
         .unwrap();
     assert_eq!(redeem_no_key.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 4. Internal QStash flush callback is outside require_feature_layer and returns 401 without valid signature
+    let qstash_unauth = app_disabled
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/internal/qstash/flush-webhooks")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "tenant_id": tid,
+                        "webhook_id": Uuid::new_v4()
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(qstash_unauth.status(), StatusCode::UNAUTHORIZED);
 }
 
 /// Live PostgreSQL RLS, concurrency (`SELECT ... FOR UPDATE`), idempotency & reversal integration test.
@@ -285,7 +391,8 @@ async fn test_postgres_rls_concurrency_idempotency_and_reversal() {
     .await
     .expect("connect to offers test db");
 
-    let repo = Arc::new(SqlxOfferRepository::new(pool));
+    let repo = Arc::new(SqlxOfferRepository::new(pool.clone()));
+    let webhook_repo = Arc::new(SqlxOfferWebhookRepository::new(pool));
     let tenant_a = Uuid::new_v4();
     let tenant_b = Uuid::new_v4();
     let item_id = Uuid::new_v4();
@@ -361,6 +468,8 @@ async fn test_postgres_rls_concurrency_idempotency_and_reversal() {
                         reference_id: None,
                         server_now: Utc::now(),
                         schedule_at: None,
+                        expected_discount_total: None,
+                        expected_final_total: None,
                         metadata: serde_json::json!({}),
                     },
                 )
@@ -411,6 +520,8 @@ async fn test_postgres_rls_concurrency_idempotency_and_reversal() {
                 reference_id: None,
                 server_now: Utc::now(),
                 schedule_at: None,
+                expected_discount_total: None,
+                expected_final_total: None,
                 metadata: serde_json::json!({}),
             },
         )
@@ -440,6 +551,8 @@ async fn test_postgres_rls_concurrency_idempotency_and_reversal() {
                 reference_id: None,
                 server_now: Utc::now(),
                 schedule_at: None,
+                expected_discount_total: None,
+                expected_final_total: None,
                 metadata: serde_json::json!({}),
             },
         )
@@ -473,6 +586,8 @@ async fn test_postgres_rls_concurrency_idempotency_and_reversal() {
                 reference_id: None,
                 server_now: Utc::now(),
                 schedule_at: None,
+                expected_discount_total: None,
+                expected_final_total: None,
                 metadata: serde_json::json!({}),
             },
         )
@@ -483,4 +598,138 @@ async fn test_postgres_rls_concurrency_idempotency_and_reversal() {
         after_reversal.redemptions[0].discount_amount_snapshot,
         5_000
     );
+
+    // 7. Anti-price-drift guard: expected_final_total mismatch aborts with 409 OFFER_PRICE_CHANGED without consuming quota
+    let drift_coupon_code =
+        format!("DRIFT{}", &Uuid::new_v4().simple().to_string()[..8]).to_uppercase();
+    let drift_offer = repo
+        .create(
+            tenant_a,
+            CreateOfferData {
+                offer_type: OfferType::Coupon,
+                code: Some(drift_coupon_code.clone()),
+                name: "Drift Guard Coupon".to_string(),
+                description: None,
+                discount_type: DiscountType::FixedAmount,
+                discount_value: 3_000,
+                max_discount_amount: None,
+                currency: "CLP".to_string(),
+                starts_at: now - Duration::minutes(10),
+                ends_at: Some(now + Duration::hours(2)),
+                min_subtotal_amount: 0,
+                max_redemptions: Some(1),
+                max_redemptions_per_client: None,
+                conditions_version: 1,
+                conditions: OfferConditionsV1::default(),
+                priority: 10,
+                is_stackable: false,
+                is_public: false,
+                is_active: true,
+                metadata: serde_json::json!({}),
+                targets: vec![OfferTargetInput {
+                    scope_type: TargetScopeType::All,
+                    target_id: None,
+                }],
+            },
+        )
+        .await
+        .expect("create drift coupon");
+
+    let mismatch_err = repo
+        .execute_redemption(
+            tenant_a,
+            RedemptionExecutionInput {
+                idempotency_key: format!("drift-mismatch-{}", Uuid::new_v4()),
+                request_hash: "drift-mismatch-hash".to_string(),
+                lines: vec![EvaluationLineInput {
+                    item_id,
+                    variant_id: None,
+                    category_id: None,
+                    unit_price: 20_000,
+                    quantity: 1,
+                    currency: "CLP".to_string(),
+                }],
+                coupon_code: Some(drift_coupon_code.clone()),
+                client_id: None,
+                reference_type: RedemptionReferenceType::Order,
+                reference_id: None,
+                server_now: Utc::now(),
+                schedule_at: None,
+                expected_discount_total: Some(5_000),
+                expected_final_total: Some(15_000),
+                metadata: serde_json::json!({}),
+            },
+        )
+        .await;
+    assert!(matches!(
+        mismatch_err,
+        Err(AppError::ConflictWithCode { ref code, .. }) if code == "OFFER_PRICE_CHANGED"
+    ));
+
+    // Quota was NOT consumed by the rejected attempt, so matching expected_final_total succeeds
+    let matching_ok = repo
+        .execute_redemption(
+            tenant_a,
+            RedemptionExecutionInput {
+                idempotency_key: format!("drift-match-{}", Uuid::new_v4()),
+                request_hash: "drift-match-hash".to_string(),
+                lines: vec![EvaluationLineInput {
+                    item_id,
+                    variant_id: None,
+                    category_id: None,
+                    unit_price: 20_000,
+                    quantity: 1,
+                    currency: "CLP".to_string(),
+                }],
+                coupon_code: Some(drift_coupon_code),
+                client_id: None,
+                reference_type: RedemptionReferenceType::Order,
+                reference_id: None,
+                server_now: Utc::now(),
+                schedule_at: None,
+                expected_discount_total: Some(3_000),
+                expected_final_total: Some(17_000),
+                metadata: serde_json::json!({}),
+            },
+        )
+        .await
+        .expect("matching expected totals must succeed");
+    assert_eq!(matching_ok.redemptions[0].offer_id, drift_offer.id);
+
+    // 8. offer_webhooks RLS isolation + atomic flush
+    let created_hook = webhook_repo
+        .create(CreateOfferWebhookData {
+            tenant_id: tenant_a,
+            name: "Astro Storefront".to_string(),
+            target_url: "https://api.cloudflare.com/client/v4/pages/webhooks/deploy_hooks/test"
+                .to_string(),
+            events: vec!["offer.created".to_string(), "offer.updated".to_string()],
+            is_active: true,
+            trigger_mode: ikeda_core::webhooks::WebhookTriggerMode::Debounced,
+            cooldown_seconds: 120,
+        })
+        .await
+        .expect("create offer webhook in tenant A");
+    assert!(webhook_repo
+        .find_by_id(tenant_b, created_hook.id)
+        .await
+        .expect("rls hook query")
+        .is_none());
+    let (first_in_batch, _) = webhook_repo
+        .mark_pending(tenant_a, created_hook.id)
+        .await
+        .expect("mark pending")
+        .expect("active hook");
+    assert!(first_in_batch);
+    let claimed = webhook_repo
+        .claim_all_pending(tenant_a)
+        .await
+        .expect("claim pending");
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].1, 1);
+    let second_claim = webhook_repo
+        .claim_all_pending(tenant_a)
+        .await
+        .expect("second claim must be empty");
+    assert!(second_claim.is_empty());
 }

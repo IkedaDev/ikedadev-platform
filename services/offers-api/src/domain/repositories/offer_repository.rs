@@ -79,6 +79,8 @@ pub struct RedemptionExecutionInput {
     pub reference_id: Option<Uuid>,
     pub server_now: DateTime<Utc>,
     pub schedule_at: Option<DateTime<Utc>>,
+    pub expected_discount_total: Option<i64>,
+    pub expected_final_total: Option<i64>,
     pub metadata: serde_json::Value,
 }
 

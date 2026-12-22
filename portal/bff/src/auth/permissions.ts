@@ -173,6 +173,14 @@ export function canReadOffers(roles: string[] | undefined): boolean {
   return canRedeemOffers(roles) || hasAnyRole(roles, ['offers:read']);
 }
 
+export function canManageOffersWebhooks(roles: string[] | undefined): boolean {
+  return isTenantAdmin(roles) || hasAnyRole(roles, ['offers:webhooks:write']);
+}
+
+export function canReadOffersWebhooks(roles: string[] | undefined): boolean {
+  return canManageOffersWebhooks(roles) || hasAnyRole(roles, ['offers:webhooks:read']);
+}
+
 export function canReadTelemetry(roles: string[] | undefined): boolean {
   return isTenantAdmin(roles) || hasAnyRole(roles, ['telemetry:read']);
 }

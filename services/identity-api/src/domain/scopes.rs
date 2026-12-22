@@ -500,6 +500,29 @@ const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
         action: "write",
         description: "Crear, editar y eliminar promociones, cupones y horarios Happy Hour del negocio.",
     },
+    // 11. Offers API — Deploy Hooks
+    ScopeSpec {
+        scope: "offers:webhooks:read",
+        api: "offers",
+        api_label: "Ofertas y Cupones",
+        api_feature_flag: Some("offers"),
+        feature: "webhooks",
+        feature_label: "Deploy Hooks (Webhooks SSG)",
+        feature_flag: Some("offers"),
+        action: "read",
+        description: "Listar webhooks de despliegue de ofertas configurados.",
+    },
+    ScopeSpec {
+        scope: "offers:webhooks:write",
+        api: "offers",
+        api_label: "Ofertas y Cupones",
+        api_feature_flag: Some("offers"),
+        feature: "webhooks",
+        feature_label: "Deploy Hooks (Webhooks SSG)",
+        feature_flag: Some("offers"),
+        action: "write",
+        description: "Crear, editar, probar, publicar cambios pendientes y eliminar webhooks de ofertas.",
+    },
 ];
 
 /// Legacy broad content scopes still accepted in API Key creation for backwards compatibility.

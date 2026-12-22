@@ -2303,4 +2303,74 @@ export const bffClient = {
     );
     return res.data;
   },
+
+  listOfferWebhooks: async () => {
+    const res = await request<{ success: boolean; data: PublishWebhook[] }>(
+      'GET',
+      '/api/offers/webhooks',
+    );
+    return res.data;
+  },
+
+  createOfferWebhook: async (payload: {
+    name: string;
+    target_url: string;
+    events?: string[];
+    is_active?: boolean;
+    trigger_mode?: WebhookTriggerMode;
+    cooldown_seconds?: number;
+  }) => {
+    const res = await request<{ success: boolean; data: PublishWebhook }>(
+      'POST',
+      '/api/offers/webhooks',
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  updateOfferWebhook: async (
+    id: string,
+    payload: {
+      name?: string;
+      target_url?: string;
+      events?: string[];
+      is_active?: boolean;
+      trigger_mode?: WebhookTriggerMode;
+      cooldown_seconds?: number;
+    },
+  ) => {
+    const res = await request<{ success: boolean; data: PublishWebhook }>(
+      'PATCH',
+      `/api/offers/webhooks/${encodeURIComponent(id)}`,
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  deleteOfferWebhook: (id: string) =>
+    request<{ success: boolean }>('DELETE', `/api/offers/webhooks/${encodeURIComponent(id)}`),
+
+  testOfferWebhook: async (id: string) => {
+    const res = await request<{ success: boolean; data: WebhookTestResult }>(
+      'POST',
+      `/api/offers/webhooks/${encodeURIComponent(id)}/test`,
+    );
+    return res.data;
+  },
+
+  flushOfferWebhooks: async () => {
+    const res = await request<{ success: boolean; data: WebhookFlushSummary }>(
+      'POST',
+      '/api/offers/webhooks/flush',
+    );
+    return res.data;
+  },
+
+  flushOfferWebhook: async (id: string) => {
+    const res = await request<{ success: boolean; data: WebhookFlushSummary }>(
+      'POST',
+      `/api/offers/webhooks/${encodeURIComponent(id)}/flush`,
+    );
+    return res.data;
+  },
 };

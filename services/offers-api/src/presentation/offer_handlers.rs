@@ -1,11 +1,12 @@
 use super::state::AppState;
 use crate::application::use_cases::{
-    create_offer, delete_offer, evaluate_cart_offers, get_offer, list_offer_redemptions,
-    list_public_active_offers, redeem_offers, reverse_redemption, search_offers, update_offer,
+    create_offer, delete_offer_with_previous, evaluate_cart_offers, get_offer, is_public_promotion,
+    list_offer_redemptions, list_public_active_offers, maybe_dispatch_offer_webhooks_async,
+    redeem_offers, reverse_redemption, search_offers, update_offer_with_previous,
     CreateOfferCommand, EvaluateOffersCommand, ListRedemptionsQuery, RedeemOffersCommand,
     RedeemOffersResponse, UpdateOfferCommand,
 };
-use crate::domain::models::{Offer, OfferRedemption, PublicActiveOffer};
+use crate::domain::models::{Offer, OfferRedemption, OfferWebhookEvent, PublicActiveOffer};
 use crate::domain::services::OfferEvaluationResult;
 use axum::{
     extract::{Path, Query, State},
@@ -48,6 +49,14 @@ pub async fn create_offer_handler(
     Json(cmd): Json<CreateOfferCommand>,
 ) -> Result<(StatusCode, ApiResponse<Offer>), AppError> {
     let offer = create_offer(state.offer_repo.as_ref(), &ctx, cmd).await?;
+    maybe_dispatch_offer_webhooks_async(
+        state.webhook_repo.clone(),
+        state.webhook_scheduler.clone(),
+        ctx.tenant_id,
+        OfferWebhookEvent::Created,
+        offer.id,
+        is_public_promotion(offer.offer_type, offer.is_public),
+    );
     Ok((StatusCode::CREATED, ApiResponse::ok(offer)))
 }
 
@@ -90,7 +99,18 @@ pub async fn update_offer_handler(
     Path(id): Path<Uuid>,
     Json(cmd): Json<UpdateOfferCommand>,
 ) -> Result<ApiResponse<Offer>, AppError> {
-    let offer = update_offer(state.offer_repo.as_ref(), &ctx, id, cmd).await?;
+    let (offer, previous) =
+        update_offer_with_previous(state.offer_repo.as_ref(), &ctx, id, cmd).await?;
+    let should_dispatch = is_public_promotion(previous.offer_type, previous.is_public)
+        || is_public_promotion(offer.offer_type, offer.is_public);
+    maybe_dispatch_offer_webhooks_async(
+        state.webhook_repo.clone(),
+        state.webhook_scheduler.clone(),
+        ctx.tenant_id,
+        OfferWebhookEvent::Updated,
+        offer.id,
+        should_dispatch,
+    );
     Ok(ApiResponse::ok(offer))
 }
 
@@ -110,7 +130,15 @@ pub async fn delete_offer_handler(
     ctx: TenantContext,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, AppError> {
-    delete_offer(state.offer_repo.as_ref(), &ctx, id).await?;
+    let deleted = delete_offer_with_previous(state.offer_repo.as_ref(), &ctx, id).await?;
+    maybe_dispatch_offer_webhooks_async(
+        state.webhook_repo.clone(),
+        state.webhook_scheduler.clone(),
+        ctx.tenant_id,
+        OfferWebhookEvent::Deleted,
+        id,
+        is_public_promotion(deleted.offer_type, deleted.is_public),
+    );
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -211,7 +239,7 @@ pub async fn evaluate_offers_handler(
     request_body = RedeemOffersCommand,
     responses(
         (status = 200, description = "Offers redeemed (or idempotently replayed)", body = ApiResponse<RedeemOffersResponse>),
-        (status = 409, description = "Idempotency conflict or redemption limit reached"),
+        (status = 409, description = "Idempotency conflict, redemption limit reached, or OFFER_PRICE_CHANGED"),
         (status = 422, description = "Validation error or ineligible offer/coupon")
     )
 )]

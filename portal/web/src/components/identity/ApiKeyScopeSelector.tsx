@@ -29,6 +29,12 @@ export const API_KEY_SCOPE_PRESETS: ScopePreset[] = [
     scopes: ['content:blog:read', 'content:sections:read', 'content:gallery:read'],
   },
   {
+    id: 'astro-site-catalog-offers',
+    label: 'Web Astro — Sitio + Catálogo + Ofertas',
+    description: 'Solo lectura de secciones dinámicas, blog, catálogo y promociones públicas',
+    scopes: ['content:sections:read', 'content:blog:read', 'catalog:read', 'offers:read'],
+  },
+  {
     id: 'booking-bot',
     label: 'BFF / Bot de Reservas',
     description: 'Catálogo, agenda, CRM y reservas completas',
@@ -368,6 +374,66 @@ const FALLBACK_SCOPE_GROUPS: ScopeApiGroup[] = [
     ],
   },
   {
+    api: 'offers',
+    label: 'Ofertas y Cupones',
+    feature_flag: 'offers',
+    features: [
+      {
+        id: 'general',
+        label: 'Promociones y Cupones',
+        feature_flag: 'offers',
+        scopes: [
+          {
+            scope: 'offers:read',
+            api: 'offers',
+            feature: 'general',
+            action: 'read',
+            description:
+              'Consultar promociones activas, buscar ofertas, evaluar descuentos y ver historial de canjes.',
+          },
+          {
+            scope: 'offers:redeem',
+            api: 'offers',
+            feature: 'general',
+            action: 'redeem',
+            description:
+              'Canjear promociones/cupones con idempotencia y revertir canjes en caso de cancelación.',
+          },
+          {
+            scope: 'offers:write',
+            api: 'offers',
+            feature: 'general',
+            action: 'write',
+            description:
+              'Crear, editar y eliminar promociones, cupones y horarios Happy Hour del negocio.',
+          },
+        ],
+      },
+      {
+        id: 'webhooks',
+        label: 'Deploy Hooks (Webhooks SSG)',
+        feature_flag: 'offers',
+        scopes: [
+          {
+            scope: 'offers:webhooks:read',
+            api: 'offers',
+            feature: 'webhooks',
+            action: 'read',
+            description: 'Listar webhooks de despliegue de ofertas configurados.',
+          },
+          {
+            scope: 'offers:webhooks:write',
+            api: 'offers',
+            feature: 'webhooks',
+            action: 'write',
+            description:
+              'Crear, editar, probar, publicar cambios pendientes y eliminar webhooks de ofertas.',
+          },
+        ],
+      },
+    ],
+  },
+  {
     api: 'identity',
     label: 'Identidad',
     feature_flag: null,
@@ -406,6 +472,8 @@ function formatActionLabel(action: string): string {
       return 'Publicar';
     case 'delete':
       return 'Eliminar';
+    case 'redeem':
+      return 'Canjear';
     default:
       return action;
   }
@@ -759,6 +827,14 @@ function summarizeScopes(scopes: string[]): SummarizedScopeGroup[] {
       };
       const featureLabel = featureMap[parts[1]] ?? parts[1];
       add(`content:${parts[1]}`, featureLabel, formatActionLabel(parts[2]), scope);
+    } else if (parts.length === 3 && parts[1] === 'webhooks') {
+      const apiLabel =
+        parts[0] === 'catalog'
+          ? 'Deploy Hooks (Catálogo)'
+          : parts[0] === 'offers'
+            ? 'Deploy Hooks (Ofertas)'
+            : `Deploy Hooks (${parts[0]})`;
+      add(`${parts[0]}:webhooks`, apiLabel, formatActionLabel(parts[2]), scope);
     } else if (parts.length === 2) {
       const apiMap: Record<string, string> = {
         content: 'Contenido',
@@ -767,6 +843,9 @@ function summarizeScopes(scopes: string[]): SummarizedScopeGroup[] {
         catalog: 'Catálogo',
         events: 'Agenda',
         bookings: 'Reservas',
+        billing: 'Cobros',
+        notifications: 'Notificaciones',
+        offers: 'Ofertas',
         telemetry: 'Telemetría',
         identity: 'Identidad',
         tenant: 'Tenant',

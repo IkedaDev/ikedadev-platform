@@ -54,6 +54,16 @@ pub struct RedeemOffersCommand {
     /// is ALWAYS evaluated against `Utc::now()` on the server.
     #[serde(default)]
     pub schedule_at: Option<DateTime<Utc>>,
+    /// Optional price-drift guard: expected total discount in minor units (`>= 0`).
+    /// When provided and different from the re-evaluated discount inside the transaction,
+    /// `/redeem` aborts with `409 Conflict` (`OFFER_PRICE_CHANGED`) without consuming quota.
+    #[serde(default)]
+    pub expected_discount_total: Option<i64>,
+    /// Optional price-drift guard: expected final cart total in minor units (`>= 0`).
+    /// When provided and different from the re-evaluated final total inside the transaction,
+    /// `/redeem` aborts with `409 Conflict` (`OFFER_PRICE_CHANGED`) without consuming quota.
+    #[serde(default)]
+    pub expected_final_total: Option<i64>,
     #[serde(default = "default_empty_object")]
     pub metadata: serde_json::Value,
 }
@@ -114,6 +124,10 @@ pub async fn evaluate_cart_offers(
 }
 
 /// Computes a deterministic SHA-256 hash of the canonical redeem request payload for idempotency verification.
+///
+/// `expected_discount_total` and `expected_final_total` are included only when `Some(...)` so omitting
+/// both produces the exact same hash as legacy callers (100% backwards-compatible).
+#[allow(clippy::too_many_arguments)]
 pub fn compute_redeem_request_hash(
     lines: &[EvaluationLineInput],
     coupon_code: Option<&str>,
@@ -121,8 +135,10 @@ pub fn compute_redeem_request_hash(
     reference_type: RedemptionReferenceType,
     reference_id: Option<Uuid>,
     schedule_at: Option<DateTime<Utc>>,
+    expected_discount_total: Option<i64>,
+    expected_final_total: Option<i64>,
 ) -> Result<String, AppError> {
-    let canonical = serde_json::json!({
+    let mut canonical = serde_json::json!({
         "lines": lines,
         "coupon_code": coupon_code,
         "client_id": client_id,
@@ -130,6 +146,20 @@ pub fn compute_redeem_request_hash(
         "reference_id": reference_id,
         "schedule_at": schedule_at,
     });
+    if let Some(map) = canonical.as_object_mut() {
+        if let Some(expected_discount) = expected_discount_total {
+            map.insert(
+                "expected_discount_total".to_string(),
+                serde_json::json!(expected_discount),
+            );
+        }
+        if let Some(expected_final) = expected_final_total {
+            map.insert(
+                "expected_final_total".to_string(),
+                serde_json::json!(expected_final),
+            );
+        }
+    }
     let bytes = serde_json::to_vec(&canonical).map_err(|e| {
         AppError::InternalServerError(format!("Failed to hash redeem request: {e}"))
     })?;
@@ -245,6 +275,30 @@ pub async fn redeem_offers(
         ));
     }
 
+    if let Some(expected_discount) = cmd.expected_discount_total {
+        if expected_discount < 0 {
+            return Err(AppError::validation(
+                "Invalid expected_discount_total",
+                [ValidationErrorDetail::new(
+                    "expected_discount_total",
+                    "expected_discount_total must be >= 0",
+                )],
+            ));
+        }
+    }
+
+    if let Some(expected_final) = cmd.expected_final_total {
+        if expected_final < 0 {
+            return Err(AppError::validation(
+                "Invalid expected_final_total",
+                [ValidationErrorDetail::new(
+                    "expected_final_total",
+                    "expected_final_total must be >= 0",
+                )],
+            ));
+        }
+    }
+
     // Validate lines & single currency up front
     let _ = validate_and_compute_line_subtotals(&cmd.lines)?;
 
@@ -265,6 +319,8 @@ pub async fn redeem_offers(
         cmd.reference_type,
         cmd.reference_id,
         cmd.schedule_at,
+        cmd.expected_discount_total,
+        cmd.expected_final_total,
     )?;
 
     let result = repo
@@ -280,6 +336,8 @@ pub async fn redeem_offers(
                 reference_id: cmd.reference_id,
                 server_now,
                 schedule_at: cmd.schedule_at,
+                expected_discount_total: cmd.expected_discount_total,
+                expected_final_total: cmd.expected_final_total,
                 metadata: cmd.metadata,
             },
         )

@@ -401,12 +401,25 @@ pub async fn update_offer(
     id: Uuid,
     cmd: UpdateOfferCommand,
 ) -> Result<Offer, AppError> {
+    let (updated, _) = update_offer_with_previous(repo, ctx, id, cmd).await?;
+    Ok(updated)
+}
+
+/// Updates an existing offer and returns `(updated_offer, previous_offer)` so handlers can
+/// decide selectively whether public-promotion Deploy Hooks should be dispatched.
+pub async fn update_offer_with_previous(
+    repo: &dyn OfferRepository,
+    ctx: &TenantContext,
+    id: Uuid,
+    cmd: UpdateOfferCommand,
+) -> Result<(Offer, Offer), AppError> {
     require_offers_write(ctx)?;
 
     let existing = repo
         .find_by_id(ctx.tenant_id, id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("Offer {id} not found")))?;
+    let previous = existing.clone();
 
     if let Some(ref targets) = cmd.targets {
         validate_offer_targets(targets)?;
@@ -490,7 +503,8 @@ pub async fn update_offer(
         targets: cmd.targets,
     };
 
-    repo.update(ctx.tenant_id, id, data).await
+    let updated = repo.update(ctx.tenant_id, id, data).await?;
+    Ok((updated, previous))
 }
 
 pub async fn delete_offer(
@@ -498,12 +512,27 @@ pub async fn delete_offer(
     ctx: &TenantContext,
     id: Uuid,
 ) -> Result<(), AppError> {
+    let _ = delete_offer_with_previous(repo, ctx, id).await?;
+    Ok(())
+}
+
+/// Soft-deletes an offer and returns the previously stored offer so handlers can
+/// dispatch Deploy Hooks only when a public automatic promotion was removed.
+pub async fn delete_offer_with_previous(
+    repo: &dyn OfferRepository,
+    ctx: &TenantContext,
+    id: Uuid,
+) -> Result<Offer, AppError> {
     require_offers_write(ctx)?;
+    let existing = repo
+        .find_by_id(ctx.tenant_id, id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("Offer {id} not found")))?;
     let deleted = repo.soft_delete(ctx.tenant_id, id).await?;
     if !deleted {
         return Err(AppError::NotFound(format!("Offer {id} not found")));
     }
-    Ok(())
+    Ok(existing)
 }
 
 pub async fn search_offers(
