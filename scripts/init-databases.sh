@@ -20,7 +20,7 @@ resolve_databases_from_features() {
         feat="$(printf '%s' "$feat" | tr -d '[:space:]')"
         case "$feat" in
             full)
-                dbs="$dbs events_db crm_db identity_db catalog_db bookings_db content_db media_db billing_db notifications_db telemetry_db"
+                dbs="$dbs events_db crm_db identity_db catalog_db bookings_db content_db media_db billing_db notifications_db telemetry_db offers_db"
                 ;;
             lite)
                 dbs="$dbs events_db crm_db identity_db catalog_db bookings_db content_db media_db billing_db notifications_db"
@@ -35,6 +35,7 @@ resolve_databases_from_features() {
             telemetry)     dbs="$dbs telemetry_db" ;;
             billing)       dbs="$dbs billing_db" ;;
             notifications) dbs="$dbs notifications_db" ;;
+            offers)        dbs="$dbs offers_db" ;;
         esac
     done
     IFS="$old_ifs"
@@ -48,7 +49,7 @@ if [ -n "${IKEDA_DATABASES:-}" ]; then
 elif [ -n "${IKEDA_FEATURES:-}" ]; then
     TARGET_DATABASES="$(resolve_databases_from_features "$IKEDA_FEATURES")"
 else
-    TARGET_DATABASES="events_db crm_db identity_db catalog_db bookings_db telemetry_db content_db media_db billing_db notifications_db"
+    TARGET_DATABASES="events_db crm_db identity_db catalog_db bookings_db telemetry_db content_db media_db billing_db notifications_db offers_db"
 fi
 
 echo ">>> [init-databases] Ensuring target service databases exist: $TARGET_DATABASES"
@@ -231,6 +232,7 @@ for db_name in $TARGET_DATABASES; do
         media_db)         apply_migrations "media_db"         "/migrations/media" ;;
         billing_db)       apply_migrations "billing_db"       "/migrations/billing" ;;
         notifications_db) apply_migrations "notifications_db" "/migrations/notifications" ;;
+        offers_db)        apply_migrations "offers_db"        "/migrations/offers" ;;
     esac
     grant_app_privileges "$db_name"
 done
@@ -271,7 +273,7 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "identity_db" \
         'Local Tenant Portal BFF Key',
         :'dev_api_key_prefix',
         :'dev_api_key_hash',
-        ARRAY['tenant:admin', 'platform:admin', 'events:write', 'crm:write', 'catalog:write', 'identity:write', 'bookings:write', 'telemetry:read', 'telemetry:write', 'content:read', 'content:write', 'content:publish', 'media:read', 'media:write', 'media:delete', 'billing:read', 'billing:write', 'billing:refund', 'billing:gateways:write', 'notifications:read', 'notifications:send', 'notifications:config:write'],
+        ARRAY['tenant:admin', 'platform:admin', 'events:write', 'crm:write', 'catalog:write', 'identity:write', 'bookings:write', 'telemetry:read', 'telemetry:write', 'content:read', 'content:write', 'content:publish', 'media:read', 'media:write', 'media:delete', 'billing:read', 'billing:write', 'billing:refund', 'billing:gateways:write', 'notifications:read', 'notifications:send', 'notifications:config:write', 'offers:read', 'offers:redeem', 'offers:write'],
         true
     )
     ON CONFLICT (key_hash) DO NOTHING;
@@ -282,7 +284,7 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "identity_db" \
         :'dev_tenant_id'::uuid,
         'admin@demo.ikedadev.com',
         'Admin Demo Tenant',
-        ARRAY['platform:admin', 'tenant:admin', 'events:write', 'crm:write', 'catalog:write', 'identity:write', 'bookings:write', 'telemetry:read', 'telemetry:write', 'content:read', 'content:write', 'content:publish', 'media:read', 'media:write', 'media:delete', 'billing:read', 'billing:write', 'billing:refund', 'billing:gateways:write', 'notifications:read', 'notifications:send', 'notifications:config:write'],
+        ARRAY['platform:admin', 'tenant:admin', 'events:write', 'crm:write', 'catalog:write', 'identity:write', 'bookings:write', 'telemetry:read', 'telemetry:write', 'content:read', 'content:write', 'content:publish', 'media:read', 'media:write', 'media:delete', 'billing:read', 'billing:write', 'billing:refund', 'billing:gateways:write', 'notifications:read', 'notifications:send', 'notifications:config:write', 'offers:read', 'offers:redeem', 'offers:write'],
         true,
         :'admin_hash',
         NOW(),

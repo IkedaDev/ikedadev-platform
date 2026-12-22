@@ -8,7 +8,7 @@ license.workspace = true
 [features]
 default = ["lite"]
 lite = ["identity", "crm", "events", "catalog", "bookings", "content", "media", "billing", "notifications"]
-full = ["lite", "telemetry"]
+full = ["lite", "telemetry", "offers"]
 identity = ["dep:identity-api"]
 crm = ["dep:crm-api"]
 events = ["dep:events-api"]
@@ -19,6 +19,7 @@ media = ["dep:media-api"]
 telemetry = ["dep:telemetry-api"]
 billing = ["dep:billing-api"]
 notifications = ["dep:notifications-api"]
+offers = ["dep:offers-api"]
 
 [dependencies]
 ikeda-core = { workspace = true, features = ["sqlx"] }
@@ -41,6 +42,7 @@ media-api = { path = "../media-api", optional = true }
 telemetry-api = { path = "../telemetry-api", optional = true }
 billing-api = { path = "../billing-api", optional = true }
 notifications-api = { path = "../notifications-api", optional = true }
+offers-api = { path = "../offers-api", optional = true }
 
 [dev-dependencies]
 tower = { workspace = true }

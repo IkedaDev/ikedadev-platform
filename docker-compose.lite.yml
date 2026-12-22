@@ -53,6 +53,7 @@ services:
       - ./services/telemetry-api/migrations:/migrations/telemetry:ro
       - ./services/billing-api/migrations:/migrations/billing:ro
       - ./services/notifications-api/migrations:/migrations/notifications:ro
+      - ./services/offers-api/migrations:/migrations/offers:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d identity_db"]
       interval: 5s
@@ -87,6 +88,7 @@ services:
       TELEMETRY_DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/telemetry_db?sslmode=disable"
       BILLING_DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/billing_db?sslmode=disable"
       NOTIFICATIONS_DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/notifications_db?sslmode=disable"
+      OFFERS_DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/offers_db?sslmode=disable"
       JWT_ISSUER: "${JWT_ISSUER:-ikeda-identity}"
       JWT_KEY_ID: "${JWT_KEY_ID:-ikeda-key-1}"
       JWT_PRIVATE_KEY_PEM: "${JWT_PRIVATE_KEY_PEM:-}"
@@ -160,6 +162,7 @@ services:
       TELEMETRY_API_URL: "http://ikeda-monolith:8080/telemetry"
       BILLING_API_URL: "http://ikeda-monolith:8080/billing"
       NOTIFICATIONS_API_URL: "http://ikeda-monolith:8080/notifications"
+      OFFERS_API_URL: "http://ikeda-monolith:8080/offers"
       BILLING_OUTBOUND_WEBHOOK_SECRET: "${BILLING_OUTBOUND_WEBHOOK_SECRET:-}"
       PLATFORM_COLLECTOR_TENANT_ID: "${PLATFORM_COLLECTOR_TENANT_ID:-}"
     ports:

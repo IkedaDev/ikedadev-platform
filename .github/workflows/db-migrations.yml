@@ -92,10 +92,13 @@ jobs:
               billing
               notifications
             )
-            # Automatically include telemetry when MONOLITH_FEATURES is 'full' (or explicitly lists telemetry)
+            # Automatically include telemetry and offers when MONOLITH_FEATURES is 'full' (or explicitly listed)
             FEATURES_NORM="$(echo "${MONOLITH_FEATURES:-lite}" | tr '[:upper:]' '[:lower:]')"
             if [ "${FEATURES_NORM}" = "full" ] || [[ ",${FEATURES_NORM}," == *",telemetry,"* ]]; then
               MODULES+=(telemetry)
+            fi
+            if [ "${FEATURES_NORM}" = "full" ] || [[ ",${FEATURES_NORM}," == *",offers,"* ]]; then
+              MODULES+=(offers)
             fi
           else
             if [[ ! "${TARGET_MODULE}" =~ ^[a-z0-9_-]+$ ]]; then
