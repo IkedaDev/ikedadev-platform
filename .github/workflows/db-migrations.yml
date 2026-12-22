@@ -80,7 +80,7 @@ jobs:
 
           MODULES=()
           if [ "${TARGET_MODULE}" = "all" ]; then
-            # Default 9 modules for the 'lite' profile
+            # Default 10 modules for the 'lite' profile (aligned with ikeda-monolith/Cargo.toml)
             MODULES=(
               identity
               crm
@@ -91,14 +91,12 @@ jobs:
               media
               billing
               notifications
+              offers
             )
-            # Automatically include telemetry and offers when MONOLITH_FEATURES is 'full' (or explicitly listed)
+            # Automatically include telemetry when MONOLITH_FEATURES is 'full' (or explicitly listed)
             FEATURES_NORM="$(echo "${MONOLITH_FEATURES:-lite}" | tr '[:upper:]' '[:lower:]')"
             if [ "${FEATURES_NORM}" = "full" ] || [[ ",${FEATURES_NORM}," == *",telemetry,"* ]]; then
               MODULES+=(telemetry)
-            fi
-            if [ "${FEATURES_NORM}" = "full" ] || [[ ",${FEATURES_NORM}," == *",offers,"* ]]; then
-              MODULES+=(offers)
             fi
           else
             if [[ ! "${TARGET_MODULE}" =~ ^[a-z0-9_-]+$ ]]; then
