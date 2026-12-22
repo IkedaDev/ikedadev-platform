@@ -87,6 +87,11 @@ const FEATURE_MODULES: Array<{
     description: 'Planes recurrentes, facturas multi-moneda, pagos y reembolsos.',
   },
   {
+    key: 'offers',
+    label: 'Ofertas y Cupones',
+    description: 'Promociones automáticas, códigos promocionales y horarios Happy Hour.',
+  },
+  {
     key: 'notifications',
     label: 'Correo y Notificaciones',
     description: 'Configuración de proveedor de correo (Resend, Postmark, SMTP) y envío de avisos.',
@@ -230,7 +235,7 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
     if (!canEditModules) return;
     setFeatures((prev) => {
       const currentlyOn =
-        key === 'gallery' || key === 'billing' || key === 'notifications'
+        key === 'gallery' || key === 'billing' || key === 'notifications' || key === 'offers'
           ? prev[key] === true
           : prev[key] !== false;
       return {
@@ -305,7 +310,7 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
   };
 
   const isFeatureOn = (key: keyof TenantFeatures): boolean => {
-    if (key === 'gallery' || key === 'billing' || key === 'notifications') {
+    if (key === 'gallery' || key === 'billing' || key === 'notifications' || key === 'offers') {
       return features[key] === true;
     }
     return features[key] !== false;

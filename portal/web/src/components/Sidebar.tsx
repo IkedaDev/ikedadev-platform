@@ -14,6 +14,7 @@ import {
   RefreshCw,
   Settings,
   ShieldCheck,
+  Tag,
   Users,
   X,
 } from 'lucide-react';
@@ -29,6 +30,7 @@ export type NavSection =
   | 'catalog'
   | 'bookings'
   | 'billing'
+  | 'offers'
   | 'notifications'
   | 'content'
   | 'site-sections'
@@ -66,6 +68,13 @@ export const NAV_ITEMS: NavItemConfig[] = [
     label: 'Cobros y Suscripciones',
     icon: CreditCard,
     featureKey: 'billing',
+    section: 'main',
+  },
+  {
+    id: 'offers',
+    label: 'Ofertas',
+    icon: Tag,
+    featureKey: 'offers',
     section: 'main',
   },
   {

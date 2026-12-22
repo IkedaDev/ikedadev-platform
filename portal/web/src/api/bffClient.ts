@@ -27,10 +27,12 @@ import type {
   ContentTag,
   CreatedApiKey,
   CreatedTenantUserResult,
+  CreateOfferPayload,
   Criteria,
   CustomerSubscription,
   CustomFieldType,
   DuplicateMode,
+  EvaluateOffersPayload,
   ExportResponse,
   TagTone,
   DashboardSummary,
@@ -43,6 +45,10 @@ import type {
   GallerySeo,
   GalleryStatus,
   ImportSectionsPayload,
+  Offer,
+  OfferEvaluationResult,
+  OfferRedemption,
+  UpdateOfferPayload,
   ImportSectionsResult,
   Invoice,
   MediaAsset,
@@ -2242,4 +2248,59 @@ export const bffClient = {
       '/api/platform/notifications/deliveries/search',
       { body: criteria },
     ),
+
+  // Offers & Coupons API
+  searchOffers: (criteria: Criteria) =>
+    request<PaginatedResponse<Offer>>('POST', '/api/offers/search', { body: criteria }),
+
+  getOffer: async (id: string) => {
+    const res = await request<{ success: boolean; data: Offer }>(
+      'GET',
+      `/api/offers/${encodeURIComponent(id)}`,
+    );
+    return res.data;
+  },
+
+  createOffer: async (payload: CreateOfferPayload) => {
+    const res = await request<{ success: boolean; data: Offer }>('POST', '/api/offers', {
+      body: payload,
+    });
+    return res.data;
+  },
+
+  updateOffer: async (id: string, payload: UpdateOfferPayload) => {
+    const res = await request<{ success: boolean; data: Offer }>(
+      'PATCH',
+      `/api/offers/${encodeURIComponent(id)}`,
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  deleteOffer: (id: string) =>
+    request<{ success: boolean }>('DELETE', `/api/offers/${encodeURIComponent(id)}`),
+
+  listOfferRedemptions: (offerId: string, params?: { page?: number; limit?: number }) =>
+    request<PaginatedResponse<OfferRedemption>>(
+      'GET',
+      `/api/offers/${encodeURIComponent(offerId)}/redemptions`,
+      { query: params },
+    ),
+
+  reverseOfferRedemption: async (redemptionId: string) => {
+    const res = await request<{ success: boolean; data: OfferRedemption }>(
+      'POST',
+      `/api/offers/redemptions/${encodeURIComponent(redemptionId)}/reverse`,
+    );
+    return res.data;
+  },
+
+  evaluateOffers: async (payload: EvaluateOffersPayload) => {
+    const res = await request<{ success: boolean; data: OfferEvaluationResult }>(
+      'POST',
+      '/api/offers/evaluate',
+      { body: payload },
+    );
+    return res.data;
+  },
 };

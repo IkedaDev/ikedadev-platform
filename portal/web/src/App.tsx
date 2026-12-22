@@ -32,6 +32,7 @@ import { LoginView } from './views/LoginView';
 import { MediaView } from './views/MediaView';
 import { MyPlanView } from './views/MyPlanView';
 import { NotificationsView } from './views/NotificationsView';
+import { OffersView } from './views/OffersView';
 import { PlatformBillingView } from './views/PlatformBillingView';
 import { PlatformTenantsView } from './views/PlatformTenantsView';
 import { ResetPasswordView } from './views/ResetPasswordView';
@@ -573,6 +574,9 @@ export function App() {
       )}
       {section === 'billing' && canAccessSection(user, 'billing', settings.features, health) && (
         <BillingView user={user} />
+      )}
+      {section === 'offers' && canAccessSection(user, 'offers', settings.features, health) && (
+        <OffersView user={user} health={health} />
       )}
       {section === 'notifications' &&
         canAccessSection(user, 'notifications', settings.features, health) && (

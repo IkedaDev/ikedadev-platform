@@ -40,6 +40,7 @@ import { myPlanRoutes, platformBillingRoutes } from './routes/platformBilling.js
 import { platformTenantsRoutes } from './routes/platformTenants.js';
 import { enforceReadOnlyViewAs, requireAuth } from './middleware/auth.js';
 import { notificationsRoutes } from './routes/notifications.js';
+import { createOffersRoutes } from './routes/offers.js';
 import {
   resetSubscriptionNotificationHook,
   setSubscriptionNotificationHook,
@@ -4905,5 +4906,352 @@ describe('Site Settings BFF Security (/api/content/site-settings*)', () => {
     } finally {
       telemetryClient.emitAuditEventAsync = origEmit;
     }
+  });
+});
+
+describe('[BFF-OFFERS] Offers API Routes — RBAC, Zod Validation, ViewAs & Authoritative Pricing', () => {
+  const ITEM_ID = '11111111-1111-4111-8111-111111111111';
+  const VARIANT_ID = '22222222-2222-4222-8222-222222222222';
+  const CATEGORY_ID = '33333333-3333-4333-8333-333333333333';
+  const OFFER_ID = '44444444-4444-4444-8444-444444444444';
+
+  function buildOffersTestApp(opts: {
+    roles: string[];
+    features?: string[];
+    viewAs?: boolean;
+    onEvaluate?: (cmd: unknown) => void;
+    onCreate?: (cmd: unknown) => void;
+    onRedeem?: (cmd: unknown, key: string) => void;
+  }) {
+    const mockOffersClient = {
+      health: async () => ({ ok: true, status: 200 }),
+      searchOffers: async () => ({
+        success: true,
+        data: [],
+        pagination: {
+          page: 1,
+          limit: 20,
+          total_items: 0,
+          total_pages: 0,
+          has_next_page: false,
+          has_prev_page: false,
+        },
+        timestamp: new Date().toISOString(),
+      }),
+      getOffer: async () => {
+        throw new Error('unused');
+      },
+      createOffer: async (cmd: unknown) => {
+        opts.onCreate?.(cmd);
+        return {
+          id: OFFER_ID,
+          offer_type: 'PROMOTION',
+          code: null,
+          discount_type: 'PERCENTAGE_BPS',
+          discount_value: 1500,
+        } as never;
+      },
+      updateOffer: async () => {
+        throw new Error('unused');
+      },
+      deleteOffer: async () => {},
+      listPublicActive: async () => [],
+      evaluate: async (cmd: unknown) => {
+        opts.onEvaluate?.(cmd);
+        return {
+          currency: 'CLP',
+          subtotal: 25000,
+          discount_total: 2500,
+          final_total: 22500,
+          evaluated_at: new Date().toISOString(),
+          schedule_at: new Date().toISOString(),
+          coupon_status: null,
+          applied_offers: [],
+          lines: [],
+        };
+      },
+      redeem: async (cmd: unknown, key: string) => {
+        opts.onRedeem?.(cmd, key);
+        return { replayed: false, redemptions: [] };
+      },
+      reverseRedemption: async () =>
+        ({ id: OFFER_ID, offer_id: OFFER_ID, status: 'REVERSED' }) as never,
+      listRedemptions: async () => ({
+        success: true,
+        data: [],
+        pagination: {
+          page: 1,
+          limit: 20,
+          total_items: 0,
+          total_pages: 0,
+          has_next_page: false,
+          has_prev_page: false,
+        },
+        timestamp: new Date().toISOString(),
+      }),
+    };
+
+    const mockCatalogClient = {
+      batchGetItems: async () => [
+        {
+          id: ITEM_ID,
+          tenant_id: TENANT_A_ID,
+          category_id: CATEGORY_ID,
+          item_type: 'SERVICE' as const,
+          sku: 'SVC-1',
+          name: 'Masaje Descontracturante',
+          description: null,
+          base_price: 20000,
+          currency: 'CLP',
+          tax_rate_bps: 1900,
+          tax_included: true,
+          duration_minutes: 60,
+          buffer_minutes: 0,
+          unit_of_measure: null,
+          track_inventory: false,
+          is_active: true,
+          metadata: {},
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+      ],
+      listVariants: async () => [
+        {
+          id: VARIANT_ID,
+          tenant_id: TENANT_A_ID,
+          item_id: ITEM_ID,
+          name: '90 minutos',
+          sku: 'SVC-1-90',
+          price_override: 25000,
+          duration_override: 90,
+          is_active: true,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+      ],
+    };
+
+    const routes = createOffersRoutes({
+      offersClient: mockOffersClient as never,
+      catalogClient: mockCatalogClient as never,
+      telemetryClient: { emitAuditEventAsync: () => {} },
+    });
+
+    const app = new Hono();
+    app.use('/api/*', async (c, next) => {
+      c.set('tenantId' as never, TENANT_A_ID as never);
+      c.set('roles' as never, opts.roles as never);
+      c.set('features' as never, (opts.features ?? ['offers', 'catalog']) as never);
+      c.set('authMethod' as never, 'session' as never);
+      c.set('authorization' as never, 'Bearer test-offers-jwt' as never);
+      if (opts.viewAs) {
+        c.set('viewAs' as never, {
+          userId: '55555555-5555-4555-8555-555555555555',
+          email: 'staff@test.cl',
+          fullName: 'Staff Preview',
+          roles: opts.roles,
+          startedAt: new Date().toISOString(),
+        } as never);
+      }
+      await next();
+    });
+    app.use('/api/*', enforceReadOnlyViewAs);
+    app.use('/api/offers', requireFeature('offers'));
+    app.use('/api/offers/*', requireFeature('offers'));
+    app.route('/api/offers', routes);
+    return app;
+  }
+
+  it('enforces RBAC hierarchy (offers:read vs offers:redeem vs offers:write) and MODULE_DISABLED', async () => {
+    const noScopeApp = buildOffersTestApp({ roles: ['tenant:member'] });
+    const noScopeRes = await noScopeApp.request('/api/offers/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(noScopeRes.status, 403);
+
+    const disabledApp = buildOffersTestApp({ roles: ['offers:write'], features: ['catalog'] });
+    const disabledRes = await disabledApp.request('/api/offers/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(disabledRes.status, 403);
+    const disabledJson = (await disabledRes.json()) as { code: string };
+    assert.equal(disabledJson.code, 'MODULE_DISABLED');
+
+    const readerApp = buildOffersTestApp({ roles: ['offers:read'] });
+    assert.equal(
+      (await readerApp.request('/api/offers/search', { method: 'POST', body: '{}' })).status,
+      200,
+    );
+    assert.equal(
+      (await readerApp.request('/api/offers', { method: 'POST', body: '{}' })).status,
+      403,
+    );
+    assert.equal(
+      (
+        await readerApp.request('/api/offers/redeem', {
+          method: 'POST',
+          headers: { 'Idempotency-Key': 'k-1' },
+          body: '{}',
+        })
+      ).status,
+      403,
+    );
+
+    const redeemerApp = buildOffersTestApp({ roles: ['offers:redeem'] });
+    assert.equal(
+      (
+        await redeemerApp.request(`/api/offers/redemptions/${OFFER_ID}/reverse`, {
+          method: 'POST',
+        })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (await redeemerApp.request('/api/offers', { method: 'POST', body: '{}' })).status,
+      403,
+    );
+  });
+
+  it('rejects public COUPON, overlapping schedule windows, and missing Idempotency-Key via Zod', async () => {
+    const app = buildOffersTestApp({ roles: ['offers:write', 'catalog:read'] });
+    const baseOffer = {
+      offer_type: 'COUPON',
+      code: 'PROMO15',
+      name: 'Cupón público inválido',
+      discount_type: 'PERCENTAGE_BPS',
+      discount_value: 1500,
+      currency: 'CLP',
+      starts_at: '2026-12-01T00:00:00Z',
+      is_public: true,
+      targets: [{ scope_type: 'ALL', target_id: null }],
+    };
+    const publicCouponRes = await app.request('/api/offers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(baseOffer),
+    });
+    assert.equal(publicCouponRes.status, 422);
+
+    const overlapRes = await app.request('/api/offers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...baseOffer,
+        offer_type: 'PROMOTION',
+        code: null,
+        conditions: {
+          schedule: {
+            timezone: 'America/Santiago',
+            windows: [
+              { days: [2, 3], start: '10:00', end: '14:00' },
+              { days: [3], start: '13:00', end: '16:00' },
+            ],
+          },
+        },
+      }),
+    });
+    assert.equal(overlapRes.status, 422);
+
+    const missingIdemRes = await app.request('/api/offers/redeem', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        items: [{ item_id: ITEM_ID, quantity: 1 }],
+        reference_type: 'INVOICE',
+      }),
+    });
+    assert.equal(missingIdemRes.status, 422);
+  });
+
+  it('enforces read-only viewAs (allows search/evaluate, blocks create/redeem)', async () => {
+    const app = buildOffersTestApp({ roles: ['offers:write', 'catalog:read'], viewAs: true });
+    const searchRes = await app.request('/api/offers/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(searchRes.status, 200);
+
+    const evalRes = await app.request('/api/offers/evaluate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [{ item_id: ITEM_ID, quantity: 1 }] }),
+    });
+    assert.equal(evalRes.status, 200);
+
+    const createRes = await app.request('/api/offers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(createRes.status, 403);
+    assert.equal(((await createRes.json()) as { code: string }).code, 'READ_ONLY_VIEW_AS');
+
+    const redeemRes = await app.request('/api/offers/redeem', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'idem-viewas' },
+      body: JSON.stringify({
+        items: [{ item_id: ITEM_ID, quantity: 1 }],
+        reference_type: 'ORDER',
+      }),
+    });
+    assert.equal(redeemRes.status, 403);
+    assert.equal(((await redeemRes.json()) as { code: string }).code, 'READ_ONLY_VIEW_AS');
+  });
+
+  it('resolves authoritative variant prices from catalogClient and supports manual mode when catalog is unavailable', async () => {
+    const capturedEvals: Array<{
+      lines: Array<{ unit_price: number; category_id?: string | null; currency: string }>;
+    }> = [];
+    const appWithCatalog = buildOffersTestApp({
+      roles: ['offers:read', 'catalog:read'],
+      features: ['offers', 'catalog'],
+      onEvaluate: (cmd) => {
+        capturedEvals.push(cmd as (typeof capturedEvals)[number]);
+      },
+    });
+
+    const evalRes = await appWithCatalog.request('/api/offers/evaluate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        items: [{ item_id: ITEM_ID, variant_id: VARIANT_ID, quantity: 2 }],
+      }),
+    });
+    assert.equal(evalRes.status, 200);
+    assert.equal(capturedEvals[0]?.lines[0]?.unit_price, 25000);
+    assert.equal(capturedEvals[0]?.lines[0]?.category_id, CATEGORY_ID);
+    assert.equal(capturedEvals[0]?.lines[0]?.currency, 'CLP');
+
+    const manualBlockedRes = await appWithCatalog.request('/api/offers/evaluate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        manual_lines: [{ unit_price: 10000, quantity: 1, currency: 'CLP' }],
+      }),
+    });
+    assert.equal(manualBlockedRes.status, 422);
+
+    const capturedManuals: Array<{ lines: Array<{ unit_price: number; currency: string }> }> = [];
+    const appNoCatalogRole = buildOffersTestApp({
+      roles: ['offers:read'],
+      features: ['offers', 'catalog'],
+      onEvaluate: (cmd) => {
+        capturedManuals.push(cmd as (typeof capturedManuals)[number]);
+      },
+    });
+    const manualOkRes = await appNoCatalogRole.request('/api/offers/evaluate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        manual_lines: [{ unit_price: 15000, quantity: 1, currency: 'CLP' }],
+      }),
+    });
+    assert.equal(manualOkRes.status, 200);
+    assert.equal(capturedManuals[0]?.lines[0]?.unit_price, 15000);
   });
 });

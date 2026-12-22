@@ -424,7 +424,7 @@ function isFeatureFlagEnabled(
     const legacy = typeof features.content === 'boolean' ? features.content : undefined;
     return (features.site_sections ?? legacy ?? true) !== false;
   }
-  if (flag === 'gallery' || flag === 'billing' || flag === 'notifications') {
+  if (flag === 'gallery' || flag === 'billing' || flag === 'notifications' || flag === 'offers') {
     return features[flag] === true;
   }
   const key = flag as keyof TenantFeatures;
@@ -456,6 +456,9 @@ export function isScopeAllowedForFeatures(
   if (scope.startsWith('catalog:')) return isFeatureFlagEnabled('catalog', features);
   if (scope.startsWith('events:')) return isFeatureFlagEnabled('events', features);
   if (scope.startsWith('bookings:')) return isFeatureFlagEnabled('bookings', features);
+  if (scope.startsWith('billing:')) return isFeatureFlagEnabled('billing', features);
+  if (scope.startsWith('notifications:')) return isFeatureFlagEnabled('notifications', features);
+  if (scope.startsWith('offers:')) return isFeatureFlagEnabled('offers', features);
   if (scope.startsWith('telemetry:')) return isFeatureFlagEnabled('telemetry', features);
   return true;
 }

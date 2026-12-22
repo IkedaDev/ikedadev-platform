@@ -7345,3 +7345,154 @@ textarea {
     padding: 10px 12px;
   }
 }
+
+
+/* ==========================================================================
+   Offers & Coupons Module (Kropy Design System — Light/Dark + Responsive)
+   ========================================================================== */
+
+.offer-section-card {
+  padding: 14px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--color-border);
+  background-color: var(--color-bg-subtle);
+}
+
+.offer-window-row {
+  padding: 12px;
+  border-radius: var(--radius-input);
+  border: 1px solid var(--color-border);
+  background-color: var(--color-surface);
+}
+
+.offer-day-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.offer-day-chip {
+  min-width: 44px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background-color: var(--color-surface);
+  color: var(--color-text);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.offer-day-chip:hover:not(:disabled) {
+  border-color: var(--color-primary);
+}
+
+.offer-day-chip.is-selected {
+  background-color: var(--color-primary);
+  border-color: var(--color-primary);
+  color: var(--color-primary-contrast, #ffffff);
+}
+
+.offer-day-chip:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.offer-code-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px dashed var(--color-border);
+  background-color: var(--color-bg-subtle);
+  color: var(--color-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+.offer-meta-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background-color: var(--color-surface);
+  color: var(--color-text-muted);
+  font-size: 0.72rem;
+  font-weight: 500;
+}
+
+.offer-target-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-input);
+  border: 1px solid var(--color-border);
+  background-color: var(--color-surface);
+}
+
+.offer-redemption-card {
+  padding: 12px;
+  border-radius: var(--radius-input);
+  border: 1px solid var(--color-border);
+  background-color: var(--color-surface);
+}
+
+.offer-sim-result {
+  padding: 14px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--color-border);
+  background-color: var(--color-bg-subtle);
+}
+
+.offer-sim-totals {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-input);
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+}
+
+.offer-discount-amount {
+  color: var(--color-primary-text, var(--color-primary));
+  font-weight: 600;
+}
+
+.offer-inline-alert {
+  padding: 10px 12px;
+  border-radius: var(--radius-input);
+  font-size: 0.8rem;
+  border: 1px solid var(--color-border);
+}
+
+.offer-inline-alert.is-danger {
+  border-color: var(--color-danger);
+  background-color: color-mix(in srgb, var(--color-danger) 10%, transparent);
+  color: var(--color-danger);
+}
+
+.offer-inline-alert.is-warning {
+  border-color: var(--color-warning, #d97706);
+  background-color: color-mix(in srgb, var(--color-warning, #d97706) 10%, transparent);
+  color: var(--color-text);
+}
+
+@media (max-width: 640px) {
+  .offer-day-chip {
+    min-width: 40px;
+    padding: 5px 8px;
+  }
+
+  .offer-target-pill {
+    flex-wrap: wrap;
+  }
+}

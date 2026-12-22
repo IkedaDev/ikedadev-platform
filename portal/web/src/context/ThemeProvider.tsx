@@ -45,6 +45,7 @@ export const KROPY_DEFAULT_SETTINGS: TenantSettings = {
     media: true,
     billing: false,
     notifications: false,
+    offers: false,
   },
 };
 
@@ -228,6 +229,7 @@ function mergeSettings(raw?: Partial<TenantSettings>): TenantSettings {
       media: rawFeatures?.media ?? KROPY_DEFAULT_SETTINGS.features.media,
       billing: rawFeatures?.billing ?? KROPY_DEFAULT_SETTINGS.features.billing,
       notifications: rawFeatures?.notifications ?? KROPY_DEFAULT_SETTINGS.features.notifications,
+      offers: rawFeatures?.offers ?? KROPY_DEFAULT_SETTINGS.features.offers,
     },
   };
 }

@@ -7,6 +7,7 @@ export interface EffectiveFeatures extends TenantFeatures {
   media: boolean;
   billing: boolean;
   notifications: boolean;
+  offers: boolean;
 }
 
 function isModuleMounted(upstream: { ok: boolean; status: number } | undefined): boolean {
@@ -40,6 +41,7 @@ export function resolveEffectiveFeatures(
     telemetry: features.telemetry !== false && isModuleMounted(up?.telemetry),
     billing: features.billing === true && isModuleMounted(up?.billing),
     notifications: features.notifications === true && isModuleMounted(up?.notifications),
+    offers: features.offers === true && isModuleMounted(up?.offers),
   };
 }
 
@@ -67,6 +69,9 @@ export type Permission =
   | 'notifications:read'
   | 'notifications:send'
   | 'notifications:config:write'
+  | 'offers:read'
+  | 'offers:redeem'
+  | 'offers:write'
   | 'telemetry:read'
   | 'telemetry:write'
   | 'content:read'
@@ -224,6 +229,15 @@ export function can(user: AuthUser | null | undefined, permission: Permission): 
         hasAny(set, ['notifications:config:write', 'notifications:send', 'notifications:read'])
       );
 
+    case 'offers:write':
+      return admin || hasAny(set, ['offers:write']);
+
+    case 'offers:redeem':
+      return admin || hasAny(set, ['offers:write', 'offers:redeem']);
+
+    case 'offers:read':
+      return admin || hasAny(set, ['offers:write', 'offers:redeem', 'offers:read']);
+
     case 'telemetry:read':
       return admin || hasAny(set, ['telemetry:read']);
 
@@ -365,6 +379,8 @@ export function canAccessSection(
       return effective.bookings && can(user, 'bookings:read');
     case 'billing':
       return effective.billing && can(user, 'billing:read');
+    case 'offers':
+      return effective.offers && can(user, 'offers:read');
     case 'notifications':
       return effective.notifications && can(user, 'notifications:read');
     case 'content':

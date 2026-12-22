@@ -80,6 +80,8 @@ const featuresSchema = z.object({
   gallery: z.boolean().optional(),
   media: z.boolean().optional(),
   billing: z.boolean().optional(),
+  notifications: z.boolean().optional(),
+  offers: z.boolean().optional(),
 });
 
 const createTenantSchema = z.object({
