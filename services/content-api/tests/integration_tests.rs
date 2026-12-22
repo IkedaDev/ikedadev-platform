@@ -17,7 +17,8 @@ use content_api::domain::models::{
 };
 use content_api::infrastructure::{
     NoopScheduler, SqlxApiKeyValidator, SqlxArticleRepository, SqlxGalleryRepository,
-    SqlxSectionRepository, SqlxTaxonomyRepository, SqlxWebhookRepository,
+    SqlxSectionRepository, SqlxSiteSettingsRepository, SqlxTaxonomyRepository,
+    SqlxWebhookRepository,
 };
 use content_api::presentation::{create_router, ApiDoc, AppState};
 use ikeda_core::criteria::{
@@ -58,6 +59,8 @@ fn test_content_openapi_spec_generation() {
         "/v1/sections/by-key/{key}",
         "/v1/sections/{id}",
         "/v1/sections/{id}/status",
+        "/v1/site-settings",
+        "/v1/site-settings/schema",
         "/v1/galleries",
         "/v1/galleries/by-slug/{slug}",
         "/v1/galleries/{id}",
@@ -135,6 +138,7 @@ async fn test_content_rls_isolation_lifecycle_criteria_and_signed_endpoints() {
     let state = AppState::new(
         Arc::new(SqlxArticleRepository::new(pool.clone())),
         Arc::new(SqlxSectionRepository::new(pool.clone())),
+        Arc::new(SqlxSiteSettingsRepository::new(pool.clone())),
         Arc::new(SqlxGalleryRepository::new(pool.clone())),
         Arc::new(SqlxTaxonomyRepository::new(pool.clone())),
         Arc::new(SqlxWebhookRepository::new(pool.clone())),
@@ -794,6 +798,7 @@ async fn test_site_sections_rls_isolation_lifecycle_and_etag() {
     let state = AppState::new(
         Arc::new(SqlxArticleRepository::new(pool.clone())),
         Arc::new(SqlxSectionRepository::new(pool.clone())),
+        Arc::new(SqlxSiteSettingsRepository::new(pool.clone())),
         Arc::new(SqlxGalleryRepository::new(pool.clone())),
         Arc::new(SqlxTaxonomyRepository::new(pool.clone())),
         Arc::new(SqlxWebhookRepository::new(pool.clone())),
@@ -1131,6 +1136,7 @@ async fn test_gallery_rls_isolation_caching_and_lifecycle() {
     let state = AppState::new(
         Arc::new(SqlxArticleRepository::new(pool.clone())),
         Arc::new(SqlxSectionRepository::new(pool.clone())),
+        Arc::new(SqlxSiteSettingsRepository::new(pool.clone())),
         Arc::new(SqlxGalleryRepository::new(pool.clone())),
         Arc::new(SqlxTaxonomyRepository::new(pool.clone())),
         Arc::new(SqlxWebhookRepository::new(pool.clone())),
@@ -1721,6 +1727,7 @@ async fn test_site_sections_blueprint_export_import_rls_and_rbac() {
     let state = AppState::new(
         Arc::new(SqlxArticleRepository::new(pool.clone())),
         Arc::new(SqlxSectionRepository::new(pool.clone())),
+        Arc::new(SqlxSiteSettingsRepository::new(pool.clone())),
         Arc::new(SqlxGalleryRepository::new(pool.clone())),
         Arc::new(SqlxTaxonomyRepository::new(pool.clone())),
         Arc::new(SqlxWebhookRepository::new(pool.clone())),
@@ -1876,4 +1883,633 @@ async fn test_site_sections_blueprint_export_import_rls_and_rbac() {
     assert_eq!(hero["content"]["headline"], "Cliente Real A");
     assert_eq!(hero["content"]["bio"]["html"], "<p>Seguro</p>");
     assert_eq!(hero["status"], "PUBLISHED");
+}
+
+#[tokio::test]
+async fn test_site_settings_rls_rbac_validation_etag_webhooks_and_blueprint() {
+    let db_url = std::env::var("CONTENT_DATABASE_URL").unwrap_or_else(|_| {
+        "postgres://ikeda_app:ikeda_app_password@localhost:5432/content_db?sslmode=disable"
+            .to_string()
+    });
+
+    let pool = match sqlx::PgPool::connect(&db_url).await {
+        Ok(p) => p,
+        Err(_) => {
+            eprintln!("PostgreSQL content_db not reachable at {db_url}. Skipping live DB test.");
+            return;
+        }
+    };
+
+    let tenant_a = Uuid::new_v4();
+    let tenant_b = Uuid::new_v4();
+    let key_platform_a = format!("ik_ss_pa_{}", Uuid::new_v4().simple());
+    let key_admin_a = format!("ik_ss_ta_{}", Uuid::new_v4().simple());
+    let key_staff_a = format!("ik_ss_st_{}", Uuid::new_v4().simple());
+    let key_admin_b = format!("ik_ss_tb_{}", Uuid::new_v4().simple());
+
+    for (tid, name, raw_key, scopes) in [
+        (
+            tenant_a,
+            "SS Platform A",
+            &key_platform_a,
+            "{\"platform:admin\"}",
+        ),
+        (
+            tenant_a,
+            "SS Tenant Admin A",
+            &key_admin_a,
+            "{\"tenant:admin\"}",
+        ),
+        (
+            tenant_a,
+            "SS Staff Write A",
+            &key_staff_a,
+            "{\"tenant:member\",\"content:sections:write\"}",
+        ),
+        (
+            tenant_b,
+            "SS Tenant Admin B",
+            &key_admin_b,
+            "{\"tenant:admin\"}",
+        ),
+    ] {
+        let mut tx = pool
+            .begin()
+            .await
+            .expect("Failed to begin site_settings key tx");
+        sqlx::query("SELECT set_config('app.current_tenant', $1, true)")
+            .bind(tid.to_string())
+            .execute(&mut *tx)
+            .await
+            .expect("Failed to set RLS context");
+        sqlx::query(
+            r#"
+            INSERT INTO api_keys (tenant_id, name, key_prefix, key_hash, scopes, is_active)
+            VALUES ($1, $2, 'ik_ss_key', $3, $4::text[], true)
+            "#,
+        )
+        .bind(tid)
+        .bind(name)
+        .bind(hash_api_key(raw_key))
+        .bind(scopes)
+        .execute(&mut *tx)
+        .await
+        .expect("Failed to insert site_settings API key");
+        tx.commit().await.expect("Failed to commit key tx");
+    }
+
+    let state = AppState::new(
+        Arc::new(SqlxArticleRepository::new(pool.clone())),
+        Arc::new(SqlxSectionRepository::new(pool.clone())),
+        Arc::new(SqlxSiteSettingsRepository::new(pool.clone())),
+        Arc::new(SqlxGalleryRepository::new(pool.clone())),
+        Arc::new(SqlxTaxonomyRepository::new(pool.clone())),
+        Arc::new(SqlxWebhookRepository::new(pool.clone())),
+        Arc::new(NoopScheduler::default()),
+        PreviewTokenService::new("test-integration-site-settings-secret"),
+        Arc::new(CachedApiKeyValidator::new(SqlxApiKeyValidator::new(
+            pool.clone(),
+        ))),
+    );
+    let app = create_router(state);
+
+    // 1. GET /v1/site-settings on unconfigured tenant returns 200 empty default with ETag + 304
+    let res_empty = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/site-settings")
+                .header(HEADER_API_KEY, &key_staff_a)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_empty.status(), StatusCode::OK);
+    let initial_etag = res_empty
+        .headers()
+        .get(header::ETAG)
+        .expect("ETag header missing")
+        .to_str()
+        .unwrap()
+        .to_string();
+    let empty_body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res_empty.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(empty_body["data"]["template_id"].is_null());
+    assert_eq!(empty_body["data"]["settings_schema"], serde_json::json!([]));
+    assert_eq!(empty_body["data"]["values"], serde_json::json!({}));
+
+    let res_304 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/site-settings")
+                .header(HEADER_API_KEY, &key_staff_a)
+                .header(header::IF_NONE_MATCH, &initial_etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_304.status(), StatusCode::NOT_MODIFIED);
+
+    // 2. RBAC: tenant:admin and staff receive 403 on PUT /v1/site-settings/schema
+    let schema_payload = serde_json::json!({
+        "template_id": "barber-modern",
+        "schema_version": 1,
+        "settings_schema": [
+            {
+                "key": "primary_color",
+                "label": "Color primario",
+                "type": "color",
+                "group": "Colores",
+                "default": "#1a73e8"
+            },
+            {
+                "key": "theme_mode",
+                "label": "Tema",
+                "type": "select",
+                "group": "Apariencia",
+                "default": "light",
+                "options": [
+                    { "value": "light", "label": "Claro" },
+                    { "value": "dark", "label": "Oscuro" }
+                ]
+            },
+            {
+                "key": "show_banner",
+                "label": "Mostrar banner",
+                "type": "boolean",
+                "group": "Apariencia",
+                "default": true
+            },
+            {
+                "key": "logo_url",
+                "label": "Logo",
+                "type": "image",
+                "group": "Marca"
+            },
+            {
+                "key": "max_items",
+                "label": "Máximo de ítems",
+                "type": "number",
+                "group": "Layout",
+                "default": 6,
+                "min": 1,
+                "max": 24
+            }
+        ]
+    });
+
+    for forbidden_key in [&key_admin_a, &key_staff_a] {
+        let res_forb = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/v1/site-settings/schema")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(HEADER_API_KEY, forbidden_key)
+                    .body(Body::from(schema_payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_forb.status(), StatusCode::FORBIDDEN);
+    }
+
+    // 3. platform:admin defines schema
+    let res_put = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/v1/site-settings/schema")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_platform_a)
+                .body(Body::from(schema_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_put.status(), StatusCode::OK);
+    let put_body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res_put.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(put_body["data"]["template_id"], "barber-modern");
+    assert_eq!(put_body["data"]["values"]["primary_color"], "#1a73e8");
+    assert_eq!(put_body["data"]["values"]["theme_mode"], "light");
+
+    // 4. Staff without publish receives 403 on PATCH /v1/site-settings
+    let res_staff_patch = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri("/v1/site-settings")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_staff_a)
+                .body(Body::from(
+                    serde_json::json!({ "values": { "primary_color": "#ff0000" } }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_staff_patch.status(), StatusCode::FORBIDDEN);
+
+    // 5. Validation 422 checks (invalid color, invalid select, unknown key, javascript: URL)
+    for bad_values in [
+        serde_json::json!({ "values": { "primary_color": "red" } }),
+        serde_json::json!({ "values": { "theme_mode": "neon" } }),
+        serde_json::json!({ "values": { "unknown_key": "abc" } }),
+        serde_json::json!({ "values": { "logo_url": "javascript:alert(1)" } }),
+        serde_json::json!({ "values": { "max_items": 999 } }),
+    ] {
+        let res_bad = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri("/v1/site-settings")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(HEADER_API_KEY, &key_admin_a)
+                    .body(Body::from(bad_values.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_bad.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    // 6. Create a MANUAL webhook subscribed to section.updated, then PATCH values and verify webhook marked pending
+    let res_hook = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/webhooks")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_admin_a)
+                .body(Body::from(
+                    serde_json::json!({
+                        "name": "Site Settings Hook",
+                        "target_url": "https://api.cloudflare.com/client/v4/pages/webhooks/deploy_hooks/test-ss",
+                        "events": ["section.updated"],
+                        "trigger_mode": "MANUAL"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_hook.status(), StatusCode::CREATED);
+
+    let res_patch = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri("/v1/site-settings")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_admin_a)
+                .body(Body::from(
+                    serde_json::json!({
+                        "values": {
+                            "primary_color": "#0f172a",
+                            "logo_url": "https://cdn.example.com/logo.webp"
+                        }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_patch.status(), StatusCode::OK);
+    let patch_body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res_patch.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(patch_body["data"]["values"]["primary_color"], "#0f172a");
+    assert_eq!(patch_body["data"]["values"]["theme_mode"], "light");
+    assert_eq!(
+        patch_body["data"]["values"]["logo_url"],
+        "https://cdn.example.com/logo.webp"
+    );
+
+    // Give the spawned webhook task a brief moment to mark pending
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let res_hooks = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/webhooks")
+                .header(HEADER_API_KEY, &key_admin_a)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let hooks_body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res_hooks.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        hooks_body["data"][0]["pending_changes_count"]
+            .as_i64()
+            .unwrap_or(0)
+            >= 1
+    );
+
+    // 7. RLS isolation: Tenant B does not see Tenant A's site_settings
+    let res_b = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/site-settings")
+                .header(HEADER_API_KEY, &key_admin_b)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_b.status(), StatusCode::OK);
+    let body_b: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res_b.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(body_b["data"]["template_id"].is_null());
+
+    // 8. Blueprint import with `settings` preserves Tenant A's customized primary_color while merging new field default
+    let bp_import = serde_json::json!({
+        "schema_version": 1,
+        "mode": "SYNC_SCHEMA",
+        "include_content": true,
+        "overwrite_existing_content": false,
+        "sections": [
+            {
+                "section_key": "hero-ss",
+                "title": "Hero",
+                "fields_schema": [],
+                "status": "DRAFT"
+            }
+        ],
+        "settings": {
+            "template_id": "barber-modern",
+            "schema_version": 2,
+            "schema": [
+                {
+                    "key": "primary_color",
+                    "label": "Color primario",
+                    "type": "color",
+                    "group": "Colores",
+                    "default": "#1a73e8"
+                },
+                {
+                    "key": "accent_color",
+                    "label": "Color acento",
+                    "type": "color",
+                    "group": "Colores",
+                    "default": "#f59e0b"
+                }
+            ],
+            "values": {
+                "primary_color": "#ffffff"
+            }
+        }
+    });
+    let res_bp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/sections/import")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_platform_a)
+                .body(Body::from(bp_import.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_bp.status(), StatusCode::OK);
+
+    let res_after_bp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/site-settings")
+                .header(HEADER_API_KEY, &key_admin_a)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let after_bp_body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res_after_bp.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(after_bp_body["data"]["schema_version"], 2);
+    // Client customization preserved
+    assert_eq!(after_bp_body["data"]["values"]["primary_color"], "#0f172a");
+    // New field default merged
+    assert_eq!(after_bp_body["data"]["values"]["accent_color"], "#f59e0b");
+
+    // 9. SEO schema evolution: textarea, Unicode max_length, media_context whitelist, null image clear, and export/import roundtrip
+    let invalid_media_ctx_schema = serde_json::json!({
+        "template_id": "barber-modern",
+        "schema_version": 3,
+        "settings_schema": [
+            {
+                "key": "seo_og_image",
+                "label": "Imagen OG",
+                "type": "image",
+                "group": "SEO",
+                "media_context": "invalid_ctx"
+            }
+        ]
+    });
+    let res_bad_ctx = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/v1/site-settings/schema")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_platform_a)
+                .body(Body::from(invalid_media_ctx_schema.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_bad_ctx.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let seo_schema = serde_json::json!({
+        "template_id": "barber-modern",
+        "schema_version": 3,
+        "settings_schema": [
+            {
+                "key": "primary_color",
+                "label": "Color primario",
+                "type": "color",
+                "group": "Colores",
+                "default": "#1a73e8"
+            },
+            {
+                "key": "seo_default_description",
+                "label": "Descripción SEO",
+                "type": "textarea",
+                "group": "SEO",
+                "placeholder": "Resumen del sitio",
+                "help_text": "Recomendado: 120–155 caracteres para Google",
+                "max_length": 10
+            },
+            {
+                "key": "seo_og_image",
+                "label": "Imagen OG",
+                "type": "image",
+                "group": "SEO",
+                "media_context": "content"
+            }
+        ]
+    });
+    let res_seo_put = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/v1/site-settings/schema")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_platform_a)
+                .body(Body::from(seo_schema.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_seo_put.status(), StatusCode::OK);
+
+    // Multibyte Unicode string of 11 chars exceeds max_length: 10 -> 422
+    let res_unicode_err = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri("/v1/site-settings")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_admin_a)
+                .body(Body::from(
+                    serde_json::json!({
+                        "values": { "seo_default_description": "áéíóúñÁÉÍÓÚ" }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_unicode_err.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Valid 10-char multibyte textarea + valid image URL
+    let res_seo_patch = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri("/v1/site-settings")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_admin_a)
+                .body(Body::from(
+                    serde_json::json!({
+                        "values": {
+                            "seo_default_description": "áéíóúñÁÉÍÓ",
+                            "seo_og_image": "https://cdn.example.com/og-cover.webp"
+                        }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_seo_patch.status(), StatusCode::OK);
+
+    // Cleanly clear image to null without 422
+    let res_clear_img = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri("/v1/site-settings")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_admin_a)
+                .body(Body::from(
+                    serde_json::json!({
+                        "values": { "seo_og_image": null }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_clear_img.status(), StatusCode::OK);
+    let clear_body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res_clear_img.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(clear_body["data"]["values"]["seo_og_image"].is_null());
+
+    // Export blueprint and verify new metadata is preserved
+    let res_export = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/sections/export?include_content=false")
+                .header(HEADER_API_KEY, &key_platform_a)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_export.status(), StatusCode::OK);
+    let export_body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res_export.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let exported_schema = export_body["data"]["settings"]["schema"]
+        .as_array()
+        .unwrap();
+    assert_eq!(exported_schema[1]["type"], "textarea");
+    assert_eq!(
+        exported_schema[1]["help_text"],
+        "Recomendado: 120–155 caracteres para Google"
+    );
+    assert_eq!(exported_schema[1]["max_length"], 10);
+    assert_eq!(exported_schema[2]["media_context"], "content");
 }

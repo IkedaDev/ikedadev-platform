@@ -2,6 +2,7 @@ use crate::domain::models::{
     Article, ArticleRevision, ArticleSeo, ArticleStatus, ContentCategory, ContentTag, Gallery,
     GalleryItem, GallerySeo, GalleryStatus, ImportSectionsResult, PublishWebhook,
     SectionFieldDefinition, SectionImportMode, SectionStatus, SiteSection,
+    SiteSettingFieldDefinition, SiteSettings,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, Utc};
@@ -466,4 +467,26 @@ pub trait GalleryRepository: Send + Sync {
         gallery_id: Uuid,
         item_id: Uuid,
     ) -> Result<(), AppError>;
+}
+
+#[derive(Debug, Clone)]
+pub struct UpsertSiteSettingsData {
+    pub tenant_id: Uuid,
+    pub template_id: String,
+    pub schema_version: i32,
+    pub settings_schema: Vec<SiteSettingFieldDefinition>,
+    pub values: serde_json::Value,
+    pub updated_by: Option<Uuid>,
+}
+
+#[async_trait]
+pub trait SiteSettingsRepository: Send + Sync {
+    async fn find_by_tenant(&self, tenant_id: Uuid) -> Result<Option<SiteSettings>, AppError>;
+    async fn upsert(&self, data: UpsertSiteSettingsData) -> Result<SiteSettings, AppError>;
+    async fn update_values(
+        &self,
+        tenant_id: Uuid,
+        values: serde_json::Value,
+        updated_by: Option<Uuid>,
+    ) -> Result<SiteSettings, AppError>;
 }

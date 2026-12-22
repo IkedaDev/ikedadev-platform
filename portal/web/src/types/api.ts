@@ -950,11 +950,62 @@ export interface SiteSectionBlueprintItem {
   is_structure_locked?: boolean;
 }
 
+export type SiteSettingFieldType =
+  | 'color'
+  | 'select'
+  | 'boolean'
+  | 'text'
+  | 'textarea'
+  | 'number'
+  | 'image'
+  | 'url';
+
+export type SiteSettingMediaContext = 'branding' | 'content' | 'general';
+
+export interface SiteSettingOption {
+  value: string;
+  label: string;
+}
+
+export interface SiteSettingFieldDefinition {
+  key: string;
+  label: string;
+  type: SiteSettingFieldType;
+  group?: string;
+  default?: unknown;
+  placeholder?: string;
+  help_text?: string;
+  options?: SiteSettingOption[];
+  min?: number;
+  max?: number;
+  max_length?: number;
+  media_context?: SiteSettingMediaContext;
+}
+
+export interface SiteSettings {
+  tenant_id: string;
+  template_id: string | null;
+  schema_version: number;
+  settings_schema: SiteSettingFieldDefinition[];
+  values: Record<string, unknown>;
+  updated_by: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface SiteSettingsBlueprint {
+  template_id: string;
+  schema_version?: number;
+  schema: SiteSettingFieldDefinition[];
+  values?: Record<string, unknown> | null;
+}
+
 export interface SiteSectionBlueprint {
   schema_version: 1;
   template?: string;
   exported_at: string;
   sections: SiteSectionBlueprintItem[];
+  settings?: SiteSettingsBlueprint | null;
 }
 
 export interface ImportSectionsPayload {
@@ -962,8 +1013,9 @@ export interface ImportSectionsPayload {
   template?: string;
   mode: SectionImportMode;
   include_content: boolean;
-  overwrite_existing_content: false;
+  overwrite_existing_content: boolean;
   sections: SiteSectionBlueprintItem[];
+  settings?: SiteSettingsBlueprint | null;
 }
 
 export interface ImportSectionsResult {

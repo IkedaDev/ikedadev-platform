@@ -8,6 +8,7 @@ import {
   Globe,
   Layers,
   Lock,
+  Palette,
   Plus,
   RefreshCw,
   Send,
@@ -24,6 +25,7 @@ import { WebhooksTab } from '../components/content/WebhooksTab';
 import { SectionBlueprintImportDrawer } from '../components/sections/SectionBlueprintImportDrawer';
 import { SectionContentDrawer } from '../components/sections/SectionContentDrawer';
 import { SectionSchemaDrawer } from '../components/sections/SectionSchemaDrawer';
+import { SiteSettingsTab } from '../components/sections/SiteSettingsTab';
 import { PendingPublishBanner } from '../components/shared/PendingPublishBanner';
 import type { AuthUser, PublishWebhook, SectionStatus, SiteSection } from '../types/api';
 import {
@@ -42,10 +44,10 @@ export interface SiteSectionsViewProps {
   user: AuthUser;
 }
 
-type SectionsTab = 'sections' | 'webhooks';
+type SectionsTab = 'sections' | 'design' | 'webhooks';
 
 export function SiteSectionsView({ user }: SiteSectionsViewProps) {
-  const { can, isPlatformAdmin } = usePermissions(user);
+  const { can, canWriteMediaContext, isPlatformAdmin } = usePermissions(user);
   const canWrite = can('content:sections:write');
   const canPublish = can('content:sections:publish');
   const canUploadMedia = can('media:write');
@@ -59,6 +61,7 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
   const webhookRetryTimersRef = useRef<number[]>([]);
 
   const [tab, setTab] = useState<SectionsTab>('sections');
+  const [settingsRefreshKey, setSettingsRefreshKey] = useState(0);
   const [sections, setSections] = useState<SiteSection[]>([]);
   const [webhooks, setWebhooks] = useState<PublishWebhook[]>([]);
   const [webhooksLoading, setWebhooksLoading] = useState(false);
@@ -187,7 +190,10 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
       content: (
         <SectionBlueprintImportDrawer
           existingSections={sections}
-          onImported={() => void loadSections({ afterMutation: true })}
+          onImported={() => {
+            setSettingsRefreshKey((k) => k + 1);
+            void loadSections({ afterMutation: true });
+          }}
           onClose={() => closeDrawer(true)}
           onDirtyChange={(d) => {
             drawerDirtyRef.current = d;
@@ -500,18 +506,28 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
         scopeLabel="de tu sitio web"
       />
 
-      {canReadWebhooks && (
-        <div className="content-tabs" role="tablist" aria-label="Secciones de Mi Sitio Web">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'sections'}
-            className={`content-tab ${tab === 'sections' ? 'is-active' : ''}`}
-            onClick={() => setTab('sections')}
-          >
-            <Globe size={15} />
-            <span>Secciones</span>
-          </button>
+      <div className="content-tabs" role="tablist" aria-label="Secciones de Mi Sitio Web">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'sections'}
+          className={`content-tab ${tab === 'sections' ? 'is-active' : ''}`}
+          onClick={() => setTab('sections')}
+        >
+          <Globe size={15} />
+          <span>Secciones</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'design'}
+          className={`content-tab ${tab === 'design' ? 'is-active' : ''}`}
+          onClick={() => setTab('design')}
+        >
+          <Palette size={15} />
+          <span>Diseño y SEO</span>
+        </button>
+        {canReadWebhooks && (
           <button
             type="button"
             role="tab"
@@ -522,10 +538,19 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
             <Webhook size={15} />
             <span>Deploy Hooks (SSG)</span>
           </button>
-        </div>
-      )}
+        )}
+      </div>
 
-      {tab === 'webhooks' && canReadWebhooks ? (
+      {tab === 'design' ? (
+        <SiteSettingsTab
+          canPublish={canPublish}
+          canWriteMediaContext={canWriteMediaContext}
+          isPlatformAdmin={isPlatformAdmin}
+          refreshSignal={settingsRefreshKey}
+          onSaved={refreshWebhooksAfterMutation}
+          onOpenImportBlueprint={isPlatformAdmin ? openImportBlueprintDrawer : undefined}
+        />
+      ) : tab === 'webhooks' && canReadWebhooks ? (
         <WebhooksTab
           webhooks={webhooks}
           loading={webhooksLoading}

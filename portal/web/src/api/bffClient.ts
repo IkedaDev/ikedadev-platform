@@ -76,6 +76,8 @@ import type {
   SendEmailPayload,
   SiteSection,
   SiteSectionBlueprint,
+  SiteSettingFieldDefinition,
+  SiteSettings,
   SubscriptionLifecycleEvent,
   SubscriptionPlan,
   UpsertEmailProviderConfigPayload,
@@ -1536,6 +1538,38 @@ export const bffClient = {
     const res = await request<{ success: boolean; data: ImportSectionsResult }>(
       'POST',
       '/api/content/sections/import',
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  getSiteSettings: async (): Promise<SiteSettings> => {
+    const res = await request<{ success: boolean; data: SiteSettings }>(
+      'GET',
+      '/api/content/site-settings',
+    );
+    return res.data;
+  },
+
+  updateSiteSettings: async (payload: {
+    values: Record<string, unknown>;
+  }): Promise<SiteSettings> => {
+    const res = await request<{ success: boolean; data: SiteSettings }>(
+      'PATCH',
+      '/api/content/site-settings',
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  putSiteSettingsSchema: async (payload: {
+    template_id: string;
+    schema_version?: number;
+    settings_schema: SiteSettingFieldDefinition[];
+  }): Promise<SiteSettings> => {
+    const res = await request<{ success: boolean; data: SiteSettings }>(
+      'PUT',
+      '/api/content/site-settings/schema',
       { body: payload },
     );
     return res.data;

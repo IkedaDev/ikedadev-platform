@@ -320,9 +320,13 @@ pub async fn export_sections(
     Query(query): Query<ExportSectionsQuery>,
 ) -> Result<ApiResponse<SiteSectionBlueprint>, AppError> {
     let include_content = query.include_content.unwrap_or(true);
-    let blueprint =
-        section_use_cases::export_sections(state.section_repo.as_ref(), &ctx, include_content)
-            .await?;
+    let blueprint = section_use_cases::export_sections(
+        state.section_repo.as_ref(),
+        state.site_settings_repo.as_ref(),
+        &ctx,
+        include_content,
+    )
+    .await?;
     Ok(ApiResponse::ok(blueprint))
 }
 
@@ -344,6 +348,7 @@ pub async fn import_sections(
 ) -> Result<ApiResponse<ImportSectionsResult>, AppError> {
     let result = section_use_cases::import_sections(
         state.section_repo.as_ref(),
+        state.site_settings_repo.as_ref(),
         state.webhook_repo.clone(),
         state.webhook_scheduler.clone(),
         &ctx,

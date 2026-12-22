@@ -2,9 +2,11 @@ import { AlertTriangle, FileJson, Layers, Upload } from 'lucide-react';
 import { useMemo, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
 import { BffApiError, bffClient } from '../../api/bffClient';
 import type {
+  SectionFieldDefinition,
   SectionImportMode,
   SiteSection,
   SiteSectionBlueprintItem,
+  SiteSettingsBlueprint,
 } from '../../types/api';
 import { Button, Checkbox, Select, StatusBadge, Textarea, useToast } from '../../ui';
 
@@ -19,6 +21,7 @@ interface ParsedBlueprintPreview {
   schemaVersion: number;
   template?: string;
   sections: SiteSectionBlueprintItem[];
+  settings?: SiteSettingsBlueprint;
 }
 
 function normalizeKeyForCompare(raw: string): string {
@@ -113,14 +116,94 @@ function parseBlueprintJson(
   const template =
     typeof obj.template === 'string' && obj.template.trim() ? obj.template.trim() : undefined;
 
+  let settings: SiteSettingsBlueprint | undefined;
+  if (obj.settings && typeof obj.settings === 'object' && !Array.isArray(obj.settings)) {
+    const sObj = obj.settings as Record<string, unknown>;
+    const rawTemplateId =
+      typeof sObj.template_id === 'string' && sObj.template_id.trim()
+        ? sObj.template_id.trim()
+        : template ?? 'default';
+    const rawSchema = Array.isArray(sObj.schema)
+      ? sObj.schema
+      : Array.isArray(sObj.settings_schema)
+        ? sObj.settings_schema
+        : [];
+    settings = {
+      template_id: rawTemplateId,
+      ...(typeof sObj.schema_version === 'number' ? { schema_version: sObj.schema_version } : {}),
+      schema: rawSchema as SiteSettingsBlueprint['schema'],
+      ...(sObj.values && typeof sObj.values === 'object' && !Array.isArray(sObj.values)
+        ? { values: sObj.values as Record<string, unknown> }
+        : {}),
+    };
+  }
+
   return {
     ok: true,
     data: {
       schemaVersion,
       template,
       sections,
+      ...(settings ? { settings } : {}),
     },
   };
+}
+
+type ContentImportStrategy = 'PLACEHOLDERS' | 'REAL_VALUES' | 'NONE';
+
+function valueToPlaceholder(raw: unknown): string | undefined {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    return trimmed ? trimmed.slice(0, 255) : undefined;
+  }
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return String(raw).slice(0, 255);
+  }
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const html = (raw as Record<string, unknown>).html;
+    if (typeof html === 'string') {
+      const plain = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+      return plain ? plain.slice(0, 255) : undefined;
+    }
+  }
+  return undefined;
+}
+
+function applyContentAsPlaceholders(
+  fields: SectionFieldDefinition[],
+  content: Record<string, unknown> | null | undefined,
+): SectionFieldDefinition[] {
+  if (!content) return fields;
+  return fields.map((field) => {
+    const rawVal = content[field.key];
+    if (field.type === 'repeater' && Array.isArray(field.fields)) {
+      const firstItem =
+        Array.isArray(rawVal) &&
+        rawVal.length > 0 &&
+        rawVal[0] &&
+        typeof rawVal[0] === 'object' &&
+        !Array.isArray(rawVal[0])
+          ? (rawVal[0] as Record<string, unknown>)
+          : null;
+      return {
+        ...field,
+        fields: applyContentAsPlaceholders(field.fields, firstItem),
+      };
+    }
+
+    if (field.placeholder && field.placeholder.trim().length > 0) {
+      return field;
+    }
+
+    const example = valueToPlaceholder(rawVal);
+    if (!example) {
+      return field;
+    }
+    return {
+      ...field,
+      placeholder: example,
+    };
+  });
 }
 
 export function SectionBlueprintImportDrawer({
@@ -136,7 +219,8 @@ export function SectionBlueprintImportDrawer({
   const [fileName, setFileName] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [mode, setMode] = useState<SectionImportMode>('CREATE_ONLY');
-  const [includeContent, setIncludeContent] = useState(true);
+  const [contentStrategy, setContentStrategy] = useState<ContentImportStrategy>('PLACEHOLDERS');
+  const [overwriteExistingContent, setOverwriteExistingContent] = useState(false);
   const [importing, setImporting] = useState(false);
 
   const existingKeys = useMemo(
@@ -201,14 +285,25 @@ export function SectionBlueprintImportDrawer({
 
     setImporting(true);
     try {
+      const preparedSections =
+        contentStrategy === 'PLACEHOLDERS'
+          ? parsedResult.data.sections.map((sec) => ({
+              ...sec,
+              fields_schema: applyContentAsPlaceholders(sec.fields_schema, sec.content),
+              content: undefined,
+            }))
+          : parsedResult.data.sections;
+
+      const useRealValues = contentStrategy === 'REAL_VALUES';
       const result = await bffClient.importSiteSectionsBlueprint({
         schema_version: parsedResult.data.schemaVersion,
         ...(parsedResult.data.template ? { template: parsedResult.data.template } : {}),
         mode,
-        include_content: includeContent,
-        // Portal UI always preserves live client content on existing sections
-        overwrite_existing_content: false,
-        sections: parsedResult.data.sections,
+        include_content: useRealValues,
+        overwrite_existing_content:
+          useRealValues && mode === 'SYNC_SCHEMA' ? overwriteExistingContent : false,
+        sections: preparedSections,
+        ...(parsedResult.data.settings ? { settings: parsedResult.data.settings } : {}),
       });
 
       toast.success(
@@ -320,8 +415,24 @@ export function SectionBlueprintImportDrawer({
                     </span>
                   </div>
                   <StatusBadge
-                    label={exists ? (mode === 'SYNC_SCHEMA' ? 'Actualizar estructura' : 'Omitir (existe)') : 'Nueva'}
-                    tone={exists ? (mode === 'SYNC_SCHEMA' ? 'blue' : 'gray') : 'green'}
+                    label={
+                      exists
+                        ? mode === 'SYNC_SCHEMA'
+                          ? contentStrategy === 'REAL_VALUES' && overwriteExistingContent
+                            ? 'Actualizar estructura y contenido'
+                            : 'Actualizar estructura'
+                          : 'Omitir (existe)'
+                        : 'Nueva'
+                    }
+                    tone={
+                      exists
+                        ? mode === 'SYNC_SCHEMA'
+                          ? contentStrategy === 'REAL_VALUES' && overwriteExistingContent
+                            ? 'amber'
+                            : 'blue'
+                          : 'gray'
+                        : 'green'
+                    }
                   />
                 </li>
               );
@@ -334,22 +445,66 @@ export function SectionBlueprintImportDrawer({
         <Select
           label="Modo de importación"
           value={mode}
-          onChange={(e) => setMode(e.target.value as SectionImportMode)}
+          onChange={(e) => {
+            const nextMode = e.target.value as SectionImportMode;
+            setMode(nextMode);
+            if (nextMode !== 'SYNC_SCHEMA') {
+              setOverwriteExistingContent(false);
+            }
+          }}
           disabled={importing}
         >
           <option value="CREATE_ONLY">Solo crear faltantes (CREATE_ONLY)</option>
           <option value="SYNC_SCHEMA">
-            Sincronizar estructura sin perder contenido (SYNC_SCHEMA)
+            Sincronizar secciones existentes y crear faltantes (SYNC_SCHEMA)
           </option>
         </Select>
 
-        <Checkbox
-          label="Incluir contenido inicial de ejemplo (solo para secciones nuevas)"
-          description="Las secciones que ya existen en el negocio conservarán siempre su contenido actual intacto."
-          checked={includeContent}
-          onChange={(e) => setIncludeContent(e.target.checked)}
+        <Select
+          label="Uso del contenido (content) del JSON"
+          value={contentStrategy}
+          onChange={(e) => {
+            const next = e.target.value as ContentImportStrategy;
+            setContentStrategy(next);
+            if (next !== 'REAL_VALUES') {
+              setOverwriteExistingContent(false);
+            }
+          }}
           disabled={importing}
-        />
+          hint={
+            contentStrategy === 'PLACEHOLDERS'
+              ? 'Deja el contenido real vacío y muestra los textos del JSON como valores de ejemplo (placeholders) en cada campo.'
+              : contentStrategy === 'REAL_VALUES'
+                ? 'Guarda los valores de "content" del JSON directamente como contenido real en las secciones nuevas.'
+                : 'Ignora el bloque "content" del JSON e importa únicamente la estructura de campos.'
+          }
+        >
+          <option value="PLACEHOLDERS">Usar como valores de ejemplo (placeholders)</option>
+          <option value="REAL_VALUES">Usar como valores reales</option>
+          <option value="NONE">Ignorar contenido (solo estructura)</option>
+        </Select>
+
+        {mode === 'SYNC_SCHEMA' && contentStrategy === 'REAL_VALUES' && (
+          <div className="stack-sm">
+            <Checkbox
+              label="Aplicar también los valores del JSON en secciones existentes (sobrescribir contenido)"
+              description="Reemplaza el contenido actual de las secciones que ya existen en el negocio por los valores reales del JSON."
+              checked={overwriteExistingContent}
+              onChange={(e) => setOverwriteExistingContent(e.target.checked)}
+              disabled={importing}
+            />
+            {overwriteExistingContent && (
+              <div className="alert-banner alert-warning" role="alert">
+                <AlertTriangle size={16} aria-hidden="true" />
+                <span className="text-sm">
+                  Atención: esta opción reemplazará el contenido actual de las secciones existentes
+                  que coincidan con el JSON. Las secciones del negocio que no estén en el archivo no
+                  se verán afectadas.
+                </span>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="row-end row-wrap gap-sm">

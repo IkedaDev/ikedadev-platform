@@ -11,6 +11,7 @@ import type {
   PreviewArticle,
   SectionStatus,
   SiteSection,
+  SiteSettings,
 } from '../types/content.js';
 import type {
   ConditionalResult,
@@ -106,6 +107,22 @@ export class ContentModule {
       service: 'content',
       method: 'GET',
       path: `/v1/sections/by-key/${encodedKey}`,
+      options,
+    });
+  }
+
+  /**
+   * Retrieves the active tenant's schema-driven template design settings (`GET /v1/site-settings`).
+   *
+   * Supports conditional requests via `options.ifNoneMatch` (`ETag` / `304 Not Modified`).
+   */
+  public async getSiteSettings<
+    TValues extends Record<string, unknown> = Record<string, unknown>,
+  >(options?: RequestOptions): Promise<ConditionalResult<SiteSettings<TValues>>> {
+    return this.http.requestConditional<SiteSettings<TValues>>({
+      service: 'content',
+      method: 'GET',
+      path: '/v1/site-settings',
       options,
     });
   }

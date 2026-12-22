@@ -4554,3 +4554,258 @@ describe('Site Sections Blueprint Export/Import (platform:admin only, Zod, AUDIT
     }
   });
 });
+
+describe('Site Settings BFF Security (/api/content/site-settings*)', () => {
+  function mountSiteSettingsApp(roles: string[], features: string[] = ['site_sections']) {
+    const app = new Hono();
+    app.use('/api/content/*', async (c, next) => {
+      c.set('tenantId' as never, TENANT_A_ID as never);
+      c.set('roles' as never, roles as never);
+      c.set('features' as never, features as never);
+      c.set('authMethod' as never, 'session' as never);
+      c.set('authorization' as never, 'Bearer site-settings-jwt' as never);
+      await next();
+    });
+    app.route('/api/content', contentRoutes);
+    return app;
+  }
+
+  it('returns 403 MODULE_DISABLED when site_sections feature is disabled', async () => {
+    let fetchCalled = false;
+    globalThis.fetch = (async () => {
+      fetchCalled = true;
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch;
+
+    const app = mountSiteSettingsApp(['platform:admin'], ['blog']);
+    const getRes = await app.request('/api/content/site-settings');
+    assert.equal(getRes.status, 403);
+    const body = (await getRes.json()) as { code?: string };
+    assert.equal(body.code, 'MODULE_DISABLED');
+
+    const patchRes = await app.request('/api/content/site-settings', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ values: { primary_color: '#112233' } }),
+    });
+    assert.equal(patchRes.status, 403);
+
+    const putRes = await app.request('/api/content/site-settings/schema', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ template_id: 'tpl', settings_schema: [] }),
+    });
+    assert.equal(putRes.status, 403);
+    assert.equal(fetchCalled, false);
+  });
+
+  it('enforces RBAC: staff without publish blocked on PATCH; tenant:admin blocked on PUT schema', async () => {
+    let fetchCalled = false;
+    globalThis.fetch = (async () => {
+      fetchCalled = true;
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch;
+
+    const staffApp = mountSiteSettingsApp(['tenant:member', 'content:sections:write']);
+    const staffPatch = await staffApp.request('/api/content/site-settings', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ values: { primary_color: '#112233' } }),
+    });
+    assert.equal(staffPatch.status, 403);
+
+    const tenantAdminApp = mountSiteSettingsApp(['tenant:admin']);
+    const adminPutSchema = await tenantAdminApp.request('/api/content/site-settings/schema', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ template_id: 'tpl', settings_schema: [] }),
+    });
+    assert.equal(adminPutSchema.status, 403);
+    assert.equal(fetchCalled, false);
+  });
+
+  it('forwards exclusively Authorization Bearer (zero X-Api-Key) and emits AUDIT on PATCH & PUT schema', async () => {
+    const capturedCalls: Array<{ url: string; method: string; headers: Record<string, string> }> =
+      [];
+    const auditEvents: Array<{ event_name: string; properties?: Record<string, unknown> }> = [];
+    const origEmit = telemetryClient.emitAuditEventAsync;
+    telemetryClient.emitAuditEventAsync = ((payload) => {
+      auditEvents.push(payload);
+    }) as typeof telemetryClient.emitAuditEventAsync;
+
+    try {
+      globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+        capturedCalls.push({
+          url: String(input),
+          method: init?.method ?? 'GET',
+          headers: (init?.headers ?? {}) as Record<string, string>,
+        });
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              tenant_id: TENANT_A_ID,
+              template_id: 'barber-v1',
+              schema_version: 1,
+              settings_schema: [],
+              values: { primary_color: '#112233' },
+              updated_by: null,
+              created_at: null,
+              updated_at: null,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }) as typeof fetch;
+
+      const platformApp = mountSiteSettingsApp(['platform:admin']);
+
+      const putRes = await platformApp.request('/api/content/site-settings/schema', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          template_id: 'barber-v1',
+          schema_version: 1,
+          settings_schema: [
+            {
+              key: 'primary_color',
+              label: 'Color primario',
+              type: 'color',
+              group: 'Colores',
+              default: '#112233',
+            },
+          ],
+        }),
+      });
+      assert.equal(putRes.status, 200);
+
+      const patchRes = await platformApp.request('/api/content/site-settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ values: { primary_color: '#0f172a' } }),
+      });
+      assert.equal(patchRes.status, 200);
+
+      assert.equal(capturedCalls.length, 2);
+      for (const call of capturedCalls) {
+        assert.equal(call.headers['Authorization'], 'Bearer site-settings-jwt');
+        assert.equal(
+          Object.keys(call.headers).some((k) => k.toLowerCase() === 'x-api-key'),
+          false,
+        );
+      }
+      assert.equal(auditEvents.length, 2);
+      assert.equal(auditEvents[0]?.event_name, 'content.site_settings.schema_updated');
+      assert.equal(auditEvents[1]?.event_name, 'content.site_settings.updated');
+    } finally {
+      telemetryClient.emitAuditEventAsync = origEmit;
+    }
+  });
+
+  it('validates textarea and optional UX metadata (placeholder, help_text, max_length, media_context) via Zod', async () => {
+    let fetchCalls = 0;
+    let lastBody = '';
+    const origEmit = telemetryClient.emitAuditEventAsync;
+    telemetryClient.emitAuditEventAsync = (() => {}) as typeof telemetryClient.emitAuditEventAsync;
+    try {
+      globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+        fetchCalls += 1;
+        lastBody = String(init?.body ?? '');
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              tenant_id: TENANT_A_ID,
+              template_id: 'seo-v1',
+              schema_version: 2,
+              settings_schema: [],
+              values: {},
+              updated_by: null,
+              created_at: null,
+              updated_at: null,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }) as typeof fetch;
+
+      const platformApp = mountSiteSettingsApp(['platform:admin']);
+
+      // Invalid media_context rejected by Zod with 422 before hitting upstream
+      const badMediaCtxRes = await platformApp.request('/api/content/site-settings/schema', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          template_id: 'seo-v1',
+          settings_schema: [
+            {
+              key: 'seo_og_image',
+              label: 'Imagen OG',
+              type: 'image',
+              media_context: 'avatars',
+            },
+          ],
+        }),
+      });
+      assert.equal(badMediaCtxRes.status, 422);
+      assert.equal(fetchCalls, 0);
+
+      // Invalid max_length (> 5000) rejected with 422
+      const badMaxLenRes = await platformApp.request('/api/content/site-settings/schema', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          template_id: 'seo-v1',
+          settings_schema: [
+            {
+              key: 'seo_default_description',
+              label: 'Descripción SEO',
+              type: 'textarea',
+              max_length: 9999,
+            },
+          ],
+        }),
+      });
+      assert.equal(badMaxLenRes.status, 422);
+      assert.equal(fetchCalls, 0);
+
+      // Valid textarea + image with media_context passes Zod and forwards metadata
+      const validRes = await platformApp.request('/api/content/site-settings/schema', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          template_id: 'seo-v1',
+          schema_version: 2,
+          settings_schema: [
+            {
+              key: 'seo_default_description',
+              label: 'Descripción SEO',
+              type: 'textarea',
+              group: 'SEO',
+              placeholder: 'Describe tu negocio',
+              help_text: 'Recomendado: 120–155 caracteres para Google',
+              max_length: 160,
+            },
+            {
+              key: 'seo_og_image',
+              label: 'Imagen OG',
+              type: 'image',
+              group: 'SEO',
+              media_context: 'content',
+            },
+          ],
+        }),
+      });
+      assert.equal(validRes.status, 200);
+      assert.equal(fetchCalls, 1);
+      const forwarded = JSON.parse(lastBody) as {
+        settings_schema: Array<{ type: string; media_context?: string; max_length?: number }>;
+      };
+      assert.equal(forwarded.settings_schema[0]?.type, 'textarea');
+      assert.equal(forwarded.settings_schema[0]?.max_length, 160);
+      assert.equal(forwarded.settings_schema[1]?.media_context, 'content');
+    } finally {
+      telemetryClient.emitAuditEventAsync = origEmit;
+    }
+  });
+});

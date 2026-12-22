@@ -2944,6 +2944,7 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
     let repo = MockSectionRepo {
         section: Mutex::new(existing),
     };
+    let settings_repo = MockSiteSettingsRepo::default();
     let webhook_repo = Arc::new(MockWebhookRepo);
     let scheduler = Arc::new(ikeda_core::webhooks::InMemoryWebhookScheduler::new(
         Arc::new(|_| Box::pin(async {})),
@@ -2962,7 +2963,8 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
             .with_scopes(scopes)
             .with_enabled_features(["site_sections"]);
         assert!(matches!(
-            section_use_cases::export_sections(&repo, &non_platform_ctx, true).await,
+            section_use_cases::export_sections(&repo, &settings_repo, &non_platform_ctx, true)
+                .await,
             Err(AppError::Forbidden(_))
         ));
         let cmd = ImportSectionsCommand {
@@ -2981,10 +2983,12 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
                 status: SectionStatus::Draft,
                 is_structure_locked: true,
             }],
+            settings: None,
         };
         assert!(matches!(
             section_use_cases::import_sections(
                 &repo,
+                &settings_repo,
                 webhook_repo.clone(),
                 scheduler.clone(),
                 &non_platform_ctx,
@@ -3001,21 +3005,24 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
         .with_enabled_features(["site_sections"]);
 
     // 2. Export works with and without content
-    let exported_with = section_use_cases::export_sections(&repo, &platform_ctx, true)
-        .await
-        .unwrap();
+    let exported_with =
+        section_use_cases::export_sections(&repo, &settings_repo, &platform_ctx, true)
+            .await
+            .unwrap();
     assert_eq!(exported_with.schema_version, 1);
     assert_eq!(exported_with.sections.len(), 1);
     assert!(exported_with.sections[0].content.is_some());
 
-    let exported_without = section_use_cases::export_sections(&repo, &platform_ctx, false)
-        .await
-        .unwrap();
+    let exported_without =
+        section_use_cases::export_sections(&repo, &settings_repo, &platform_ctx, false)
+            .await
+            .unwrap();
     assert!(exported_without.sections[0].content.is_none());
 
     // 3. Invalid schema_version -> 422
     let bad_version = section_use_cases::import_sections(
         &repo,
+        &settings_repo,
         webhook_repo.clone(),
         scheduler.clone(),
         &platform_ctx,
@@ -3026,6 +3033,7 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
             include_content: true,
             overwrite_existing_content: false,
             sections: vec![],
+            settings: None,
         },
         false,
     )
@@ -3038,6 +3046,7 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
     // 4. Duplicate section_key in same blueprint -> 422
     let dup_key = section_use_cases::import_sections(
         &repo,
+        &settings_repo,
         webhook_repo.clone(),
         scheduler.clone(),
         &platform_ctx,
@@ -3069,6 +3078,7 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
                     is_structure_locked: true,
                 },
             ],
+            settings: None,
         },
         false,
     )
@@ -3078,6 +3088,7 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
     // 5. Unsafe javascript: URL -> 422
     let bad_url = section_use_cases::import_sections(
         &repo,
+        &settings_repo,
         webhook_repo.clone(),
         scheduler.clone(),
         &platform_ctx,
@@ -3105,6 +3116,7 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
                 status: SectionStatus::Draft,
                 is_structure_locked: true,
             }],
+            settings: None,
         },
         false,
     )
@@ -3114,6 +3126,7 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
     // 6. CREATE_ONLY skips existing 'hero' and creates 'faq' (sanitizing richtext XSS)
     let create_only = section_use_cases::import_sections(
         &repo,
+        &settings_repo,
         webhook_repo.clone(),
         scheduler.clone(),
         &platform_ctx,
@@ -3155,6 +3168,7 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
                     is_structure_locked: true,
                 },
             ],
+            settings: None,
         },
         false,
     )
@@ -3168,6 +3182,7 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
     // 7. SYNC_SCHEMA updates fields_schema & title of 'hero' while preserving live client content
     let sync_res = section_use_cases::import_sections(
         &repo,
+        &settings_repo,
         webhook_repo.clone(),
         scheduler.clone(),
         &platform_ctx,
@@ -3206,6 +3221,7 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
                 status: SectionStatus::Draft,
                 is_structure_locked: true,
             }],
+            settings: None,
         },
         false,
     )
@@ -3219,4 +3235,605 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
     assert_eq!(synced.fields_schema.len(), 2);
     assert_eq!(synced.content, original_content);
     assert_eq!(synced.status, SectionStatus::Published);
+}
+
+#[derive(Default)]
+struct MockSiteSettingsRepo {
+    inner: Mutex<Option<crate::domain::models::SiteSettings>>,
+}
+
+#[async_trait]
+impl crate::domain::ports::SiteSettingsRepository for MockSiteSettingsRepo {
+    async fn find_by_tenant(
+        &self,
+        tenant_id: Uuid,
+    ) -> Result<Option<crate::domain::models::SiteSettings>, AppError> {
+        let guard = self.inner.lock().unwrap();
+        Ok(guard.as_ref().filter(|s| s.tenant_id == tenant_id).cloned())
+    }
+
+    async fn upsert(
+        &self,
+        data: crate::domain::ports::UpsertSiteSettingsData,
+    ) -> Result<crate::domain::models::SiteSettings, AppError> {
+        let now = chrono::Utc::now();
+        let settings = crate::domain::models::SiteSettings {
+            tenant_id: data.tenant_id,
+            template_id: Some(data.template_id),
+            schema_version: data.schema_version,
+            settings_schema: data.settings_schema,
+            values: data.values,
+            updated_by: data.updated_by,
+            created_at: Some(now),
+            updated_at: Some(now),
+        };
+        *self.inner.lock().unwrap() = Some(settings.clone());
+        Ok(settings)
+    }
+
+    async fn update_values(
+        &self,
+        tenant_id: Uuid,
+        values: serde_json::Value,
+        updated_by: Option<Uuid>,
+    ) -> Result<crate::domain::models::SiteSettings, AppError> {
+        let mut guard = self.inner.lock().unwrap();
+        let Some(ref mut current) = *guard else {
+            return Err(AppError::UnprocessableEntity {
+                message: "No site_settings schema is configured".to_string(),
+                errors: Vec::new(),
+            });
+        };
+        if current.tenant_id != tenant_id {
+            return Err(AppError::NotFound("Not found".to_string()));
+        }
+        current.values = values;
+        current.updated_by = updated_by;
+        current.updated_at = Some(chrono::Utc::now());
+        Ok(current.clone())
+    }
+}
+
+#[tokio::test]
+async fn site_settings_partial_merge_clearing_and_validation() {
+    use crate::application::use_cases::{
+        site_settings_use_cases, PatchSiteSettingsCommand, PutSiteSettingsSchemaCommand,
+    };
+    use crate::domain::models::{
+        SiteSettingFieldDefinition, SiteSettingFieldType, SiteSettingOption,
+    };
+
+    let tenant_id = Uuid::new_v4();
+    let repo = MockSiteSettingsRepo::default();
+    let webhook_repo = Arc::new(MockWebhookRepo);
+    let scheduler = Arc::new(ikeda_core::webhooks::InMemoryWebhookScheduler::new(
+        Arc::new(|_| Box::pin(async {})),
+        None,
+    ));
+
+    let platform_ctx = TenantContext::new(tenant_id)
+        .with_scopes(vec!["platform:admin".to_string()])
+        .with_enabled_features(["site_sections"]);
+    let admin_ctx = TenantContext::new(tenant_id)
+        .with_scopes(vec!["tenant:admin".to_string()])
+        .with_enabled_features(["site_sections"]);
+
+    let schema = vec![
+        SiteSettingFieldDefinition {
+            key: "primary_color".to_string(),
+            label: "Color primario".to_string(),
+            field_type: SiteSettingFieldType::Color,
+            group: Some("Colores".to_string()),
+            default: Some(serde_json::json!("#1a73e8")),
+            placeholder: None,
+            help_text: None,
+            options: None,
+            min: None,
+            max: None,
+            max_length: None,
+            media_context: None,
+        },
+        SiteSettingFieldDefinition {
+            key: "theme_mode".to_string(),
+            label: "Tema".to_string(),
+            field_type: SiteSettingFieldType::Select,
+            group: Some("Apariencia".to_string()),
+            default: Some(serde_json::json!("light")),
+            placeholder: None,
+            help_text: None,
+            options: Some(vec![
+                SiteSettingOption {
+                    value: "light".to_string(),
+                    label: "Claro".to_string(),
+                },
+                SiteSettingOption {
+                    value: "dark".to_string(),
+                    label: "Oscuro".to_string(),
+                },
+            ]),
+            min: None,
+            max: None,
+            max_length: None,
+            media_context: None,
+        },
+        SiteSettingFieldDefinition {
+            key: "logo_url".to_string(),
+            label: "Logo".to_string(),
+            field_type: SiteSettingFieldType::Image,
+            group: Some("Marca".to_string()),
+            default: None,
+            placeholder: None,
+            help_text: None,
+            options: None,
+            min: None,
+            max: None,
+            max_length: None,
+            media_context: None,
+        },
+        SiteSettingFieldDefinition {
+            key: "tagline".to_string(),
+            label: "Eslogan".to_string(),
+            field_type: SiteSettingFieldType::Text,
+            group: Some("Marca".to_string()),
+            default: None,
+            placeholder: None,
+            help_text: None,
+            options: None,
+            min: None,
+            max: None,
+            max_length: Some(80),
+            media_context: None,
+        },
+    ];
+
+    let created = site_settings_use_cases::put_site_settings_schema(
+        &repo,
+        &platform_ctx,
+        PutSiteSettingsSchemaCommand {
+            template_id: "portfolio/minimal".to_string(),
+            schema_version: Some(1),
+            settings_schema: schema,
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(created.template_id.as_deref(), Some("portfolio/minimal"));
+    assert_eq!(created.values["primary_color"], "#1a73e8");
+    assert_eq!(created.values["theme_mode"], "light");
+
+    // Reject path-traversal / malformed template_id values
+    for bad_tpl in ["/leading", "trailing/", "a//b", "../etc"] {
+        let err_tpl = site_settings_use_cases::put_site_settings_schema(
+            &repo,
+            &platform_ctx,
+            PutSiteSettingsSchemaCommand {
+                template_id: bad_tpl.to_string(),
+                schema_version: Some(1),
+                settings_schema: vec![],
+            },
+            false,
+        )
+        .await;
+        assert!(matches!(err_tpl, Err(AppError::UnprocessableEntity { .. })));
+    }
+
+    let patched = site_settings_use_cases::patch_site_settings(
+        &repo,
+        webhook_repo.clone(),
+        scheduler.clone(),
+        &admin_ctx,
+        PatchSiteSettingsCommand {
+            values: serde_json::json!({
+                "primary_color": "#0f0",
+                "logo_url": "http://localhost:8087/v1/media/local/logo.webp",
+                "tagline": "Tu estilo"
+            }),
+        },
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(patched.values["primary_color"], "#0f0");
+    assert_eq!(patched.values["theme_mode"], "light");
+    assert_eq!(
+        patched.values["logo_url"],
+        "http://localhost:8087/v1/media/local/logo.webp"
+    );
+
+    let cleared = site_settings_use_cases::patch_site_settings(
+        &repo,
+        webhook_repo.clone(),
+        scheduler.clone(),
+        &admin_ctx,
+        PatchSiteSettingsCommand {
+            values: serde_json::json!({
+                "logo_url": "",
+                "tagline": null
+            }),
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(cleared.values["logo_url"].is_null());
+    assert!(cleared.values["tagline"].is_null());
+    assert_eq!(cleared.values["primary_color"], "#0f0");
+
+    let err_http = site_settings_use_cases::patch_site_settings(
+        &repo,
+        webhook_repo.clone(),
+        scheduler.clone(),
+        &admin_ctx,
+        PatchSiteSettingsCommand {
+            values: serde_json::json!({
+                "logo_url": "http://localhost:8087/v1/media/local/logo.webp"
+            }),
+        },
+        false,
+    )
+    .await;
+    assert!(matches!(
+        err_http,
+        Err(AppError::UnprocessableEntity { .. })
+    ));
+
+    // MODULE_DISABLED when site_sections feature is off
+    let disabled_ctx = TenantContext::new(tenant_id)
+        .with_scopes(vec!["platform:admin".to_string()])
+        .with_enabled_features(["blog"]);
+    assert!(matches!(
+        site_settings_use_cases::get_site_settings(&repo, &disabled_ctx).await,
+        Err(AppError::ModuleDisabled(_))
+    ));
+    assert!(matches!(
+        site_settings_use_cases::put_site_settings_schema(
+            &repo,
+            &disabled_ctx,
+            PutSiteSettingsSchemaCommand {
+                template_id: "t1".to_string(),
+                schema_version: Some(1),
+                settings_schema: vec![],
+            },
+            false,
+        )
+        .await,
+        Err(AppError::ModuleDisabled(_))
+    ));
+    assert!(matches!(
+        site_settings_use_cases::patch_site_settings(
+            &repo,
+            webhook_repo,
+            scheduler,
+            &disabled_ctx,
+            PatchSiteSettingsCommand {
+                values: serde_json::json!({}),
+            },
+            false,
+        )
+        .await,
+        Err(AppError::ModuleDisabled(_))
+    ));
+}
+
+#[tokio::test]
+async fn site_settings_textarea_unicode_max_length_media_context_and_blueprint_roundtrip() {
+    use crate::application::use_cases::{
+        section_use_cases, site_settings_use_cases, ImportSectionsCommand,
+        PatchSiteSettingsCommand, PutSiteSettingsSchemaCommand,
+    };
+    use crate::domain::models::{
+        SectionImportMode, SiteSectionBlueprintItem, SiteSettingFieldDefinition,
+        SiteSettingFieldType,
+    };
+
+    let tenant_id = Uuid::new_v4();
+    let section_repo = MockSectionRepo {
+        section: Mutex::new(sample_section(
+            tenant_id,
+            crate::domain::models::SectionStatus::Published,
+            true,
+        )),
+    };
+    let settings_repo = MockSiteSettingsRepo::default();
+    let webhook_repo = Arc::new(MockWebhookRepo);
+    let scheduler = Arc::new(ikeda_core::webhooks::InMemoryWebhookScheduler::new(
+        Arc::new(|_| Box::pin(async {})),
+        None,
+    ));
+
+    let platform_ctx = TenantContext::new(tenant_id)
+        .with_scopes(vec!["platform:admin".to_string()])
+        .with_enabled_features(["site_sections"]);
+    let admin_ctx = TenantContext::new(tenant_id)
+        .with_scopes(vec!["tenant:admin".to_string()])
+        .with_enabled_features(["site_sections"]);
+
+    // 1. Reject invalid media_context with 422
+    let bad_media_ctx = site_settings_use_cases::put_site_settings_schema(
+        &settings_repo,
+        &platform_ctx,
+        PutSiteSettingsSchemaCommand {
+            template_id: "seo-tpl".to_string(),
+            schema_version: Some(1),
+            settings_schema: vec![SiteSettingFieldDefinition {
+                key: "seo_og_image".to_string(),
+                label: "Imagen OG".to_string(),
+                field_type: SiteSettingFieldType::Image,
+                group: Some("SEO".to_string()),
+                default: None,
+                placeholder: None,
+                help_text: None,
+                options: None,
+                min: None,
+                max: None,
+                max_length: None,
+                media_context: Some("avatars".to_string()),
+            }],
+        },
+        false,
+    )
+    .await;
+    assert!(matches!(
+        bad_media_ctx,
+        Err(AppError::UnprocessableEntity { .. })
+    ));
+
+    // 2. Reject textarea default exceeding max_length (Unicode char count)
+    let bad_default = site_settings_use_cases::put_site_settings_schema(
+        &settings_repo,
+        &platform_ctx,
+        PutSiteSettingsSchemaCommand {
+            template_id: "seo-tpl".to_string(),
+            schema_version: Some(1),
+            settings_schema: vec![SiteSettingFieldDefinition {
+                key: "seo_default_description".to_string(),
+                label: "Descripción SEO".to_string(),
+                field_type: SiteSettingFieldType::Textarea,
+                group: Some("SEO".to_string()),
+                default: Some(serde_json::json!("áéíóúñ")), // 6 chars > max_length 5
+                placeholder: None,
+                help_text: None,
+                options: None,
+                min: None,
+                max: None,
+                max_length: Some(5),
+                media_context: None,
+            }],
+        },
+        false,
+    )
+    .await;
+    assert!(matches!(
+        bad_default,
+        Err(AppError::UnprocessableEntity { .. })
+    ));
+
+    // 3. Valid schema with textarea, placeholder, help_text, max_length, media_context and null default
+    let created = site_settings_use_cases::put_site_settings_schema(
+        &settings_repo,
+        &platform_ctx,
+        PutSiteSettingsSchemaCommand {
+            template_id: "seo-tpl".to_string(),
+            schema_version: Some(1),
+            settings_schema: vec![
+                SiteSettingFieldDefinition {
+                    key: "seo_default_title".to_string(),
+                    label: "Título SEO".to_string(),
+                    field_type: SiteSettingFieldType::Text,
+                    group: Some("SEO".to_string()),
+                    default: Some(serde_json::json!("Mi Sitio")),
+                    placeholder: Some("Ej. Mi Negocio — Ciudad".to_string()),
+                    help_text: Some("Recomendado: 50–60 caracteres".to_string()),
+                    options: None,
+                    min: None,
+                    max: None,
+                    max_length: Some(60),
+                    media_context: None,
+                },
+                SiteSettingFieldDefinition {
+                    key: "seo_default_description".to_string(),
+                    label: "Descripción SEO".to_string(),
+                    field_type: SiteSettingFieldType::Textarea,
+                    group: Some("SEO".to_string()),
+                    default: Some(serde_json::Value::Null),
+                    placeholder: Some("Describe brevemente tu negocio".to_string()),
+                    help_text: Some("Recomendado: 120–155 caracteres para Google".to_string()),
+                    options: None,
+                    min: None,
+                    max: None,
+                    max_length: Some(10),
+                    media_context: None,
+                },
+                SiteSettingFieldDefinition {
+                    key: "seo_og_image".to_string(),
+                    label: "Imagen OpenGraph".to_string(),
+                    field_type: SiteSettingFieldType::Image,
+                    group: Some("SEO".to_string()),
+                    default: None,
+                    placeholder: Some("https://cdn.example.com/og.webp".to_string()),
+                    help_text: Some("1200x630px recomendado".to_string()),
+                    options: None,
+                    min: None,
+                    max: None,
+                    max_length: None,
+                    media_context: Some("content".to_string()),
+                },
+            ],
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(created.settings_schema.len(), 3);
+    assert_eq!(
+        created.settings_schema[2].media_context.as_deref(),
+        Some("content")
+    );
+
+    // 4. Textarea accepts exactly 10 multibyte Unicode characters (20 bytes in UTF-8, 10 chars)
+    let ten_accented = "áéíóúñÁÉÍÓ";
+    assert_eq!(ten_accented.chars().count(), 10);
+    assert!(ten_accented.len() > 10);
+    let patched = site_settings_use_cases::patch_site_settings(
+        &settings_repo,
+        webhook_repo.clone(),
+        scheduler.clone(),
+        &admin_ctx,
+        PatchSiteSettingsCommand {
+            values: serde_json::json!({
+                "seo_default_description": ten_accented,
+                "seo_og_image": "https://cdn.example.com/og.webp"
+            }),
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(patched.values["seo_default_description"], ten_accented);
+    assert_eq!(
+        patched.values["seo_og_image"],
+        "https://cdn.example.com/og.webp"
+    );
+
+    // 5. Rejects 11 multibyte Unicode characters with 422
+    let eleven_accented = "áéíóúñÁÉÍÓÚ";
+    let err_too_long = site_settings_use_cases::patch_site_settings(
+        &settings_repo,
+        webhook_repo.clone(),
+        scheduler.clone(),
+        &admin_ctx,
+        PatchSiteSettingsCommand {
+            values: serde_json::json!({
+                "seo_default_description": eleven_accented
+            }),
+        },
+        false,
+    )
+    .await;
+    assert!(matches!(
+        err_too_long,
+        Err(AppError::UnprocessableEntity { .. })
+    ));
+
+    // 6. Cleanly clears image and textarea to null, rejects unsafe URLs
+    let cleared = site_settings_use_cases::patch_site_settings(
+        &settings_repo,
+        webhook_repo.clone(),
+        scheduler.clone(),
+        &admin_ctx,
+        PatchSiteSettingsCommand {
+            values: serde_json::json!({
+                "seo_og_image": null,
+                "seo_default_description": null
+            }),
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(cleared.values["seo_og_image"].is_null());
+    assert!(cleared.values["seo_default_description"].is_null());
+
+    for bad_url in [
+        "javascript:alert(1)",
+        "data:image/png;base64,AAAA",
+        "//evil.example.com/og.png",
+    ] {
+        let err_url = site_settings_use_cases::patch_site_settings(
+            &settings_repo,
+            webhook_repo.clone(),
+            scheduler.clone(),
+            &admin_ctx,
+            PatchSiteSettingsCommand {
+                values: serde_json::json!({ "seo_og_image": bad_url }),
+            },
+            false,
+        )
+        .await;
+        assert!(matches!(err_url, Err(AppError::UnprocessableEntity { .. })));
+    }
+
+    // Re-set a custom value so we can verify SYNC_SCHEMA export/import preserves it
+    site_settings_use_cases::patch_site_settings(
+        &settings_repo,
+        webhook_repo.clone(),
+        scheduler.clone(),
+        &admin_ctx,
+        PatchSiteSettingsCommand {
+            values: serde_json::json!({
+                "seo_default_title": "Título Personalizado"
+            }),
+        },
+        false,
+    )
+    .await
+    .unwrap();
+
+    // 7. Export blueprint and re-import in SYNC_SCHEMA preserving metadata and existing tenant values
+    let exported =
+        section_use_cases::export_sections(&section_repo, &settings_repo, &platform_ctx, false)
+            .await
+            .unwrap();
+    let exported_settings = exported.settings.expect("exported settings");
+    assert_eq!(exported_settings.schema.len(), 3);
+    assert_eq!(
+        exported_settings.schema[1].field_type,
+        SiteSettingFieldType::Textarea
+    );
+    assert_eq!(
+        exported_settings.schema[1].help_text.as_deref(),
+        Some("Recomendado: 120–155 caracteres para Google")
+    );
+    assert_eq!(
+        exported_settings.schema[2].media_context.as_deref(),
+        Some("content")
+    );
+
+    let mut reimport_settings = exported_settings;
+    reimport_settings.values = Some(serde_json::json!({
+        "seo_default_title": "Seed Que No Debe Pisar"
+    }));
+
+    section_use_cases::import_sections(
+        &section_repo,
+        &settings_repo,
+        webhook_repo,
+        scheduler,
+        &platform_ctx,
+        ImportSectionsCommand {
+            schema_version: 1,
+            template: Some("seo-tpl".to_string()),
+            mode: SectionImportMode::SyncSchema,
+            include_content: true,
+            overwrite_existing_content: false,
+            sections: vec![SiteSectionBlueprintItem {
+                section_key: "hero-seo".to_string(),
+                title: "Hero".to_string(),
+                description: None,
+                display_order: 0,
+                fields_schema: vec![],
+                content: None,
+                status: crate::domain::models::SectionStatus::Draft,
+                is_structure_locked: true,
+            }],
+            settings: Some(reimport_settings),
+        },
+        false,
+    )
+    .await
+    .unwrap();
+
+    let after = site_settings_use_cases::get_site_settings(&settings_repo, &admin_ctx)
+        .await
+        .unwrap();
+    assert_eq!(after.values["seo_default_title"], "Título Personalizado");
+    assert_eq!(
+        after.settings_schema[1].field_type,
+        SiteSettingFieldType::Textarea
+    );
+    assert_eq!(
+        after.settings_schema[2].media_context.as_deref(),
+        Some("content")
+    );
 }

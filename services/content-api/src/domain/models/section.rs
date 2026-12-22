@@ -126,6 +126,8 @@ pub struct SiteSectionBlueprint {
     pub template: Option<String>,
     pub exported_at: DateTime<Utc>,
     pub sections: Vec<SiteSectionBlueprintItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<crate::domain::models::SiteSettingsBlueprint>,
 }
 
 /// Merge strategy for `POST /v1/sections/import`.

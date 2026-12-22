@@ -40,8 +40,11 @@ export const ikeda = createIkedaClient({
   timeoutMs: 10_000,
 });
 
-// Content (Site Sections + Blog)
+// Content (Site Sections + Site Settings [Diseño & SEO Global] + Blog)
 const sections = await ikeda.content.listSections({ status: 'PUBLISHED' });
+// `settings_schema` supports: color | select | boolean | text | textarea | number | image | url
+// Optional UX metadata per field: `placeholder`, `help_text`, `max_length`, `media_context` ('branding' | 'content' | 'general')
+const siteSettings = await ikeda.content.getSiteSettings();
 const articles = await ikeda.content.listArticles({ page: 1, limit: 10 });
 
 // Catalog (Services, Products, Bundles)

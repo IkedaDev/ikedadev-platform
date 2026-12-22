@@ -206,6 +206,64 @@ const blueprintSectionItemSchema = z.object({
   is_structure_locked: z.boolean().optional().default(true),
 });
 
+const SITE_SETTING_FIELD_TYPES = [
+  'color',
+  'select',
+  'boolean',
+  'text',
+  'textarea',
+  'number',
+  'image',
+  'url',
+] as const;
+
+const SITE_SETTING_MEDIA_CONTEXTS = ['branding', 'content', 'general'] as const;
+
+const siteSettingOptionSchema = z.object({
+  value: z.string().trim().min(1).max(120),
+  label: z.string().trim().min(1).max(150),
+});
+
+const siteSettingFieldDefinitionSchema = z.object({
+  key: z.string().trim().min(1).max(64),
+  label: z.string().trim().min(1).max(150),
+  type: z.enum(SITE_SETTING_FIELD_TYPES),
+  group: z.string().trim().max(100).optional(),
+  default: z.unknown().optional(),
+  placeholder: z.string().max(255).optional(),
+  help_text: z.string().max(500).optional(),
+  options: z.array(siteSettingOptionSchema).max(100).optional(),
+  min: z.number().finite().optional(),
+  max: z.number().finite().optional(),
+  max_length: z.number().int().min(1).max(5000).optional(),
+  media_context: z.enum(SITE_SETTING_MEDIA_CONTEXTS).optional(),
+});
+
+const siteSettingsBlueprintSchema = z
+  .object({
+    template_id: z.string().trim().min(1).max(100),
+    schema_version: z.coerce.number().int().min(1).optional(),
+    schema: z.array(siteSettingFieldDefinitionSchema).max(100).optional(),
+    settings_schema: z.array(siteSettingFieldDefinitionSchema).max(100).optional(),
+    values: z.record(z.unknown()).optional().nullable(),
+  })
+  .transform((data) => ({
+    template_id: data.template_id,
+    ...(data.schema_version !== undefined ? { schema_version: data.schema_version } : {}),
+    schema: data.schema ?? data.settings_schema ?? [],
+    ...(data.values !== undefined ? { values: data.values } : {}),
+  }));
+
+const putSiteSettingsSchemaBody = z.object({
+  template_id: z.string().trim().min(1, 'template_id es obligatorio').max(100),
+  schema_version: z.coerce.number().int().min(1).optional(),
+  settings_schema: z.array(siteSettingFieldDefinitionSchema).max(100).default([]),
+});
+
+const patchSiteSettingsBody = z.object({
+  values: z.record(z.unknown()),
+});
+
 const importSectionsBlueprintSchema = z
   .object({
     schema_version: z.coerce.number().int().optional(),
@@ -218,6 +276,7 @@ const importSectionsBlueprintSchema = z
       .array(blueprintSectionItemSchema)
       .min(1, 'El blueprint debe incluir al menos 1 sección')
       .max(50, 'El blueprint no puede superar 50 secciones'),
+    settings: siteSettingsBlueprintSchema.optional().nullable(),
   })
   .superRefine((data, ctx) => {
     const version = data.schema_version ?? data.schemaVersion;
@@ -365,6 +424,8 @@ contentRoutes.use('/tags', requireFeature('blog'));
 contentRoutes.use('/tags/*', requireFeature('blog'));
 contentRoutes.use('/sections', requireFeature('site_sections'));
 contentRoutes.use('/sections/*', requireFeature('site_sections'));
+contentRoutes.use('/site-settings', requireFeature('site_sections'));
+contentRoutes.use('/site-settings/*', requireFeature('site_sections'));
 contentRoutes.use('/galleries', requireFeature('gallery'));
 contentRoutes.use('/galleries/*', requireFeature('gallery'));
 contentRoutes.use('/webhooks', requireAnyFeature(['blog', 'site_sections', 'gallery']));
@@ -1004,6 +1065,7 @@ contentRoutes.post('/sections/import', async (c) => {
     include_content: parsed.data.include_content,
     overwrite_existing_content: parsed.data.overwrite_existing_content,
     sections: parsed.data.sections,
+    ...(parsed.data.settings ? { settings: parsed.data.settings } : {}),
   };
 
   const result = await contentClient.importSections(payload, ctx);
@@ -1228,6 +1290,98 @@ contentRoutes.delete('/sections/:id', async (c) => {
   );
 
   return c.json({ success: true });
+});
+
+// ============================================================================
+// Site Settings (Schema-Driven Template Design Configuration)
+// ============================================================================
+
+contentRoutes.get('/site-settings', async (c) => {
+  const ctx = getCtx(c);
+  if (!canReadSections(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para ver la configuración de diseño del sitio.');
+  }
+  const data = await contentClient.getSiteSettings(ctx);
+  return c.json({ success: true, data });
+});
+
+contentRoutes.put('/site-settings/schema', async (c) => {
+  const ctx = getCtx(c);
+  if (!isPlatformAdmin(ctx.roles)) {
+    return forbiddenResponse(
+      c,
+      'Solo un administrador de plataforma puede modificar el esquema de diseño de la plantilla.',
+    );
+  }
+  const raw = await c.req.json().catch(() => null);
+  const parsed = putSiteSettingsSchemaBody.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Esquema de diseño de plantilla inválido',
+        details: parsed.error.flatten().fieldErrors,
+      },
+      422,
+    );
+  }
+
+  const data = await contentClient.putSiteSettingsSchema(parsed.data, ctx);
+
+  telemetryClient.emitAuditEventAsync(
+    {
+      event_name: 'content.site_settings.schema_updated',
+      resource_type: 'site_settings',
+      properties: {
+        template_id: data.template_id,
+        schema_version: data.schema_version,
+        fields_count: data.settings_schema.length,
+      },
+    },
+    ctx,
+  );
+
+  return c.json({ success: true, data });
+});
+
+contentRoutes.patch('/site-settings', async (c) => {
+  const ctx = getCtx(c);
+  if (!canPublishSections(ctx.roles)) {
+    return forbiddenResponse(
+      c,
+      'No tienes permisos para modificar el diseño publicado del sitio web.',
+    );
+  }
+  const raw = await c.req.json().catch(() => null);
+  const parsed = patchSiteSettingsBody.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Valores de diseño inválidos',
+        details: parsed.error.flatten().fieldErrors,
+      },
+      422,
+    );
+  }
+
+  const data = await contentClient.updateSiteSettings(parsed.data, ctx);
+
+  telemetryClient.emitAuditEventAsync(
+    {
+      event_name: 'content.site_settings.updated',
+      resource_type: 'site_settings',
+      properties: {
+        template_id: data.template_id,
+        updated_keys: Object.keys(parsed.data.values),
+      },
+    },
+    ctx,
+  );
+
+  return c.json({ success: true, data });
 });
 
 // ============================================================================

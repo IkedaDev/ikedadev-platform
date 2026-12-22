@@ -1,6 +1,7 @@
 use super::article_handlers::{self, *};
 use super::gallery_handlers::{self, *};
 use super::section_handlers::{self, *};
+use super::site_settings_handlers::{self, *};
 use super::state::AppState;
 use super::taxonomy_handlers::{self, *};
 use super::webhook_handlers::{self, *};
@@ -8,7 +9,8 @@ use crate::application::preview_token::PreviewTokenResponse;
 use crate::application::use_cases::{
     BatchCreateGalleryItemsCommand, CreateArticleCommand, CreateCategoryCommand,
     CreateGalleryCommand, CreateGalleryItemCommand, CreateSectionCommand, CreateTagCommand,
-    CreateWebhookCommand, ImportSectionsCommand, ReorderGalleryItemsCommand, UpdateArticleCommand,
+    CreateWebhookCommand, ImportSectionsCommand, PatchSiteSettingsCommand,
+    PutSiteSettingsSchemaCommand, ReorderGalleryItemsCommand, UpdateArticleCommand,
     UpdateArticleStatusCommand, UpdateCategoryCommand, UpdateGalleryCommand,
     UpdateGalleryItemCommand, UpdateGalleryStatusCommand, UpdateSectionCommand,
     UpdateSectionStatusCommand, UpdateWebhookCommand,
@@ -17,11 +19,12 @@ use crate::domain::models::{
     Article, ArticleRevision, ArticleSeo, ArticleStatus, ContentCategory, ContentTag, Gallery,
     GalleryItem, GalleryStatus, ImportSectionsResult, PublishWebhook, SectionFieldDefinition,
     SectionFieldType, SectionImportMode, SectionStatus, SiteSection, SiteSectionBlueprint,
-    SiteSectionBlueprintItem, WebhookEvent,
+    SiteSectionBlueprintItem, SiteSettingFieldDefinition, SiteSettingFieldType, SiteSettingOption,
+    SiteSettings, SiteSettingsBlueprint, WebhookEvent,
 };
 use axum::{
     extract::DefaultBodyLimit,
-    routing::{delete, get, patch, post},
+    routing::{delete, get, patch, post, put},
     Json, Router,
 };
 use ikeda_core::prelude::*;
@@ -80,6 +83,9 @@ pub struct HealthStatus {
         section_handlers::update_section,
         section_handlers::update_section_status,
         section_handlers::delete_section,
+        site_settings_handlers::get_site_settings,
+        site_settings_handlers::put_site_settings_schema,
+        site_settings_handlers::patch_site_settings,
         gallery_handlers::list_galleries,
         gallery_handlers::get_gallery_by_slug,
         gallery_handlers::get_gallery,
@@ -113,6 +119,7 @@ pub struct HealthStatus {
             ApiResponse<Vec<SiteSection>>,
             ApiResponse<SiteSectionBlueprint>,
             ApiResponse<ImportSectionsResult>,
+            ApiResponse<SiteSettings>,
             ApiResponse<Gallery>,
             ApiResponse<Vec<Gallery>>,
             ApiResponse<GalleryItem>,
@@ -138,6 +145,11 @@ pub struct HealthStatus {
             SectionStatus,
             SectionFieldType,
             SectionFieldDefinition,
+            SiteSettings,
+            SiteSettingsBlueprint,
+            SiteSettingFieldType,
+            SiteSettingOption,
+            SiteSettingFieldDefinition,
             Gallery,
             GalleryItem,
             GalleryStatus,
@@ -153,6 +165,8 @@ pub struct HealthStatus {
             ImportSectionsCommand,
             UpdateSectionCommand,
             UpdateSectionStatusCommand,
+            PutSiteSettingsSchemaCommand,
+            PatchSiteSettingsCommand,
             CreateGalleryCommand,
             UpdateGalleryCommand,
             UpdateGalleryStatusCommand,
@@ -261,6 +275,11 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
                 .delete(delete_section),
         )
         .route("/v1/sections/{id}/status", patch(update_section_status))
+        .route(
+            "/v1/site-settings",
+            get(get_site_settings).patch(patch_site_settings),
+        )
+        .route("/v1/site-settings/schema", put(put_site_settings_schema))
         .layer(require_feature_layer(&state, "site_sections"));
 
     let gallery_routes = Router::new()
