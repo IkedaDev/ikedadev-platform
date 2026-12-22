@@ -5,6 +5,7 @@ import { billingClient } from '../clients/billingClient.js';
 import { UpstreamApiError } from '../clients/http.js';
 import { identityClient } from '../clients/identityClient.js';
 import { telemetryClient } from '../clients/telemetryClient.js';
+import { resolvePortalBillingReturnUrls } from '../config.js';
 import { getAuthRequestContext as getCtx } from '../middleware/auth.js';
 import { dispatchSubscriptionNotification } from '../notifications/subscriptionNotifications.js';
 import type { Invoice, PlatformSubscription, Tenant } from '../types/platform.js';
@@ -348,9 +349,13 @@ myPlanRoutes.post('/checkout', async (c) => {
   }
 
   const idempotencyKey = c.req.header('idempotency-key')?.trim() || undefined;
+  const defaultUrls = resolvePortalBillingReturnUrls();
   const payload = {
     ...parsed.data,
     payer_email: parsed.data.payer_email || undefined,
+    success_url: parsed.data.success_url ?? defaultUrls.success_url,
+    failure_url: parsed.data.failure_url ?? defaultUrls.failure_url,
+    pending_url: parsed.data.pending_url ?? defaultUrls.pending_url,
   };
 
   const result = await billingClient.checkoutCurrentPlatformSubscription(
@@ -396,9 +401,11 @@ myPlanRoutes.post('/recurring', async (c) => {
   }
 
   const idempotencyKey = c.req.header('idempotency-key')?.trim() || undefined;
+  const defaultUrls = resolvePortalBillingReturnUrls();
   const payload = {
     ...parsed.data,
     payer_email: parsed.data.payer_email || undefined,
+    back_url: parsed.data.back_url ?? defaultUrls.back_url,
   };
 
   const result = await billingClient.setupCurrentPlatformRecurring(payload, ctx, idempotencyKey);

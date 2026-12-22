@@ -8,7 +8,7 @@ use crate::domain::ports::{
 use async_trait::async_trait;
 use hmac::{Hmac, Mac};
 use http::HeaderMap;
-use ikeda_core::error::AppError;
+use ikeda_core::error::{AppError, ValidationErrorDetail};
 use ikeda_core::money::CurrencyCode;
 use serde::Deserialize;
 use serde_json::json;
@@ -70,6 +70,68 @@ impl MercadoPagoGateway {
                     "Mercado Pago access_token is missing in gateway configuration".to_string(),
                 )
             })
+    }
+}
+
+/// Safely extracts a concise, user-facing rejection reason from a Mercado Pago 4xx/5xx JSON body
+/// without ever exposing tokens or sensitive credentials.
+fn extract_mp_error_detail(raw_value: &serde_json::Value) -> Option<String> {
+    let message = raw_value
+        .get("message")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let cause_desc = raw_value
+        .get("cause")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|item| {
+            item.get("description")
+                .or_else(|| item.get("message"))
+                .and_then(|v| v.as_str())
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let combined = match (message, cause_desc) {
+        (Some(m), Some(c)) if !m.eq_ignore_ascii_case(c) => format!("{m} ({c})"),
+        (Some(m), _) => m.to_string(),
+        (None, Some(c)) => c.to_string(),
+        (None, None) => return None,
+    };
+
+    const MAX_DETAIL_CHARS: usize = 240;
+    if combined.chars().count() > MAX_DETAIL_CHARS {
+        let truncated: String = combined.chars().take(MAX_DETAIL_CHARS).collect();
+        Some(format!("{truncated}…"))
+    } else {
+        Some(combined)
+    }
+}
+
+fn format_mp_rejection(
+    action: &str,
+    status: reqwest::StatusCode,
+    raw_value: &serde_json::Value,
+) -> AppError {
+    let detail = extract_mp_error_detail(raw_value);
+    tracing::warn!(
+        gateway = "MERCADOPAGO",
+        action = action,
+        http_status = status.as_u16(),
+        detail = detail.as_deref().unwrap_or("no_detail"),
+        "Mercado Pago API rejected request"
+    );
+    match detail {
+        Some(d) => AppError::BadRequest(format!(
+            "Mercado Pago {action} rejected (HTTP {}): {d}",
+            status.as_u16()
+        )),
+        None => AppError::BadRequest(format!(
+            "Mercado Pago {action} rejected (HTTP {})",
+            status.as_u16()
+        )),
     }
 }
 
@@ -223,10 +285,11 @@ impl PaymentGatewayPort for MercadoPagoGateway {
         })?;
 
         if !status.is_success() {
-            return Err(AppError::BadRequest(format!(
-                "Mercado Pago rejected checkout preference creation (HTTP {})",
-                status.as_u16()
-            )));
+            return Err(format_mp_rejection(
+                "checkout preference",
+                status,
+                &raw_value,
+            ));
         }
 
         let parsed: MpPreferenceResponse =
@@ -343,10 +406,7 @@ impl PaymentGatewayPort for MercadoPagoGateway {
         })?;
 
         if !status.is_success() {
-            return Err(AppError::BadRequest(format!(
-                "Mercado Pago refund rejected (HTTP {})",
-                status.as_u16()
-            )));
+            return Err(format_mp_rejection("refund", status, &raw_value));
         }
 
         let parsed: MpRefundResponse = serde_json::from_value(raw_value.clone()).map_err(|e| {
@@ -385,6 +445,22 @@ impl PaymentGatewayPort for MercadoPagoGateway {
         let base_url = self.resolve_base_url(config);
         let url = format!("{base_url}/preapproval");
 
+        let back_url = req
+            .back_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                AppError::validation(
+                    "Mercado Pago recurring subscriptions require a valid back_url",
+                    [ValidationErrorDetail::new(
+                        "back_url",
+                        "back_url is required by Mercado Pago preapproval",
+                    )
+                    .with_code("BACK_URL_REQUIRED")],
+                )
+            })?;
+
         let (frequency, frequency_type) = req
             .billing_interval
             .to_mercadopago_frequency(req.interval_count);
@@ -392,6 +468,7 @@ impl PaymentGatewayPort for MercadoPagoGateway {
         let mut payload = json!({
             "reason": req.plan_name,
             "external_reference": req.subscription_id.to_string(),
+            "back_url": back_url,
             "auto_recurring": {
                 "frequency": frequency,
                 "frequency_type": frequency_type,
@@ -403,9 +480,6 @@ impl PaymentGatewayPort for MercadoPagoGateway {
 
         if let Some(email) = req.payer_email.as_deref().filter(|s| !s.trim().is_empty()) {
             payload["payer_email"] = json!(email);
-        }
-        if let Some(back_url) = req.back_url.as_deref().filter(|s| !s.trim().is_empty()) {
-            payload["back_url"] = json!(back_url);
         }
 
         let mut request = self.client.post(&url).bearer_auth(token).json(&payload);
@@ -423,10 +497,7 @@ impl PaymentGatewayPort for MercadoPagoGateway {
         })?;
 
         if !status.is_success() {
-            return Err(AppError::BadRequest(format!(
-                "Mercado Pago preapproval rejected (HTTP {})",
-                status.as_u16()
-            )));
+            return Err(format_mp_rejection("preapproval", status, &raw_value));
         }
 
         let parsed: MpPreapprovalResponse =
@@ -959,5 +1030,55 @@ mod tests {
             .verify_and_parse_webhook_with_query(Some(secret), &no_id_headers, &body, None)
             .unwrap();
         assert!(parsed_no_id.signature_valid);
+    }
+
+    #[test]
+    fn extract_mp_error_detail_formats_message_and_cause() {
+        let with_cause = json!({
+            "message": "Invalid transaction_amount",
+            "cause": [{ "code": 2001, "description": "transaction_amount must be >= 500 CLP" }]
+        });
+        assert_eq!(
+            extract_mp_error_detail(&with_cause).as_deref(),
+            Some("Invalid transaction_amount (transaction_amount must be >= 500 CLP)")
+        );
+
+        let msg_only = json!({ "message": "back_url is required" });
+        assert_eq!(
+            extract_mp_error_detail(&msg_only).as_deref(),
+            Some("back_url is required")
+        );
+
+        let empty = json!({});
+        assert!(extract_mp_error_detail(&empty).is_none());
+    }
+
+    #[tokio::test]
+    async fn mercadopago_preapproval_requires_back_url_fail_fast() {
+        let gw = MercadoPagoGateway::new(None).unwrap();
+        let creds = GatewayCredentials {
+            environment: crate::domain::models::GatewayEnvironment::Sandbox,
+            access_token: Some("TEST-token".to_string()),
+            webhook_secret: None,
+            api_base_url: Some("https://api.mercadopago.test".to_string()),
+            raw: json!({}),
+        };
+        let err = gw
+            .create_recurring_subscription(
+                &creds,
+                CreateProviderSubscriptionRequest {
+                    subscription_id: Uuid::new_v4(),
+                    plan_name: "Plan Pro".to_string(),
+                    payer_email: Some("buyer@example.com".to_string()),
+                    billing_interval: crate::domain::models::BillingInterval::Month,
+                    interval_count: 1,
+                    amount_minor: 15_000,
+                    currency: CurrencyCode::parse("CLP").unwrap(),
+                    back_url: None,
+                    idempotency_key: None,
+                },
+            )
+            .await;
+        assert!(matches!(err, Err(AppError::UnprocessableEntity { .. })));
     }
 }

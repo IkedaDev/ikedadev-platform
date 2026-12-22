@@ -7,7 +7,7 @@ import { billingClient } from '../clients/billingClient.js';
 import { UpstreamApiError } from '../clients/http.js';
 import { identityClient } from '../clients/identityClient.js';
 import { telemetryClient } from '../clients/telemetryClient.js';
-import { config } from '../config.js';
+import { config, resolvePortalBillingReturnUrls } from '../config.js';
 import { getAuthRequestContext as getCtx } from '../middleware/auth.js';
 import { dispatchSubscriptionNotification } from '../notifications/subscriptionNotifications.js';
 import type {
@@ -1495,9 +1495,11 @@ platformTenantsRoutes.post('/:id/subscription/:subId/recurring', async (c) => {
   }
 
   const idempotencyKey = c.req.header('idempotency-key')?.trim() || undefined;
+  const defaultUrls = resolvePortalBillingReturnUrls();
   const payload = {
     ...parsed.data,
     payer_email: parsed.data.payer_email || undefined,
+    back_url: parsed.data.back_url ?? defaultUrls.back_url,
     target_tenant_id: id,
   };
 

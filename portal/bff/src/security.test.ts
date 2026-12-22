@@ -2852,6 +2852,104 @@ describe('Billing Routes, Platform Subscriptions, Suspension Webhooks & Notifica
 
     assert.equal(fetchCalled, false);
   });
+
+  it('auto-injects server-trusted back_url and checkout return URLs when omitted by client', async () => {
+    const capturedBodies: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const origEmit = telemetryClient.emitAuditEventAsync;
+    telemetryClient.emitAuditEventAsync = (() => {}) as typeof telemetryClient.emitAuditEventAsync;
+
+    try {
+      globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+        const url = String(input);
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+        capturedBodies.push({ url, body });
+
+        if (url.includes('/recurring')) {
+          return new Response(
+            JSON.stringify({
+              success: true,
+              data: {
+                subscription: {
+                  id: TENANT_A_ID,
+                  gateway_provider: 'MERCADOPAGO',
+                  billing_mode: 'INVOICE',
+                },
+                external_subscription_id: 'pre_123',
+                checkout_url:
+                  'https://www.mercadopago.cl/subscriptions/checkout?preapproval_id=pre_123',
+                status: 'pending',
+              },
+            }),
+            { status: 201, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              subscription: { id: TENANT_A_ID },
+              invoice: {
+                id: TENANT_B_ID,
+                invoice_number: 'INV-1',
+                total_amount: 15000,
+                currency: 'CLP',
+              },
+              transaction: {
+                gateway_provider: 'MERCADOPAGO',
+                checkout_url: 'https://mp.test/pay',
+              },
+            },
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }) as typeof fetch;
+
+      const app = new Hono();
+      app.use('/api/*', async (c, next) => {
+        c.set('tenantId' as never, TENANT_A_ID as never);
+        c.set('roles' as never, ['tenant:admin'] as never);
+        c.set('authMethod' as never, 'session' as never);
+        c.set('authorization' as never, 'Bearer admin-jwt' as never);
+        await next();
+      });
+      app.route('/api/my-plan', myPlanRoutes);
+
+      const recRes = await app.request('/api/my-plan/recurring', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider: 'MERCADOPAGO', payer_email: 'cliente@example.com' }),
+      });
+      assert.equal(recRes.status, 201);
+
+      const chkRes = await app.request('/api/my-plan/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider: 'MERCADOPAGO' }),
+      });
+      assert.equal(chkRes.status, 201);
+
+      assert.equal(capturedBodies.length, 2);
+      assert.ok(
+        typeof capturedBodies[0]?.body.back_url === 'string' &&
+          capturedBodies[0].body.back_url.endsWith('/?billing=recurring_return'),
+      );
+      assert.ok(
+        typeof capturedBodies[1]?.body.success_url === 'string' &&
+          capturedBodies[1].body.success_url.endsWith('/?billing=success'),
+      );
+      assert.ok(
+        typeof capturedBodies[1]?.body.failure_url === 'string' &&
+          capturedBodies[1].body.failure_url.endsWith('/?billing=failure'),
+      );
+      assert.ok(
+        typeof capturedBodies[1]?.body.pending_url === 'string' &&
+          capturedBodies[1].body.pending_url.endsWith('/?billing=pending'),
+      );
+    } finally {
+      telemetryClient.emitAuditEventAsync = origEmit;
+    }
+  });
 });
 
 
