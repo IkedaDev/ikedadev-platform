@@ -1,22 +1,28 @@
 import {
+  AlertTriangle,
   Image as ImageIcon,
   Lock,
   Palette,
   RotateCcw,
   Save,
+  Search,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { BffApiError, bffClient } from '../../api/bffClient';
-import type { SiteSettingFieldDefinition, SiteSettings } from '../../types/api';
-import { Button, EmptyState, Input, Select, Skeleton, useToast } from '../../ui';
+import type {
+  MediaContext,
+  SiteSettingFieldDefinition,
+  SiteSettings,
+} from '../../types/api';
+import { Button, EmptyState, Input, Select, Skeleton, Textarea, useToast } from '../../ui';
 import { sanitizeImageUrl } from '../../utils/url';
 import { useMediaPicker } from '../shared/MediaPickerModal';
 
 export interface SiteSettingsTabProps {
   canPublish: boolean;
-  canUploadMedia: boolean;
+  canWriteMediaContext: (context: MediaContext) => boolean;
   isPlatformAdmin: boolean;
   refreshSignal?: number;
   onSaved?: () => void;
@@ -24,6 +30,17 @@ export interface SiteSettingsTabProps {
 }
 
 const HEX_COLOR_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+
+function countUnicodeChars(value: string): number {
+  return Array.from(value).length;
+}
+
+function shouldShowSeoPreview(groupName: string, fields: SiteSettingFieldDefinition[]): boolean {
+  if (groupName.trim().toLowerCase() === 'seo') return true;
+  return fields.some(
+    (f) => f.key === 'seo_default_title' || f.key === 'seo_default_description',
+  );
+}
 
 function expandHexForColorInput(raw: string, fallback = '#000000'): string {
   const trimmed = raw.trim();
@@ -53,7 +70,7 @@ function buildInitialDraft(settings: SiteSettings): Record<string, unknown> {
 
 export function SiteSettingsTab({
   canPublish,
-  canUploadMedia,
+  canWriteMediaContext,
   isPlatformAdmin,
   refreshSignal = 0,
   onSaved,
@@ -66,6 +83,7 @@ export function SiteSettingsTab({
   const [draft, setDraft] = useState<Record<string, unknown>>({});
   const [initialDraft, setInitialDraft] = useState<Record<string, unknown>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [brokenImages, setBrokenImages] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -166,13 +184,27 @@ export function SiteSettingsTab({
         payloadValues[field.key] = Boolean(raw);
       } else if (field.type === 'select') {
         payloadValues[field.key] = typeof raw === 'string' ? raw : '';
-      } else if (field.type === 'image' || field.type === 'url' || field.type === 'text') {
+      } else if (
+        field.type === 'image' ||
+        field.type === 'url' ||
+        field.type === 'text' ||
+        field.type === 'textarea'
+      ) {
         if (raw === null || raw === undefined) {
           payloadValues[field.key] = null;
         } else {
           const str = String(raw);
-          const trimmed = field.type === 'text' ? str : str.trim();
-          payloadValues[field.key] = trimmed === '' ? null : trimmed;
+          const isFreeText = field.type === 'text' || field.type === 'textarea';
+          const normalized = isFreeText ? str : str.trim();
+          if (
+            isFreeText &&
+            field.max_length !== undefined &&
+            countUnicodeChars(normalized) > field.max_length
+          ) {
+            errors[field.key] = `Máximo ${field.max_length} caracteres.`;
+            continue;
+          }
+          payloadValues[field.key] = normalized === '' ? null : normalized;
         }
       }
     }
@@ -191,7 +223,8 @@ export function SiteSettingsTab({
       setDraft(nextDraft);
       setInitialDraft(nextDraft);
       setFieldErrors({});
-      toast.success('Diseño del sitio actualizado correctamente.');
+      setBrokenImages({});
+      toast.success('Configuración del sitio actualizada correctamente.');
       onSaved?.();
     } catch (err) {
       if (!(err instanceof BffApiError && err.notified)) {
@@ -348,17 +381,23 @@ export function SiteSettingsTab({
       case 'image': {
         const strVal = typeof val === 'string' ? val : '';
         const safePreview = sanitizeImageUrl(strVal);
+        const showPreview = Boolean(safePreview && brokenImages[field.key] !== safePreview);
+        const mediaContext: MediaContext = field.media_context ?? 'branding';
+        const allowUploadForField = canWriteMediaContext(mediaContext);
         return (
           <div key={field.key} className="site-setting-field site-setting-field-full">
             <label htmlFor={inputId} className="field-label">
               {field.label}
             </label>
             <div className="site-setting-image-box">
-              {safePreview ? (
+              {showPreview && safePreview ? (
                 <img
                   src={safePreview}
                   alt={field.label}
                   className="site-setting-image-preview"
+                  onError={() =>
+                    setBrokenImages((prev) => ({ ...prev, [field.key]: safePreview }))
+                  }
                 />
               ) : (
                 <div className="site-setting-image-placeholder">
@@ -386,9 +425,9 @@ export function SiteSettingsTab({
                       disabled={saving}
                       onClick={() =>
                         openMediaPicker({
-                          context: 'branding',
+                          context: mediaContext,
                           title: `Elegir imagen: ${field.label}`,
-                          allowUpload: canUploadMedia,
+                          allowUpload: allowUploadForField,
                           onSelect: (url) => updateFieldValue(field.key, url),
                         })
                       }
@@ -459,9 +498,61 @@ export function SiteSettingsTab({
         );
       }
 
+      case 'textarea': {
+        const strVal = typeof val === 'string' ? val : '';
+        const charCount = countUnicodeChars(strVal);
+        const maxLen = field.max_length;
+        const counterTone =
+          maxLen !== undefined
+            ? charCount >= maxLen
+              ? 'is-at-limit'
+              : charCount >= Math.floor(maxLen * 0.85)
+                ? 'is-near-limit'
+                : ''
+            : '';
+        return (
+          <div key={field.key} className="site-setting-field site-setting-field-full">
+            <Textarea
+              id={inputId}
+              label={field.label}
+              rows={3}
+              value={strVal}
+              maxLength={maxLen}
+              placeholder={field.placeholder}
+              disabled={readOnly || saving}
+              error={error}
+              hint={maxLen !== undefined ? undefined : field.help_text}
+              onChange={(e) => updateFieldValue(field.key, e.target.value)}
+            />
+            {maxLen !== undefined && (
+              <div className="site-setting-field-meta">
+                {field.help_text && !error ? (
+                  <span className="field-hint">{field.help_text}</span>
+                ) : (
+                  <span />
+                )}
+                <span className={`site-setting-char-count ${counterTone}`} aria-live="polite">
+                  {charCount} / {maxLen}
+                </span>
+              </div>
+            )}
+          </div>
+        );
+      }
+
       case 'text':
       default: {
         const strVal = typeof val === 'string' ? val : '';
+        const charCount = countUnicodeChars(strVal);
+        const maxLen = field.max_length;
+        const counterTone =
+          maxLen !== undefined
+            ? charCount >= maxLen
+              ? 'is-at-limit'
+              : charCount >= Math.floor(maxLen * 0.85)
+                ? 'is-near-limit'
+                : ''
+            : '';
         return (
           <div key={field.key} className="site-setting-field">
             <Input
@@ -469,13 +560,25 @@ export function SiteSettingsTab({
               type="text"
               label={field.label}
               value={strVal}
-              maxLength={field.max_length}
+              maxLength={maxLen}
               placeholder={field.placeholder}
               disabled={readOnly || saving}
               error={error}
-              hint={field.help_text}
+              hint={maxLen !== undefined ? undefined : field.help_text}
               onChange={(e) => updateFieldValue(field.key, e.target.value)}
             />
+            {maxLen !== undefined && (
+              <div className="site-setting-field-meta">
+                {field.help_text && !error ? (
+                  <span className="field-hint">{field.help_text}</span>
+                ) : (
+                  <span />
+                )}
+                <span className={`site-setting-char-count ${counterTone}`} aria-live="polite">
+                  {charCount} / {maxLen}
+                </span>
+              </div>
+            )}
           </div>
         );
       }
@@ -503,12 +606,47 @@ export function SiteSettingsTab({
         </div>
       )}
 
-      {groupedFields.map(([groupName, fields]) => (
-        <section key={groupName} className="site-settings-group-card">
-          <h3 className="site-settings-group-title">{groupName}</h3>
-          <div className="site-settings-fields-grid">{fields.map(renderField)}</div>
-        </section>
-      ))}
+      {groupedFields.map(([groupName, fields]) => {
+        const showSeoCard = shouldShowSeoPreview(groupName, fields);
+        const seoTitle =
+          typeof draft.seo_default_title === 'string' && draft.seo_default_title.trim()
+            ? draft.seo_default_title.trim()
+            : 'Título predeterminado de tu sitio web';
+        const seoDesc =
+          typeof draft.seo_default_description === 'string' &&
+          draft.seo_default_description.trim()
+            ? draft.seo_default_description.trim()
+            : 'Agrega una descripción breve para mejorar cómo aparece tu sitio en los resultados de búsqueda.';
+        const seoNoIndex = draft.seo_robots_noindex === true;
+
+        return (
+          <section key={groupName} className="site-settings-group-card">
+            <h3 className="site-settings-group-title">{groupName}</h3>
+            {showSeoCard && (
+              <div className="site-settings-seo-preview" aria-label="Vista previa en buscadores">
+                <div className="site-settings-seo-preview-header">
+                  <span className="site-settings-seo-preview-label">
+                    <Search size={14} aria-hidden="true" />
+                    <span>Vista previa en buscadores</span>
+                  </span>
+                  {seoNoIndex && (
+                    <span className="site-settings-seo-noindex-badge" role="status">
+                      <AlertTriangle size={13} aria-hidden="true" />
+                      <span>Oculto para Google (noindex)</span>
+                    </span>
+                  )}
+                </div>
+                <div className="site-settings-seo-serp">
+                  <div className="site-settings-seo-url">https://tusitio.com</div>
+                  <div className="site-settings-seo-title">{seoTitle}</div>
+                  <p className="site-settings-seo-desc">{seoDesc}</p>
+                </div>
+              </div>
+            )}
+            <div className="site-settings-fields-grid">{fields.map(renderField)}</div>
+          </section>
+        );
+      })}
 
       {!readOnly && (
         <div className="row-end row-wrap gap-sm">

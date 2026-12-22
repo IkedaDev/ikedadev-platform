@@ -211,10 +211,13 @@ const SITE_SETTING_FIELD_TYPES = [
   'select',
   'boolean',
   'text',
+  'textarea',
   'number',
   'image',
   'url',
 ] as const;
+
+const SITE_SETTING_MEDIA_CONTEXTS = ['branding', 'content', 'general'] as const;
 
 const siteSettingOptionSchema = z.object({
   value: z.string().trim().min(1).max(120),
@@ -233,6 +236,7 @@ const siteSettingFieldDefinitionSchema = z.object({
   min: z.number().finite().optional(),
   max: z.number().finite().optional(),
   max_length: z.number().int().min(1).max(5000).optional(),
+  media_context: z.enum(SITE_SETTING_MEDIA_CONTEXTS).optional(),
 });
 
 const siteSettingsBlueprintSchema = z

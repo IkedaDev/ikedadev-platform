@@ -11,6 +11,7 @@ pub enum SiteSettingFieldType {
     Select,
     Boolean,
     Text,
+    Textarea,
     Number,
     Image,
     Url,
@@ -46,6 +47,8 @@ pub struct SiteSettingFieldDefinition {
     pub max: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_length: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_context: Option<String>,
 }
 
 /// Per-tenant schema-driven template design configuration (`site_settings`).

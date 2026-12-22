@@ -1098,9 +1098,12 @@ export type SiteSettingFieldType =
   | 'select'
   | 'boolean'
   | 'text'
+  | 'textarea'
   | 'number'
   | 'image'
   | 'url';
+
+export type SiteSettingMediaContext = 'branding' | 'content' | 'general';
 
 export interface SiteSettingOption {
   value: string;
@@ -1119,6 +1122,7 @@ export interface SiteSettingFieldDefinition {
   min?: number;
   max?: number;
   max_length?: number;
+  media_context?: SiteSettingMediaContext;
 }
 
 export interface SiteSettings {

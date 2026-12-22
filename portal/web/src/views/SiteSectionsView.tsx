@@ -47,7 +47,7 @@ export interface SiteSectionsViewProps {
 type SectionsTab = 'sections' | 'design' | 'webhooks';
 
 export function SiteSectionsView({ user }: SiteSectionsViewProps) {
-  const { can, isPlatformAdmin } = usePermissions(user);
+  const { can, canWriteMediaContext, isPlatformAdmin } = usePermissions(user);
   const canWrite = can('content:sections:write');
   const canPublish = can('content:sections:publish');
   const canUploadMedia = can('media:write');
@@ -525,7 +525,7 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
           onClick={() => setTab('design')}
         >
           <Palette size={15} />
-          <span>Diseño</span>
+          <span>Diseño y SEO</span>
         </button>
         {canReadWebhooks && (
           <button
@@ -544,7 +544,7 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
       {tab === 'design' ? (
         <SiteSettingsTab
           canPublish={canPublish}
-          canUploadMedia={canUploadMedia}
+          canWriteMediaContext={canWriteMediaContext}
           isPlatformAdmin={isPlatformAdmin}
           refreshSignal={settingsRefreshKey}
           onSaved={refreshWebhooksAfterMutation}

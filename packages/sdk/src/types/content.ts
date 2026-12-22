@@ -86,9 +86,15 @@ export type SiteSettingFieldType =
   | 'select'
   | 'boolean'
   | 'text'
+  | 'textarea'
   | 'number'
   | 'image'
   | 'url';
+
+/**
+ * Allowed media library contexts for `image` fields in `site_settings.settings_schema`.
+ */
+export type SiteSettingMediaContext = 'branding' | 'content' | 'general';
 
 /**
  * Option entry for `select` fields in `site_settings.settings_schema`.
@@ -113,6 +119,7 @@ export interface SiteSettingFieldDefinition {
   min?: number;
   max?: number;
   max_length?: number;
+  media_context?: SiteSettingMediaContext;
 }
 
 /**

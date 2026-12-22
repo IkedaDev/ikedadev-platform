@@ -2335,4 +2335,181 @@ async fn test_site_settings_rls_rbac_validation_etag_webhooks_and_blueprint() {
     assert_eq!(after_bp_body["data"]["values"]["primary_color"], "#0f172a");
     // New field default merged
     assert_eq!(after_bp_body["data"]["values"]["accent_color"], "#f59e0b");
+
+    // 9. SEO schema evolution: textarea, Unicode max_length, media_context whitelist, null image clear, and export/import roundtrip
+    let invalid_media_ctx_schema = serde_json::json!({
+        "template_id": "barber-modern",
+        "schema_version": 3,
+        "settings_schema": [
+            {
+                "key": "seo_og_image",
+                "label": "Imagen OG",
+                "type": "image",
+                "group": "SEO",
+                "media_context": "invalid_ctx"
+            }
+        ]
+    });
+    let res_bad_ctx = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/v1/site-settings/schema")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_platform_a)
+                .body(Body::from(invalid_media_ctx_schema.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_bad_ctx.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let seo_schema = serde_json::json!({
+        "template_id": "barber-modern",
+        "schema_version": 3,
+        "settings_schema": [
+            {
+                "key": "primary_color",
+                "label": "Color primario",
+                "type": "color",
+                "group": "Colores",
+                "default": "#1a73e8"
+            },
+            {
+                "key": "seo_default_description",
+                "label": "Descripción SEO",
+                "type": "textarea",
+                "group": "SEO",
+                "placeholder": "Resumen del sitio",
+                "help_text": "Recomendado: 120–155 caracteres para Google",
+                "max_length": 10
+            },
+            {
+                "key": "seo_og_image",
+                "label": "Imagen OG",
+                "type": "image",
+                "group": "SEO",
+                "media_context": "content"
+            }
+        ]
+    });
+    let res_seo_put = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/v1/site-settings/schema")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_platform_a)
+                .body(Body::from(seo_schema.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_seo_put.status(), StatusCode::OK);
+
+    // Multibyte Unicode string of 11 chars exceeds max_length: 10 -> 422
+    let res_unicode_err = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri("/v1/site-settings")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_admin_a)
+                .body(Body::from(
+                    serde_json::json!({
+                        "values": { "seo_default_description": "áéíóúñÁÉÍÓÚ" }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_unicode_err.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Valid 10-char multibyte textarea + valid image URL
+    let res_seo_patch = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri("/v1/site-settings")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_admin_a)
+                .body(Body::from(
+                    serde_json::json!({
+                        "values": {
+                            "seo_default_description": "áéíóúñÁÉÍÓ",
+                            "seo_og_image": "https://cdn.example.com/og-cover.webp"
+                        }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_seo_patch.status(), StatusCode::OK);
+
+    // Cleanly clear image to null without 422
+    let res_clear_img = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri("/v1/site-settings")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, &key_admin_a)
+                .body(Body::from(
+                    serde_json::json!({
+                        "values": { "seo_og_image": null }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_clear_img.status(), StatusCode::OK);
+    let clear_body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res_clear_img.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(clear_body["data"]["values"]["seo_og_image"].is_null());
+
+    // Export blueprint and verify new metadata is preserved
+    let res_export = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/sections/export?include_content=false")
+                .header(HEADER_API_KEY, &key_platform_a)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_export.status(), StatusCode::OK);
+    let export_body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res_export.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let exported_schema = export_body["data"]["settings"]["schema"]
+        .as_array()
+        .unwrap();
+    assert_eq!(exported_schema[1]["type"], "textarea");
+    assert_eq!(
+        exported_schema[1]["help_text"],
+        "Recomendado: 120–155 caracteres para Google"
+    );
+    assert_eq!(exported_schema[1]["max_length"], 10);
+    assert_eq!(exported_schema[2]["media_context"], "content");
 }

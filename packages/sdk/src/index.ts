@@ -92,6 +92,7 @@ export type {
   SiteSectionBlueprintItem,
   SiteSettingFieldDefinition,
   SiteSettingFieldType,
+  SiteSettingMediaContext,
   SiteSettingOption,
   SiteSettings,
   SiteSettingsBlueprint,

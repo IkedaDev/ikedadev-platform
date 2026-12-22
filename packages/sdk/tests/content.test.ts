@@ -658,4 +658,97 @@ describe('ContentModule & Astro preview', () => {
       (err: unknown) => err instanceof IkedaApiError && isModuleDisabledError(err),
     );
   });
+
+  it('preserves textarea field type and optional UX/SEO metadata (placeholder, help_text, max_length, media_context)', async () => {
+    const seoSettings: SiteSettings<{
+      seo_default_title: string;
+      seo_default_description: string;
+      seo_og_image: string | null;
+      seo_robots_noindex: boolean;
+    }> = {
+      tenant_id: '550e8400-e29b-41d4-a716-446655440001',
+      template_id: 'corporate-seo',
+      schema_version: 2,
+      settings_schema: [
+        {
+          key: 'seo_default_title',
+          label: 'Título SEO predeterminado',
+          type: 'text',
+          group: 'SEO',
+          placeholder: 'Mi Empresa — Servicios Profesionales',
+          help_text: 'Recomendado: 50–60 caracteres',
+          max_length: 60,
+        },
+        {
+          key: 'seo_default_description',
+          label: 'Descripción SEO',
+          type: 'textarea',
+          group: 'SEO',
+          placeholder: 'Describe brevemente tu negocio',
+          help_text: 'Recomendado: 120–155 caracteres para Google',
+          max_length: 160,
+        },
+        {
+          key: 'seo_og_image',
+          label: 'Imagen OpenGraph',
+          type: 'image',
+          group: 'SEO',
+          help_text: 'Imagen 1200x630px para redes sociales',
+          media_context: 'content',
+        },
+        {
+          key: 'seo_robots_noindex',
+          label: 'Ocultar en buscadores',
+          type: 'boolean',
+          group: 'SEO',
+          default: false,
+        },
+      ],
+      values: {
+        seo_default_title: 'Mi Empresa',
+        seo_default_description: 'Soluciones profesionales a medida.',
+        seo_og_image: null,
+        seo_robots_noindex: false,
+      },
+      updated_by: null,
+      created_at: '2026-12-22T10:00:00Z',
+      updated_at: '2026-12-22T10:05:00Z',
+    };
+
+    const mockFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: seoSettings,
+          timestamp: '2026-12-22T10:10:00Z',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+
+    const client = createIkedaClient({
+      routing: { mode: 'monolith', baseUrl: 'https://api.ikeda.dev' },
+      auth: { type: 'apiKey', apiKey: 'ik_content_read' },
+      fetch: mockFetch,
+    });
+
+    const res = await client.content.getSiteSettings<{
+      seo_default_title: string;
+      seo_default_description: string;
+      seo_og_image: string | null;
+      seo_robots_noindex: boolean;
+    }>();
+
+    expect(res.notModified).toBe(false);
+    if (!res.notModified) {
+      const descField = res.data.settings_schema.find((f) => f.key === 'seo_default_description');
+      const ogField = res.data.settings_schema.find((f) => f.key === 'seo_og_image');
+      expect(descField?.type).toBe('textarea');
+      expect(descField?.placeholder).toBe('Describe brevemente tu negocio');
+      expect(descField?.help_text).toBe('Recomendado: 120–155 caracteres para Google');
+      expect(descField?.max_length).toBe(160);
+      expect(ogField?.media_context).toBe('content');
+      expect(res.data.values.seo_og_image).toBeNull();
+    }
+  });
 });

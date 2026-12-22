@@ -14,8 +14,12 @@ pub const MAX_SETTINGS_SCHEMA_BYTES: usize = 64 * 1024;
 pub const MAX_SETTINGS_VALUES_BYTES: usize = 64 * 1024;
 /// Default maximum character length for `text` setting fields when `max_length` is omitted.
 pub const DEFAULT_TEXT_MAX_LENGTH: usize = 500;
-/// Hard ceiling for `max_length` on `text` setting fields.
+/// Default maximum character length for `textarea` setting fields when `max_length` is omitted.
+pub const DEFAULT_TEXTAREA_MAX_LENGTH: usize = 2_000;
+/// Hard ceiling for `max_length` on `text` and `textarea` setting fields.
 pub const MAX_TEXT_MAX_LENGTH: usize = 5_000;
+/// Allowed `media_context` values for `image` setting fields.
+pub const ALLOWED_MEDIA_CONTEXTS: &[&str] = &["branding", "content", "general"];
 /// Maximum length for `template_id`.
 pub const MAX_TEMPLATE_ID_LEN: usize = 100;
 /// Maximum length for a setting field `key`.
@@ -102,7 +106,8 @@ pub fn validate_setting_value(
         return match def.field_type {
             SiteSettingFieldType::Image
             | SiteSettingFieldType::Url
-            | SiteSettingFieldType::Text => Ok(Value::Null),
+            | SiteSettingFieldType::Text
+            | SiteSettingFieldType::Textarea => Ok(Value::Null),
             _ => Err(unprocessable(format!(
                 "Setting '{key}' cannot be null for type '{:?}'",
                 def.field_type
@@ -162,14 +167,18 @@ pub fn validate_setting_value(
             }
             Ok(raw.clone())
         }
-        SiteSettingFieldType::Text => {
+        SiteSettingFieldType::Text | SiteSettingFieldType::Textarea => {
             let s = raw
                 .as_str()
                 .ok_or_else(|| unprocessable(format!("Setting '{key}' must be a string")))?;
             if s.is_empty() {
                 return Ok(Value::Null);
             }
-            let max_len = def.max_length.unwrap_or(DEFAULT_TEXT_MAX_LENGTH);
+            let default_max = match def.field_type {
+                SiteSettingFieldType::Textarea => DEFAULT_TEXTAREA_MAX_LENGTH,
+                _ => DEFAULT_TEXT_MAX_LENGTH,
+            };
+            let max_len = def.max_length.unwrap_or(default_max);
             if s.chars().count() > max_len {
                 return Err(unprocessable(format!(
                     "Setting '{key}' exceeds maximum length of {max_len} characters"
@@ -221,7 +230,7 @@ pub fn validate_settings_schema(
         }
 
         let label = field.label.trim().to_string();
-        if label.is_empty() || label.len() > 150 {
+        if label.is_empty() || label.chars().count() > 150 {
             return Err(unprocessable(format!(
                 "{ctx} ('{key}'): label must be between 1 and 150 characters"
             )));
@@ -233,7 +242,7 @@ pub fn validate_settings_schema(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|s| {
-                if s.len() > 100 {
+                if s.chars().count() > 100 {
                     Err(unprocessable(format!(
                         "{ctx} ('{key}'): group exceeds 100 characters"
                     )))
@@ -249,7 +258,7 @@ pub fn validate_settings_schema(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|s| {
-                if s.len() > 255 {
+                if s.chars().count() > 255 {
                     Err(unprocessable(format!(
                         "{ctx} ('{key}'): placeholder exceeds 255 characters"
                     )))
@@ -265,7 +274,7 @@ pub fn validate_settings_schema(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|s| {
-                if s.len() > 500 {
+                if s.chars().count() > 500 {
                     Err(unprocessable(format!(
                         "{ctx} ('{key}'): help_text exceeds 500 characters"
                     )))
@@ -293,12 +302,12 @@ pub fn validate_settings_schema(
                 for (o_idx, opt) in raw_opts.iter().enumerate() {
                     let val = opt.value.trim().to_string();
                     let opt_label = opt.label.trim().to_string();
-                    if val.is_empty() || val.len() > 120 {
+                    if val.is_empty() || val.chars().count() > 120 {
                         return Err(unprocessable(format!(
                             "{ctx} ('{key}').options[{o_idx}]: value must be between 1 and 120 characters"
                         )));
                     }
-                    if opt_label.is_empty() || opt_label.len() > 150 {
+                    if opt_label.is_empty() || opt_label.chars().count() > 150 {
                         return Err(unprocessable(format!(
                             "{ctx} ('{key}').options[{o_idx}]: label must be between 1 and 150 characters"
                         )));
@@ -347,7 +356,7 @@ pub fn validate_settings_schema(
         };
 
         let max_length = match field.field_type {
-            SiteSettingFieldType::Text => {
+            SiteSettingFieldType::Text | SiteSettingFieldType::Textarea => {
                 if let Some(len) = field.max_length {
                     if len == 0 || len > MAX_TEXT_MAX_LENGTH {
                         return Err(unprocessable(format!(
@@ -359,6 +368,23 @@ pub fn validate_settings_schema(
             }
             _ => None,
         };
+
+        let media_context = field
+            .media_context
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                if !ALLOWED_MEDIA_CONTEXTS.contains(&s) {
+                    Err(unprocessable(format!(
+                        "{ctx} ('{key}'): media_context '{s}' must be one of: branding, content, general"
+                    )))
+                } else {
+                    Ok(s.to_string())
+                }
+            })
+            .transpose()?
+            .filter(|_| field.field_type == SiteSettingFieldType::Image);
 
         let mut def = SiteSettingFieldDefinition {
             key,
@@ -372,6 +398,7 @@ pub fn validate_settings_schema(
             min,
             max,
             max_length,
+            media_context,
         };
 
         if let Some(ref raw_default) = field.default {
