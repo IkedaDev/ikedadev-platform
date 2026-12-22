@@ -125,12 +125,51 @@ const { data: galleries, moduleDisabled } = await cache.getGalleries(ikeda, {
   year: 2026,
 });
 const { data: gallery } = await cache.getGalleryBySlug(ikeda, 'eventos-2026');
+const { data: activeOffers } = await cache.getActiveOffers(ikeda, {
+  onModuleDisabled: 'return-empty',
+});
 
 // Draft preview route (/preview?token=...): always bypasses cache + sets Cache-Control: no-store
 const { article: draft, headers } = await resolvePreview(ikeda, Astro.request);
 for (const [k, v] of Object.entries(headers)) {
   Astro.response.headers.set(k, v);
 }
+```
+
+### Offers & Coupons (`client.offers` + `@ikedadev/sdk/astro`)
+
+```ts
+import { formatOfferDiscountLabel, isOfferScheduleActiveAt } from '@ikedadev/sdk/astro';
+
+// 1. Public automatic promotions for Astro SSG/SSR (ETag/304 + graceful MODULE_DISABLED)
+const active = await ikeda.offers.getActiveOffers({ onModuleDisabled: 'return-empty' });
+if (!active.notModified) {
+  for (const offer of active.data) {
+    const liveNow = isOfferScheduleActiveAt(offer.conditions.schedule);
+    const label = formatOfferDiscountLabel(offer, 'es-CL');
+    console.log(offer.name, label, { liveNow });
+  }
+}
+
+// 2. Pure cart evaluation (BFF / server-side checkout)
+const quote = await ikeda.offers.evaluate({
+  lines: [{ item_id: '...', unit_price: 25000, quantity: 1, currency: 'CLP' }],
+  coupon_code: 'BIENVENIDA15',
+  schedule_at: '2026-12-22T14:00:00Z',
+});
+
+// 3. Transactional redemption with mandatory Idempotency-Key & reversal
+const redeemed = await ikeda.offers.redeem(
+  {
+    lines: [{ item_id: '...', unit_price: 25000, quantity: 1, currency: 'CLP' }],
+    coupon_code: 'BIENVENIDA15',
+    reference_type: 'ORDER',
+    reference_id: '...',
+  },
+  { idempotencyKey: 'order-2026-0001' },
+);
+// Release quota on cancellation without deleting history:
+// await ikeda.offers.reverseRedemption(redeemed.redemptions[0].id);
 ```
 
 ### Astro Content Loaders (Optional)

@@ -17,6 +17,8 @@
 | `content-api` | `8086` | `/content` | `lite` (`content`) | `1 MiB` |
 | `media-api` | `8087` | `/media` | `lite` (`media`) | `256 KiB` (PUT local: `max_file + 64 KiB`) |
 | `billing-api` | `8088` | `/billing` | `lite` (`billing`) | `512 KiB` |
+| `notifications-api` | `8089` | `/notifications` | `lite` (`notifications`) | `256 KiB` |
+| `offers-api` | `8090` | `/offers` | `full` (`offers`) | `256 KiB` |
 
 - **Monolito (`ikeda-monolith`):** `default = ["lite"]` (8 módulos incluyendo `billing`, sin `telemetry`); `full = ["lite", "telemetry"]` (todos los 9 módulos). Expone `GET /health` (`ApiResponse<{status,service,version,modules}>`) y `GET /ready` (`200|503`, `{success, data: {status:"ready"|"degraded", service, modules, databases}}`).
 - **Rutas públicas por servicio:** `GET /health` (`ApiResponse<{status,service,version}>`), `GET /openapi.json`, `GET /swagger-ui`. En monolito se prefijan (ej. `/crm/v1/clients`).
@@ -86,6 +88,12 @@ El catálogo oficial en `services/identity-api/src/domain/scopes.rs` define **29
 | `billing` | `general` | `billing:write` | Emitir facturas de clientes, iniciar cobros, gestionar planes y suscripciones. |
 | `billing` | `general` | `billing:refund` | Procesar reembolsos totales o parciales sobre cobros pagados. |
 | `billing` | `general` | `billing:gateways:write` | Configurar credenciales y webhooks de pasarelas de pago. |
+| `notifications` | `general` | `notifications:read` | Consultar configuración de correo, plantillas y bitácora de entregas. |
+| `notifications` | `general` | `notifications:send` | Enviar correos electrónicos a destinatarios o clientes del negocio. |
+| `notifications` | `config` | `notifications:config:write` | Configurar proveedor de correo (Resend, Postmark, SMTP) y administrar plantillas. |
+| `offers` | `general` | `offers:read` | Consultar promociones activas, buscar ofertas, evaluar descuentos y ver historial de canjes. |
+| `offers` | `general` | `offers:redeem` | Canjear promociones/cupones con idempotencia y revertir canjes en caso de cancelación. |
+| `offers` | `general` | `offers:write` | Crear, editar y eliminar promociones, cupones y horarios Happy Hour del negocio. |
 | `identity` | `general` | `identity:read` | Leer usuarios, API Keys y catálogo de scopes del tenant. |
 | `identity` | `general` | `identity:write` | Crear/revocar API Keys y crear/eliminar usuarios del tenant (sin escalar admin). |
 
@@ -538,3 +546,28 @@ Servicio 100% agnóstico de notificaciones (v1: canal `EMAIL` detrás de `EmailP
 | `GET/PUT/DELETE /v1/platform/email/config` | `platform:admin` (RLS `ctx.tenant_id`, exento de `features.notifications`) | `UpsertEmailProviderConfigCommand` (secretos cifrados y redactados) | `200`/`204` `Api<EmailProviderConfigPublicView \| null>` |
 | `POST /v1/platform/email/send` · `POST /v1/platform/email/test` | `platform:admin` (RLS `ctx.tenant_id`) | `SendEmailCommand` (`target_tenant_id?`, `Idempotency-Key?`) / `{ to }` | `201` `Api<EmailDelivery>` |
 | `POST /v1/platform/deliveries/search` | `platform:admin` (RLS `ctx.tenant_id`) | `Criteria` (soporta `target_tenant_id`, `status`, `provider`, `created_at`, `metadata.<key>`) | `200` `Paginated<EmailDelivery>` |
+
+
+---
+
+### 4.11 `offers-api` (`:8090` | `/offers`)
+Microservicio multi-tenant 100% desacoplado de **Promociones y Cupones** con soporte v1 para **Happy Hour / horarios por día** (`conditions_version = 1`, `conditions JSONB` validado con `deny_unknown_fields` y tope `8 KiB`, conversión DST-safe `UTC -> chrono_tz::Tz`, intervalos semiabiertos `[start, end)` permitiendo `"24:00"` como `end` y sin solapamiento por día), distribución entera determinista por línea (Hamilton, `i128` sin floats), alcance por UUID opaco (`ALL` | `CATEGORY` | `ITEM` | `VARIANT`), política de acumulación (`is_stackable`: máximo 1 promoción + 1 cupón si ambos son acumulables), bloqueo transaccional deadlock-free (`SELECT ... FOR UPDATE ORDER BY id ASC`) y PostgreSQL RLS (`offers_db`, rol `ikeda_app` `NOBYPASSRLS`).
+
+- **Feature Flag Comercial:** `require_feature_layer("offers")` en todas las rutas `/v1/offers/*` (`403 MODULE_DISABLED`, módulo opt-in `false` por defecto).
+- **Scopes RBAC:** `offers:read` (lectura, búsqueda, simulación y `/active`), `offers:redeem` (canje y reversión), `offers:write` (CRUD, implica `redeem` y `read`).
+- **Seguridad `max_redemptions_per_client`:** si una oferta define tope por cliente y la solicitud no envía `client_id`, la oferta NO es elegible (`coupon_status = CLIENT_REQUIRED` en `/evaluate`, `422` en `/redeem`).
+- **Seguridad `schedule_at` en `/redeem`:** `starts_at`/`ends_at`/`is_active` se evalúan siempre contra `Utc::now()` del servidor; `schedule_at` opcional (para reservas futuras pagadas hoy) solo se acepta en la ventana `[server_now - 5m, server_now + 365d]` (`422` fuera de rango).
+
+| Método y Ruta | Scope | Request / Headers | Response (`2xx`) |
+| :--- | :--- | :--- | :--- |
+| `GET /health` | Pública | — | `200` `Api<HealthStatus>` |
+| `POST /v1/offers` | `offers:write` | `CreateOfferCommand` (`offer_type`: `PROMOTION`\|`COUPON`, `code?` normalizado mayúsculas, `discount_type`: `PERCENTAGE_BPS` `1..=10000` con `max_discount_amount?` \| `FIXED_AMOUNT`, `currency`, `starts_at`, `ends_at?`, `min_subtotal_amount`, `max_redemptions?`, `max_redemptions_per_client?`, `conditions: { schedule?: { timezone, windows: [{ days: [1..=7], start, end }] } }`, `priority`, `is_stackable`, `is_public` [siempre `false` en `COUPON`], `is_active`, `targets[]`) | `201` `Api<Offer>` |
+| `GET /v1/offers/{id}` | `offers:read` | — | `200` `Api<Offer>` |
+| `PATCH /v1/offers/{id}` | `offers:write` | `UpdateOfferCommand` (campos nullable con doble-opción; `targets?` reemplaza alcances si se envía) | `200` `Api<Offer>` |
+| `DELETE /v1/offers/{id}` | `offers:write` | Soft delete (`deleted_at = NOW(), is_active = false`) | `204` vacío |
+| `POST /v1/offers/search` | `offers:read` | `Criteria` (`id`, `offer_type`, `code`, `name`, `discount_type`, `discount_value`, `currency`, `starts_at`, `ends_at`, `priority`, `is_stackable`, `is_public`, `is_active`, `created_at`, `updated_at`, `metadata.<key>`) | `200` `Paginated<Offer>` |
+| `GET /v1/offers/active` | `offers:read` | Header opcional `If-None-Match`; devuelve únicamente promociones automáticas públicas vigentes (`PROMOTION` + `is_public = true` + `is_active = true`) con `conditions.schedule`, `ETag` SHA-256 y `Cache-Control: private, max-age=60` (jamás expone cupones privados ni contadores) | `200` `Api<PublicActiveOffer[]>` / `304 Not Modified` |
+| `POST /v1/offers/evaluate` | `offers:read` | `{ lines: [{ item_id, variant_id?, category_id?, unit_price, quantity, currency }], coupon_code?, client_id?, at?, schedule_at? }` (valida moneda única; cotización pura sin escrituras; devuelve `discount_amount` y `applied_offer_id` por línea listos para `billing-api` + `coupon_status`) | `200` `Api<OfferEvaluationResult>` |
+| `POST /v1/offers/redeem` | `offers:redeem` | Header obligatorio `Idempotency-Key` (`1..=255` chars; replay idempotente si `request_hash` coincide, `409 Conflict` si difiere); `{ lines, coupon_code?, client_id?, reference_type: INVOICE\|BOOKING\|SUBSCRIPTION\|ORDER, reference_id?, schedule_at?, metadata? }` | `200` `Api<{ replayed, redemptions: OfferRedemption[] }>` |
+| `POST /v1/offers/redemptions/{id}/reverse` | `offers:redeem` | Marca el canje como `REVERSED` (`reversed_at = NOW()`) liberando cupo sin borrar historial (`409` si ya fue revertido) | `200` `Api<OfferRedemption>` |
+| `GET /v1/offers/{id}/redemptions` | `offers:read` | Query `?page=1&limit=20` | `200` `Paginated<OfferRedemption>` |

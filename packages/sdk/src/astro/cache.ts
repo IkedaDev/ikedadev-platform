@@ -9,6 +9,11 @@ import type {
 } from '../modules/content.js';
 import type { Article, Gallery, SiteSection } from '../types/content.js';
 import type { ConditionalResult, RequestOptions } from '../types/core.js';
+import type {
+  ActiveOffersConditionalResult,
+  ActiveOffersRequestOptions,
+  PublicActiveOffer,
+} from '../types/offers.js';
 
 export interface LruEtagCacheOptions {
   /** Maximum number of entries retained in memory before LRU eviction (default: 200). */
@@ -451,6 +456,25 @@ export class LruEtagCache {
       options,
       fetcher: (ifNoneMatch): Promise<GalleryConditionalResult<Gallery | null>> =>
         client.content.getGalleryBySlug(slug, { ...options, ifNoneMatch }),
+    });
+  }
+
+  /**
+   * Cached wrapper for `client.offers.getActiveOffers()`.
+   * Never caches `403 MODULE_DISABLED` or `401 Unauthorized` responses.
+   */
+  public async getActiveOffers(
+    client: IkedaClient,
+    options?: CachedRequestOptions & Pick<ActiveOffersRequestOptions, 'onModuleDisabled'>,
+  ): Promise<CachedResult<PublicActiveOffer[]>> {
+    const fullUrl = client.http.buildUrl('offers', '/v1/offers/active');
+    return this.fetchConditional<PublicActiveOffer[]>({
+      client,
+      method: 'GET',
+      fullUrl,
+      options,
+      fetcher: (ifNoneMatch): Promise<ActiveOffersConditionalResult> =>
+        client.offers.getActiveOffers({ ...options, ifNoneMatch }),
     });
   }
 }

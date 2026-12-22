@@ -13,6 +13,7 @@ import { CrmModule } from './modules/crm.js';
 import { EventsModule } from './modules/events.js';
 import { IdentityModule } from './modules/identity.js';
 import { MediaModule } from './modules/media.js';
+import { OffersModule } from './modules/offers.js';
 import type { GetSiteStatusOptions, SiteStatusResult } from './types/identity.js';
 
 export type IkedaClientConfig = HttpClientConfig;
@@ -32,6 +33,7 @@ export class IkedaClient {
   public readonly crm: CrmModule;
   public readonly bookings: BookingsModule;
   public readonly media: MediaModule;
+  public readonly offers: OffersModule;
 
   constructor(config: IkedaClientConfig) {
     this.http = new HttpClient(config);
@@ -42,6 +44,7 @@ export class IkedaClient {
     this.crm = new CrmModule(this.http);
     this.bookings = new BookingsModule(this.http);
     this.media = new MediaModule(this.http);
+    this.offers = new OffersModule(this.http);
   }
 
   /**

@@ -46,6 +46,7 @@ export { EventsModule } from './modules/events.js';
 export { CrmModule } from './modules/crm.js';
 export { BookingsModule } from './modules/bookings.js';
 export { MediaModule } from './modules/media.js';
+export { OffersModule } from './modules/offers.js';
 
 export {
   MONOLITH_SERVICE_PREFIXES,
@@ -155,3 +156,31 @@ export type {
 } from './types/bookings.js';
 
 export type { ListMediaParams, MediaAsset, MediaContext, MediaStatus } from './types/media.js';
+
+export type {
+  ActiveOffersConditionalResult,
+  ActiveOffersRequestOptions,
+  AppliedOfferLineBreakdown,
+  AppliedOfferSummary,
+  CouponStatus,
+  DiscountType,
+  EvaluatedLine,
+  EvaluateOffersInput,
+  EvaluationLineInput,
+  ListOfferRedemptionsParams,
+  Offer,
+  OfferConditionsV1,
+  OfferEvaluationResult,
+  OfferRedemption,
+  OfferSchedule,
+  OfferTarget,
+  OfferType,
+  PublicActiveOffer,
+  RedeemOffersInput,
+  RedeemOffersOptions,
+  RedeemOffersResult,
+  RedemptionReferenceType,
+  RedemptionStatus,
+  ScheduleWindow,
+  TargetScopeType,
+} from './types/offers.js';

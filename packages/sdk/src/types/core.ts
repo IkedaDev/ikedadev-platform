@@ -13,7 +13,8 @@ export type IkedaServiceName =
   | 'bookings'
   | 'media'
   | 'billing'
-  | 'telemetry';
+  | 'telemetry'
+  | 'offers';
 
 /**
  * Verified mount prefixes in `services/ikeda-monolith/src/lib.rs`.
@@ -28,6 +29,7 @@ export const MONOLITH_SERVICE_PREFIXES: Readonly<Record<IkedaServiceName, string
   media: '/media',
   billing: '/billing',
   telemetry: '/telemetry',
+  offers: '/offers',
 };
 
 /**
@@ -77,6 +79,7 @@ export interface ValidationErrorDetail {
  */
 export interface AppErrorBody {
   success: false;
+  code?: string;
   message?: string;
   data: ValidationErrorDetail[] | Record<string, unknown> | null;
   timestamp: string;
