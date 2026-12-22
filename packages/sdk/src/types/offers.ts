@@ -190,6 +190,18 @@ export interface RedeemOffersInput {
   reference_id?: string | null;
   /** Optional ISO-8601 UTC timestamp for evaluating `conditions.schedule` within `[now - 5m, now + 365d]`. */
   schedule_at?: string | null;
+  /**
+   * Optional price-drift guard: expected total discount in minor currency units (`>= 0`).
+   * If different from the re-evaluated discount inside the transaction, the API aborts with
+   * `409 Conflict` (`code: 'OFFER_PRICE_CHANGED'`) without consuming quota.
+   */
+  expected_discount_total?: number;
+  /**
+   * Optional price-drift guard: expected final cart total in minor currency units (`>= 0`).
+   * If different from the re-evaluated final total inside the transaction, the API aborts with
+   * `409 Conflict` (`code: 'OFFER_PRICE_CHANGED'`) without consuming quota.
+   */
+  expected_final_total?: number;
   metadata?: Record<string, unknown>;
 }
 

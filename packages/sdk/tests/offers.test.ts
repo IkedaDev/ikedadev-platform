@@ -334,6 +334,60 @@ describe('OffersModule', () => {
     expect(second.revalidated).toBe(true);
     expect(second.data).toHaveLength(1);
   });
+
+  it('forwards expected_discount_total / expected_final_total on redeem and surfaces 409 OFFER_PRICE_CHANGED', async () => {
+    const fetchMock = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(
+      jsonResponse(
+        {
+          success: false,
+          code: 'OFFER_PRICE_CHANGED',
+          message:
+            'Offer pricing changed since quote evaluation; please re-evaluate the cart before payment',
+          data: {
+            expected_discount_total: 3000,
+            actual_discount_total: 0,
+            expected_final_total: 17000,
+            actual_final_total: 20000,
+            subtotal: 20000,
+            currency: 'CLP',
+          },
+          timestamp: '2026-12-22T15:00:00Z',
+        },
+        { status: 409 },
+      ),
+    );
+
+    const client = createIkedaClient({
+      routing: { mode: 'monolith', baseUrl: 'https://api.kropy.cl' },
+      auth: { type: 'apiKey', apiKey: 'ik_live_test_offers_drift' },
+      retry: false,
+      fetch: fetchMock,
+    });
+
+    await expect(
+      client.offers.redeem(
+        {
+          lines: [{ item_id: ITEM_ID, unit_price: 20000, quantity: 1, currency: 'CLP' }],
+          reference_type: 'ORDER',
+          expected_discount_total: 3000,
+          expected_final_total: 17000,
+        },
+        { idempotencyKey: 'checkout-drift-1' },
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof IkedaApiError &&
+        err.status === 409 &&
+        err.code === 'OFFER_PRICE_CHANGED',
+    );
+
+    const sentBody = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body ?? '{}')) as Record<
+      string,
+      unknown
+    >;
+    expect(sentBody.expected_discount_total).toBe(3000);
+    expect(sentBody.expected_final_total).toBe(17000);
+  });
 });
 
 describe('Astro Offers Helpers', () => {
