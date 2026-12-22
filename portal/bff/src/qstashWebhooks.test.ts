@@ -11,7 +11,7 @@ afterEach(() => {
 });
 
 describe('Public Upstash QStash Callback Proxy (/webhooks/qstash/:service/v1/internal/qstash/:action)', () => {
-  function buildApp(urls?: { identity: string; content: string; catalog: string }) {
+  function buildApp(urls?: { identity: string; content: string; catalog: string; offers: string }) {
     const app = new Hono();
     app.route(
       '/webhooks/qstash',
@@ -21,6 +21,7 @@ describe('Public Upstash QStash Callback Proxy (/webhooks/qstash/:service/v1/int
             identity: 'http://ikeda-monolith-svc:8080/identity',
             content: 'http://ikeda-monolith-svc:8080/content',
             catalog: 'http://ikeda-monolith-svc:8080/catalog',
+            offers: 'http://ikeda-monolith-svc:8080/offers',
           },
       }),
     );
@@ -45,6 +46,10 @@ describe('Public Upstash QStash Callback Proxy (/webhooks/qstash/:service/v1/int
       {
         path: '/webhooks/qstash/catalog/v1/internal/qstash/flush-webhooks',
         expectedTarget: 'http://ikeda-monolith-svc:8080/catalog/v1/internal/qstash/flush-webhooks',
+      },
+      {
+        path: '/webhooks/qstash/offers/v1/internal/qstash/flush-webhooks',
+        expectedTarget: 'http://ikeda-monolith-svc:8080/offers/v1/internal/qstash/flush-webhooks',
       },
     ];
 
@@ -111,6 +116,7 @@ describe('Public Upstash QStash Callback Proxy (/webhooks/qstash/:service/v1/int
       identity: 'http://ikeda-monolith-svc:8080/identity/',
       content: 'http://content-api-svc:8086/',
       catalog: 'http://catalog-api-svc:8083',
+      offers: 'http://offers-api-svc:8090',
     });
 
     const res = await app.request('/webhooks/qstash/content/v1/internal/qstash/publish', {
@@ -139,6 +145,7 @@ describe('Public Upstash QStash Callback Proxy (/webhooks/qstash/:service/v1/int
       '/webhooks/qstash/events/v1/internal/qstash/publish',
       '/webhooks/qstash/identity/v1/internal/qstash/publish',
       '/webhooks/qstash/catalog/v1/internal/qstash/publish',
+      '/webhooks/qstash/offers/v1/internal/qstash/publish',
       '/webhooks/qstash/content/v1/internal/qstash/delete-all',
     ];
 

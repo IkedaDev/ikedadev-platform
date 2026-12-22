@@ -8,9 +8,10 @@ const ALLOWED_QSTASH_ROUTES: Readonly<Record<string, ReadonlySet<string>>> = {
   identity: new Set(['flush-webhooks']),
   content: new Set(['publish', 'flush-webhooks']),
   catalog: new Set(['flush-webhooks']),
+  offers: new Set(['flush-webhooks']),
 };
 
-type AllowedQStashService = 'identity' | 'content' | 'catalog';
+type AllowedQStashService = 'identity' | 'content' | 'catalog' | 'offers';
 
 const FORWARDED_HEADERS = [
   'Content-Type',
@@ -50,6 +51,7 @@ export function createQStashWebhooksRoutes(deps?: QStashWebhooksDeps) {
       identity: config.IDENTITY_API_URL,
       content: config.CONTENT_API_URL,
       catalog: config.CATALOG_API_URL,
+      offers: config.OFFERS_API_URL,
     }));
 
   // POST /webhooks/qstash/:service/v1/internal/qstash/:action

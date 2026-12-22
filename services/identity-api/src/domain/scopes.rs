@@ -466,6 +466,63 @@ const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
         action: "write",
         description: "Configurar proveedor de correo (Resend, Postmark, SMTP) y administrar plantillas.",
     },
+    // 11. Offers API
+    ScopeSpec {
+        scope: "offers:read",
+        api: "offers",
+        api_label: "Ofertas y Cupones",
+        api_feature_flag: Some("offers"),
+        feature: "general",
+        feature_label: "Promociones y Cupones",
+        feature_flag: Some("offers"),
+        action: "read",
+        description: "Consultar promociones activas, buscar ofertas, evaluar descuentos y ver historial de canjes.",
+    },
+    ScopeSpec {
+        scope: "offers:redeem",
+        api: "offers",
+        api_label: "Ofertas y Cupones",
+        api_feature_flag: Some("offers"),
+        feature: "general",
+        feature_label: "Promociones y Cupones",
+        feature_flag: Some("offers"),
+        action: "write",
+        description: "Canjear promociones/cupones con idempotencia y revertir canjes en caso de cancelación.",
+    },
+    ScopeSpec {
+        scope: "offers:write",
+        api: "offers",
+        api_label: "Ofertas y Cupones",
+        api_feature_flag: Some("offers"),
+        feature: "general",
+        feature_label: "Promociones y Cupones",
+        feature_flag: Some("offers"),
+        action: "write",
+        description: "Crear, editar y eliminar promociones, cupones y horarios Happy Hour del negocio.",
+    },
+    // 11. Offers API — Deploy Hooks
+    ScopeSpec {
+        scope: "offers:webhooks:read",
+        api: "offers",
+        api_label: "Ofertas y Cupones",
+        api_feature_flag: Some("offers"),
+        feature: "webhooks",
+        feature_label: "Deploy Hooks (Webhooks SSG)",
+        feature_flag: Some("offers"),
+        action: "read",
+        description: "Listar webhooks de despliegue de ofertas configurados.",
+    },
+    ScopeSpec {
+        scope: "offers:webhooks:write",
+        api: "offers",
+        api_label: "Ofertas y Cupones",
+        api_feature_flag: Some("offers"),
+        feature: "webhooks",
+        feature_label: "Deploy Hooks (Webhooks SSG)",
+        feature_flag: Some("offers"),
+        action: "write",
+        description: "Crear, editar, probar, publicar cambios pendientes y eliminar webhooks de ofertas.",
+    },
 ];
 
 /// Legacy broad content scopes still accepted in API Key creation for backwards compatibility.
@@ -532,6 +589,10 @@ pub fn required_any_feature_for_scope(scope: &str) -> Option<&'static [&'static 
         Some(&["telemetry"])
     } else if scope.starts_with("billing:") {
         Some(&["billing"])
+    } else if scope.starts_with("notifications:") {
+        Some(&["notifications"])
+    } else if scope.starts_with("offers:") {
+        Some(&["offers"])
     } else {
         None
     }

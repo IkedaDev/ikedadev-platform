@@ -40,6 +40,8 @@ export interface TenantFeaturesConfig {
   gallery?: boolean;
   media?: boolean;
   billing?: boolean;
+  notifications?: boolean;
+  offers?: boolean;
   /** @deprecated Legacy unified flag kept optional for backwards compatibility. */
   content?: boolean;
   [key: string]: unknown;

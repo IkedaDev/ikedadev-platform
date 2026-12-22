@@ -12,6 +12,7 @@ members = [
     "services/media-api",
     "services/billing-api",
     "services/notifications-api",
+    "services/offers-api",
     "services/ikeda-monolith",
 ]
 

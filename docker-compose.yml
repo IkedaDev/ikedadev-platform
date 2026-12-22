@@ -37,6 +37,7 @@ services:
       - ./services/media-api/migrations:/migrations/media:ro
       - ./services/billing-api/migrations:/migrations/billing:ro
       - ./services/notifications-api/migrations:/migrations/notifications:ro
+      - ./services/offers-api/migrations:/migrations/offers:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d identity_db"]
       interval: 3s
@@ -360,6 +361,32 @@ services:
       RUST_LOG: "info,notifications_api=debug,tower_http=info"
     ports:
       - "127.0.0.1:8089:8089"
+
+  # ============================================================================
+  # 12. Offers API (Rust Axum Promotions & Coupons Microservice - Port 8090)
+  #     Profiles: offers | apis | full
+  # ============================================================================
+  offers-api:
+    container_name: ikedadev-offers-api
+    profiles: ["offers", "apis", "full"]
+    build:
+      context: .
+      dockerfile: services/offers-api/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PORT: "8090"
+      HOST: "0.0.0.0"
+      DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/offers_db?sslmode=disable"
+      IDENTITY_DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/identity_db?sslmode=disable"
+      JWKS_URI: "${JWKS_URI:-http://identity-api:8082/.well-known/jwks.json}"
+      JWT_ISSUER: "${JWT_ISSUER:-ikeda-identity}"
+      LOG_FORMAT: "${LOG_FORMAT:-json}"
+      RUST_LOG: "info,offers_api=debug,tower_http=info"
+    ports:
+      - "127.0.0.1:8090:8090"
 
   # ============================================================================
   # 12. Local Observability Stack (Loki + Promtail + Grafana)

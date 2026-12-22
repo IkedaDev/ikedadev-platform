@@ -60,6 +60,7 @@ export const envSchema = z
     CONTENT_API_URL: z.string().url().default('http://localhost:8086'),
     MEDIA_API_URL: z.string().url().default('http://localhost:8087'),
     BILLING_API_URL: z.string().url().default('http://localhost:8088'),
+    OFFERS_API_URL: z.string().url().default('http://localhost:8090'),
 
     // Optional notifications-api URL (when unset, falls back to legacy EMAIL_API_URL or safe no-op)
     NOTIFICATIONS_API_URL: z.preprocess(
@@ -98,3 +99,24 @@ if (!parsed.success) {
 
 export const config = parsed.data;
 export type AppConfig = typeof config;
+
+export interface PortalBillingReturnUrls {
+  success_url: string;
+  failure_url: string;
+  pending_url: string;
+  back_url: string;
+}
+
+/**
+ * Resolves canonical, server-trusted return URLs for online payment gateways
+ * (Mercado Pago, Stripe, Transbank, Khipu, PayPal, etc.) without trusting request headers.
+ */
+export function resolvePortalBillingReturnUrls(): PortalBillingReturnUrls {
+  const base = (config.PORTAL_PUBLIC_URL ?? config.WEB_APP_URL).replace(/\/+$/, '');
+  return {
+    success_url: `${base}/?billing=success`,
+    failure_url: `${base}/?billing=failure`,
+    pending_url: `${base}/?billing=pending`,
+    back_url: `${base}/?billing=recurring_return`,
+  };
+}

@@ -264,6 +264,9 @@ function createCombinedSignal(
 }
 
 function inferErrorCode(status: number, body: AppErrorBody | null): string {
+  if (typeof body?.code === 'string' && body.code.length > 0) {
+    return body.code;
+  }
   if (
     body?.data &&
     typeof body.data === 'object' &&

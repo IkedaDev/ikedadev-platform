@@ -208,7 +208,7 @@ async fn test_monolith_lite_health_ready_and_mounted_prefixes() {
         assert_eq!(res.status(), StatusCode::OK);
     }
 
-    // 4. When compiled with lite only (without telemetry), /telemetry/health must return 404
+    // 4. When compiled with lite only (without telemetry/offers), /telemetry/health and /offers/health must return 404
     #[cfg(not(feature = "telemetry"))]
     {
         let res = app
@@ -216,6 +216,36 @@ async fn test_monolith_lite_health_ready_and_mounted_prefixes() {
             .oneshot(
                 Request::builder()
                     .uri("/telemetry/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[cfg(feature = "offers")]
+    {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/offers/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    #[cfg(not(feature = "offers"))]
+    {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/offers/health")
                     .body(Body::empty())
                     .unwrap(),
             )

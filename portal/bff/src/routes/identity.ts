@@ -74,6 +74,16 @@ const ALLOWED_API_KEY_SCOPES = new Set<string>([
   'billing:write',
   'billing:refund',
   'billing:gateways:write',
+  // Notifications
+  'notifications:read',
+  'notifications:send',
+  'notifications:config:write',
+  // Offers & Coupons
+  'offers:read',
+  'offers:redeem',
+  'offers:write',
+  'offers:webhooks:read',
+  'offers:webhooks:write',
   // Identity
   'identity:read',
   'identity:write',

@@ -14,6 +14,7 @@ import { UpstreamApiError } from './clients/http.js';
 import { identityClient } from './clients/identityClient.js';
 import { mediaClient } from './clients/mediaClient.js';
 import { notificationsClient } from './clients/notificationsClient.js';
+import { offersClient } from './clients/offersClient.js';
 import { telemetryClient } from './clients/telemetryClient.js';
 import { config, parseAllowedOrigins, resolveCorsOrigin } from './config.js';
 import { enforceReadOnlyViewAs, requireAuth } from './middleware/auth.js';
@@ -33,6 +34,7 @@ import { internalBillingWebhookRoutes } from './routes/internalBillingWebhook.js
 import { internalCronRoutes } from './routes/internalCron.js';
 import { mediaRoutes } from './routes/media.js';
 import { notificationsRoutes, platformNotificationsRoutes } from './routes/notifications.js';
+import { offersRoutes } from './routes/offers.js';
 import { myPlanRoutes, platformBillingRoutes } from './routes/platformBilling.js';
 import { platformTenantsRoutes } from './routes/platformTenants.js';
 import { qstashWebhooksRoutes } from './routes/qstashWebhooks.js';
@@ -69,6 +71,7 @@ app.get('/health', async (c) => {
     media,
     billing,
     notifications,
+    offers,
   ] = await Promise.all([
     eventsClient.health(),
     crmClient.health(),
@@ -80,6 +83,7 @@ app.get('/health', async (c) => {
     mediaClient.health(),
     billingClient.health(),
     notificationsClient.health(),
+    offersClient.health(),
   ]);
 
   const services = {
@@ -93,6 +97,7 @@ app.get('/health', async (c) => {
     media,
     billing,
     notifications,
+    offers,
   };
   // Identity must be healthy; any other module returning 404 is an uncompiled optional monolith feature
   const allMountedHealthy =
@@ -153,6 +158,8 @@ app.use('/api/billing', requireFeature('billing'));
 app.use('/api/billing/*', requireFeature('billing'));
 app.use('/api/notifications', requireFeature('notifications'));
 app.use('/api/notifications/*', requireFeature('notifications'));
+app.use('/api/offers', requireFeature('offers'));
+app.use('/api/offers/*', requireFeature('offers'));
 
 // BFF Orchestration & CRUD Routes
 app.route('/api/settings', settingsRoutes);
@@ -170,6 +177,7 @@ app.route('/api/telemetry', telemetryRoutes);
 app.route('/api/content', contentRoutes);
 app.route('/api/media', mediaRoutes);
 app.route('/api/notifications', notificationsRoutes);
+app.route('/api/offers', offersRoutes);
 app.route('/api/platform/tenants', platformTenantsRoutes);
 app.route('/api/platform/billing-gateways', platformBillingGatewaysRoutes);
 app.route('/api/platform/billing', platformBillingRoutes);
