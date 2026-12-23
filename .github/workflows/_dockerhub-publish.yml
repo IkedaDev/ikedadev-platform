@@ -446,7 +446,7 @@ jobs:
           PY
 
           # Verify all occurrences of IMAGE_REPO in the manifest are synchronized to IMMUTABLE_TAG
-          STALE_COUNT="$(grep -E "^[[:space:]]*(-[[:space:]]+)?image:[[:space:]]*[\"']?${IMAGE_REPO}:" "${MANIFEST_PATH}" | grep -Fv "${IMAGE_REPO}:${IMMUTABLE_TAG}" | wc -l | tr -d '[:space:]')"
+          STALE_COUNT="$(grep -E "^[[:space:]]*(-[[:space:]]+)?image:[[:space:]]*[\"']?${IMAGE_REPO}:" "${MANIFEST_PATH}" | grep -Fvc "${IMAGE_REPO}:${IMMUTABLE_TAG}" || true)"
           UPDATED_COUNT="$(grep -Ec "^[[:space:]]*(-[[:space:]]+)?image:[[:space:]]*[\"']?${IMAGE_REPO}:${IMMUTABLE_TAG}([\"']|[[:space:]]|$)" "${MANIFEST_PATH}" || true)"
           if [ "${STALE_COUNT}" -ne 0 ] || [ "${UPDATED_COUNT}" -eq 0 ]; then
             echo "::error::Manifest verification failed in '${MANIFEST_PATH}': updated=${UPDATED_COUNT}, stale=${STALE_COUNT}."
