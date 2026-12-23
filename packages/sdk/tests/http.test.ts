@@ -206,4 +206,37 @@ describe('HttpClient routing, retries, timeouts and headers', () => {
 
     await expect(client.content.listCategories()).rejects.toThrow(IkedaTimeoutError);
   });
+
+  it('invokes globalThis.fetch with globalThis as receiver (Cloudflare Workers workerd compatibility)', async () => {
+    const originalFetch = globalThis.fetch;
+    let calls = 0;
+    const strictFetch = function (
+      this: unknown,
+      _input: RequestInfo | URL,
+      _init?: RequestInit,
+    ): Promise<Response> {
+      if (this !== globalThis) {
+        throw new TypeError("Illegal invocation: function called with incorrect 'this' reference");
+      }
+      calls += 1;
+      return Promise.resolve(
+        jsonResponse({ success: true, data: [], timestamp: '2026-12-04T12:00:00Z' }),
+      );
+    };
+
+    globalThis.fetch = strictFetch as unknown as typeof fetch;
+    try {
+      const client = createIkedaClient({
+        routing: { mode: 'monolith', baseUrl: 'https://api.ikeda.dev' },
+        auth: { type: 'apiKey', apiKey: 'ik_test' },
+        retry: false,
+      });
+
+      const categories = await client.content.listCategories();
+      expect(categories).toEqual([]);
+      expect(calls).toBe(1);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });

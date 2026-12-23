@@ -349,14 +349,14 @@ export class HttpClient {
       };
     }
 
-    const resolvedFetch = config.fetch ?? globalThis.fetch;
-    if (typeof resolvedFetch !== 'function') {
+    const rawFetch = config.fetch ?? globalThis.fetch;
+    if (typeof rawFetch !== 'function') {
       throw new IkedaValidationError(
         'No global fetch implementation found. Use Node 20+ or provide a custom fetch option.',
         { field: 'fetch', code: 'INVALID_CONFIG' },
       );
     }
-    this.fetchImpl = resolvedFetch;
+    this.fetchImpl = config.fetch ?? ((input, init) => globalThis.fetch(input, init));
     this.getServerlessAuthToken = config.getServerlessAuthToken;
     this.defaultHeaders = validateDefaultHeaders(config.defaultHeaders);
   }

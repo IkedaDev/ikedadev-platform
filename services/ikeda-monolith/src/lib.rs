@@ -1,8 +1,10 @@
 //! # IkedaDev Modular Monolith (`ikeda-monolith`)
 //!
-//! Thin router-assembly binary mounting any subset of the 8 domain-agnostic
+//! Thin router-assembly binary mounting any subset of the domain-agnostic
 //! microservices via Cargo features (`lite` | `full`) under `/<module>` prefixes.
 //! Contains ZERO business logic, ZERO repositories, and ZERO SQL migrations.
+
+pub mod migrate;
 
 use axum::{extract::State, http::StatusCode, routing::get, Json, Router};
 use ikeda_core::error::AppError;

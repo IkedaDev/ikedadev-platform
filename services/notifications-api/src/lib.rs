@@ -29,6 +29,14 @@ use std::sync::Arc;
 
 pub use presentation::routes::{build_router, create_router};
 
+/// Embedded SQLx migrations for `notifications-api`.
+pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
+
+/// Runs pending embedded SQLx migrations against the provided PostgreSQL pool.
+pub async fn run_migrations(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
+    MIGRATOR.run(pool).await
+}
+
 const DEV_FALLBACK_ENCRYPTION_KEY: &str = "ikeda-dev-notifications-encryption-key-change-in-prod";
 
 /// Runtime configuration for `notifications-api` (standalone or in `ikeda-monolith`).
