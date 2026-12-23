@@ -424,7 +424,12 @@ jobs:
           with open(path, "r", encoding="utf-8") as fh:
               content = fh.read()
 
-          pattern = re.compile(rf"({re.escape(image_repo)}:)([^\s\"']+)")
+          # Match every non-comment YAML `image:` line for this exact repository
+          # (covers both `initContainers` and `containers`, preserving indentation and quotes).
+          pattern = re.compile(
+              rf"^([ \t]*(?:-[ \t]+)?image:[ \t]*[\"']?{re.escape(image_repo)}:)([^\s\"'#]+)",
+              re.MULTILINE,
+          )
           updated, count = pattern.subn(rf"\g<1>{new_tag}", content)
 
           if count == 0:
@@ -439,6 +444,15 @@ jobs:
 
           print(f"Updated {count} image reference(s) in '{path}' -> {image_repo}:{new_tag}")
           PY
+
+          # Verify all occurrences of IMAGE_REPO in the manifest are synchronized to IMMUTABLE_TAG
+          STALE_COUNT="$(grep -E "^[[:space:]]*(-[[:space:]]+)?image:[[:space:]]*[\"']?${IMAGE_REPO}:" "${MANIFEST_PATH}" | grep -Fv "${IMAGE_REPO}:${IMMUTABLE_TAG}" | wc -l | tr -d '[:space:]')"
+          UPDATED_COUNT="$(grep -Ec "^[[:space:]]*(-[[:space:]]+)?image:[[:space:]]*[\"']?${IMAGE_REPO}:${IMMUTABLE_TAG}([\"']|[[:space:]]|$)" "${MANIFEST_PATH}" || true)"
+          if [ "${STALE_COUNT}" -ne 0 ] || [ "${UPDATED_COUNT}" -eq 0 ]; then
+            echo "::error::Manifest verification failed in '${MANIFEST_PATH}': updated=${UPDATED_COUNT}, stale=${STALE_COUNT}."
+            exit 1
+          fi
+          echo "Verified ${UPDATED_COUNT} synchronized '${IMAGE_REPO}:${IMMUTABLE_TAG}' image reference(s) in '${MANIFEST_PATH}' (stale=0)."
 
           if git diff --quiet -- "${MANIFEST_PATH}"; then
             echo "Manifest '${MANIFEST_PATH}' already points to '${IMAGE_REPO}:${IMMUTABLE_TAG}'. Skipping commit."
