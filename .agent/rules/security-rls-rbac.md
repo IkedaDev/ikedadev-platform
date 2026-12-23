@@ -9,6 +9,8 @@
 - El usuario de aplicación en runtime es `ikeda_app` con `NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS`. Jamás conectes los microservicios ni `ikeda-monolith` como `postgres`.
 - Cada transacción de repositorio debe ejecutar `SELECT set_config('app.current_tenant', $1, true)` (`is_local = true`).
 - Funciones pre-RLS (`authenticate_api_key`, `auth_find_login_candidates`, `auth_resolve_refresh_token`, `resolve_public_calendar`, `resolve_billing_webhook_context`, `ingest_unresolved_gateway_webhook_event`, `update_unresolved_gateway_webhook_status`, `list_all_platform_subscriptions`) deben ser `SECURITY DEFINER`, `SET search_path = public`, `REVOKE ALL FROM PUBLIC`, `GRANT EXECUTE TO ikeda_app` (o `api_key_reader`), devolver el mínimo estricto y filtrar `tenants.status = 'ACTIVE' AND tenants.deleted_at IS NULL` cuando aplique.
+- **Regla de oro para futuras migraciones SQL (`SECURITY DEFINER`):** Aunque `ALTER DEFAULT PRIVILEGES` cubre tablas y secuencias nuevas para `ikeda_app`, toda nueva función `SECURITY DEFINER` con `REVOKE ALL FROM PUBLIC` DEBE incluir su propio bloque idempotente en la migración `.sql`:
+  `DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ikeda_app') THEN GRANT EXECUTE ON FUNCTION public.<fn>(...) TO ikeda_app; END IF; END $$;` (y el equivalente para `api_key_reader` cuando aplique).
 
 ## 2. Auth Nativo (`services/identity-api`)
 - **Argon2id no bloqueante:** Todas las operaciones de hash/verify corren en `tokio::task::spawn_blocking` con salt aleatorio por contraseña, semáforo de concurrencia acotado y tope de longitud (`8..=128` caracteres).

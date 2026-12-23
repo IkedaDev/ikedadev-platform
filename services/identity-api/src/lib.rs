@@ -25,6 +25,14 @@ use std::sync::Arc;
 
 pub use presentation::{build_router, create_router, AppState};
 
+/// Embedded SQLx migrations for `identity-api`.
+pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
+
+/// Runs pending embedded SQLx migrations against the provided PostgreSQL pool.
+pub async fn run_migrations(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
+    MIGRATOR.run(pool).await
+}
+
 /// Runtime configuration for `identity-api` (usable both standalone and in `ikeda-monolith`).
 #[derive(Debug, Clone)]
 pub struct Config {

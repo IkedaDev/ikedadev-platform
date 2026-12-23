@@ -36,6 +36,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
     cargo chef cook --release --recipe-path recipe.json -p ikeda-monolith --no-default-features --features "${FEATURES}"
 
+# Copies full workspace sources including services/*/migrations/ (embedded at compile time
+# by sqlx::migrate!("./migrations")) without invalidating the cargo-chef dependency layer.
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \

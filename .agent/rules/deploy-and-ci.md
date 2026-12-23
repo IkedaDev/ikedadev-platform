@@ -1,7 +1,7 @@
 # Reglas de Despliegue, CI/CD y Portabilidad (`deploy/` y `.github/workflows/`)
 
-## 1. Stack de Producción y Modos de Despliegue (K3s + ArgoCD + Docker Hub + Neon + Cloudflare)
-- **Producción principal (K3s + ArgoCD + Docker Hub + Neon + Cloudflare):**
+## 1. Stack de Producción y Modos de Despliegue (K3s + ArgoCD + Docker Hub + PostgreSQL In-Cluster + Cloudflare)
+- **Producción principal (K3s + ArgoCD + Docker Hub + PostgreSQL In-Cluster + Cloudflare):**
   - Las imágenes `linux/amd64` y `linux/arm64` se compilan y publican en Docker Hub mediante `.github/workflows/ikeda-monolith-dockerhub.yml`, `.github/workflows/portal-bff-dockerhub.yml` y `_dockerhub-publish.yml` (usando `cargo-chef`, usuario non-root `appuser` UID `10001`, sin `dev-auth`).
   - `ci.yml` actúa como quality gate obligatorio en PR/push a `main` y `develop`.
   - `identity-api` emite JWTs RS256 (`JWT_ISSUER=ikeda-identity`) usando `JWT_PRIVATE_KEY_PEM` o `JWT_PRIVATE_KEY_FILE` + `JWT_KEY_ID` y publica `/.well-known/jwks.json`. Los módulos de dominio validan contra `JWKS_URI` (en proceso en `ikeda-monolith`). No existe Keycloak ni dependencia de GCP.
@@ -14,9 +14,10 @@
 - **Microservicios independientes (`docker-compose.yml`):**
   - Cada servicio corre su propio binario (`services/<servicio>-api/Dockerfile`) en su puerto dedicado para desarrollo o escalado horizontal por dominio.
 
-## 2. Base de Datos (Neon PostgreSQL) y Red en K3s
-- **Neon PostgreSQL:** Usar pooler endpoints con `?sslmode=require`, `ikeda_app` (`NOBYPASSRLS`) por DB y `api_key_reader` para `IDENTITY_READER_DATABASE_URL`.
-- **Uptime checks y Scale-to-Zero en Neon:** Todo monitor externo de disponibilidad DEBE apuntar exclusivamente a `/health` (liveness) y **nunca** a `/ready`, para no impedir que Neon escale a cero ni consumir CU-hours innecesariamente.
+## 2. Base de Datos (PostgreSQL In-Cluster) y Red en K3s
+- **PostgreSQL In-Cluster (K3s):** Permanece 100% interno al clúster (jamás expuesto a internet), con `sslmode` configurable según entorno, usuario de runtime `ikeda_app` (`NOBYPASSRLS`) por DB y `api_key_reader` para `IDENTITY_READER_DATABASE_URL`.
+- **Migraciones automáticas (`--migrate-only` vía `initContainer`):** Antes de arrancar `ikeda-monolith`, un `initContainer` ejecuta `/app/ikeda-monolith --migrate-only` con credenciales de administrador (`MIGRATE_PG_HOST`, `MIGRATE_PG_USER`, `MIGRATE_PG_PASSWORD`, `MIGRATE_PG_PORT=5432`, `MIGRATE_PG_SSLMODE=disable` o fallback `*_DATABASE_URL`), aplicando las migraciones SQLx embebidas de todos los módulos compilados en orden determinista (partiendo por `identity_db`) y abortando fail-fast ante cualquier error.
+- **Uptime checks:** Todo monitor externo de disponibilidad DEBE apuntar a `/health` (liveness) en lugar de `/ready`.
 - **Aislamiento de red y manifiestos en K3s (`ikedadev-infra`):**
   - Los manifiestos reales de producción y QA para K3s + ArgoCD (`ikeda-monolith`, `portal-bff`, `SealedSecret`, etc.) viven en el repositorio separado **`ikedadev-infra`** (`tenants/ikedadev/qa/` y `prod/`). El directorio legacy `deploy/k8s/base/` de este repositorio no se usa en producción.
   - `ikeda-monolith-svc` permanece 100% interno al clúster (ClusterIP, UID `10001`, `readOnlyRootFilesystem: true`, probes `/health`).

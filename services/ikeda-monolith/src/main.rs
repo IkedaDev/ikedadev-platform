@@ -9,6 +9,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     init_tracing("ikeda-monolith");
 
+    if ikeda_monolith::migrate::parse_cli_mode(std::env::args())?
+        == ikeda_monolith::migrate::CliMode::MigrateOnly
+    {
+        ikeda_monolith::migrate::run_all_migrations().await?;
+        return Ok(());
+    }
+
     let host = std::env::var("HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
     let port: u16 = std::env::var("PORT")
         .ok()
