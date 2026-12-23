@@ -183,6 +183,12 @@ export interface TenantFeatures {
   content?: boolean;
 }
 
+export type CalendarWhatsappMode = 'GENERAL' | 'PER_CALENDAR';
+
+export interface CalendarSettings {
+  whatsapp_mode: CalendarWhatsappMode;
+}
+
 export interface TenantSettings {
   branding: TenantBranding;
   locale: TenantLocale;
@@ -385,6 +391,11 @@ export interface Calendar {
   timezone: string;
   allow_overlaps: boolean;
   is_public: boolean;
+  owner_user_id: string | null;
+  is_web_default: boolean;
+  public_label: string | null;
+  contact_phone: string | null;
+  display_order: number;
   working_hours: WorkingHoursMap | Record<string, unknown> | null;
   created_at: string;
 }

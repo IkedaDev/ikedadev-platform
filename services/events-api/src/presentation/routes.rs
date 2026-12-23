@@ -3,11 +3,12 @@ use super::event_handlers::{self, *};
 use super::state::AppState;
 use crate::application::use_cases::{
     CreateCalendarCommand, CreateEventCommand, CreateEventExceptionCommand, UpdateCalendarCommand,
-    UpdateEventCommand,
+    UpdateCalendarSettingsCommand, UpdateEventCommand,
 };
 use crate::domain::models::{
-    AvailabilityResult, Calendar, Event, EventException, EventInstance, EventStatus,
-    PublicCalendarSchedule, TimeRange,
+    AvailabilityResult, Calendar, CalendarSettings, CalendarWhatsappMode, Event, EventException,
+    EventInstance, EventStatus, PublicCalendarSchedule, PublicCalendarsResponse, PublicWebCalendar,
+    TimeRange,
 };
 use axum::{
     extract::DefaultBodyLimit,
@@ -38,6 +39,9 @@ pub struct HealthStatus {
         health_check,
         calendar_handlers::create_calendar,
         calendar_handlers::list_calendars,
+        calendar_handlers::get_calendar_settings,
+        calendar_handlers::patch_calendar_settings,
+        calendar_handlers::list_public_calendars,
         calendar_handlers::get_calendar,
         calendar_handlers::patch_calendar,
         calendar_handlers::delete_calendar,
@@ -57,12 +61,19 @@ pub struct HealthStatus {
             ApiResponse<HealthStatus>,
             ApiResponse<Calendar>,
             ApiResponse<Vec<Calendar>>,
+            ApiResponse<CalendarSettings>,
+            ApiResponse<PublicCalendarsResponse>,
             ApiResponse<Event>,
             ApiResponse<Vec<EventInstance>>,
             ApiResponse<EventException>,
             ApiResponse<AvailabilityResult>,
             ApiResponse<PublicCalendarSchedule>,
             Calendar,
+            CalendarSettings,
+            CalendarWhatsappMode,
+            UpdateCalendarSettingsCommand,
+            PublicCalendarsResponse,
+            PublicWebCalendar,
             CreateCalendarCommand,
             UpdateCalendarCommand,
             Event,
@@ -138,8 +149,13 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
     let swagger_redirect = opts.swagger_ui_redirect_url();
 
     let protected = Router::new()
-        // Calendars
+        // Calendars & Calendar Settings
         .route("/v1/calendars", post(create_calendar).get(list_calendars))
+        .route(
+            "/v1/calendar-settings",
+            get(get_calendar_settings).patch(patch_calendar_settings),
+        )
+        .route("/v1/public/calendars", get(list_public_calendars))
         .route(
             "/v1/calendars/{id}",
             get(get_calendar)

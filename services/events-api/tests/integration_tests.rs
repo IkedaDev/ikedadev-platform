@@ -23,12 +23,27 @@ use uuid::Uuid;
 #[derive(Default)]
 struct SharedMockCalendarRepo {
     calendars: Mutex<Vec<Calendar>>,
+    settings: Mutex<HashMap<Uuid, CalendarSettings>>,
 }
 
 #[async_trait::async_trait]
 impl CalendarRepository for SharedMockCalendarRepo {
-    async fn create(&self, _tenant_id: Uuid, calendar: &Calendar) -> Result<Calendar, AppError> {
-        self.calendars.lock().unwrap().push(calendar.clone());
+    async fn create(&self, tenant_id: Uuid, calendar: &Calendar) -> Result<Calendar, AppError> {
+        let mut lock = self.calendars.lock().unwrap();
+        if calendar.is_web_default {
+            if let Some(owner_id) = calendar.owner_user_id {
+                for existing in lock.iter_mut() {
+                    if existing.tenant_id == tenant_id
+                        && existing.owner_user_id == Some(owner_id)
+                        && existing.is_web_default
+                        && !existing.is_deleted()
+                    {
+                        existing.is_web_default = false;
+                    }
+                }
+            }
+        }
+        lock.push(calendar.clone());
         Ok(calendar.clone())
     }
 
@@ -55,19 +70,56 @@ impl CalendarRepository for SharedMockCalendarRepo {
 
     async fn find_by_tenant(&self, tenant_id: Uuid) -> Result<Vec<Calendar>, AppError> {
         let lock = self.calendars.lock().unwrap();
-        Ok(lock
+        let mut items: Vec<Calendar> = lock
             .iter()
             .filter(|c| c.tenant_id == tenant_id && !c.is_deleted())
             .cloned()
-            .collect())
+            .collect();
+        items.sort_by(|a, b| {
+            a.display_order
+                .cmp(&b.display_order)
+                .then(a.created_at.cmp(&b.created_at))
+        });
+        Ok(items)
+    }
+
+    async fn find_public_web_by_tenant(&self, tenant_id: Uuid) -> Result<Vec<Calendar>, AppError> {
+        let lock = self.calendars.lock().unwrap();
+        let mut items: Vec<Calendar> = lock
+            .iter()
+            .filter(|c| {
+                c.tenant_id == tenant_id && c.is_public && c.is_web_default && !c.is_deleted()
+            })
+            .cloned()
+            .collect();
+        items.sort_by(|a, b| {
+            a.display_order
+                .cmp(&b.display_order)
+                .then(a.created_at.cmp(&b.created_at))
+        });
+        Ok(items)
     }
 
     async fn update(&self, tenant_id: Uuid, calendar: &Calendar) -> Result<Calendar, AppError> {
         let mut lock = self.calendars.lock().unwrap();
         if let Some(pos) = lock
             .iter()
-            .position(|c| c.tenant_id == tenant_id && c.id == calendar.id)
+            .position(|c| c.tenant_id == tenant_id && c.id == calendar.id && !c.is_deleted())
         {
+            if calendar.is_web_default {
+                if let Some(owner_id) = calendar.owner_user_id {
+                    for existing in lock.iter_mut() {
+                        if existing.tenant_id == tenant_id
+                            && existing.owner_user_id == Some(owner_id)
+                            && existing.is_web_default
+                            && !existing.is_deleted()
+                            && existing.id != calendar.id
+                        {
+                            existing.is_web_default = false;
+                        }
+                    }
+                }
+            }
             lock[pos] = calendar.clone();
             Ok(calendar.clone())
         } else {
@@ -86,6 +138,23 @@ impl CalendarRepository for SharedMockCalendarRepo {
         } else {
             Ok(false)
         }
+    }
+
+    async fn get_settings(&self, tenant_id: Uuid) -> Result<CalendarSettings, AppError> {
+        let lock = self.settings.lock().unwrap();
+        Ok(lock.get(&tenant_id).cloned().unwrap_or_default())
+    }
+
+    async fn upsert_settings(
+        &self,
+        tenant_id: Uuid,
+        settings: &CalendarSettings,
+    ) -> Result<CalendarSettings, AppError> {
+        self.settings
+            .lock()
+            .unwrap()
+            .insert(tenant_id, settings.clone());
+        Ok(settings.clone())
     }
 }
 
@@ -294,8 +363,7 @@ async fn test_tenant_isolation_with_real_sqlx_api_keys_table() {
         name: "Tenant A Sensitive Calendar".to_string(),
         timezone: Some("UTC".to_string()),
         allow_overlaps: Some(false),
-        is_public: None,
-        working_hours: None,
+        ..Default::default()
     };
 
     let req_cal_a = Request::builder()
@@ -448,8 +516,7 @@ async fn test_overlapping_events_on_strict_calendar_returns_409_conflict() {
         name: "Doctor Examination Room".to_string(),
         timezone: Some("UTC".to_string()),
         allow_overlaps: Some(false),
-        is_public: None,
-        working_hours: None,
+        ..Default::default()
     };
 
     let req = Request::builder()
@@ -619,8 +686,7 @@ async fn test_calendar_and_event_crud_via_http() {
         name: "Conference Hall".to_string(),
         timezone: Some("UTC".to_string()),
         allow_overlaps: Some(true),
-        is_public: None,
-        working_hours: None,
+        ..Default::default()
     };
     let res = app
         .clone()
@@ -645,10 +711,7 @@ async fn test_calendar_and_event_crud_via_http() {
     // 2. Patch Calendar
     let patch_cal = UpdateCalendarCommand {
         name: Some("Grand Hall".to_string()),
-        timezone: None,
-        allow_overlaps: None,
-        is_public: None,
-        working_hours: None,
+        ..Default::default()
     };
     let res = app
         .clone()
@@ -768,4 +831,607 @@ async fn test_qstash_scheduler_integration() {
     assert_eq!(lock[0].0, "https://api.client.com/webhooks/reminder");
     assert_eq!(lock[0].1, reminder_time);
     assert_eq!(lock[0].2, payload);
+}
+
+#[tokio::test]
+async fn test_public_web_calendars_isolation_zero_pii_etag_swap_validation_and_rbac() {
+    let mock_validator = Arc::new(TestInMemoryApiKeyValidator::default());
+    let tenant_a = Uuid::new_v4();
+    let tenant_b = Uuid::new_v4();
+    let owner_1 = Uuid::new_v4();
+    let owner_2 = Uuid::new_v4();
+
+    let key_a_admin = "ikeda_key_a_admin";
+    let key_a_read = "ikeda_key_a_read";
+    let key_a_staff = "ikeda_key_a_staff";
+    let key_b_admin = "ikeda_key_b_admin";
+    let key_b_read = "ikeda_key_b_read";
+
+    mock_validator.register_key(key_a_admin, tenant_a, vec!["tenant:admin".into()]);
+    mock_validator.register_key(key_a_read, tenant_a, vec!["events:read".into()]);
+    mock_validator.register_key(
+        key_a_staff,
+        tenant_a,
+        vec!["tenant:member".into(), "events:write".into()],
+    );
+    mock_validator.register_key(key_b_admin, tenant_b, vec!["tenant:admin".into()]);
+    mock_validator.register_key(key_b_read, tenant_b, vec!["events:read".into()]);
+
+    let (app, _, _, _) = setup_test_app(mock_validator);
+
+    // 1. Staff (even with events:write) gets 403 on POST /v1/calendars
+    let res_staff_create = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/calendars")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, key_a_staff)
+                .body(Body::from(
+                    serde_json::json!({ "name": "Blocked Staff Calendar" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_staff_create.status(), StatusCode::FORBIDDEN);
+
+    // 2. Invalid contact_phone returns 422 Unprocessable Entity
+    let res_bad_phone = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/calendars")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, key_a_admin)
+                .body(Body::from(
+                    serde_json::json!({
+                        "name": "Bad Phone",
+                        "contact_phone": "<script>alert(1)</script>"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_bad_phone.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 3. Tenant A creates 2 calendars for owner_1 (second swaps first as web default)
+    //    and 1 calendar for owner_2 (unaffected by owner_1's swap)
+    let create_cal = |key: &str, body: serde_json::Value| {
+        let app_clone = app.clone();
+        let key_owned = key.to_string();
+        async move {
+            let res = app_clone
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/v1/calendars")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header(HEADER_API_KEY, key_owned)
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::CREATED);
+            let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            Uuid::parse_str(json["data"]["id"].as_str().unwrap()).unwrap()
+        }
+    };
+
+    let cal_a1 = create_cal(
+        key_a_admin,
+        serde_json::json!({
+            "name": "Camila Box 1",
+            "timezone": "America/Santiago",
+            "is_public": true,
+            "owner_user_id": owner_1,
+            "is_web_default": true,
+            "public_label": "Camila · Masoterapia",
+            "contact_phone": "+56 9 1111 1111",
+            "display_order": 2
+        }),
+    )
+    .await;
+
+    let cal_a2 = create_cal(
+        key_a_admin,
+        serde_json::json!({
+            "name": "Camila Box 2",
+            "timezone": "America/Santiago",
+            "is_public": true,
+            "owner_user_id": owner_1,
+            "is_web_default": false,
+            "public_label": "Camila · Pilates",
+            "contact_phone": "+56 9 2222 2222",
+            "display_order": 1
+        }),
+    )
+    .await;
+
+    let cal_a_owner2 = create_cal(
+        key_a_admin,
+        serde_json::json!({
+            "name": "Diego Box",
+            "timezone": "America/Santiago",
+            "is_public": true,
+            "owner_user_id": owner_2,
+            "is_web_default": true,
+            "public_label": "Diego · Kinesiología",
+            "contact_phone": "+56 9 3333 3333",
+            "display_order": 0
+        }),
+    )
+    .await;
+
+    // Tenant B creates a public web-default calendar with sensitive phone
+    let cal_b1 = create_cal(
+        key_b_admin,
+        serde_json::json!({
+            "name": "Tenant B Secret Calendar",
+            "timezone": "America/Santiago",
+            "is_public": true,
+            "owner_user_id": owner_1,
+            "is_web_default": true,
+            "public_label": "Tenant B Pro",
+            "contact_phone": "+56 9 9999 9999",
+            "display_order": 0
+        }),
+    )
+    .await;
+
+    // 4. Staff gets 403 on PATCH /v1/calendars/{id}
+    let res_staff_patch = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/v1/calendars/{cal_a2}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, key_a_staff)
+                .body(Body::from(
+                    serde_json::json!({ "is_web_default": true }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_staff_patch.status(), StatusCode::FORBIDDEN);
+
+    // 5. Tenant B cannot PATCH Tenant A's calendar (404)
+    let res_cross_patch = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/v1/calendars/{cal_a1}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, key_b_admin)
+                .body(Body::from(
+                    serde_json::json!({ "name": "Hijacked" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_cross_patch.status(), StatusCode::NOT_FOUND);
+
+    // 6. Atomic swap Case A: PATCH { is_web_default: true } WITHOUT resending owner_user_id
+    //    unsets cal_a1 while keeping cal_a_owner2 and cal_b1 intact.
+    let res_swap_a = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/v1/calendars/{cal_a2}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, key_a_admin)
+                .body(Body::from(
+                    serde_json::json!({ "is_web_default": true }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_swap_a.status(), StatusCode::OK);
+
+    // 7. GET /v1/public/calendars for Tenant A (read-only key) returns ONLY cal_a_owner2 & cal_a2
+    //    ordered by display_order ASC, NEVER includes owner_user_id, and supports ETag + 304
+    let res_pub_a = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/public/calendars")
+                .header(HEADER_API_KEY, key_a_read)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_pub_a.status(), StatusCode::OK);
+    let etag_a = res_pub_a
+        .headers()
+        .get(header::ETAG)
+        .expect("ETag header must be present")
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(res_pub_a.headers().contains_key(header::CACHE_CONTROL));
+
+    let bytes_a = axum::body::to_bytes(res_pub_a.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let json_a: serde_json::Value = serde_json::from_slice(&bytes_a).unwrap();
+    assert_eq!(json_a["data"]["whatsapp_mode"], "GENERAL");
+    let list_a = json_a["data"]["calendars"].as_array().unwrap();
+    assert_eq!(list_a.len(), 2);
+    assert_eq!(list_a[0]["id"], cal_a_owner2.to_string());
+    assert_eq!(list_a[1]["id"], cal_a2.to_string());
+    for item in list_a {
+        assert!(
+            item.get("owner_user_id").is_none(),
+            "owner_user_id MUST NEVER be exposed in /v1/public/calendars"
+        );
+        assert!(item.get("tenant_id").is_none());
+        assert_eq!(item["slot_interval_minutes"], 30);
+    }
+
+    // 304 Not Modified on matching If-None-Match
+    let res_304 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/public/calendars")
+                .header(HEADER_API_KEY, key_a_read)
+                .header(header::IF_NONE_MATCH, &etag_a)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_304.status(), StatusCode::NOT_MODIFIED);
+
+    // 7b. Staff gets 403 on PATCH /v1/calendar-settings
+    let res_staff_settings = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri("/v1/calendar-settings")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, key_a_staff)
+                .body(Body::from(
+                    serde_json::json!({ "whatsapp_mode": "PER_CALENDAR" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_staff_settings.status(), StatusCode::FORBIDDEN);
+
+    // 7c. Admin updates whatsapp_mode -> PER_CALENDAR, which invalidates GET /v1/public/calendars ETag
+    let res_patch_settings = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri("/v1/calendar-settings")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, key_a_admin)
+                .body(Body::from(
+                    serde_json::json!({ "whatsapp_mode": "PER_CALENDAR" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_patch_settings.status(), StatusCode::OK);
+
+    // Old ETag must now return 200 OK (not 304) with updated whatsapp_mode = PER_CALENDAR
+    let res_after_mode = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/public/calendars")
+                .header(HEADER_API_KEY, key_a_read)
+                .header(header::IF_NONE_MATCH, &etag_a)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_after_mode.status(), StatusCode::OK);
+    let etag_a_after = res_after_mode
+        .headers()
+        .get(header::ETAG)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(etag_a, etag_a_after);
+    let bytes_after = axum::body::to_bytes(res_after_mode.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let json_after: serde_json::Value = serde_json::from_slice(&bytes_after).unwrap();
+    assert_eq!(json_after["data"]["whatsapp_mode"], "PER_CALENDAR");
+
+    // Tenant B still has GENERAL and only sees cal_b1 (zero leakage of Tenant A's calendars or settings)
+    let res_pub_b = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/public/calendars")
+                .header(HEADER_API_KEY, key_b_read)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_pub_b.status(), StatusCode::OK);
+    let bytes_b = axum::body::to_bytes(res_pub_b.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let json_b: serde_json::Value = serde_json::from_slice(&bytes_b).unwrap();
+    assert_eq!(json_b["data"]["whatsapp_mode"], "GENERAL");
+    let list_b = json_b["data"]["calendars"].as_array().unwrap();
+    assert_eq!(list_b.len(), 1);
+    assert_eq!(list_b[0]["id"], cal_b1.to_string());
+
+    // 8. Atomic swap Case B: reassigning owner_user_id on a calendar that already has is_web_default=true
+    //    swaps the new owner's existing default (cal_a_owner2) without error, and allows clearing contact_phone to null.
+    let res_swap_b = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/v1/calendars/{cal_a2}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(HEADER_API_KEY, key_a_admin)
+                .body(Body::from(
+                    serde_json::json!({
+                        "owner_user_id": owner_2,
+                        "contact_phone": null
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_swap_b.status(), StatusCode::OK);
+    let bytes_swap_b = axum::body::to_bytes(res_swap_b.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let json_swap_b: serde_json::Value = serde_json::from_slice(&bytes_swap_b).unwrap();
+    assert_eq!(json_swap_b["data"]["owner_user_id"], owner_2.to_string());
+    assert_eq!(json_swap_b["data"]["is_web_default"], true);
+    assert!(json_swap_b["data"]["contact_phone"].is_null());
+
+    // Now Tenant A only has cal_a2 as web default (cal_a_owner2 was unset atomically)
+    let res_pub_a2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/public/calendars")
+                .header(HEADER_API_KEY, key_a_read)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let bytes_a2 = axum::body::to_bytes(res_pub_a2.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let json_a2: serde_json::Value = serde_json::from_slice(&bytes_a2).unwrap();
+    let list_a2 = json_a2["data"]["calendars"].as_array().unwrap();
+    assert_eq!(list_a2.len(), 1);
+    assert_eq!(list_a2[0]["id"], cal_a2.to_string());
+    assert!(list_a2[0]["contact_phone"].is_null());
+}
+
+#[tokio::test]
+async fn test_calendar_web_default_atomic_swap_and_rls_on_postgres() {
+    let db_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
+        "postgres://ikeda_app:ikeda_app_password@localhost:5432/events_db?sslmode=disable"
+            .to_string()
+    });
+
+    let pool = match sqlx::PgPool::connect(&db_url).await {
+        Ok(p) => p,
+        Err(_) => {
+            eprintln!("PostgreSQL not reachable at {db_url}. Skipping real RLS swap test.");
+            return;
+        }
+    };
+
+    let repo = Arc::new(
+        events_api::infrastructure::repositories::SqlxCalendarRepository::new(pool.clone()),
+    );
+    let tenant_a = Uuid::new_v4();
+    let tenant_b = Uuid::new_v4();
+    let owner_1 = Uuid::new_v4();
+    let owner_2 = Uuid::new_v4();
+
+    let create_uc = events_api::application::use_cases::CreateCalendarUseCase::new(repo.clone());
+    let update_uc = events_api::application::use_cases::UpdateCalendarUseCase::new(repo.clone());
+
+    let cal_a1 = create_uc
+        .execute(
+            tenant_a,
+            CreateCalendarCommand {
+                name: "PG A1".into(),
+                timezone: Some("America/Santiago".into()),
+                allow_overlaps: Some(false),
+                is_public: Some(true),
+                owner_user_id: Some(owner_1),
+                is_web_default: Some(true),
+                public_label: Some("A1 Web".into()),
+                contact_phone: Some("+56 9 1234 5678".into()),
+                display_order: Some(2),
+                working_hours: None,
+            },
+        )
+        .await
+        .expect("create cal_a1");
+
+    let cal_a2 = create_uc
+        .execute(
+            tenant_a,
+            CreateCalendarCommand {
+                name: "PG A2".into(),
+                timezone: Some("America/Santiago".into()),
+                allow_overlaps: Some(false),
+                is_public: Some(true),
+                owner_user_id: Some(owner_1),
+                is_web_default: Some(false),
+                public_label: Some("A2 Web".into()),
+                contact_phone: Some("+56 9 8765 4321".into()),
+                display_order: Some(1),
+                working_hours: None,
+            },
+        )
+        .await
+        .expect("create cal_a2");
+
+    let cal_a_o2 = create_uc
+        .execute(
+            tenant_a,
+            CreateCalendarCommand {
+                name: "PG A Owner2".into(),
+                timezone: Some("America/Santiago".into()),
+                allow_overlaps: Some(false),
+                is_public: Some(true),
+                owner_user_id: Some(owner_2),
+                is_web_default: Some(true),
+                public_label: Some("Owner2 Web".into()),
+                contact_phone: None,
+                display_order: Some(0),
+                working_hours: None,
+            },
+        )
+        .await
+        .expect("create cal_a_o2");
+
+    let cal_b1 = create_uc
+        .execute(
+            tenant_b,
+            CreateCalendarCommand {
+                name: "PG B1".into(),
+                timezone: Some("America/Santiago".into()),
+                allow_overlaps: Some(false),
+                is_public: Some(true),
+                owner_user_id: Some(owner_1),
+                is_web_default: Some(true),
+                public_label: Some("B1 Web".into()),
+                contact_phone: Some("+56 9 0000 0000".into()),
+                display_order: Some(0),
+                working_hours: None,
+            },
+        )
+        .await
+        .expect("create cal_b1");
+
+    // Swap Case A: set is_web_default = true on cal_a2 without sending owner_user_id
+    let updated_a2 = update_uc
+        .execute(
+            tenant_a,
+            cal_a2.id,
+            UpdateCalendarCommand {
+                is_web_default: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("swap case A must succeed without 23505");
+    assert!(updated_a2.is_web_default);
+    assert_eq!(updated_a2.owner_user_id, Some(owner_1));
+
+    let refreshed_a1 = repo.find_by_id(tenant_a, cal_a1.id).await.unwrap().unwrap();
+    assert!(!refreshed_a1.is_web_default);
+
+    // Swap Case B: reassign owner_user_id = owner_2 on cal_a2 (which already has is_web_default = true)
+    let reassigned_a2 = update_uc
+        .execute(
+            tenant_a,
+            cal_a2.id,
+            UpdateCalendarCommand {
+                owner_user_id: Some(Some(owner_2)),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("swap case B must succeed without 23505");
+    assert!(reassigned_a2.is_web_default);
+    assert_eq!(reassigned_a2.owner_user_id, Some(owner_2));
+
+    let refreshed_a_o2 = repo
+        .find_by_id(tenant_a, cal_a_o2.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!refreshed_a_o2.is_web_default);
+
+    // RLS isolation: Tenant A only sees cal_a2; Tenant B only sees cal_b1
+    let pub_a = repo.find_public_web_by_tenant(tenant_a).await.unwrap();
+    assert_eq!(pub_a.len(), 1);
+    assert_eq!(pub_a[0].id, cal_a2.id);
+
+    let pub_b = repo.find_public_web_by_tenant(tenant_b).await.unwrap();
+    assert_eq!(pub_b.len(), 1);
+    assert_eq!(pub_b[0].id, cal_b1.id);
+
+    // Tenant B cannot update Tenant A's calendar
+    let cross_err = update_uc
+        .execute(
+            tenant_b,
+            cal_a2.id,
+            UpdateCalendarCommand {
+                name: Some("Cross Tenant".into()),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(matches!(cross_err, Err(AppError::NotFound(_))));
+
+    // RLS isolation for calendar_settings (default GENERAL, upsert PER_CALENDAR on Tenant A only)
+    assert_eq!(
+        repo.get_settings(tenant_a).await.unwrap().whatsapp_mode,
+        CalendarWhatsappMode::General
+    );
+    assert_eq!(
+        repo.get_settings(tenant_b).await.unwrap().whatsapp_mode,
+        CalendarWhatsappMode::General
+    );
+
+    let saved_a = repo
+        .upsert_settings(
+            tenant_a,
+            &CalendarSettings {
+                whatsapp_mode: CalendarWhatsappMode::PerCalendar,
+            },
+        )
+        .await
+        .expect("upsert calendar_settings for tenant_a");
+    assert_eq!(saved_a.whatsapp_mode, CalendarWhatsappMode::PerCalendar);
+    assert_eq!(
+        repo.get_settings(tenant_a).await.unwrap().whatsapp_mode,
+        CalendarWhatsappMode::PerCalendar
+    );
+    // Tenant B must remain completely isolated (still GENERAL)
+    assert_eq!(
+        repo.get_settings(tenant_b).await.unwrap().whatsapp_mode,
+        CalendarWhatsappMode::General
+    );
 }

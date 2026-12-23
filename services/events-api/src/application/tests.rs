@@ -11,12 +11,27 @@ use uuid::Uuid;
 #[derive(Default)]
 pub struct MockCalendarRepository {
     pub calendars: Mutex<Vec<Calendar>>,
+    pub settings: Mutex<std::collections::HashMap<Uuid, CalendarSettings>>,
 }
 
 #[async_trait]
 impl CalendarRepository for MockCalendarRepository {
-    async fn create(&self, _tenant_id: Uuid, calendar: &Calendar) -> Result<Calendar, AppError> {
-        self.calendars.lock().unwrap().push(calendar.clone());
+    async fn create(&self, tenant_id: Uuid, calendar: &Calendar) -> Result<Calendar, AppError> {
+        let mut lock = self.calendars.lock().unwrap();
+        if calendar.is_web_default {
+            if let Some(owner_id) = calendar.owner_user_id {
+                for existing in lock.iter_mut() {
+                    if existing.tenant_id == tenant_id
+                        && existing.owner_user_id == Some(owner_id)
+                        && existing.is_web_default
+                        && !existing.is_deleted()
+                    {
+                        existing.is_web_default = false;
+                    }
+                }
+            }
+        }
+        lock.push(calendar.clone());
         Ok(calendar.clone())
     }
 
@@ -43,16 +58,56 @@ impl CalendarRepository for MockCalendarRepository {
 
     async fn find_by_tenant(&self, tenant_id: Uuid) -> Result<Vec<Calendar>, AppError> {
         let lock = self.calendars.lock().unwrap();
-        Ok(lock
+        let mut items: Vec<Calendar> = lock
             .iter()
             .filter(|c| c.tenant_id == tenant_id && !c.is_deleted())
             .cloned()
-            .collect())
+            .collect();
+        items.sort_by(|a, b| {
+            a.display_order
+                .cmp(&b.display_order)
+                .then(a.created_at.cmp(&b.created_at))
+        });
+        Ok(items)
     }
 
-    async fn update(&self, _tenant_id: Uuid, calendar: &Calendar) -> Result<Calendar, AppError> {
+    async fn find_public_web_by_tenant(&self, tenant_id: Uuid) -> Result<Vec<Calendar>, AppError> {
+        let lock = self.calendars.lock().unwrap();
+        let mut items: Vec<Calendar> = lock
+            .iter()
+            .filter(|c| {
+                c.tenant_id == tenant_id && c.is_public && c.is_web_default && !c.is_deleted()
+            })
+            .cloned()
+            .collect();
+        items.sort_by(|a, b| {
+            a.display_order
+                .cmp(&b.display_order)
+                .then(a.created_at.cmp(&b.created_at))
+        });
+        Ok(items)
+    }
+
+    async fn update(&self, tenant_id: Uuid, calendar: &Calendar) -> Result<Calendar, AppError> {
         let mut lock = self.calendars.lock().unwrap();
-        if let Some(pos) = lock.iter().position(|c| c.id == calendar.id) {
+        if let Some(pos) = lock
+            .iter()
+            .position(|c| c.tenant_id == tenant_id && c.id == calendar.id && !c.is_deleted())
+        {
+            if calendar.is_web_default {
+                if let Some(owner_id) = calendar.owner_user_id {
+                    for existing in lock.iter_mut() {
+                        if existing.tenant_id == tenant_id
+                            && existing.owner_user_id == Some(owner_id)
+                            && existing.is_web_default
+                            && !existing.is_deleted()
+                            && existing.id != calendar.id
+                        {
+                            existing.is_web_default = false;
+                        }
+                    }
+                }
+            }
             lock[pos] = calendar.clone();
             Ok(calendar.clone())
         } else {
@@ -71,6 +126,23 @@ impl CalendarRepository for MockCalendarRepository {
         } else {
             Ok(false)
         }
+    }
+
+    async fn get_settings(&self, tenant_id: Uuid) -> Result<CalendarSettings, AppError> {
+        let lock = self.settings.lock().unwrap();
+        Ok(lock.get(&tenant_id).cloned().unwrap_or_default())
+    }
+
+    async fn upsert_settings(
+        &self,
+        tenant_id: Uuid,
+        settings: &CalendarSettings,
+    ) -> Result<CalendarSettings, AppError> {
+        self.settings
+            .lock()
+            .unwrap()
+            .insert(tenant_id, settings.clone());
+        Ok(settings.clone())
     }
 }
 
@@ -185,8 +257,7 @@ async fn test_create_calendar_success_and_validation() {
         name: "Doctor Consultation Room".to_string(),
         timezone: Some("America/Santiago".to_string()),
         allow_overlaps: Some(false),
-        is_public: None,
-        working_hours: None,
+        ..Default::default()
     };
     let created = use_case.execute(tenant_id, cmd).await.unwrap();
     assert_eq!(created.name, "Doctor Consultation Room");
@@ -197,10 +268,7 @@ async fn test_create_calendar_success_and_validation() {
     // Empty name error
     let bad_cmd = CreateCalendarCommand {
         name: "   ".to_string(),
-        timezone: None,
-        allow_overlaps: None,
-        is_public: None,
-        working_hours: None,
+        ..Default::default()
     };
     let err = use_case.execute(tenant_id, bad_cmd).await;
     assert!(err.is_err());
@@ -209,9 +277,7 @@ async fn test_create_calendar_success_and_validation() {
     let bad_tz_cmd = CreateCalendarCommand {
         name: "Test Room".to_string(),
         timezone: Some("Invalid/Timezone_XYZ".to_string()),
-        allow_overlaps: None,
-        is_public: None,
-        working_hours: None,
+        ..Default::default()
     };
     let tz_err = use_case.execute(tenant_id, bad_tz_cmd).await;
     assert!(tz_err.is_err());
@@ -345,6 +411,7 @@ async fn test_update_calendar_use_case() {
         allow_overlaps: Some(false),
         is_public: Some(true),
         working_hours: Some(serde_json::json!({"monday": {"start": "09:00", "end": "17:00"}})),
+        ..Default::default()
     };
 
     let updated = use_case.execute(tenant_id, cal.id, cmd).await.unwrap();
@@ -355,11 +422,8 @@ async fn test_update_calendar_use_case() {
 
     // Invalid timezone returns BadRequest
     let bad_cmd = UpdateCalendarCommand {
-        name: None,
         timezone: Some("Invalid/Timezone".to_string()),
-        allow_overlaps: None,
-        is_public: None,
-        working_hours: None,
+        ..Default::default()
     };
     let bad_res = use_case.execute(tenant_id, cal.id, bad_cmd).await;
     assert!(bad_res.is_err());

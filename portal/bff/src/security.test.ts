@@ -30,6 +30,7 @@ import {
 import { authRoutes } from './routes/auth.js';
 import { billingRoutes } from './routes/billing.js';
 import { bookingsRoutes } from './routes/bookings.js';
+import { calendarsRoutes } from './routes/calendars.js';
 import { itemsRoutes } from './routes/catalog.js';
 import { clientsRoutes } from './routes/clients.js';
 import { contentRoutes } from './routes/content.js';
@@ -910,6 +911,11 @@ describe('[BFF-08] Booking Orchestration Resilience', () => {
       timezone: 'America/Santiago',
       allow_overlaps: false,
       is_public: false,
+      owner_user_id: null,
+      is_web_default: false,
+      public_label: null,
+      contact_phone: null,
+      display_order: 0,
       working_hours: null,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
@@ -2119,6 +2125,11 @@ describe('CRM Custom Fields RBAC & Client Bookings Summary', () => {
         timezone: 'America/Santiago',
         allow_overlaps: false,
         is_public: false,
+        owner_user_id: null,
+        is_web_default: false,
+        public_label: null,
+        contact_phone: null,
+        display_order: 0,
         working_hours: {},
         created_at: pastIso,
         updated_at: pastIso,
@@ -5397,5 +5408,179 @@ describe('[BFF-OFFERS] Offers API Routes — RBAC, Zod Validation, ViewAs & Auth
     assert.equal(okExpected.status, 200);
     assert.equal(capturedRedeems[0]?.expected_discount_total, 2500);
     assert.equal(capturedRedeems[0]?.expected_final_total, 17500);
+  });
+});
+
+describe('Security: Multi-collaborator calendars anti-IDOR & calendar settings RBAC', () => {
+  const OWNER_IN_TENANT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const OWNER_FOREIGN_TENANT = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const CALENDAR_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
+  function mountCalendarsWithSession(session: {
+    tenantId: string;
+    roles: string[];
+    authorization?: string;
+  }) {
+    const app = new Hono();
+    app.use('/api/calendars/*', async (c, next) => {
+      c.set('tenantId' as never, session.tenantId as never);
+      c.set('roles' as never, session.roles as never);
+      c.set('authMethod' as never, 'session' as never);
+      if (session.authorization) {
+        c.set('authorization' as never, session.authorization as never);
+      }
+      await next();
+    });
+    app.route('/api/calendars', calendarsRoutes);
+    return app;
+  }
+
+  it('rejects owner_user_id not belonging to active tenant with 422 without calling events-api', async () => {
+    const originalListUsers = identityClient.listUsers;
+    const originalCreateCalendar = eventsClient.createCalendar;
+    const originalUpdateCalendar = eventsClient.updateCalendar;
+    let eventsCreateCalled = false;
+    let eventsUpdateCalled = false;
+
+    identityClient.listUsers = async () => [
+      {
+        id: OWNER_IN_TENANT,
+        tenant_id: TENANT_A_ID,
+        email: 'camila@tenant-a.cl',
+        full_name: 'Camila',
+        roles: ['tenant:member'],
+        is_active: true,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        deleted_at: null,
+      },
+    ];
+    eventsClient.createCalendar = async () => {
+      eventsCreateCalled = true;
+      throw new Error('should not be called');
+    };
+    eventsClient.updateCalendar = async () => {
+      eventsUpdateCalled = true;
+      throw new Error('should not be called');
+    };
+
+    try {
+      const app = mountCalendarsWithSession({
+        tenantId: TENANT_A_ID,
+        roles: ['tenant:admin'],
+        authorization: 'Bearer admin-a-jwt',
+      });
+
+      const postRes = await app.request('/api/calendars', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Box Foreign',
+          owner_user_id: OWNER_FOREIGN_TENANT,
+          is_web_default: true,
+        }),
+      });
+      assert.equal(postRes.status, 422);
+      assert.equal(((await postRes.json()) as { code: string }).code, 'INVALID_OWNER_USER');
+      assert.equal(eventsCreateCalled, false);
+
+      const patchRes = await app.request(`/api/calendars/${CALENDAR_ID}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          owner_user_id: OWNER_FOREIGN_TENANT,
+        }),
+      });
+      assert.equal(patchRes.status, 422);
+      assert.equal(((await patchRes.json()) as { code: string }).code, 'INVALID_OWNER_USER');
+      assert.equal(eventsUpdateCalled, false);
+    } finally {
+      identityClient.listUsers = originalListUsers;
+      eventsClient.createCalendar = originalCreateCalendar;
+      eventsClient.updateCalendar = originalUpdateCalendar;
+    }
+  });
+
+  it('blocks staff (even with events:write) from modifying calendars or PATCH /api/calendars/settings with 403', async () => {
+    const originalUpdateSettings = eventsClient.updateCalendarSettings;
+    let upstreamSettingsCalled = false;
+    eventsClient.updateCalendarSettings = async () => {
+      upstreamSettingsCalled = true;
+      return { whatsapp_mode: 'PER_CALENDAR' };
+    };
+
+    try {
+      const calApp = mountCalendarsWithSession({
+        tenantId: TENANT_A_ID,
+        roles: ['tenant:member', 'events:write'],
+        authorization: 'Bearer staff-jwt',
+      });
+
+      const postCal = await calApp.request('/api/calendars', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Staff Attempt' }),
+      });
+      assert.equal(postCal.status, 403);
+
+      const patchCal = await calApp.request(`/api/calendars/${CALENDAR_ID}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ is_web_default: true, owner_user_id: OWNER_IN_TENANT }),
+      });
+      assert.equal(patchCal.status, 403);
+
+      const patchSettings = await calApp.request('/api/calendars/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ whatsapp_mode: 'PER_CALENDAR' }),
+      });
+      assert.equal(patchSettings.status, 403);
+      assert.equal(upstreamSettingsCalled, false);
+    } finally {
+      eventsClient.updateCalendarSettings = originalUpdateSettings;
+    }
+  });
+
+  it('allows tenant:admin to update PATCH /api/calendars/settings and validates enum via Zod', async () => {
+    const originalUpdateSettings = eventsClient.updateCalendarSettings;
+    const originalAudit = telemetryClient.emitAuditEventAsync;
+    let capturedMode: string | undefined;
+    let auditEventName: string | undefined;
+
+    eventsClient.updateCalendarSettings = async (cmd) => {
+      capturedMode = cmd.whatsapp_mode;
+      return { whatsapp_mode: cmd.whatsapp_mode };
+    };
+    telemetryClient.emitAuditEventAsync = (payload) => {
+      auditEventName = payload.event_name;
+    };
+
+    try {
+      const calApp = mountCalendarsWithSession({
+        tenantId: TENANT_A_ID,
+        roles: ['tenant:admin'],
+        authorization: 'Bearer admin-jwt',
+      });
+
+      const badRes = await calApp.request('/api/calendars/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ whatsapp_mode: 'INVALID' }),
+      });
+      assert.equal(badRes.status, 422);
+
+      const okRes = await calApp.request('/api/calendars/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ whatsapp_mode: 'PER_CALENDAR' }),
+      });
+      assert.equal(okRes.status, 200);
+      assert.equal(capturedMode, 'PER_CALENDAR');
+      assert.equal(auditEventName, 'calendar_settings.updated');
+    } finally {
+      eventsClient.updateCalendarSettings = originalUpdateSettings;
+      telemetryClient.emitAuditEventAsync = originalAudit;
+    }
   });
 });

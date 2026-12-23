@@ -3,7 +3,9 @@ use axum::{
     body::{to_bytes, Body},
     http::{Request, StatusCode},
 };
-use events_api::domain::models::{Calendar, Event, EventException, PublicCalendarInfo, TimeRange};
+use events_api::domain::models::{
+    Calendar, CalendarSettings, Event, EventException, PublicCalendarInfo, TimeRange,
+};
 use events_api::domain::repositories::{CalendarRepository, EventRepository};
 use events_api::presentation::{create_router, AppState};
 use ikeda_core::criteria::Criteria;
@@ -23,6 +25,9 @@ impl CalendarRepository for DummyCalendarRepo {
     async fn find_by_tenant(&self, _tenant_id: Uuid) -> Result<Vec<Calendar>, AppError> {
         Ok(Vec::new())
     }
+    async fn find_public_web_by_tenant(&self, _tenant_id: Uuid) -> Result<Vec<Calendar>, AppError> {
+        Ok(Vec::new())
+    }
     async fn find_by_id(&self, _tenant_id: Uuid, _id: Uuid) -> Result<Option<Calendar>, AppError> {
         Ok(None)
     }
@@ -34,6 +39,16 @@ impl CalendarRepository for DummyCalendarRepo {
     }
     async fn soft_delete(&self, _tenant_id: Uuid, _id: Uuid) -> Result<bool, AppError> {
         Ok(false)
+    }
+    async fn get_settings(&self, _tenant_id: Uuid) -> Result<CalendarSettings, AppError> {
+        Ok(CalendarSettings::default())
+    }
+    async fn upsert_settings(
+        &self,
+        _tenant_id: Uuid,
+        settings: &CalendarSettings,
+    ) -> Result<CalendarSettings, AppError> {
+        Ok(settings.clone())
     }
 }
 

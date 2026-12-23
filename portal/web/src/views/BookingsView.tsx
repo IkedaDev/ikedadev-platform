@@ -3,6 +3,7 @@ import {
   CalendarOff,
   CalendarPlus,
   Check,
+  MessageCircle,
   Plus,
   RefreshCw,
   Search,
@@ -29,9 +30,12 @@ import type {
   BookingStatus,
   Calendar,
   CalendarEventInstance,
+  CalendarSettings,
+  CalendarWhatsappMode,
   CatalogItem,
   Client,
   EnrichedBooking,
+  TenantUser,
   TimeRange,
 } from '../types/api';
 import {
@@ -698,6 +702,7 @@ function BookingDetailDrawer({
 
 interface CalendarDrawerFormProps {
   defaultTimezone: string;
+  tenantUsers: TenantUser[];
   onDirtyChange: (dirty: boolean) => void;
   onSaved: (created: Calendar) => void;
   onCancel: () => void;
@@ -705,6 +710,7 @@ interface CalendarDrawerFormProps {
 
 function CalendarDrawerForm({
   defaultTimezone,
+  tenantUsers,
   onDirtyChange,
   onSaved,
   onCancel,
@@ -713,8 +719,16 @@ function CalendarDrawerForm({
   const [name, setName] = useState('');
   const [timezone, setTimezone] = useState(defaultTimezone || 'America/Santiago');
   const [preventOverlaps, setPreventOverlaps] = useState(true);
+  const [isPublic, setIsPublic] = useState(false);
+  const [ownerUserId, setOwnerUserId] = useState('');
+  const [isWebDefault, setIsWebDefault] = useState(false);
+  const [publicLabel, setPublicLabel] = useState('');
+  const [contactPhone, setContactPhone] = useState('');
+  const [displayOrder, setDisplayOrder] = useState('0');
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  const activeUsers = tenantUsers.filter((u) => u.is_active);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -724,12 +738,24 @@ function CalendarDrawerForm({
       return;
     }
 
+    const parsedOrder = Number.parseInt(displayOrder.trim() || '0', 10);
+    if (!Number.isFinite(parsedOrder)) {
+      setFormError('El orden de visualización debe ser un número entero.');
+      return;
+    }
+
     setSaving(true);
     try {
       const created = await bffClient.createCalendar({
         name: name.trim(),
         timezone: timezone.trim() || 'America/Santiago',
         allow_overlaps: !preventOverlaps,
+        is_public: isPublic,
+        owner_user_id: ownerUserId ? ownerUserId : null,
+        is_web_default: isWebDefault,
+        public_label: publicLabel.trim() ? publicLabel.trim() : null,
+        contact_phone: contactPhone.trim() ? contactPhone.trim() : null,
+        display_order: parsedOrder,
       });
       toast.success(`Calendario "${created.name}" creado.`);
       onDirtyChange(false);
@@ -774,6 +800,60 @@ function CalendarDrawerForm({
         placeholder="America/Santiago"
       />
 
+      <Select
+        label="Colaborador asignado"
+        value={ownerUserId}
+        onChange={(e) => {
+          setOwnerUserId(e.target.value);
+          onDirtyChange(true);
+        }}
+        hint="Asigna este calendario a un integrante del equipo o déjalo como general."
+      >
+        <option value="">Sin asignar / General</option>
+        {activeUsers.map((u) => (
+          <option key={u.id} value={u.id}>
+            {u.full_name} ({u.email})
+          </option>
+        ))}
+      </Select>
+
+      <Input
+        label="Nombre visible en la web"
+        value={publicLabel}
+        maxLength={120}
+        onChange={(e) => {
+          setPublicLabel(e.target.value);
+          onDirtyChange(true);
+        }}
+        placeholder="Ej: Camila · Masoterapia"
+        hint="Opcional. Si lo dejas vacío se usará el nombre del calendario."
+      />
+
+      <div className="form-grid-2">
+        <Input
+          label="WhatsApp de este calendario"
+          value={contactPhone}
+          maxLength={32}
+          onChange={(e) => {
+            setContactPhone(e.target.value);
+            onDirtyChange(true);
+          }}
+          placeholder="Ej: +56 9 1234 5678"
+          hint="Opcional. Usado en modo WhatsApp por calendario."
+        />
+
+        <Input
+          label="Orden en la web"
+          type="number"
+          value={displayOrder}
+          onChange={(e) => {
+            setDisplayOrder(e.target.value);
+            onDirtyChange(true);
+          }}
+          hint="Menor número aparece primero."
+        />
+      </div>
+
       <Checkbox
         checked={preventOverlaps}
         onChange={(e) => {
@@ -782,6 +862,44 @@ function CalendarDrawerForm({
         }}
         label="Evitar reservas simultáneas en el mismo horario"
       />
+
+      <div className="stack-xs">
+        <Checkbox
+          checked={isWebDefault}
+          onChange={(e) => {
+            const nextChecked = e.target.checked;
+            setIsWebDefault(nextChecked);
+            if (nextChecked && !isPublic) {
+              setIsPublic(true);
+            }
+            onDirtyChange(true);
+          }}
+          label="Calendario por defecto en la web"
+        />
+        <span className="text-xs text-muted">
+          Solo 1 calendario por colaborador se muestra en tu sitio web.
+        </span>
+      </div>
+
+      <div className="stack-xs">
+        <Checkbox
+          checked={isPublic}
+          onChange={(e) => {
+            setIsPublic(e.target.checked);
+            onDirtyChange(true);
+          }}
+          label="Calendario público (solo disponibilidad)"
+        />
+      </div>
+
+      {isWebDefault && !isPublic && (
+        <div className="alert-banner alert-banner-warning" role="status">
+          <AlertTriangle size={16} />
+          <div className="alert-banner-body">
+            Activa «Calendario público» para que este calendario aparezca en tu sitio web.
+          </div>
+        </div>
+      )}
 
       <div className="row-end">
         <Button variant="secondary" type="button" onClick={onCancel} disabled={saving}>
@@ -910,6 +1028,11 @@ export function BookingsView({
   const { toast } = useToast();
 
   const [calendars, setCalendars] = useState<Calendar[]>([]);
+  const [tenantUsers, setTenantUsers] = useState<TenantUser[]>([]);
+  const [calendarSettings, setCalendarSettings] = useState<CalendarSettings>({
+    whatsapp_mode: 'GENERAL',
+  });
+  const [savingWhatsappMode, setSavingWhatsappMode] = useState(false);
   const [selectedCalendarId, setSelectedCalendarId] = useState<string>('');
   const [favoriteCalendarId, setFavoriteCalendarId] = useState<string | null>(() =>
     readFavoriteCalendarId(user),
@@ -977,7 +1100,7 @@ export function BookingsView({
     setLoading(true);
     setError(null);
     try {
-      const [cals, clientsData, itemsData] = await Promise.all([
+      const [cals, clientsData, itemsData, usersData, calSettingsData] = await Promise.all([
         eventsEnabled ? bffClient.listCalendars().catch((): Calendar[] => []) : Promise.resolve([]),
         crmEnabled
           ? bffClient
@@ -994,11 +1117,19 @@ export function BookingsView({
               .then((r) => r.data)
               .catch((): CatalogItem[] => [])
           : Promise.resolve([]),
+        isAdmin ? bffClient.listUsers().catch((): TenantUser[] => []) : Promise.resolve([]),
+        isAdmin && eventsEnabled
+          ? bffClient
+              .getCalendarSettings()
+              .catch((): CalendarSettings => ({ whatsapp_mode: 'GENERAL' }))
+          : Promise.resolve<CalendarSettings>({ whatsapp_mode: 'GENERAL' }),
       ]);
 
       setCalendars(cals);
       setClients(clientsData);
       setCatalogItems(itemsData);
+      setTenantUsers(usersData);
+      setCalendarSettings(calSettingsData);
 
       if (!initializedCalendarRef.current) {
         initializedCalendarRef.current = true;
@@ -1016,7 +1147,7 @@ export function BookingsView({
     } finally {
       setLoading(false);
     }
-  }, [user, eventsEnabled, crmEnabled, catalogEnabled]);
+  }, [user, isAdmin, eventsEnabled, crmEnabled, catalogEnabled]);
 
   useEffect(() => {
     void loadBaseData();
@@ -1158,6 +1289,7 @@ export function BookingsView({
       content: (
         <CalendarDrawerForm
           defaultTimezone={settings.locale.timezone}
+          tenantUsers={tenantUsers}
           onDirtyChange={(dirty) => {
             dirtyRef.current = dirty;
           }}
@@ -1170,7 +1302,7 @@ export function BookingsView({
         />
       ),
     });
-  }, [openDrawer, closeDrawer, settings.locale.timezone, loadBaseData]);
+  }, [openDrawer, closeDrawer, settings.locale.timezone, tenantUsers, loadBaseData]);
 
   const handleTransitionStatus = useCallback(
     async (booking: EnrichedBooking, targetStatus: BookingStatus) => {
@@ -1296,30 +1428,74 @@ export function BookingsView({
     });
   }, [rawCalendarEvents, bookings, searchTerm]);
 
+  const handleWhatsappModeChange = useCallback(
+    async (nextMode: CalendarWhatsappMode) => {
+      if (!isAdmin || !eventsEnabled || savingWhatsappMode) return;
+      const previous = calendarSettings;
+      setCalendarSettings({ whatsapp_mode: nextMode });
+      setSavingWhatsappMode(true);
+      try {
+        const saved = await bffClient.updateCalendarSettings({ whatsapp_mode: nextMode });
+        setCalendarSettings(saved);
+        toast.success(
+          saved.whatsapp_mode === 'PER_CALENDAR'
+            ? 'Reservas web configuradas con WhatsApp individual por calendario.'
+            : 'Reservas web configuradas con el WhatsApp general del negocio.',
+        );
+      } catch (err) {
+        setCalendarSettings(previous);
+        if (!(err instanceof BffApiError && err.notified)) {
+          toast.error(
+            err instanceof Error
+              ? err.message
+              : 'No pudimos actualizar la configuración de WhatsApp.',
+          );
+        }
+      } finally {
+        setSavingWhatsappMode(false);
+      }
+    },
+    [isAdmin, eventsEnabled, savingWhatsappMode, calendarSettings, toast],
+  );
+
   const openWorkingHoursDrawer = useCallback(() => {
-    if (!selectedCalendar || !canWriteEvents) return;
+    if (!selectedCalendar || !isAdmin) return;
     dirtyRef.current = false;
     openDrawer({
-      title: 'Horario de atención',
+      title: 'Configurar calendario',
       subtitle: selectedCalendar.name,
       size: 'md',
       hasUnsavedChanges: () => dirtyRef.current,
       content: (
         <CalendarWorkingHoursDrawer
           calendar={selectedCalendar}
+          tenantUsers={tenantUsers}
           onDirtyChange={(dirty) => {
             dirtyRef.current = dirty;
           }}
           onCancel={() => closeDrawer(false)}
           onSaved={(updated) => {
             closeDrawer(true);
-            setCalendars((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+            setCalendars((prev) =>
+              prev.map((c) => {
+                if (c.id === updated.id) return updated;
+                if (
+                  updated.is_web_default &&
+                  updated.owner_user_id &&
+                  c.owner_user_id === updated.owner_user_id &&
+                  c.is_web_default
+                ) {
+                  return { ...c, is_web_default: false };
+                }
+                return c;
+              }),
+            );
             void loadAvailability();
           }}
         />
       ),
     });
-  }, [selectedCalendar, canWriteEvents, openDrawer, closeDrawer, loadAvailability]);
+  }, [selectedCalendar, isAdmin, tenantUsers, openDrawer, closeDrawer, loadAvailability]);
 
   const openCalendarEventDrawer = useCallback(
     (existing?: CalendarEventInstance | null, prefillStartLocal?: string) => {
@@ -1469,6 +1645,43 @@ export function BookingsView({
         </div>
       )}
 
+      {isAdmin && eventsEnabled && (
+        <div className="card">
+          <div className="card-header">
+            <div className="row-sm">
+              <MessageCircle size={18} />
+              <div>
+                <h2 className="card-title">Destino de reservas por WhatsApp</h2>
+                <p className="card-subtitle">
+                  {calendarSettings.whatsapp_mode === 'PER_CALENDAR'
+                    ? 'Cada calendario público usará su propio WhatsApp configurado. Si un calendario no tiene número propio, usará automáticamente el WhatsApp general del negocio.'
+                    : 'Todas las reservas realizadas desde tu sitio web se enviarán al WhatsApp general del negocio.'}
+                </p>
+              </div>
+            </div>
+            <StatusBadge
+              label={
+                calendarSettings.whatsapp_mode === 'PER_CALENDAR' ? 'Por calendario' : 'General'
+              }
+              tone={calendarSettings.whatsapp_mode === 'PER_CALENDAR' ? 'blue' : 'emerald'}
+            />
+          </div>
+          <div className="form-grid-2">
+            <Select
+              label="Estrategia de WhatsApp web"
+              value={calendarSettings.whatsapp_mode}
+              disabled={savingWhatsappMode}
+              onChange={(e) => {
+                void handleWhatsappModeChange(e.target.value as CalendarWhatsappMode);
+              }}
+            >
+              <option value="GENERAL">WhatsApp general del negocio</option>
+              <option value="PER_CALENDAR">WhatsApp individual por calendario</option>
+            </Select>
+          </div>
+        </div>
+      )}
+
       {!loading && calendars.length === 0 ? (
         <div className="card">
           <EmptyState
@@ -1526,7 +1739,7 @@ export function BookingsView({
                       : 'Marcar como calendario favorito'
                   }
                 />
-                {canWriteEvents && selectedCalendar && (
+                {isAdmin && selectedCalendar && (
                   <Button
                     variant="secondary"
                     size="md"
@@ -1534,9 +1747,9 @@ export function BookingsView({
                     className="bcal-hours-btn"
                     icon={<SlidersHorizontal size={15} />}
                     onClick={openWorkingHoursDrawer}
-                    title="Configurar horario de atención y colación"
+                    title="Configurar calendario, colaborador, web y horario de atención"
                   >
-                    Horario
+                    Configurar
                   </Button>
                 )}
               </div>

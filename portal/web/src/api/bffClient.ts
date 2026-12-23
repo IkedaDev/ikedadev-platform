@@ -14,6 +14,7 @@ import type {
   Calendar,
   CalendarEventInstance,
   CalendarEventRecord,
+  CalendarSettings,
   CatalogItem,
   CatalogItemMutationPayload,
   CatalogVariant,
@@ -665,6 +666,11 @@ export const bffClient = {
     timezone: string;
     allow_overlaps: boolean;
     is_public?: boolean;
+    owner_user_id?: string | null;
+    is_web_default?: boolean;
+    public_label?: string | null;
+    contact_phone?: string | null;
+    display_order?: number;
     working_hours?: WorkingHoursMap | null;
   }) => {
     const res = await request<{ success: boolean; data: Calendar }>('POST', '/api/calendars', {
@@ -680,12 +686,34 @@ export const bffClient = {
       timezone?: string;
       allow_overlaps?: boolean;
       is_public?: boolean;
+      owner_user_id?: string | null;
+      is_web_default?: boolean;
+      public_label?: string | null;
+      contact_phone?: string | null;
+      display_order?: number;
       working_hours?: WorkingHoursMap | null;
     },
   ) => {
     const res = await request<{ success: boolean; data: Calendar }>(
       'PATCH',
       `/api/calendars/${id}`,
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  getCalendarSettings: async () => {
+    const res = await request<{ success: boolean; data: CalendarSettings }>(
+      'GET',
+      '/api/calendars/settings',
+    );
+    return res.data;
+  },
+
+  updateCalendarSettings: async (payload: CalendarSettings) => {
+    const res = await request<{ success: boolean; data: CalendarSettings }>(
+      'PATCH',
+      '/api/calendars/settings',
       { body: payload },
     );
     return res.data;

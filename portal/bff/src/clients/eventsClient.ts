@@ -2,6 +2,7 @@ import { config } from '../config.js';
 import type {
   AvailabilityResult,
   Calendar,
+  CalendarSettings,
   CreateCalendarCommand,
   CreateEventCommand,
   EventInstance,
@@ -21,6 +22,20 @@ export const eventsClient = {
 
   listCalendars(ctx?: RequestContext): Promise<Calendar[]> {
     return http.requestData<Calendar[]>('GET', '/v1/calendars', { ctx });
+  },
+
+  getCalendarSettings(ctx?: RequestContext): Promise<CalendarSettings> {
+    return http.requestData<CalendarSettings>('GET', '/v1/calendar-settings', { ctx });
+  },
+
+  updateCalendarSettings(
+    cmd: CalendarSettings,
+    ctx?: RequestContext,
+  ): Promise<CalendarSettings> {
+    return http.requestData<CalendarSettings>('PATCH', '/v1/calendar-settings', {
+      body: cmd,
+      ctx,
+    });
   },
 
   getCalendar(id: string, ctx?: RequestContext): Promise<Calendar> {
