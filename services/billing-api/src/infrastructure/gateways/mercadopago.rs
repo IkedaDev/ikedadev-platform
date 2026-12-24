@@ -33,6 +33,7 @@ impl MercadoPagoGateway {
     pub fn new(default_base_url: Option<String>) -> Result<Self, AppError> {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(DEFAULT_HTTP_TIMEOUT_SECS))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| {
                 AppError::InternalServerError(format!("Failed to build HTTP client: {e}"))
@@ -48,13 +49,8 @@ impl MercadoPagoGateway {
         })
     }
 
-    fn resolve_base_url(&self, config: &GatewayCredentials) -> String {
-        config
-            .api_base_url
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .map(|s| s.trim_end_matches('/').to_string())
-            .unwrap_or_else(|| self.default_base_url.clone())
+    fn resolve_base_url(&self, _config: &GatewayCredentials) -> String {
+        self.default_base_url.clone()
     }
 
     fn require_access_token<'a>(

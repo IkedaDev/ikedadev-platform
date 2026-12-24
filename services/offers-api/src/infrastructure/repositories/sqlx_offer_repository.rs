@@ -203,24 +203,26 @@ async fn insert_targets(
     offer_id: Uuid,
     targets: &[OfferTargetInput],
 ) -> Result<Vec<OfferTarget>, AppError> {
-    let mut created = Vec::with_capacity(targets.len());
-    for t in targets {
-        let row: OfferTargetRow = sqlx::query_as(
-            "INSERT INTO offer_targets (tenant_id, offer_id, scope_type, target_id) \
-             VALUES ($1, $2, $3, $4) \
-             RETURNING id, offer_id, scope_type, target_id",
-        )
-        .bind(tenant_id)
-        .bind(offer_id)
-        .bind(t.scope_type.as_str())
-        .bind(t.target_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|e| map_db_error(e, "Failed to insert offer target"))?;
-
-        created.push(map_target_row(row)?);
+    if targets.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(created)
+    let scope_types: Vec<&str> = targets.iter().map(|t| t.scope_type.as_str()).collect();
+    let target_ids: Vec<Option<Uuid>> = targets.iter().map(|t| t.target_id).collect();
+    let rows: Vec<OfferTargetRow> = sqlx::query_as(
+        "INSERT INTO offer_targets (tenant_id, offer_id, scope_type, target_id) \
+         SELECT $1, $2, v.scope_type, v.target_id \
+         FROM UNNEST($3::text[], $4::uuid[]) AS v(scope_type, target_id) \
+         RETURNING id, offer_id, scope_type, target_id",
+    )
+    .bind(tenant_id)
+    .bind(offer_id)
+    .bind(&scope_types)
+    .bind(&target_ids)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| map_db_error(e, "Failed to insert offer targets"))?;
+
+    rows.into_iter().map(map_target_row).collect()
 }
 
 async fn load_counts_for_offers(

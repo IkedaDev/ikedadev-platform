@@ -12,9 +12,9 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use ikeda_core::http_cache::{build_etag, etag_matches};
 use ikeda_core::prelude::*;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 #[derive(Debug, Deserialize)]
@@ -25,18 +25,6 @@ pub struct ListSectionsQuery {
 #[derive(Debug, Deserialize)]
 pub struct ExportSectionsQuery {
     pub include_content: Option<bool>,
-}
-
-fn build_etag(input: &str) -> String {
-    let hash = hex::encode(Sha256::digest(input.as_bytes()));
-    format!("\"{}\"", &hash[..24])
-}
-
-fn etag_matches(headers: &HeaderMap, etag_value: &str) -> bool {
-    headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.trim() == etag_value)
 }
 
 #[utoipa::path(

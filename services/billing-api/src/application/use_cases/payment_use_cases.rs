@@ -22,6 +22,7 @@ use crate::domain::services::{
 };
 use chrono::{Duration, Utc};
 use http::HeaderMap;
+use ikeda_core::crypto::AesGcmSecretCipher;
 use ikeda_core::error::{AppError, ValidationErrorDetail};
 use ikeda_core::money::CurrencyCode;
 use ikeda_core::tenant::TenantContext;
@@ -188,6 +189,7 @@ pub struct PaymentUseCases {
     webhook_repo: Arc<dyn WebhookEventRepository>,
     idempotency_repo: Arc<dyn IdempotencyRepository>,
     gateways: PaymentGatewayRegistry,
+    cipher: Arc<AesGcmSecretCipher>,
     default_mp_base_url: Option<String>,
     public_webhook_base_url: Option<String>,
     outbound_webhook: OutboundWebhookConfig,
@@ -207,6 +209,7 @@ impl PaymentUseCases {
         webhook_repo: Arc<dyn WebhookEventRepository>,
         idempotency_repo: Arc<dyn IdempotencyRepository>,
         gateways: PaymentGatewayRegistry,
+        cipher: Arc<AesGcmSecretCipher>,
         default_mp_base_url: Option<String>,
         public_webhook_base_url: Option<String>,
         outbound_webhook: OutboundWebhookConfig,
@@ -222,6 +225,7 @@ impl PaymentUseCases {
             webhook_repo,
             idempotency_repo,
             gateways,
+            cipher,
             default_mp_base_url,
             public_webhook_base_url,
             outbound_webhook,
@@ -348,11 +352,12 @@ impl PaymentUseCases {
 
         let adapter = self.gateways.resolve(provider)?;
         let creds = match gw_cfg {
-            Some(ref cfg) => GatewayCredentials::from_config_json(
+            Some(ref cfg) => GatewayCredentials::decrypt_from_config(
                 cfg.environment,
                 &cfg.credentials_encrypted,
+                &self.cipher,
                 self.default_mp_base_url.clone(),
-            ),
+            )?,
             None => GatewayCredentials {
                 environment: GatewayEnvironment::Production,
                 access_token: None,
@@ -665,11 +670,12 @@ impl PaymentUseCases {
 
         let adapter = self.gateways.resolve(provider)?;
         let creds = match gw_cfg {
-            Some(ref cfg) => GatewayCredentials::from_config_json(
+            Some(ref cfg) => GatewayCredentials::decrypt_from_config(
                 cfg.environment,
                 &cfg.credentials_encrypted,
+                &self.cipher,
                 self.default_mp_base_url.clone(),
-            ),
+            )?,
             None => GatewayCredentials {
                 environment: GatewayEnvironment::Production,
                 access_token: None,
@@ -1119,11 +1125,12 @@ impl PaymentUseCases {
         }
 
         let adapter = self.gateways.resolve(provider)?;
-        let creds = GatewayCredentials::from_config_json(
+        let creds = GatewayCredentials::decrypt_from_config(
             gw_cfg.environment,
             &gw_cfg.credentials_encrypted,
+            &self.cipher,
             self.default_mp_base_url.clone(),
-        );
+        )?;
 
         let item_input = InvoiceItemInput {
             source_item_id: None,
@@ -1590,11 +1597,12 @@ impl PaymentUseCases {
         }
 
         let adapter = self.gateways.resolve(provider)?;
-        let creds = GatewayCredentials::from_config_json(
+        let creds = GatewayCredentials::decrypt_from_config(
             gw_cfg.environment,
             &gw_cfg.credentials_encrypted,
+            &self.cipher,
             self.default_mp_base_url.clone(),
-        );
+        )?;
         let currency = CurrencyCode::parse(&sub.currency)?;
 
         let provider_res = adapter
@@ -1671,11 +1679,12 @@ impl PaymentUseCases {
                     .await?
                 {
                     let adapter = self.gateways.resolve(sub.gateway_provider)?;
-                    let creds = GatewayCredentials::from_config_json(
+                    let creds = GatewayCredentials::decrypt_from_config(
                         gw_cfg.environment,
                         &gw_cfg.credentials_encrypted,
+                        &self.cipher,
                         self.default_mp_base_url.clone(),
-                    );
+                    )?;
                     adapter
                         .cancel_recurring_subscription(&creds, ext_sub_id)
                         .await?;
@@ -1781,11 +1790,12 @@ impl PaymentUseCases {
             .find_active_for_provider(ctx.tenant_id, tx.gateway_provider, None)
             .await?;
         let creds = match gw_cfg {
-            Some(ref cfg) => GatewayCredentials::from_config_json(
+            Some(ref cfg) => GatewayCredentials::decrypt_from_config(
                 cfg.environment,
                 &cfg.credentials_encrypted,
+                &self.cipher,
                 self.default_mp_base_url.clone(),
-            ),
+            )?,
             None => GatewayCredentials {
                 environment: GatewayEnvironment::Production,
                 access_token: None,
@@ -2065,13 +2075,14 @@ impl PaymentUseCases {
         let candidate_list: Vec<GatewayCredentials> = active_gateways
             .into_iter()
             .map(|gw_cfg| {
-                GatewayCredentials::from_config_json(
+                GatewayCredentials::decrypt_from_config(
                     gw_cfg.environment,
                     &gw_cfg.credentials_encrypted,
+                    &self.cipher,
                     self.default_mp_base_url.clone(),
                 )
             })
-            .collect();
+            .collect::<Result<Vec<_>, _>>()?;
         let any_secret_configured = candidate_list.iter().any(|c| c.webhook_secret.is_some());
 
         let mut verified_pair = None;
@@ -3803,6 +3814,20 @@ mod tests {
         }
     }
 
+    fn test_cipher() -> Arc<AesGcmSecretCipher> {
+        Arc::new(
+            AesGcmSecretCipher::from_passphrase(
+                "test-billing-encryption-key-0123456789",
+                "BILLING_ENCRYPTION_KEY",
+            )
+            .unwrap(),
+        )
+    }
+
+    fn enc_creds(value: serde_json::Value) -> serde_json::Value {
+        test_cipher().encrypt_json_envelope(&value).unwrap()
+    }
+
     fn build_uc(repos: &MemRepos) -> PaymentUseCases {
         let mut registry = PaymentGatewayRegistry::new();
         registry.register(Arc::new(ManualGatewayAdapter::new()));
@@ -3821,6 +3846,7 @@ mod tests {
             repo_arc.clone(),
             repo_arc,
             registry,
+            test_cipher(),
             None,
             Some("https://billing.ikedadev.test".to_string()),
             OutboundWebhookConfig::default(),
@@ -3941,10 +3967,10 @@ mod tests {
                 display_name: "Mercado Pago Plataforma".to_string(),
                 environment: GatewayEnvironment::Sandbox,
                 supported_currencies: vec!["USD".to_string(), "CLP".to_string()],
-                credentials_encrypted: serde_json::json!({
+                credentials_encrypted: enc_creds(serde_json::json!({
                     "access_token": "tok_test",
                     "webhook_secret": "whsec_platform"
-                }),
+                })),
                 webhook_secret_hash: None,
                 is_active: true,
                 is_default: true,
@@ -4165,10 +4191,10 @@ mod tests {
                 display_name: "MP Checkout Pro".to_string(),
                 environment: GatewayEnvironment::Sandbox,
                 supported_currencies: vec!["CLP".to_string()],
-                credentials_encrypted: serde_json::json!({
+                credentials_encrypted: enc_creds(serde_json::json!({
                     "access_token": "tok_test",
                     "webhook_secret": "whsec_checkout_pro"
-                }),
+                })),
                 webhook_secret_hash: None,
                 is_active: true,
                 is_default: true,
@@ -4311,10 +4337,10 @@ mod tests {
                 display_name: "MP Plataforma".to_string(),
                 environment: GatewayEnvironment::Sandbox,
                 supported_currencies: vec!["CLP".to_string()],
-                credentials_encrypted: serde_json::json!({
+                credentials_encrypted: enc_creds(serde_json::json!({
                     "access_token": "tok_test",
                     "webhook_secret": "whsec_self"
-                }),
+                })),
                 webhook_secret_hash: None,
                 is_active: true,
                 is_default: true,
@@ -4452,10 +4478,10 @@ mod tests {
                 display_name: "MP Recurrente".to_string(),
                 environment: GatewayEnvironment::Sandbox,
                 supported_currencies: vec!["CLP".to_string()],
-                credentials_encrypted: serde_json::json!({
+                credentials_encrypted: enc_creds(serde_json::json!({
                     "access_token": "tok_test",
                     "webhook_secret": "whsec_rec"
-                }),
+                })),
                 webhook_secret_hash: None,
                 is_active: true,
                 is_default: true,
@@ -4697,10 +4723,10 @@ mod tests {
                 display_name: "MP SaaS".to_string(),
                 environment: GatewayEnvironment::Sandbox,
                 supported_currencies: vec!["CLP".to_string()],
-                credentials_encrypted: serde_json::json!({
+                credentials_encrypted: enc_creds(serde_json::json!({
                     "access_token": "tok_test",
                     "webhook_secret": "whsec_test"
-                }),
+                })),
                 webhook_secret_hash: None,
                 is_active: true,
                 is_default: true,
@@ -4882,10 +4908,10 @@ mod tests {
                 display_name: "MP Prod".to_string(),
                 environment: GatewayEnvironment::Production,
                 supported_currencies: vec!["CLP".to_string()],
-                credentials_encrypted: serde_json::json!({
+                credentials_encrypted: enc_creds(serde_json::json!({
                     "access_token": "tok_prod",
                     "webhook_secret": "whsec_prod_secret"
-                }),
+                })),
                 webhook_secret_hash: None,
                 is_active: true,
                 is_default: true,
@@ -4909,9 +4935,9 @@ mod tests {
                 display_name: "MP Sandbox".to_string(),
                 environment: GatewayEnvironment::Sandbox,
                 supported_currencies: vec!["CLP".to_string()],
-                credentials_encrypted: serde_json::json!({
+                credentials_encrypted: enc_creds(serde_json::json!({
                     "access_token": "tok_sandbox"
-                }),
+                })),
                 webhook_secret_hash: None,
                 is_active: true,
                 is_default: false,

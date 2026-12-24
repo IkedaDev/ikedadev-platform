@@ -37,6 +37,7 @@ pub async fn run_migrations(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateE
     MIGRATOR.run(pool).await
 }
 
+#[cfg(feature = "dev-auth")]
 const DEV_FALLBACK_ENCRYPTION_KEY: &str = "ikeda-dev-notifications-encryption-key-change-in-prod";
 
 /// Runtime configuration for `notifications-api` (standalone or in `ikeda-monolith`).
@@ -80,10 +81,7 @@ fn load_platform_env_fallback() -> Option<PlatformEnvEmailFallback> {
                 from_email,
                 from_name,
                 reply_to,
-                config_public: EmailProviderPublicSettings {
-                    api_base_url: env_non_empty("RESEND_API_BASE_URL"),
-                    ..Default::default()
-                },
+                config_public: EmailProviderPublicSettings::default(),
                 secrets: EmailProviderSecrets {
                     api_key: Some(api_key),
                     ..Default::default()
@@ -102,7 +100,6 @@ fn load_platform_env_fallback() -> Option<PlatformEnvEmailFallback> {
                 config_public: EmailProviderPublicSettings {
                     postmark_message_stream: env_non_empty("POSTMARK_MESSAGE_STREAM")
                         .or_else(|| Some("outbound".to_string())),
-                    api_base_url: env_non_empty("POSTMARK_API_BASE_URL"),
                     ..Default::default()
                 },
                 secrets: EmailProviderSecrets {
@@ -197,11 +194,31 @@ pub struct Module {
     pub pool: PgPool,
 }
 
-fn is_production_env(app_env: &str) -> bool {
-    matches!(
-        app_env.trim().to_ascii_lowercase().as_str(),
-        "production" | "prod"
-    )
+fn resolve_encryption_key(cfg: &Config) -> Result<&str, AppError> {
+    if let Some(key) = cfg
+        .encryption_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(key);
+    }
+
+    #[cfg(feature = "dev-auth")]
+    {
+        tracing::warn!(
+            "NOTIFICATIONS_ENCRYPTION_KEY is not set; using dev-auth fallback key (disabled in production builds)"
+        );
+        return Ok(DEV_FALLBACK_ENCRYPTION_KEY);
+    }
+
+    #[cfg(not(feature = "dev-auth"))]
+    {
+        Err(AppError::InternalServerError(
+            "NOTIFICATIONS_ENCRYPTION_KEY is mandatory and must be configured (min 16 characters)"
+                .to_string(),
+        ))
+    }
 }
 
 /// Builds the `notifications-api` router from an existing `PgPool`, config, and shared auth validators.
@@ -211,20 +228,7 @@ pub fn build_with_pool(
     auth: SharedAuth,
     opts: RouterOptions,
 ) -> Result<Module, AppError> {
-    let effective_key = match cfg.encryption_key.as_deref() {
-        Some(key) if !key.trim().is_empty() => key,
-        _ if is_production_env(&cfg.app_env) => {
-            return Err(AppError::InternalServerError(
-                "NOTIFICATIONS_ENCRYPTION_KEY is mandatory in production environments".to_string(),
-            ));
-        }
-        _ => {
-            tracing::warn!(
-                "NOTIFICATIONS_ENCRYPTION_KEY is not set; using development fallback key (forbidden in production)"
-            );
-            DEV_FALLBACK_ENCRYPTION_KEY
-        }
-    };
+    let effective_key = resolve_encryption_key(cfg)?;
 
     let cipher = Arc::new(AesGcmSecretCipher::from_passphrase(effective_key)?);
 

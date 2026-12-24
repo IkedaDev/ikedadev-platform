@@ -2,32 +2,13 @@ use crate::domain::models::TenantWebhook;
 use crate::domain::repositories::{
     CreateTenantWebhookData, TenantWebhookRepository, UpdateTenantWebhookData,
 };
+use crate::infrastructure::database::begin_tenant_tx;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ikeda_core::error::AppError;
 use ikeda_core::webhooks::WebhookTriggerMode;
-use sqlx::{FromRow, PgPool, Postgres, Transaction};
+use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
-
-async fn begin_tenant_tx<'a>(
-    pool: &'a PgPool,
-    tenant_id: Uuid,
-) -> Result<Transaction<'a, Postgres>, AppError> {
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|e| AppError::DatabaseError(format!("Failed to begin transaction: {e}")))?;
-
-    sqlx::query("SELECT set_config('app.current_tenant', $1, true)")
-        .bind(tenant_id.to_string())
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| {
-            AppError::DatabaseError(format!("Failed to set app.current_tenant for RLS: {e}"))
-        })?;
-
-    Ok(tx)
-}
 
 #[derive(Debug, FromRow)]
 struct TenantWebhookRow {

@@ -6,6 +6,7 @@ use crate::domain::models::{
 };
 use crate::domain::repositories::GatewayConfigRepository;
 use chrono::Utc;
+use ikeda_core::crypto::AesGcmSecretCipher;
 use ikeda_core::error::{AppError, ValidationErrorDetail};
 use ikeda_core::money::CurrencyCode;
 use ikeda_core::tenant::TenantContext;
@@ -95,14 +96,32 @@ fn extract_webhook_secret_hash(credentials: &serde_json::Value) -> Option<String
         })
 }
 
+fn validate_credentials_input(credentials: &serde_json::Value) -> Result<(), AppError> {
+    if let Some(obj) = credentials.as_object() {
+        if let Some(val) = obj.get("api_base_url") {
+            if !val.is_null() {
+                return Err(AppError::validation(
+                    "api_base_url is not allowed in gateway credentials",
+                    [ValidationErrorDetail::new(
+                        "credentials.api_base_url",
+                        "api_base_url cannot be configured per tenant; it is controlled by server environment",
+                    )],
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub struct GatewayUseCases {
     repo: Arc<dyn GatewayConfigRepository>,
+    cipher: Arc<AesGcmSecretCipher>,
 }
 
 impl GatewayUseCases {
     #[must_use]
-    pub fn new(repo: Arc<dyn GatewayConfigRepository>) -> Self {
-        Self { repo }
+    pub fn new(repo: Arc<dyn GatewayConfigRepository>, cipher: Arc<AesGcmSecretCipher>) -> Self {
+        Self { repo, cipher }
     }
 
     pub async fn create(
@@ -138,7 +157,9 @@ impl GatewayUseCases {
             ));
         }
         let supported_currencies = normalize_currencies(&cmd.supported_currencies)?;
+        validate_credentials_input(&cmd.credentials)?;
         let webhook_secret_hash = extract_webhook_secret_hash(&cmd.credentials);
+        let credentials_encrypted = self.cipher.encrypt_json_envelope(&cmd.credentials)?;
         let now = Utc::now();
 
         let config = PaymentGatewayConfig {
@@ -148,7 +169,7 @@ impl GatewayUseCases {
             display_name: cmd.display_name.trim().to_string(),
             environment: cmd.environment,
             supported_currencies,
-            credentials_encrypted: cmd.credentials,
+            credentials_encrypted,
             webhook_secret_hash,
             is_active: cmd.is_active,
             is_default: cmd.is_default,
@@ -238,9 +259,19 @@ impl GatewayUseCases {
             existing.supported_currencies = normalize_currencies(&currencies)?;
         }
         if let Some(creds) = cmd.credentials {
-            let merged = merge_credentials(&existing.credentials_encrypted, &creds);
+            validate_credentials_input(&creds)?;
+            let merged =
+                if AesGcmSecretCipher::is_encrypted_envelope(&existing.credentials_encrypted) {
+                    let decrypted_existing = self
+                        .cipher
+                        .decrypt_json_envelope(&existing.credentials_encrypted)?;
+                    merge_credentials(&decrypted_existing, &creds)
+                } else {
+                    // Legacy unencrypted row being re-saved: never read plaintext, replace cleanly and encrypt.
+                    creds
+                };
             existing.webhook_secret_hash = extract_webhook_secret_hash(&merged);
-            existing.credentials_encrypted = merged;
+            existing.credentials_encrypted = self.cipher.encrypt_json_envelope(&merged)?;
         }
         if let Some(active) = cmd.is_active {
             existing.is_active = active;
@@ -401,10 +432,21 @@ mod tests {
         }
     }
 
+    fn test_cipher() -> Arc<AesGcmSecretCipher> {
+        Arc::new(
+            AesGcmSecretCipher::from_passphrase(
+                "test-billing-encryption-key-0123456789",
+                "BILLING_ENCRYPTION_KEY",
+            )
+            .unwrap(),
+        )
+    }
+
     #[tokio::test]
     async fn platform_gateways_enforce_rbac_and_preserve_secrets_on_rotation() {
         let repo = Arc::new(MemGatewayRepo::default());
-        let uc = GatewayUseCases::new(repo.clone());
+        let cipher = test_cipher();
+        let uc = GatewayUseCases::new(repo.clone(), cipher.clone());
         let tenant_id = Uuid::new_v4();
 
         let non_platform = TenantContext::new(tenant_id).with_scopes(vec![
@@ -474,13 +516,112 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(
-            stored.credentials_encrypted["access_token"],
-            "APP_USR-rotated"
+        // Stored credentials must be encrypted in v1 envelope and never contain plaintext secrets
+        assert!(AesGcmSecretCipher::is_encrypted_envelope(
+            &stored.credentials_encrypted
+        ));
+        assert!(!stored
+            .credentials_encrypted
+            .to_string()
+            .contains("APP_USR-rotated"));
+        assert!(!stored
+            .credentials_encrypted
+            .to_string()
+            .contains("whsec_initial"));
+
+        let decrypted = cipher
+            .decrypt_json_envelope(&stored.credentials_encrypted)
+            .unwrap();
+        assert_eq!(decrypted["access_token"], "APP_USR-rotated");
+        assert_eq!(decrypted["webhook_secret"], "whsec_initial");
+    }
+
+    #[tokio::test]
+    async fn rejects_api_base_url_in_gateway_credentials_for_ssrf_protection() {
+        let repo = Arc::new(MemGatewayRepo::default());
+        let uc = GatewayUseCases::new(repo.clone(), test_cipher());
+        let tenant_id = Uuid::new_v4();
+        let ctx = TenantContext::new(tenant_id).with_scopes(vec![
+            "tenant:admin".to_string(),
+            "billing:gateways:write".to_string(),
+        ]);
+
+        let err = uc
+            .create(
+                &ctx,
+                CreateGatewayCommand {
+                    provider: GatewayProvider::MercadoPago,
+                    display_name: "SSRF Attempt".to_string(),
+                    environment: GatewayEnvironment::Sandbox,
+                    supported_currencies: vec!["CLP".to_string()],
+                    credentials: serde_json::json!({
+                        "access_token": "APP_USR-123",
+                        "api_base_url": "http://169.254.169.254/latest/meta-data"
+                    }),
+                    is_active: true,
+                    is_default: true,
+                    metadata: serde_json::json!({}),
+                },
+            )
+            .await;
+        assert!(matches!(err, Err(AppError::UnprocessableEntity { .. })));
+    }
+
+    #[tokio::test]
+    async fn legacy_plaintext_gateway_can_be_listed_deleted_or_resaved_while_failing_closed_at_runtime(
+    ) {
+        let repo = Arc::new(MemGatewayRepo::default());
+        let cipher = test_cipher();
+        let uc = GatewayUseCases::new(repo.clone(), cipher.clone());
+        let tenant_id = Uuid::new_v4();
+        let gw_id = Uuid::new_v4();
+        let now = Utc::now();
+
+        // Seed a legacy unencrypted row directly in repo
+        repo.create(
+            tenant_id,
+            &PaymentGatewayConfig {
+                id: gw_id,
+                tenant_id,
+                provider: GatewayProvider::MercadoPago,
+                display_name: "Legacy MP".to_string(),
+                environment: GatewayEnvironment::Production,
+                supported_currencies: vec!["CLP".to_string()],
+                credentials_encrypted: serde_json::json!({
+                    "access_token": "PLAINTEXT-LEGACY"
+                }),
+                webhook_secret_hash: None,
+                is_active: true,
+                is_default: true,
+                metadata: serde_json::json!({}),
+                created_at: now,
+                updated_at: now,
+                deleted_at: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let ctx = TenantContext::new(tenant_id).with_scopes(vec!["platform:admin".to_string()]);
+
+        // Listing works without decryption
+        let list = uc.list_platform(&ctx).await.unwrap();
+        assert_eq!(list.len(), 1);
+
+        // Runtime decryption fails closed on plaintext
+        let stored = repo.find_by_id(tenant_id, gw_id).await.unwrap().unwrap();
+        assert!(
+            crate::domain::ports::GatewayCredentials::decrypt_from_config(
+                stored.environment,
+                &stored.credentials_encrypted,
+                &cipher,
+                None,
+            )
+            .is_err()
         );
-        assert_eq!(
-            stored.credentials_encrypted["webhook_secret"],
-            "whsec_initial"
-        );
+
+        // Deleting legacy row works cleanly
+        uc.delete_platform(&ctx, gw_id).await.unwrap();
+        assert!(uc.list_platform(&ctx).await.unwrap().is_empty());
     }
 }

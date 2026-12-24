@@ -44,8 +44,14 @@ where
             let raw_key = api_key_header.to_str().map_err(|_| {
                 AppError::BadRequest("Header 'X-Api-Key' contains invalid characters".to_string())
             })?;
+            let trimmed_key = raw_key.trim();
+            if trimmed_key.is_empty() {
+                return Err(AppError::Unauthorized(
+                    "API key header is empty".to_string(),
+                ));
+            }
 
-            let key_hash = hash_api_key(raw_key.trim());
+            let key_hash = hash_api_key(trimmed_key);
             let validator = Arc::<dyn ApiKeyValidator>::from_ref(state);
 
             let auth = validator.validate_key_hash(&key_hash).await?;

@@ -5,8 +5,8 @@ use crate::application::use_cases::provider_config_use_cases::{
     resolve_active_provider, PlatformEnvEmailFallback,
 };
 use crate::domain::models::{
-    is_valid_email, DeliveryStatus, EmailDelivery, NotificationChannel, NotificationScope,
-    OutboundEmailMessage,
+    has_header_injection, is_valid_email, DeliveryStatus, EmailDelivery, NotificationChannel,
+    NotificationScope, OutboundEmailMessage,
 };
 use crate::domain::ports::{
     EmailDeliveryRepository, EmailProviderConfigRepository, EmailProviderRegistry,
@@ -208,6 +208,13 @@ pub async fn send_email(
         (subj, html, text)
     };
 
+    if has_header_injection(&subject) {
+        return Err(AppError::validation(
+            "subject cannot contain CR, LF, or NUL control characters".to_string(),
+            [],
+        ));
+    }
+
     let resolved = resolve_active_provider(
         ctx.tenant_id,
         scope,
@@ -255,6 +262,44 @@ pub async fn send_email(
 
     let created = deps.delivery_repo.create(&pending_delivery).await?;
 
+    // Atomically reserve idempotency key BEFORE calling the external email provider to prevent TOCTOU double-sends
+    if let Some(ref key) = idempotency_key {
+        let reserved = deps
+            .idempotency_repo
+            .try_reserve(ctx.tenant_id, key, created.id)
+            .await?;
+        if !reserved {
+            let _ = deps
+                .delivery_repo
+                .update_result(
+                    ctx.tenant_id,
+                    created.id,
+                    DeliveryStatus::Failed,
+                    None,
+                    Some("Duplicate concurrent request with same Idempotency-Key".to_string()),
+                    None,
+                )
+                .await;
+            if let Some(winning_id) = deps
+                .idempotency_repo
+                .find_delivery_id(ctx.tenant_id, key)
+                .await?
+            {
+                if let Some(existing) = deps
+                    .delivery_repo
+                    .find_by_id(ctx.tenant_id, scope, winning_id)
+                    .await?
+                {
+                    return Ok(existing);
+                }
+            }
+            return Err(AppError::Conflict(
+                "A concurrent request with the same Idempotency-Key is already being processed"
+                    .to_string(),
+            ));
+        }
+    }
+
     let outbound = OutboundEmailMessage {
         from_email: resolved.from_email.clone(),
         from_name: resolved.from_name.clone(),
@@ -281,15 +326,15 @@ pub async fn send_email(
                     Some(Utc::now()),
                 )
                 .await?;
-            if let Some(ref key) = idempotency_key {
-                let _ = deps
-                    .idempotency_repo
-                    .record(ctx.tenant_id, key, updated.id)
-                    .await;
-            }
             Ok(updated)
         }
         Err(err) => {
+            if let Some(ref key) = idempotency_key {
+                let _ = deps
+                    .idempotency_repo
+                    .release(ctx.tenant_id, key, created.id)
+                    .await;
+            }
             let err_msg = err.to_string();
             let _ = deps
                 .delivery_repo

@@ -131,8 +131,6 @@ pub struct EmailProviderPublicSettings {
     pub smtp_username: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub postmark_message_stream: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub api_base_url: Option<String>,
 }
 
 /// Sensitive credentials encrypted at rest via AES-256-GCM.
@@ -316,11 +314,23 @@ pub fn build_credentials_hint(provider: EmailProviderType, secret: &str) -> Stri
     }
 }
 
-/// Basic RFC-like email format validation (no whitespace, single `@`, non-empty local and domain with dot).
+/// Returns `true` if `value` contains CR, LF, or NUL bytes that could enable email header injection.
+#[must_use]
+pub fn has_header_injection(value: &str) -> bool {
+    value.chars().any(|c| matches!(c, '\r' | '\n' | '\0'))
+}
+
+/// Basic RFC-like email format validation (no whitespace, control chars, or address delimiters;
+/// single `@`, non-empty local and domain with dot).
 #[must_use]
 pub fn is_valid_email(value: &str) -> bool {
     let trimmed = value.trim();
-    if trimmed.is_empty() || trimmed.len() > 254 || trimmed.chars().any(char::is_whitespace) {
+    if trimmed.is_empty()
+        || trimmed.len() > 254
+        || trimmed.chars().any(|c| {
+            c.is_whitespace() || c.is_control() || matches!(c, ',' | ';' | '<' | '>' | '"')
+        })
+    {
         return false;
     }
     let mut parts = trimmed.split('@');

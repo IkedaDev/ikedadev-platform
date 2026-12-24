@@ -28,6 +28,7 @@ WORKDIR /app
 
 ENV PORT=8087 \
     HOST=0.0.0.0 \
+    APP_ENV=production \
     RUST_LOG=info,sqlx=warn,tower_http=info
 
 COPY --from=builder /app/target/release/media-api /app/media-api

@@ -240,62 +240,16 @@ pub async fn patch_tenant(
     let use_case = UpdateTenantUseCase::new(state.tenant_repo.clone());
 
     if is_platform_admin {
-        if ctx.tenant_id == id {
-            let attempts_self_suspension = cmd
-                .status
-                .as_ref()
-                .is_some_and(|s| !s.trim().eq_ignore_ascii_case("ACTIVE"))
-                || cmd.add_suspension_reason.is_some()
-                || cmd
-                    .suspension_reasons
-                    .as_ref()
-                    .is_some_and(|reasons| !reasons.is_empty());
-            if attempts_self_suspension {
-                return Err(AppError::BadRequest(
-                    "You cannot suspend or deactivate your own active tenant".to_string(),
-                ));
-            }
-        }
-        let previous = state.tenant_repo.find_by_id(id).await?;
-        let prev_features = previous.as_ref().map(Tenant::enabled_feature_keys);
-        let prev_status = previous.as_ref().map(|t| t.status.clone());
-        let prev_reasons = previous.as_ref().map(|t| t.suspension_reasons.clone());
-
-        let tenant = use_case.execute(id, cmd).await?;
-
-        let features_changed = prev_features
-            .as_ref()
-            .is_some_and(|before| *before != tenant.enabled_feature_keys());
-        let status_changed = prev_status
-            .as_ref()
-            .is_some_and(|before| !before.eq_ignore_ascii_case(&tenant.status));
-        let reasons_changed = prev_reasons
-            .as_ref()
-            .is_some_and(|before| *before != tenant.suspension_reasons);
-
-        // Idempotent no-op guard: only invalidate API key cache and dispatch webhooks
-        // when features, status, or suspension_reasons actually changed.
-        if features_changed || status_changed || reasons_changed {
-            // Immediately purge cached API keys for this tenant in shared monolith / local validator
-            state.api_key_validator.invalidate_tenant(id).await;
-        }
-        if features_changed {
-            tenant_webhook_use_cases::dispatch_tenant_lifecycle_event_async(
+        let tenant = use_case
+            .execute_platform_patch(
+                ctx.tenant_id,
+                id,
+                cmd,
+                &state.api_key_validator,
                 state.webhook_repo.clone(),
                 state.webhook_scheduler.clone(),
-                id,
-                TenantWebhookEvent::FeaturesUpdated,
-            );
-        }
-        if status_changed || reasons_changed {
-            tenant_webhook_use_cases::dispatch_tenant_lifecycle_event_async(
-                state.webhook_repo.clone(),
-                state.webhook_scheduler.clone(),
-                id,
-                TenantWebhookEvent::StatusUpdated,
-            );
-        }
-
+            )
+            .await?;
         return Ok(Json(ApiResponse::ok(tenant)));
     }
 

@@ -13,6 +13,14 @@ async fn test_monolith_lite_health_ready_and_mounted_prefixes() {
         "PREVIEW_TOKEN_SECRET",
         "test-preview-token-secret-at-least-32-bytes-long",
     );
+    std::env::set_var(
+        "NOTIFICATIONS_ENCRYPTION_KEY",
+        "test-notifications-encryption-key-0123456789",
+    );
+    std::env::set_var(
+        "BILLING_ENCRYPTION_KEY",
+        "test-billing-encryption-key-0123456789",
+    );
 
     let monolith = ikeda_monolith::build_from_env(true)
         .await
@@ -208,7 +216,22 @@ async fn test_monolith_lite_health_ready_and_mounted_prefixes() {
         assert_eq!(res.status(), StatusCode::OK);
     }
 
-    // 4. When compiled with lite only (without telemetry/offers), /telemetry/health and /offers/health must return 404
+    #[cfg(feature = "notifications")]
+    {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/notifications/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    // 4. When compiled with lite only (without telemetry), /telemetry/health must return 404
     #[cfg(not(feature = "telemetry"))]
     {
         let res = app

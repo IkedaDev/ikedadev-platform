@@ -75,6 +75,15 @@ pub fn resolve_metadata_field(field: &str) -> Option<Result<ResolvedField, AppEr
     ))))
 }
 
+/// Outcome returned by a custom condition hook passed to [`append_filter_group_with_custom`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CustomConditionOutcome {
+    /// The custom handler appended the SQL predicate for this condition.
+    Handled,
+    /// The condition should be handled by the standard column/metadata resolver.
+    NotHandled,
+}
+
 /// Appends a recursive `FilterGroup` (`AND`/`OR`) to an active SQLx `QueryBuilder`.
 ///
 /// Every field name is resolved through the caller-supplied whitelist `resolver` to prevent
@@ -87,19 +96,52 @@ pub fn append_filter_group<'a, F>(
 where
     F: Fn(&str) -> Result<ResolvedField, AppError>,
 {
-    let mut total_conditions = 0usize;
-    append_filter_group_with_depth(qb, group, resolver, 0, &mut total_conditions)
+    append_filter_group_with_custom(qb, group, resolver, &|_, _| {
+        Ok(CustomConditionOutcome::NotHandled)
+    })
 }
 
-fn append_filter_group_with_depth<'a, F>(
+/// Appends a recursive `FilterGroup` (`AND`/`OR`) to an active SQLx `QueryBuilder`,
+/// allowing services to intercept specialized virtual fields (e.g. `variant_attributes.<key>`)
+/// via `custom_handler` while reusing all DoS limits, nesting checks, and standard operators.
+pub fn append_filter_group_with_custom<'a, F, C>(
     qb: &mut QueryBuilder<'a, Postgres>,
     group: &'a FilterGroup,
     resolver: &F,
+    custom_handler: &C,
+) -> Result<(), AppError>
+where
+    F: Fn(&str) -> Result<ResolvedField, AppError>,
+    C: Fn(
+        &mut QueryBuilder<'a, Postgres>,
+        &'a FilterCondition,
+    ) -> Result<CustomConditionOutcome, AppError>,
+{
+    let mut total_conditions = 0usize;
+    append_filter_group_with_depth(
+        qb,
+        group,
+        resolver,
+        custom_handler,
+        0,
+        &mut total_conditions,
+    )
+}
+
+fn append_filter_group_with_depth<'a, F, C>(
+    qb: &mut QueryBuilder<'a, Postgres>,
+    group: &'a FilterGroup,
+    resolver: &F,
+    custom_handler: &C,
     depth: usize,
     total_conditions: &mut usize,
 ) -> Result<(), AppError>
 where
     F: Fn(&str) -> Result<ResolvedField, AppError>,
+    C: Fn(
+        &mut QueryBuilder<'a, Postgres>,
+        &'a FilterCondition,
+    ) -> Result<CustomConditionOutcome, AppError>,
 {
     if depth > MAX_FILTER_DEPTH {
         return Err(AppError::BadRequest(format!(
@@ -129,9 +171,23 @@ where
             )));
         }
         match rule {
-            FilterRule::Condition(cond) => append_condition(qb, cond, resolver)?,
+            FilterRule::Condition(cond) => {
+                if matches!(
+                    custom_handler(qb, cond)?,
+                    CustomConditionOutcome::NotHandled
+                ) {
+                    append_condition(qb, cond, resolver)?;
+                }
+            }
             FilterRule::Group(nested) => {
-                append_filter_group_with_depth(qb, nested, resolver, depth + 1, total_conditions)?;
+                append_filter_group_with_depth(
+                    qb,
+                    nested,
+                    resolver,
+                    custom_handler,
+                    depth + 1,
+                    total_conditions,
+                )?;
             }
         }
     }
@@ -139,7 +195,9 @@ where
     Ok(())
 }
 
-fn escape_like_pattern(raw: &str) -> String {
+/// Escapes `%`, `_`, and `\` for PostgreSQL `ILIKE ... ESCAPE '\'` predicates.
+#[must_use]
+pub fn escape_like_pattern(raw: &str) -> String {
     let mut escaped = String::with_capacity(raw.len());
     for ch in raw.chars() {
         match ch {
@@ -370,7 +428,8 @@ fn bind_typed_value<'a>(
     Ok(())
 }
 
-fn value_as_string(val: &serde_json::Value, field: &str) -> Result<String, AppError> {
+/// Extracts a scalar string representation from a JSON filter value.
+pub fn value_as_string(val: &serde_json::Value, field: &str) -> Result<String, AppError> {
     match val {
         serde_json::Value::String(s) => Ok(s.clone()),
         serde_json::Value::Number(n) => Ok(n.to_string()),

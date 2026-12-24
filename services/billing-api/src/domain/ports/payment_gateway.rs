@@ -3,6 +3,7 @@ use crate::domain::models::{
 };
 use async_trait::async_trait;
 use http::HeaderMap;
+use ikeda_core::crypto::AesGcmSecretCipher;
 use ikeda_core::error::{AppError, ValidationErrorDetail};
 use ikeda_core::money::CurrencyCode;
 use std::collections::HashMap;
@@ -20,33 +21,34 @@ pub struct GatewayCredentials {
 }
 
 impl GatewayCredentials {
-    #[must_use]
-    pub fn from_config_json(
+    /// Decrypts a stored `credentials_encrypted` JSONB envelope (`{"_enc": "v1", ...}`)
+    /// strictly via `AesGcmSecretCipher`. Fails closed on plaintext or corrupted rows.
+    ///
+    /// Never reads `api_base_url` from tenant credentials; `default_api_base_url` is always
+    /// controlled by server environment variables to prevent SSRF.
+    pub fn decrypt_from_config(
         environment: GatewayEnvironment,
         credentials_encrypted: &serde_json::Value,
+        cipher: &AesGcmSecretCipher,
         default_api_base_url: Option<String>,
-    ) -> Self {
-        let access_token = credentials_encrypted
+    ) -> Result<Self, AppError> {
+        let decrypted = cipher.decrypt_json_envelope(credentials_encrypted)?;
+        let access_token = decrypted
             .get("access_token")
             .and_then(|v| v.as_str())
             .map(ToString::to_string);
-        let webhook_secret = credentials_encrypted
+        let webhook_secret = decrypted
             .get("webhook_secret")
             .and_then(|v| v.as_str())
             .map(ToString::to_string);
-        let api_base_url = credentials_encrypted
-            .get("api_base_url")
-            .and_then(|v| v.as_str())
-            .map(ToString::to_string)
-            .or(default_api_base_url);
 
-        Self {
+        Ok(Self {
             environment,
             access_token,
             webhook_secret,
-            api_base_url,
-            raw: credentials_encrypted.clone(),
-        }
+            api_base_url: default_api_base_url,
+            raw: decrypted,
+        })
     }
 }
 

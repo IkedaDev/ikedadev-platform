@@ -9,12 +9,12 @@ use events_api::application::use_cases::{
 };
 use events_api::domain::models::*;
 use events_api::domain::repositories::{CalendarRepository, EventRepository};
-use events_api::domain::services::scheduler::{NotificationScheduler, WebhookEventPayload};
-use events_api::infrastructure::{MockNotificationScheduler, SqlxApiKeyValidator};
 use events_api::presentation::{create_router, AppState};
 use ikeda_core::criteria::Criteria;
 use ikeda_core::error::AppError;
-use ikeda_core::tenant::{hash_api_key, ApiKeyValidator, AuthenticatedKey, HEADER_API_KEY};
+use ikeda_core::tenant::{
+    hash_api_key, ApiKeyValidator, AuthenticatedKey, SqlxApiKeyValidator, HEADER_API_KEY,
+};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
@@ -792,45 +792,6 @@ async fn test_create_event_exception_endpoint() {
 
     let res = app.oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::CREATED);
-}
-
-#[tokio::test]
-async fn test_qstash_scheduler_integration() {
-    let scheduler = MockNotificationScheduler::default();
-    let tenant_id = Uuid::new_v4();
-    let event_id = Uuid::new_v4();
-    let calendar_id = Uuid::new_v4();
-    let now = Utc::now();
-    let reminder_time = now + Duration::minutes(15);
-
-    let payload = WebhookEventPayload {
-        event_id,
-        tenant_id,
-        calendar_id,
-        event_type: "event.reminder".to_string(),
-        starts_at: now + Duration::hours(1),
-        ends_at: now + Duration::hours(2),
-        title: "Doctor Consultation".to_string(),
-        metadata: serde_json::json!({ "customer_email": "patient@example.com" }),
-    };
-
-    let msg_id = scheduler
-        .schedule_reminder(
-            tenant_id,
-            "https://api.client.com/webhooks/reminder",
-            reminder_time,
-            payload.clone(),
-        )
-        .await
-        .unwrap();
-
-    assert!(msg_id.starts_with("mock_msg_"));
-
-    let lock = scheduler.scheduled_reminders.lock().unwrap();
-    assert_eq!(lock.len(), 1);
-    assert_eq!(lock[0].0, "https://api.client.com/webhooks/reminder");
-    assert_eq!(lock[0].1, reminder_time);
-    assert_eq!(lock[0].2, payload);
 }
 
 #[tokio::test]

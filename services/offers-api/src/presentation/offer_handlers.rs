@@ -15,20 +15,9 @@ use axum::{
     Json,
 };
 use ikeda_core::error::{AppError, ValidationErrorDetail};
+use ikeda_core::http_cache::etag_value_matches as etag_matches;
 use ikeda_core::prelude::*;
 use uuid::Uuid;
-
-fn etag_matches(if_none_match: &str, current_etag: &str) -> bool {
-    let trimmed = if_none_match.trim();
-    if trimmed == "*" {
-        return true;
-    }
-    let normalized_current = current_etag.trim().trim_start_matches("W/");
-    trimmed.split(',').any(|candidate| {
-        let norm = candidate.trim().trim_start_matches("W/");
-        norm == normalized_current
-    })
-}
 
 /// Create a new offer (automatic promotion or coupon).
 #[utoipa::path(

@@ -1,10 +1,13 @@
+use crate::application::use_cases::tenant_webhook_use_cases;
 use crate::domain::models::{
-    normalize_suspension_reasons, validate_suspension_reason, Tenant, MAX_SUSPENSION_REASONS,
-    SUSPENSION_REASON_ADMIN,
+    normalize_suspension_reasons, validate_suspension_reason, Tenant, TenantWebhookEvent,
+    MAX_SUSPENSION_REASONS, SUSPENSION_REASON_ADMIN,
 };
-use crate::domain::repositories::{TenantListFilter, TenantRepository};
+use crate::domain::repositories::{TenantListFilter, TenantRepository, TenantWebhookRepository};
 use chrono::{DateTime, Utc};
 use ikeda_core::error::AppError;
+use ikeda_core::tenant::ApiKeyValidator;
+use ikeda_core::webhooks::WebhookDelayScheduler;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use utoipa::{IntoParams, ToSchema};
@@ -193,6 +196,12 @@ impl ListTenantsUseCase {
     }
 }
 
+struct TenantLifecycleDiff {
+    features_changed: bool,
+    status_changed: bool,
+    reasons_changed: bool,
+}
+
 /// Use case: updates an existing tenant's slug, display name, status, or config.
 pub struct UpdateTenantUseCase {
     tenant_repo: Arc<dyn TenantRepository>,
@@ -208,11 +217,80 @@ impl UpdateTenantUseCase {
         tenant_id: Uuid,
         cmd: UpdateTenantCommand,
     ) -> Result<Tenant, AppError> {
+        let (tenant, _) = self.execute_with_lifecycle_diff(tenant_id, cmd).await?;
+        Ok(tenant)
+    }
+
+    /// Executes a `platform:admin` tenant update, enforcing the anti-self-suspension guard,
+    /// invalidating cached API keys when lifecycle state changes, and dispatching non-blocking
+    /// `tenant_webhooks` scoped to the target tenant.
+    pub async fn execute_platform_patch(
+        &self,
+        actor_tenant_id: Uuid,
+        target_tenant_id: Uuid,
+        cmd: UpdateTenantCommand,
+        api_key_validator: &Arc<dyn ApiKeyValidator>,
+        webhook_repo: Arc<dyn TenantWebhookRepository>,
+        webhook_scheduler: Arc<dyn WebhookDelayScheduler>,
+    ) -> Result<Tenant, AppError> {
+        if actor_tenant_id == target_tenant_id {
+            let attempts_self_suspension = cmd
+                .status
+                .as_ref()
+                .is_some_and(|s| !s.trim().eq_ignore_ascii_case("ACTIVE"))
+                || cmd.add_suspension_reason.is_some()
+                || cmd
+                    .suspension_reasons
+                    .as_ref()
+                    .is_some_and(|reasons| !reasons.is_empty());
+            if attempts_self_suspension {
+                return Err(AppError::BadRequest(
+                    "You cannot suspend or deactivate your own active tenant".to_string(),
+                ));
+            }
+        }
+
+        let (tenant, diff) = self
+            .execute_with_lifecycle_diff(target_tenant_id, cmd)
+            .await?;
+
+        if diff.features_changed || diff.status_changed || diff.reasons_changed {
+            api_key_validator.invalidate_tenant(target_tenant_id).await;
+        }
+        if diff.features_changed {
+            tenant_webhook_use_cases::dispatch_tenant_lifecycle_event_async(
+                webhook_repo.clone(),
+                webhook_scheduler.clone(),
+                target_tenant_id,
+                TenantWebhookEvent::FeaturesUpdated,
+            );
+        }
+        if diff.status_changed || diff.reasons_changed {
+            tenant_webhook_use_cases::dispatch_tenant_lifecycle_event_async(
+                webhook_repo,
+                webhook_scheduler,
+                target_tenant_id,
+                TenantWebhookEvent::StatusUpdated,
+            );
+        }
+
+        Ok(tenant)
+    }
+
+    async fn execute_with_lifecycle_diff(
+        &self,
+        tenant_id: Uuid,
+        cmd: UpdateTenantCommand,
+    ) -> Result<(Tenant, TenantLifecycleDiff), AppError> {
         let mut tenant = self
             .tenant_repo
             .find_by_id(tenant_id)
             .await?
             .ok_or_else(|| AppError::NotFound(format!("Tenant '{tenant_id}' not found")))?;
+
+        let prev_features = tenant.enabled_feature_keys();
+        let prev_status = tenant.status.clone();
+        let prev_reasons = tenant.suspension_reasons.clone();
 
         if let Some(raw_slug) = cmd.slug {
             let slug = normalize_and_validate_slug(&raw_slug)?;
@@ -334,7 +412,13 @@ impl UpdateTenantUseCase {
             tenant.config = config;
         }
 
-        self.tenant_repo.update(&tenant).await
+        let updated = self.tenant_repo.update(&tenant).await?;
+        let diff = TenantLifecycleDiff {
+            features_changed: prev_features != updated.enabled_feature_keys(),
+            status_changed: !prev_status.eq_ignore_ascii_case(&updated.status),
+            reasons_changed: prev_reasons != updated.suspension_reasons,
+        };
+        Ok((updated, diff))
     }
 
     /// Safely merges a tenant self-service `config` patch (branding/locale) into the existing

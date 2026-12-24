@@ -231,20 +231,21 @@ impl SqlxArticleRepository {
             .await
             .map_err(|e| map_sqlx_error(e, "Failed to clear article tags"))?;
 
-        for tag_id in tag_ids {
+        if !tag_ids.is_empty() {
             sqlx::query(
                 r#"
                 INSERT INTO article_tags (tenant_id, article_id, tag_id)
-                VALUES ($1, $2, $3)
+                SELECT $1, $2, tag_id
+                FROM UNNEST($3::uuid[]) AS tag_id
                 ON CONFLICT (tenant_id, article_id, tag_id) DO NOTHING
                 "#,
             )
             .bind(tenant_id)
             .bind(article_id)
-            .bind(tag_id)
+            .bind(tag_ids)
             .execute(&mut **tx)
             .await
-            .map_err(|e| map_sqlx_error(e, "Failed to attach tag to article"))?;
+            .map_err(|e| map_sqlx_error(e, "Failed to attach tags to article"))?;
         }
         Ok(())
     }

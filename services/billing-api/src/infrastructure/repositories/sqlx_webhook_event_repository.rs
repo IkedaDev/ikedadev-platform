@@ -128,11 +128,12 @@ impl WebhookEventRepository for SqlxWebhookEventRepository {
         if let Some(tid) = tenant_id {
             let mut tx = begin_tenant_tx(&self.pool, tid).await?;
             sqlx::query(
-                "UPDATE gateway_webhook_events SET processing_status = $2, error_message = $3, processed_at = NOW() WHERE id = $1",
+                "UPDATE gateway_webhook_events SET processing_status = $2, error_message = $3, processed_at = NOW() WHERE id = $1 AND tenant_id = $4",
             )
             .bind(event_id)
             .bind(status.as_str())
             .bind(error_message)
+            .bind(tid)
             .execute(&mut *tx)
             .await
             .map_err(|e| {

@@ -74,21 +74,25 @@ impl<V: ApiKeyValidator> ApiKeyValidator for CachedApiKeyValidator<V> {
         key_hash: &str,
     ) -> Result<Option<AuthenticatedKey>, AppError> {
         // 1. Fast path: check read-locked in-memory cache
-        {
+        let was_cached = {
             let guard = self.cache.read().await;
             if let Some((inserted_at, auth)) = guard.get(key_hash) {
                 if inserted_at.elapsed() < self.ttl {
                     return Ok(Some(auth.clone()));
                 }
+                true
+            } else {
+                false
             }
-        }
+        };
 
         // 2. Cache miss or expired entry: delegate to underlying validator
         let result = self.inner.validate_key_hash(key_hash).await?;
 
-        // 3. Update cache (store valid keys; evict stale entries if now revoked/invalid)
-        let mut guard = self.cache.write().await;
+        // 3. Update cache (store valid keys; evict stale entries only if previously cached
+        //    so invalid-key floods never acquire the global write lock)
         if let Some(ref auth) = result {
+            let mut guard = self.cache.write().await;
             if guard.len() >= MAX_API_KEY_CACHE_ENTRIES {
                 guard.retain(|_, (inserted_at, _)| inserted_at.elapsed() < self.ttl);
                 if guard.len() >= MAX_API_KEY_CACHE_ENTRIES {
@@ -102,7 +106,8 @@ impl<V: ApiKeyValidator> ApiKeyValidator for CachedApiKeyValidator<V> {
                 }
             }
             guard.insert(key_hash.to_string(), (Instant::now(), auth.clone()));
-        } else {
+        } else if was_cached {
+            let mut guard = self.cache.write().await;
             guard.remove(key_hash);
         }
 

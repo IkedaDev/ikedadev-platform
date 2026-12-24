@@ -797,42 +797,33 @@ impl GalleryRepository for SqlxGalleryRepository {
         .await
         .map_err(|e| map_sqlx_error(e, "Failed to compute next display_order for batch"))?;
 
-        let insert_query = format!(
-            r#"
-            INSERT INTO gallery_items (
-                tenant_id, gallery_id, title, caption, image_url, alt_text,
-                display_order, metadata
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-            RETURNING {GALLERY_ITEM_COLUMNS}
-            "#
-        );
-
-        let mut created = Vec::with_capacity(items.len());
         let first_image_url = items.first().map(|i| i.image_url.clone());
-
-        for item in items {
+        let mut qb = sqlx::QueryBuilder::<sqlx::Postgres>::new(
+            "INSERT INTO gallery_items (tenant_id, gallery_id, title, caption, image_url, alt_text, display_order, metadata) ",
+        );
+        qb.push_values(items, |mut b, item| {
             let order = item.display_order.unwrap_or_else(|| {
                 let current = next_order;
                 next_order = next_order.saturating_add(1);
                 current
             });
+            b.push_bind(tenant_id)
+                .push_bind(gallery_id)
+                .push_bind(item.title)
+                .push_bind(item.caption)
+                .push_bind(item.image_url)
+                .push_bind(item.alt_text)
+                .push_bind(order)
+                .push_bind(item.metadata);
+        });
+        qb.push(format!(" RETURNING {GALLERY_ITEM_COLUMNS}"));
 
-            let row = sqlx::query_as::<_, GalleryItemRow>(&insert_query)
-                .bind(tenant_id)
-                .bind(gallery_id)
-                .bind(&item.title)
-                .bind(&item.caption)
-                .bind(&item.image_url)
-                .bind(&item.alt_text)
-                .bind(order)
-                .bind(&item.metadata)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(|e| map_sqlx_error(e, "Failed to create gallery item in batch"))?;
-
-            created.push(GalleryItem::from(row));
-        }
+        let rows: Vec<GalleryItemRow> = qb
+            .build_query_as()
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| map_sqlx_error(e, "Failed to create gallery items in batch"))?;
+        let created: Vec<GalleryItem> = rows.into_iter().map(GalleryItem::from).collect();
 
         if let Some(ref first_url) = first_image_url {
             sqlx::query(
@@ -1001,22 +992,25 @@ impl GalleryRepository for SqlxGalleryRepository {
             }
         }
 
-        for (idx, item_id) in item_ids.iter().enumerate() {
-            let order = i32::try_from(idx).unwrap_or(i32::MAX);
+        if !item_ids.is_empty() {
+            let orders: Vec<i32> = (0..item_ids.len())
+                .map(|idx| i32::try_from(idx).unwrap_or(i32::MAX))
+                .collect();
             sqlx::query(
                 r#"
-                UPDATE gallery_items
-                SET display_order = $4, updated_at = NOW()
-                WHERE tenant_id = $1 AND gallery_id = $2 AND id = $3 AND deleted_at IS NULL
+                UPDATE gallery_items AS g
+                SET display_order = v.display_order, updated_at = NOW()
+                FROM UNNEST($3::uuid[], $4::int4[]) AS v(id, display_order)
+                WHERE g.tenant_id = $1 AND g.gallery_id = $2 AND g.id = v.id AND g.deleted_at IS NULL
                 "#,
             )
             .bind(tenant_id)
             .bind(gallery_id)
-            .bind(item_id)
-            .bind(order)
+            .bind(item_ids)
+            .bind(&orders)
             .execute(&mut *tx)
             .await
-            .map_err(|e| map_sqlx_error(e, "Failed to reorder gallery item"))?;
+            .map_err(|e| map_sqlx_error(e, "Failed to reorder gallery items"))?;
         }
 
         sqlx::query(

@@ -360,12 +360,13 @@ impl PlatformSubscriptionRepository for SqlxPlatformSubscriptionRepository {
                  grace_period_ends_at = COALESCE(grace_period_ends_at, $2),
                  external_subscription_status = COALESCE($3, external_subscription_status),
                  updated_at = NOW()
-             WHERE id = $1
+             WHERE id = $1 AND tenant_id = $4
              RETURNING {SELECT_COLS}"
         ))
         .bind(id)
         .bind(grace_period_ends_at)
         .bind(external_subscription_status)
+        .bind(tenant_id)
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| {

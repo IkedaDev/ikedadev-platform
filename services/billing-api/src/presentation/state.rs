@@ -14,6 +14,7 @@ use crate::domain::repositories::{
     SubscriptionRepository, WebhookEventRepository,
 };
 use axum::extract::FromRef;
+use ikeda_core::crypto::AesGcmSecretCipher;
 use ikeda_core::tenant::{ApiKeyValidator, JwtValidator};
 use std::sync::Arc;
 
@@ -44,6 +45,7 @@ impl AppState {
         webhook_repo: Arc<dyn WebhookEventRepository>,
         idempotency_repo: Arc<dyn IdempotencyRepository>,
         gateways: PaymentGatewayRegistry,
+        cipher: Arc<AesGcmSecretCipher>,
         api_key_validator: Arc<dyn ApiKeyValidator>,
         default_mp_base_url: Option<String>,
         public_webhook_base_url: Option<String>,
@@ -51,7 +53,7 @@ impl AppState {
         platform_collector_tenant_id: Option<uuid::Uuid>,
     ) -> Self {
         let allow_insecure_http = outbound_webhook.allow_insecure_http;
-        let gateway_uc = Arc::new(GatewayUseCases::new(gateway_repo.clone()));
+        let gateway_uc = Arc::new(GatewayUseCases::new(gateway_repo.clone(), cipher.clone()));
         let plan_uc = Arc::new(PlanUseCases::new(plan_repo.clone()));
         let subscription_uc = Arc::new(SubscriptionUseCases::new(
             sub_repo.clone(),
@@ -59,6 +61,7 @@ impl AppState {
             gateway_repo.clone(),
             idempotency_repo.clone(),
             gateways.clone(),
+            cipher.clone(),
             default_mp_base_url.clone(),
         ));
         let platform_webhook_uc = Arc::new(
@@ -89,6 +92,7 @@ impl AppState {
             webhook_repo,
             idempotency_repo,
             gateways,
+            cipher,
             default_mp_base_url,
             public_webhook_base_url,
             outbound_webhook,

@@ -1,13 +1,11 @@
 use crate::domain::models::is_valid_option_key;
-use chrono::{DateTime, Utc};
 use ikeda_core::criteria::{
-    append_filter_group as core_append_filter_group, append_order_by as core_append_order_by,
-    resolve_metadata_field, ColumnKind, FilterCondition, FilterGroup, FilterOperator, FilterRule,
-    OrderBy, ResolvedField, MAX_FILTER_DEPTH, MAX_IN_VALUES, MAX_TOTAL_CONDITIONS,
+    append_filter_group_with_custom, append_order_by as core_append_order_by, escape_like_pattern,
+    resolve_metadata_field, value_as_string, ColumnKind, CustomConditionOutcome, FilterCondition,
+    FilterGroup, FilterOperator, OrderBy, ResolvedField, MAX_IN_VALUES,
 };
 use ikeda_core::error::AppError;
 use sqlx::{Postgres, QueryBuilder};
-use uuid::Uuid;
 
 /// Validates and maps a `catalog_items` API field name (whitelisted column or `metadata.<key>`)
 /// to a safe SQL expression.
@@ -51,189 +49,6 @@ pub fn parse_variant_attribute_key(field: &str) -> Option<Result<String, AppErro
             "Invalid variant attribute key in filter: '{key}'"
         ))))
     }
-}
-
-fn escape_like_pattern(raw: &str) -> String {
-    let mut escaped = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        match ch {
-            '\\' | '%' | '_' => {
-                escaped.push('\\');
-                escaped.push(ch);
-            }
-            _ => escaped.push(ch),
-        }
-    }
-    escaped
-}
-
-fn value_as_string(val: &serde_json::Value, field: &str) -> Result<String, AppError> {
-    match val {
-        serde_json::Value::String(s) => Ok(s.clone()),
-        serde_json::Value::Number(n) => Ok(n.to_string()),
-        serde_json::Value::Bool(b) => Ok(b.to_string()),
-        _ => Err(AppError::BadRequest(format!(
-            "Field '{field}' expects a scalar string/number/boolean value"
-        ))),
-    }
-}
-
-fn bind_typed_value(
-    qb: &mut QueryBuilder<'_, Postgres>,
-    kind: ColumnKind,
-    val: &serde_json::Value,
-    field: &str,
-) -> Result<(), AppError> {
-    match kind {
-        ColumnKind::Text => {
-            qb.push_bind(value_as_string(val, field)?);
-        }
-        ColumnKind::TextArray => {
-            return Err(AppError::BadRequest(format!(
-                "Direct scalar binding is not supported for array field '{field}'"
-            )));
-        }
-        ColumnKind::Int64 => {
-            let n = val.as_i64().ok_or_else(|| {
-                AppError::BadRequest(format!("Field '{field}' expects an integer value"))
-            })?;
-            qb.push_bind(n);
-        }
-        ColumnKind::Int32 => {
-            let n = val
-                .as_i64()
-                .and_then(|v| i32::try_from(v).ok())
-                .ok_or_else(|| {
-                    AppError::BadRequest(format!("Field '{field}' expects a 32-bit integer value"))
-                })?;
-            qb.push_bind(n);
-        }
-        ColumnKind::Bool => {
-            let b = val.as_bool().ok_or_else(|| {
-                AppError::BadRequest(format!("Field '{field}' expects a boolean value"))
-            })?;
-            qb.push_bind(b);
-        }
-        ColumnKind::Uuid => {
-            let s = val.as_str().ok_or_else(|| {
-                AppError::BadRequest(format!("Field '{field}' expects a UUID string"))
-            })?;
-            let id = Uuid::parse_str(s.trim()).map_err(|_| {
-                AppError::BadRequest(format!("Field '{field}' contains invalid UUID: '{s}'"))
-            })?;
-            qb.push_bind(id);
-        }
-        ColumnKind::Timestamp => {
-            let s = val.as_str().ok_or_else(|| {
-                AppError::BadRequest(format!(
-                    "Field '{field}' expects an ISO-8601 timestamp string"
-                ))
-            })?;
-            let dt = DateTime::parse_from_rfc3339(s.trim())
-                .map(|d| d.with_timezone(&Utc))
-                .map_err(|_| {
-                    AppError::BadRequest(format!(
-                        "Field '{field}' contains invalid RFC3339 timestamp: '{s}'"
-                    ))
-                })?;
-            qb.push_bind(dt);
-        }
-    }
-    Ok(())
-}
-
-fn append_standard_condition(
-    qb: &mut QueryBuilder<'_, Postgres>,
-    cond: &FilterCondition,
-) -> Result<(), AppError> {
-    let resolved = resolve_catalog_item_field(&cond.field)?;
-
-    match cond.operator {
-        FilterOperator::IsNull => {
-            qb.push(resolved.sql_expr);
-            qb.push(" IS NULL");
-        }
-        FilterOperator::IsNotNull => {
-            qb.push(resolved.sql_expr);
-            qb.push(" IS NOT NULL");
-        }
-        FilterOperator::Contains | FilterOperator::StartsWith | FilterOperator::EndsWith => {
-            if resolved.kind != ColumnKind::Text {
-                return Err(AppError::BadRequest(format!(
-                    "Operator {:?} is only supported on text/metadata fields (field '{}')",
-                    cond.operator, cond.field
-                )));
-            }
-            let raw = value_as_string(&cond.value, &cond.field)?;
-            let escaped = escape_like_pattern(&raw);
-            let pattern = match cond.operator {
-                FilterOperator::Contains => format!("%{escaped}%"),
-                FilterOperator::StartsWith => format!("{escaped}%"),
-                FilterOperator::EndsWith => format!("%{escaped}"),
-                _ => escaped,
-            };
-            qb.push(resolved.sql_expr);
-            qb.push(" ILIKE ");
-            qb.push_bind(pattern);
-            qb.push(r" ESCAPE '\'");
-        }
-        FilterOperator::In | FilterOperator::NotIn => {
-            let arr = cond.value.as_array().ok_or_else(|| {
-                AppError::BadRequest(format!(
-                    "Operator {:?} requires an array value for field '{}'",
-                    cond.operator, cond.field
-                ))
-            })?;
-            if arr.len() > MAX_IN_VALUES {
-                return Err(AppError::BadRequest(format!(
-                    "Operator {:?} exceeds maximum allowed array size of {MAX_IN_VALUES} for field '{}'",
-                    cond.operator, cond.field
-                )));
-            }
-            if arr.is_empty() {
-                qb.push(if cond.operator == FilterOperator::In {
-                    "FALSE"
-                } else {
-                    "TRUE"
-                });
-                return Ok(());
-            }
-            qb.push(resolved.sql_expr);
-            qb.push(if cond.operator == FilterOperator::In {
-                " IN ("
-            } else {
-                " NOT IN ("
-            });
-            for (i, item) in arr.iter().enumerate() {
-                if i > 0 {
-                    qb.push(", ");
-                }
-                bind_typed_value(qb, resolved.kind, item, &cond.field)?;
-            }
-            qb.push(")");
-        }
-        FilterOperator::Eq
-        | FilterOperator::Neq
-        | FilterOperator::Gt
-        | FilterOperator::Gte
-        | FilterOperator::Lt
-        | FilterOperator::Lte => {
-            let op_sql = match cond.operator {
-                FilterOperator::Eq => " = ",
-                FilterOperator::Neq => " != ",
-                FilterOperator::Gt => " > ",
-                FilterOperator::Gte => " >= ",
-                FilterOperator::Lt => " < ",
-                FilterOperator::Lte => " <= ",
-                _ => " = ",
-            };
-            qb.push(resolved.sql_expr);
-            qb.push(op_sql);
-            bind_typed_value(qb, resolved.kind, &cond.value, &cond.field)?;
-        }
-    }
-
-    Ok(())
 }
 
 fn append_variant_attribute_condition(
@@ -339,78 +154,31 @@ fn append_variant_attribute_condition(
     Ok(())
 }
 
-fn contains_variant_attr_filter(group: &FilterGroup) -> bool {
-    let rules = match group {
-        FilterGroup::And(r) | FilterGroup::Or(r) => r,
-    };
-    rules.iter().any(|rule| match rule {
-        FilterRule::Condition(c) => c.field.trim().starts_with("variant_attributes."),
-        FilterRule::Group(nested) => contains_variant_attr_filter(nested),
-    })
-}
-
-fn append_filter_group_recursive(
+fn handle_variant_attribute_condition(
     qb: &mut QueryBuilder<'_, Postgres>,
-    group: &FilterGroup,
-    depth: usize,
-    total_conditions: &mut usize,
-) -> Result<(), AppError> {
-    if depth > MAX_FILTER_DEPTH {
-        return Err(AppError::BadRequest(format!(
-            "Filter nesting exceeds maximum allowed depth of {MAX_FILTER_DEPTH}"
-        )));
+    cond: &FilterCondition,
+) -> Result<CustomConditionOutcome, AppError> {
+    if let Some(attr_res) = parse_variant_attribute_key(&cond.field) {
+        let attr_key = attr_res?;
+        append_variant_attribute_condition(qb, attr_key, cond)?;
+        Ok(CustomConditionOutcome::Handled)
+    } else {
+        Ok(CustomConditionOutcome::NotHandled)
     }
-
-    let (conjunction, rules) = match group {
-        FilterGroup::And(and) => (" AND ", and),
-        FilterGroup::Or(or) => (" OR ", or),
-    };
-
-    if rules.is_empty() {
-        qb.push("TRUE");
-        return Ok(());
-    }
-
-    qb.push("(");
-    for (idx, rule) in rules.iter().enumerate() {
-        if idx > 0 {
-            qb.push(conjunction);
-        }
-        *total_conditions += 1;
-        if *total_conditions > MAX_TOTAL_CONDITIONS {
-            return Err(AppError::BadRequest(format!(
-                "Filter exceeds maximum allowed rule count of {MAX_TOTAL_CONDITIONS}"
-            )));
-        }
-        match rule {
-            FilterRule::Condition(cond) => {
-                if let Some(attr_res) = parse_variant_attribute_key(&cond.field) {
-                    let attr_key = attr_res?;
-                    append_variant_attribute_condition(qb, attr_key, cond)?;
-                } else {
-                    append_standard_condition(qb, cond)?;
-                }
-            }
-            FilterRule::Group(nested) => {
-                append_filter_group_recursive(qb, nested, depth + 1, total_conditions)?;
-            }
-        }
-    }
-    qb.push(")");
-    Ok(())
 }
 
 /// Appends a recursive `FilterGroup` (`AND`/`OR`) to an active `QueryBuilder` using the `catalog_items` whitelist,
-/// plus parameterized `EXISTS` subqueries for `variant_attributes.<key>`.
+/// plus parameterized `EXISTS` subqueries for `variant_attributes.<key>` via `ikeda-core`'s shared Criteria engine.
 pub fn append_filter_group<'a>(
     qb: &mut QueryBuilder<'a, Postgres>,
     group: &'a FilterGroup,
 ) -> Result<(), AppError> {
-    if !contains_variant_attr_filter(group) {
-        return core_append_filter_group(qb, group, &resolve_catalog_item_field);
-    }
-    let mut total_conditions = 0usize;
-    append_filter_group_recursive(qb, group, 0, &mut total_conditions)
+    append_filter_group_with_custom(
+        qb,
+        group,
+        &resolve_catalog_item_field,
+        &handle_variant_attribute_condition,
+    )
 }
 
 /// Appends validated `ORDER BY` clauses to the query builder (defaults to `created_at DESC`).
@@ -424,6 +192,7 @@ pub fn append_order_by(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ikeda_core::criteria::FilterRule;
     use serde_json::json;
 
     #[test]

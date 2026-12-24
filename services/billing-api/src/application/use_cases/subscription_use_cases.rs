@@ -13,6 +13,7 @@ use crate::domain::services::{
 };
 use chrono::{DateTime, Duration, Utc};
 use ikeda_core::criteria::Criteria;
+use ikeda_core::crypto::AesGcmSecretCipher;
 use ikeda_core::error::{AppError, ValidationErrorDetail};
 use ikeda_core::money::CurrencyCode;
 use ikeda_core::tenant::TenantContext;
@@ -92,6 +93,7 @@ pub struct SubscriptionUseCases {
     gateway_repo: Arc<dyn GatewayConfigRepository>,
     idempotency_repo: Arc<dyn IdempotencyRepository>,
     gateways: PaymentGatewayRegistry,
+    cipher: Arc<AesGcmSecretCipher>,
     default_mp_base_url: Option<String>,
 }
 
@@ -103,6 +105,7 @@ impl SubscriptionUseCases {
         gateway_repo: Arc<dyn GatewayConfigRepository>,
         idempotency_repo: Arc<dyn IdempotencyRepository>,
         gateways: PaymentGatewayRegistry,
+        cipher: Arc<AesGcmSecretCipher>,
         default_mp_base_url: Option<String>,
     ) -> Self {
         Self {
@@ -111,6 +114,7 @@ impl SubscriptionUseCases {
             gateway_repo,
             idempotency_repo,
             gateways,
+            cipher,
             default_mp_base_url,
         }
     }
@@ -202,11 +206,12 @@ impl SubscriptionUseCases {
                 .find_active_for_provider(ctx.tenant_id, cmd.gateway_provider, None)
                 .await?;
             let creds = match gw_cfg {
-                Some(ref cfg) => GatewayCredentials::from_config_json(
+                Some(ref cfg) => GatewayCredentials::decrypt_from_config(
                     cfg.environment,
                     &cfg.credentials_encrypted,
+                    &self.cipher,
                     self.default_mp_base_url.clone(),
-                ),
+                )?,
                 None if cmd.gateway_provider == GatewayProvider::Manual => GatewayCredentials {
                     environment: crate::domain::models::GatewayEnvironment::Production,
                     access_token: None,
@@ -377,12 +382,14 @@ impl SubscriptionUseCases {
                         .find_active_for_provider(ctx.tenant_id, sub.gateway_provider, None)
                         .await
                     {
-                        let creds = GatewayCredentials::from_config_json(
+                        if let Ok(creds) = GatewayCredentials::decrypt_from_config(
                             gw_cfg.environment,
                             &gw_cfg.credentials_encrypted,
+                            &self.cipher,
                             self.default_mp_base_url.clone(),
-                        );
-                        let _ = adapter.cancel_recurring_subscription(&creds, ext_id).await;
+                        ) {
+                            let _ = adapter.cancel_recurring_subscription(&creds, ext_id).await;
+                        }
                     }
                 }
             }

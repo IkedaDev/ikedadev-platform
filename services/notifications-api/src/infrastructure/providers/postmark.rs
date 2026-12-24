@@ -2,6 +2,7 @@ use crate::domain::models::{
     EmailProviderType, EmailSendResult, OutboundEmailMessage, ResolvedEmailProvider,
 };
 use crate::domain::ports::EmailProviderPort;
+use crate::infrastructure::providers::{format_from, truncate_error_for_log};
 use async_trait::async_trait;
 use ikeda_core::error::AppError;
 use serde::{Deserialize, Serialize};
@@ -20,6 +21,7 @@ impl PostmarkEmailProvider {
     pub fn new(base_url_override: Option<String>) -> Result<Self, AppError> {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(12))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| {
                 AppError::InternalServerError(format!("Failed to build Postmark HTTP client: {e}"))
@@ -66,13 +68,6 @@ struct PostmarkSendResponse {
     message_id: Option<String>,
 }
 
-fn format_from(email: &str, name: Option<&str>) -> String {
-    match name.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(display) => format!("{display} <{email}>"),
-        None => email.to_string(),
-    }
-}
-
 #[async_trait]
 impl EmailProviderPort for PostmarkEmailProvider {
     fn provider_type(&self) -> EmailProviderType {
@@ -93,15 +88,6 @@ impl EmailProviderPort for PostmarkEmailProvider {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| AppError::validation("Postmark server token is not configured", []))?;
 
-        let base_url = provider_cfg
-            .config_public
-            .api_base_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&self.default_base_url)
-            .trim_end_matches('/');
-
         let message_stream = provider_cfg
             .config_public
             .postmark_message_stream
@@ -110,7 +96,7 @@ impl EmailProviderPort for PostmarkEmailProvider {
             .filter(|s| !s.is_empty())
             .unwrap_or(DEFAULT_POSTMARK_STREAM);
 
-        let url = format!("{base_url}/email");
+        let url = format!("{}/email", self.default_base_url);
         let payload = PostmarkSendRequest {
             from: format_from(&message.from_email, message.from_name.as_deref()),
             to: message.to.join(", "),
@@ -136,10 +122,15 @@ impl EmailProviderPort for PostmarkEmailProvider {
         let status = resp.status();
         let body_text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
+            tracing::warn!(
+                status = status.as_u16(),
+                provider = "postmark",
+                detail = %truncate_error_for_log(&body_text, 300),
+                "Postmark rejected outbound email"
+            );
             return Err(AppError::InternalServerError(format!(
-                "Postmark rejected email (HTTP {}): {}",
-                status.as_u16(),
-                truncate_error(&body_text)
+                "Postmark rejected email (HTTP {})",
+                status.as_u16()
             )));
         }
 
@@ -148,14 +139,5 @@ impl EmailProviderPort for PostmarkEmailProvider {
         Ok(EmailSendResult {
             provider_message_id: parsed.message_id,
         })
-    }
-}
-
-fn truncate_error(s: &str) -> String {
-    let trimmed = s.trim();
-    if trimmed.len() <= 300 {
-        trimmed.to_string()
-    } else {
-        format!("{}...", &trimmed[..300])
     }
 }

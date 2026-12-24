@@ -138,25 +138,27 @@ async fn readiness_handler(
     )
 }
 
-fn connect_pool(url: &str, max_connections: u32, lazy: bool) -> Result<PgPool, AppError> {
-    let opts = PgPoolOptions::new()
-        .max_connections(max_connections)
-        .min_connections(if lazy { 0 } else { 1 })
-        .acquire_timeout(Duration::from_secs(10));
+fn is_production_env() -> bool {
+    std::env::var("APP_ENV").ok().is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "production" | "prod"
+        )
+    })
+}
 
-    if lazy {
-        opts.connect_lazy(url)
-            .map_err(|e| AppError::DatabaseError(format!("Invalid PostgreSQL URL: {e}")))
-    } else {
-        Err(AppError::InternalServerError(
-            "Use connect_pool_eager for eager connections".to_string(),
-        ))
-    }
+fn connect_pool_lazy(url: &str, max_connections: u32) -> Result<PgPool, AppError> {
+    PgPoolOptions::new()
+        .max_connections(max_connections)
+        .min_connections(0)
+        .acquire_timeout(Duration::from_secs(10))
+        .connect_lazy(url)
+        .map_err(|e| AppError::DatabaseError(format!("Invalid PostgreSQL URL: {e}")))
 }
 
 async fn connect_pool_eager(url: &str, max_connections: u32) -> Result<PgPool, AppError> {
     PgPoolOptions::new()
-        .max_connections(max_connections)
+        .max_connections(max_connections.max(1))
         .min_connections(1)
         .acquire_timeout(Duration::from_secs(10))
         .connect(url)
@@ -164,20 +166,27 @@ async fn connect_pool_eager(url: &str, max_connections: u32) -> Result<PgPool, A
         .map_err(|e| AppError::DatabaseError(format!("Failed to connect to PostgreSQL: {e}")))
 }
 
-fn module_db_url(env_var: &str, default_db: &str) -> String {
-    std::env::var(env_var)
+fn module_db_url(env_var: &str, default_db: &str) -> Result<String, AppError> {
+    if let Some(url) = std::env::var(env_var)
         .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| {
-            format!(
-                "postgres://ikeda_app:ikeda_app_password@localhost:5432/{default_db}?sslmode=disable"
-            )
-        })
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(url);
+    }
+    if is_production_env() {
+        return Err(AppError::InternalServerError(format!(
+            "{env_var} is mandatory when APP_ENV=production"
+        )));
+    }
+    Ok(format!(
+        "postgres://ikeda_app:ikeda_app_password@localhost:5432/{default_db}?sslmode=disable"
+    ))
 }
 
 async fn make_pool(url: &str, max_connections: u32, lazy: bool) -> Result<PgPool, AppError> {
     if lazy {
-        connect_pool(url, max_connections, true)
+        connect_pool_lazy(url, max_connections)
     } else {
         connect_pool_eager(url, max_connections).await
     }
@@ -194,7 +203,7 @@ pub async fn build_from_env(lazy_pools: bool) -> Result<MonolithApp, AppError> {
         .filter(|&v| v > 0)
         .unwrap_or(DEFAULT_MONOLITH_DB_MAX_CONNECTIONS);
 
-    let identity_url = module_db_url("IDENTITY_DATABASE_URL", "identity_db");
+    let identity_url = module_db_url("IDENTITY_DATABASE_URL", "identity_db")?;
     let identity_pool = make_pool(&identity_url, max_conns, lazy_pools).await?;
 
     // Single shared CachedApiKeyValidator across all mounted modules
@@ -260,7 +269,7 @@ pub async fn build_from_env(lazy_pools: bool) -> Result<MonolithApp, AppError> {
     #[cfg(feature = "crm")]
     {
         let pool = make_pool(
-            &module_db_url("CRM_DATABASE_URL", "crm_db"),
+            &module_db_url("CRM_DATABASE_URL", "crm_db")?,
             max_conns,
             lazy_pools,
         )
@@ -274,7 +283,7 @@ pub async fn build_from_env(lazy_pools: bool) -> Result<MonolithApp, AppError> {
     #[cfg(feature = "events")]
     {
         let pool = make_pool(
-            &module_db_url("EVENTS_DATABASE_URL", "events_db"),
+            &module_db_url("EVENTS_DATABASE_URL", "events_db")?,
             max_conns,
             lazy_pools,
         )
@@ -293,7 +302,7 @@ pub async fn build_from_env(lazy_pools: bool) -> Result<MonolithApp, AppError> {
         let mut cfg = catalog_api::Config::from_env();
         cfg.db_max_connections = max_conns;
         let pool = make_pool(
-            &module_db_url("CATALOG_DATABASE_URL", "catalog_db"),
+            &module_db_url("CATALOG_DATABASE_URL", "catalog_db")?,
             max_conns,
             lazy_pools,
         )
@@ -311,7 +320,7 @@ pub async fn build_from_env(lazy_pools: bool) -> Result<MonolithApp, AppError> {
     #[cfg(feature = "bookings")]
     {
         let pool = make_pool(
-            &module_db_url("BOOKINGS_DATABASE_URL", "bookings_db"),
+            &module_db_url("BOOKINGS_DATABASE_URL", "bookings_db")?,
             max_conns,
             lazy_pools,
         )
@@ -330,7 +339,7 @@ pub async fn build_from_env(lazy_pools: bool) -> Result<MonolithApp, AppError> {
         let mut cfg = content_api::Config::from_env();
         cfg.db_max_connections = max_conns;
         let pool = make_pool(
-            &module_db_url("CONTENT_DATABASE_URL", "content_db"),
+            &module_db_url("CONTENT_DATABASE_URL", "content_db")?,
             max_conns,
             lazy_pools,
         )
@@ -350,7 +359,7 @@ pub async fn build_from_env(lazy_pools: bool) -> Result<MonolithApp, AppError> {
         let mut cfg = media_api::Config::from_env();
         cfg.db_max_connections = max_conns;
         let pool = make_pool(
-            &module_db_url("MEDIA_DATABASE_URL", "media_db"),
+            &module_db_url("MEDIA_DATABASE_URL", "media_db")?,
             max_conns,
             lazy_pools,
         )
@@ -368,7 +377,7 @@ pub async fn build_from_env(lazy_pools: bool) -> Result<MonolithApp, AppError> {
     #[cfg(feature = "telemetry")]
     {
         let pool = make_pool(
-            &module_db_url("TELEMETRY_DATABASE_URL", "telemetry_db"),
+            &module_db_url("TELEMETRY_DATABASE_URL", "telemetry_db")?,
             max_conns,
             lazy_pools,
         )
@@ -387,7 +396,7 @@ pub async fn build_from_env(lazy_pools: bool) -> Result<MonolithApp, AppError> {
         let mut cfg = billing_api::Config::from_env();
         cfg.db_max_connections = max_conns;
         let pool = make_pool(
-            &module_db_url("BILLING_DATABASE_URL", "billing_db"),
+            &module_db_url("BILLING_DATABASE_URL", "billing_db")?,
             max_conns,
             lazy_pools,
         )
@@ -407,7 +416,7 @@ pub async fn build_from_env(lazy_pools: bool) -> Result<MonolithApp, AppError> {
         let mut cfg = notifications_api::Config::from_env();
         cfg.db_max_connections = max_conns;
         let pool = make_pool(
-            &module_db_url("NOTIFICATIONS_DATABASE_URL", "notifications_db"),
+            &module_db_url("NOTIFICATIONS_DATABASE_URL", "notifications_db")?,
             max_conns,
             lazy_pools,
         )
@@ -427,7 +436,7 @@ pub async fn build_from_env(lazy_pools: bool) -> Result<MonolithApp, AppError> {
         let mut cfg = offers_api::Config::from_env();
         cfg.db_max_connections = max_conns;
         let pool = make_pool(
-            &module_db_url("OFFERS_DATABASE_URL", "offers_db"),
+            &module_db_url("OFFERS_DATABASE_URL", "offers_db")?,
             max_conns,
             lazy_pools,
         )
