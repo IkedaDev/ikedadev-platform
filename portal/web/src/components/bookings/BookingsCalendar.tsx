@@ -1,4 +1,5 @@
 import {
+  CalendarDays,
   CalendarOff,
   Check,
   ChevronLeft,
@@ -9,6 +10,9 @@ import {
   EyeOff,
   Plus,
   Repeat,
+  Search,
+  SlidersHorizontal,
+  Star,
 } from 'lucide-react';
 import { useMemo, useState, type CSSProperties } from 'react';
 import type {
@@ -18,7 +22,15 @@ import type {
   EnrichedBooking,
   TimeRange,
 } from '../../types/api';
-import { Button, Skeleton, StatusBadge, formatMoney, type StatusTone } from '../../ui';
+import {
+  Button,
+  Select,
+  Skeleton,
+  StatusBadge,
+  Tabs,
+  formatMoney,
+  type StatusTone,
+} from '../../ui';
 import {
   HOUR_HEIGHT_PX,
   WEEKDAY_SHORT_LABELS,
@@ -43,7 +55,15 @@ import {
   type PositionedTimelineItem,
 } from './bookingCalendarUtils';
 
+export type BookingsStatusFilter = 'ALL' | BookingStatus;
+
 export interface BookingsCalendarProps {
+  calendars: Calendar[];
+  selectedCalendarId: string;
+  favoriteCalendarId: string | null;
+  onSelectCalendar: (calendarId: string) => void;
+  onToggleFavoriteCalendar: () => void;
+  onConfigureCalendar?: () => void;
   bookings: EnrichedBooking[];
   calendarEvents: CalendarEventInstance[];
   workingHours: Calendar['working_hours'] | null;
@@ -51,7 +71,12 @@ export interface BookingsCalendarProps {
   availabilityLoading: boolean;
   selectedCalendarName: string | null;
   slotDurationMinutes: number;
+  onSlotDurationChange: (minutes: number) => void;
   showAvailableSlots: boolean;
+  searchTerm: string;
+  onSearchTermChange: (value: string) => void;
+  statusFilter: BookingsStatusFilter;
+  onStatusFilterChange: (value: BookingsStatusFilter) => void;
   periodMode: CalendarPeriodMode;
   anchorDate: Date;
   isLoading: boolean;
@@ -72,6 +97,12 @@ export interface BookingsCalendarProps {
 const MAX_MONTH_VISIBLE_EVENTS = 3;
 
 export function BookingsCalendar({
+  calendars,
+  selectedCalendarId,
+  favoriteCalendarId,
+  onSelectCalendar,
+  onToggleFavoriteCalendar,
+  onConfigureCalendar,
   bookings,
   calendarEvents,
   workingHours,
@@ -79,7 +110,12 @@ export function BookingsCalendar({
   availabilityLoading,
   selectedCalendarName,
   slotDurationMinutes,
+  onSlotDurationChange,
   showAvailableSlots,
+  searchTerm,
+  onSearchTermChange,
+  statusFilter,
+  onStatusFilterChange,
   periodMode,
   anchorDate,
   isLoading,
@@ -97,6 +133,9 @@ export function BookingsCalendar({
   onSelectEmptySlot,
 }: BookingsCalendarProps) {
   const [justCopied, setJustCopied] = useState(false);
+  const isSelectedFavorite = Boolean(
+    selectedCalendarId && favoriteCalendarId === selectedCalendarId,
+  );
 
   const visibleRange = useMemo(
     () => getCalendarVisibleRange(anchorDate, periodMode),
@@ -371,36 +410,159 @@ export function BookingsCalendar({
 
   return (
     <div className="bcal-shell">
-      {/* Top Toolbar */}
-      <div className="bcal-toolbar">
-        <div className="bcal-nav-group">
-          <Button variant="secondary" size="sm" onClick={handleGoToday}>
-            Hoy
-          </Button>
-          <div className="bcal-arrow-group">
-            <Button
-              variant="ghost"
+      {/* Unified Compact Command Bar (2 rows max) */}
+      <div className="bcal-command-bar">
+        {/* Row 1: Adaptive Calendar Selector + Date Nav + Scale */}
+        <div className="bcal-command-row">
+          <div className="bcal-command-left">
+            {calendars.length === 1 && selectedCalendarName ? (
+              <div className="bcal-cal-pill" title={selectedCalendarName}>
+                <CalendarDays size={14} className="text-muted" aria-hidden="true" />
+                <span className="bcal-cal-pill-name">{selectedCalendarName}</span>
+                {onConfigureCalendar && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    type="button"
+                    icon={<SlidersHorizontal size={13} />}
+                    onClick={onConfigureCalendar}
+                    aria-label="Configurar calendario"
+                    title="Configurar calendario"
+                  />
+                )}
+              </div>
+            ) : calendars.length > 1 ? (
+              <div className="bcal-cal-select-group">
+                <div className="bcal-cal-select-wrap">
+                  <Select
+                    size="sm"
+                    aria-label="Calendario"
+                    value={selectedCalendarId}
+                    onChange={(e) => onSelectCalendar(e.target.value)}
+                  >
+                    {calendars.map((cal) => (
+                      <option key={cal.id} value={cal.id}>
+                        {cal.name}
+                        {cal.id === favoriteCalendarId ? ' ★' : ''}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  type="button"
+                  className={`bcal-fav-btn ${isSelectedFavorite ? 'is-favorite' : ''}`}
+                  disabled={!selectedCalendarId}
+                  icon={<Star size={14} fill={isSelectedFavorite ? 'currentColor' : 'none'} />}
+                  onClick={onToggleFavoriteCalendar}
+                  aria-label={
+                    isSelectedFavorite
+                      ? 'Quitar calendario favorito'
+                      : 'Marcar como calendario favorito'
+                  }
+                  title={
+                    isSelectedFavorite
+                      ? 'Calendario favorito (clic para quitar)'
+                      : 'Marcar como calendario favorito'
+                  }
+                />
+                {onConfigureCalendar && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    type="button"
+                    icon={<SlidersHorizontal size={14} />}
+                    onClick={onConfigureCalendar}
+                    aria-label="Configurar calendario"
+                    title="Configurar calendario"
+                  />
+                )}
+              </div>
+            ) : null}
+
+            <span className="bcal-command-divider" aria-hidden="true" />
+
+            <div className="bcal-nav-group">
+              <Button variant="secondary" size="sm" onClick={handleGoToday}>
+                Hoy
+              </Button>
+              <div className="bcal-arrow-group">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon={<ChevronLeft size={16} />}
+                  onClick={() => handleStep(-1)}
+                  aria-label="Período anterior"
+                  title="Período anterior"
+                />
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon={<ChevronRight size={16} />}
+                  onClick={() => handleStep(1)}
+                  aria-label="Período siguiente"
+                  title="Período siguiente"
+                />
+              </div>
+              <h3 className="bcal-period-title">{periodTitle}</h3>
+            </div>
+          </div>
+
+          <div className="bcal-command-right">
+            <Tabs<CalendarPeriodMode>
+              variant="segmented"
               size="sm"
-              icon={<ChevronLeft size={16} />}
-              onClick={() => handleStep(-1)}
-              aria-label="Período anterior"
-              title="Período anterior"
-            />
-            <Button
-              variant="ghost"
-              size="sm"
-              icon={<ChevronRight size={16} />}
-              onClick={() => handleStep(1)}
-              aria-label="Período siguiente"
-              title="Período siguiente"
+              ariaLabel="Escala del calendario"
+              value={periodMode}
+              onChange={onPeriodModeChange}
+              items={[
+                { id: 'month', label: 'Mes' },
+                { id: 'week', label: 'Semana' },
+                { id: 'day', label: 'Día' },
+              ]}
             />
           </div>
-          <h3 className="bcal-period-title">{periodTitle}</h3>
         </div>
 
-        <div className="bcal-toolbar-right">
+        {/* Row 2: Search + Status Select + Availability Toggle */}
+        <div className="bcal-command-row bcal-command-filters">
+          <div className="bcal-command-left">
+            <div className="bcal-inline-search">
+              <span className="bcal-inline-search-icon" aria-hidden="true">
+                <Search size={14} />
+              </span>
+              <input
+                type="search"
+                className="bcal-inline-search-input"
+                value={searchTerm}
+                onChange={(e) => onSearchTermChange(e.target.value)}
+                placeholder="Código, cliente o evento..."
+                aria-label="Buscar en agenda"
+              />
+            </div>
+
+            <div className="bcal-status-select-wrap">
+              <Select
+                size="sm"
+                aria-label="Filtrar por estado"
+                value={statusFilter}
+                onChange={(e) => onStatusFilterChange(e.target.value as BookingsStatusFilter)}
+              >
+                <option value="ALL">Todos los estados</option>
+                {(
+                  ['SCHEDULED', 'PENDING', 'COMPLETED', 'CANCELLED', 'NO_SHOW'] as BookingStatus[]
+                ).map((st) => (
+                  <option key={st} value={st}>
+                    {statusLabels[st]}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          </div>
+
           {canShowAvailability && (
-            <>
+            <div className="bcal-avail-controls">
               <Button
                 variant={showAvailableSlots ? 'secondary' : 'ghost'}
                 size="sm"
@@ -412,83 +574,40 @@ export function BookingsCalendar({
                     : 'Mostrar bloques disponibles'
                 }
               >
-                {showAvailableSlots ? 'Disponibles visibles' : 'Mostrar disponibles'}
+                Disponibles
               </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                icon={justCopied ? <Check size={14} /> : <Copy size={14} />}
-                onClick={() => {
-                  void handleCopyAvailability();
-                }}
-                disabled={availabilityLoading}
-                title="Copiar horarios libres para enviar al cliente"
-              >
-                {justCopied ? 'Copiado' : 'Copiar disponibles'}
-              </Button>
-            </>
+              {showAvailableSlots && (
+                <>
+                  <div className="bcal-slot-select-wrap">
+                    <Select
+                      size="sm"
+                      aria-label="Duración del bloque disponible"
+                      value={String(slotDurationMinutes)}
+                      onChange={(e) => onSlotDurationChange(Number(e.target.value))}
+                    >
+                      <option value="15">15 min</option>
+                      <option value="30">30 min</option>
+                      <option value="45">45 min</option>
+                      <option value="60">60 min</option>
+                    </Select>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    icon={justCopied ? <Check size={14} /> : <Copy size={14} />}
+                    onClick={() => {
+                      void handleCopyAvailability();
+                    }}
+                    disabled={availabilityLoading}
+                    title="Copiar horarios libres para enviar al cliente"
+                  >
+                    {justCopied ? 'Copiado' : 'Copiar disponibles'}
+                  </Button>
+                </>
+              )}
+            </div>
           )}
-
-          <div className="tabs" role="tablist" aria-label="Escala del calendario">
-            {(
-              [
-                { id: 'month', label: 'Mes' },
-                { id: 'week', label: 'Semana' },
-                { id: 'day', label: 'Día' },
-              ] as Array<{ id: CalendarPeriodMode; label: string }>
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                role="tab"
-                aria-selected={periodMode === opt.id}
-                className={`tab-btn ${periodMode === opt.id ? 'active' : ''}`}
-                onClick={() => onPeriodModeChange(opt.id)}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
         </div>
-      </div>
-
-      {/* Legend */}
-      <div className="bcal-legend">
-        <span className="bcal-legend-item">
-          <span className="bcal-legend-dot is-scheduled" />
-          Agendada / En curso
-        </span>
-        <span className="bcal-legend-item">
-          <span className="bcal-legend-dot is-pending" />
-          Pendiente
-        </span>
-        <span className="bcal-legend-item">
-          <span className="bcal-legend-dot is-completed" />
-          Completada
-        </span>
-        <span className="bcal-legend-item">
-          <span className="bcal-legend-dot is-cancelled" />
-          Cancelada / No asistió
-        </span>
-        <span className="bcal-legend-item">
-          <span className="bcal-legend-dot is-calendar-event" />
-          Bloqueo / Evento
-        </span>
-        {canShowAvailability && showAvailableSlots && (
-          <span className="bcal-legend-item">
-            <span className="bcal-legend-dot is-available" />
-            Bloque libre ({slotDurationMinutes} min)
-          </span>
-        )}
-        <span className="bcal-legend-hint">
-          {!hasSingleCalendar
-            ? 'Selecciona un calendario específico para ver y copiar horarios disponibles.'
-            : periodMode === 'month'
-              ? 'Haz clic en el número de un día para ver y copiar sus horarios disponibles.'
-              : canCreateBooking
-                ? 'Haz clic en un bloque libre para agendar directamente en ese horario.'
-                : 'Vista de solo lectura de reservas y disponibilidad.'}
-        </span>
       </div>
 
       {/* Body */}
@@ -847,6 +966,36 @@ export function BookingsCalendar({
           );
         })()
       )}
+
+      {/* Discrete Footer Legend below the calendar grid */}
+      <div className="bcal-legend-footer" aria-label="Leyenda de estados del calendario">
+        <span className="bcal-legend-item">
+          <span className="bcal-legend-dot is-scheduled" />
+          Agendada / En curso
+        </span>
+        <span className="bcal-legend-item">
+          <span className="bcal-legend-dot is-pending" />
+          Pendiente
+        </span>
+        <span className="bcal-legend-item">
+          <span className="bcal-legend-dot is-completed" />
+          Completada
+        </span>
+        <span className="bcal-legend-item">
+          <span className="bcal-legend-dot is-cancelled" />
+          Cancelada / No asistió
+        </span>
+        <span className="bcal-legend-item">
+          <span className="bcal-legend-dot is-calendar-event" />
+          Bloqueo / Evento
+        </span>
+        {canShowAvailability && showAvailableSlots && (
+          <span className="bcal-legend-item">
+            <span className="bcal-legend-dot is-available" />
+            Bloque libre ({slotDurationMinutes} min)
+          </span>
+        )}
+      </div>
     </div>
   );
 }

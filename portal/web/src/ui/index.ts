@@ -48,6 +48,7 @@ export {
   type StatusBadgeProps,
   type StatusTone,
 } from './StatusBadge';
+export { Tabs, type TabItem, type TabsProps } from './Tabs';
 export {
   ToastProvider,
   useToast,

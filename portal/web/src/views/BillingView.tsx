@@ -41,6 +41,7 @@ import {
   Select,
   StatCard,
   StatusBadge,
+  Tabs,
   Textarea,
   formatDateTime,
   useDrawer,
@@ -656,14 +657,14 @@ export function BillingView({ user }: BillingViewProps) {
 
   return (
     <div className="stack-lg">
-      <div className="row-between row-wrap gap-sm">
+      <div className="page-header">
         <div>
-          <h2 className="page-title">Cobros y Suscripciones</h2>
+          <h1 className="page-title">Cobros y Suscripciones</h1>
           <p className="page-subtitle">
             Administra facturas multi-moneda, enlaces de pago, planes recurrentes y suscripciones de tus clientes.
           </p>
         </div>
-        <div className="row-xs row-wrap">
+        <div className="page-actions">
           <Button
             variant="secondary"
             icon={<RefreshCw size={14} />}
@@ -734,48 +735,37 @@ export function BillingView({ user }: BillingViewProps) {
       </div>
 
       {/* Tabs */}
-      <div className="platform-tabs" role="tablist" aria-label="Secciones de cobros">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'invoices'}
-          className={`platform-tab-btn ${tab === 'invoices' ? 'is-active' : ''}`}
-          onClick={() => setTab('invoices')}
-        >
-          <Receipt size={14} />
-          <span>Facturas y Cobros ({invoices.length})</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'plans'}
-          className={`platform-tab-btn ${tab === 'plans' ? 'is-active' : ''}`}
-          onClick={() => setTab('plans')}
-        >
-          <Layers size={14} />
-          <span>Planes ({plans.length})</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'subscriptions'}
-          className={`platform-tab-btn ${tab === 'subscriptions' ? 'is-active' : ''}`}
-          onClick={() => setTab('subscriptions')}
-        >
-          <CreditCard size={14} />
-          <span>Suscripciones ({subscriptions.length})</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'gateways'}
-          className={`platform-tab-btn ${tab === 'gateways' ? 'is-active' : ''}`}
-          onClick={() => setTab('gateways')}
-        >
-          <Settings2 size={14} />
-          <span>Pasarelas de Pago</span>
-        </button>
-      </div>
+      <Tabs<BillingTab>
+        variant="underline"
+        ariaLabel="Secciones de cobros"
+        value={tab}
+        onChange={setTab}
+        items={[
+          {
+            id: 'invoices',
+            label: 'Facturas y Cobros',
+            icon: <Receipt size={15} />,
+            badge: invoices.length,
+          },
+          {
+            id: 'plans',
+            label: 'Planes',
+            icon: <Layers size={15} />,
+            badge: plans.length,
+          },
+          {
+            id: 'subscriptions',
+            label: 'Suscripciones',
+            icon: <CreditCard size={15} />,
+            badge: subscriptions.length,
+          },
+          {
+            id: 'gateways',
+            label: 'Pasarelas de Pago',
+            icon: <Settings2 size={15} />,
+          },
+        ]}
+      />
 
       {/* TAB 1: Invoices */}
       {tab === 'invoices' && (

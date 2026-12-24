@@ -3,12 +3,10 @@ import {
   CalendarOff,
   CalendarPlus,
   Check,
-  MessageCircle,
   Plus,
   RefreshCw,
   Search,
   SlidersHorizontal,
-  Star,
   Trash2,
   UserX,
   X,
@@ -17,9 +15,12 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { BffApiError, bffClient } from '../api/bffClient';
 import { usePermissions } from '../auth/permissions';
-import { BookingsCalendar } from '../components/bookings/BookingsCalendar';
+import { AgendaSettingsDrawer } from '../components/bookings/AgendaSettingsDrawer';
+import {
+  BookingsCalendar,
+  type BookingsStatusFilter,
+} from '../components/bookings/BookingsCalendar';
 import { CalendarEventDrawer } from '../components/bookings/CalendarEventDrawer';
-import { CalendarWorkingHoursDrawer } from '../components/bookings/CalendarWorkingHoursDrawer';
 import {
   getCalendarVisibleRange,
   type CalendarPeriodMode,
@@ -31,7 +32,6 @@ import type {
   Calendar,
   CalendarEventInstance,
   CalendarSettings,
-  CalendarWhatsappMode,
   CatalogItem,
   Client,
   EnrichedBooking,
@@ -46,6 +46,7 @@ import {
   SearchableSelect,
   Select,
   StatusBadge,
+  Tabs,
   formatDateTime,
   formatMoney,
   useDrawer,
@@ -55,7 +56,7 @@ import {
   type StatusTone,
 } from '../ui';
 
-type StatusFilter = 'ALL' | BookingStatus;
+type StatusFilter = BookingsStatusFilter;
 type CatalogTypeFilter = 'ALL' | 'SERVICE' | 'PRODUCT' | 'BUNDLE';
 
 function getFavoriteCalendarKey(user: AuthUser): string {
@@ -700,219 +701,6 @@ function BookingDetailDrawer({
   );
 }
 
-interface CalendarDrawerFormProps {
-  defaultTimezone: string;
-  tenantUsers: TenantUser[];
-  onDirtyChange: (dirty: boolean) => void;
-  onSaved: (created: Calendar) => void;
-  onCancel: () => void;
-}
-
-function CalendarDrawerForm({
-  defaultTimezone,
-  tenantUsers,
-  onDirtyChange,
-  onSaved,
-  onCancel,
-}: CalendarDrawerFormProps) {
-  const { toast } = useToast();
-  const [name, setName] = useState('');
-  const [timezone, setTimezone] = useState(defaultTimezone || 'America/Santiago');
-  const [preventOverlaps, setPreventOverlaps] = useState(true);
-  const [isPublic, setIsPublic] = useState(false);
-  const [ownerUserId, setOwnerUserId] = useState('');
-  const [isWebDefault, setIsWebDefault] = useState(false);
-  const [publicLabel, setPublicLabel] = useState('');
-  const [contactPhone, setContactPhone] = useState('');
-  const [displayOrder, setDisplayOrder] = useState('0');
-  const [saving, setSaving] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
-
-  const activeUsers = tenantUsers.filter((u) => u.is_active);
-
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    setFormError(null);
-    if (!name.trim()) {
-      setFormError('El nombre del calendario es obligatorio.');
-      return;
-    }
-
-    const parsedOrder = Number.parseInt(displayOrder.trim() || '0', 10);
-    if (!Number.isFinite(parsedOrder)) {
-      setFormError('El orden de visualización debe ser un número entero.');
-      return;
-    }
-
-    setSaving(true);
-    try {
-      const created = await bffClient.createCalendar({
-        name: name.trim(),
-        timezone: timezone.trim() || 'America/Santiago',
-        allow_overlaps: !preventOverlaps,
-        is_public: isPublic,
-        owner_user_id: ownerUserId ? ownerUserId : null,
-        is_web_default: isWebDefault,
-        public_label: publicLabel.trim() ? publicLabel.trim() : null,
-        contact_phone: contactPhone.trim() ? contactPhone.trim() : null,
-        display_order: parsedOrder,
-      });
-      toast.success(`Calendario "${created.name}" creado.`);
-      onDirtyChange(false);
-      onSaved(created);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Error creando calendario';
-      setFormError(msg);
-      if (!(err instanceof BffApiError && err.notified)) {
-        toast.error(msg);
-      }
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <form className="form-grid" onSubmit={handleSubmit}>
-      {formError && (
-        <div className="alert-banner alert-banner-danger" role="alert">
-          <div className="alert-banner-body">{formError}</div>
-        </div>
-      )}
-
-      <Input
-        label="Nombre"
-        required
-        value={name}
-        onChange={(e) => {
-          setName(e.target.value);
-          onDirtyChange(true);
-        }}
-        placeholder="Ej: Box Atención 1 o Sala Principal"
-      />
-
-      <Input
-        label="Zona horaria"
-        value={timezone}
-        onChange={(e) => {
-          setTimezone(e.target.value);
-          onDirtyChange(true);
-        }}
-        placeholder="America/Santiago"
-      />
-
-      <Select
-        label="Colaborador asignado"
-        value={ownerUserId}
-        onChange={(e) => {
-          setOwnerUserId(e.target.value);
-          onDirtyChange(true);
-        }}
-        hint="Asigna este calendario a un integrante del equipo o déjalo como general."
-      >
-        <option value="">Sin asignar / General</option>
-        {activeUsers.map((u) => (
-          <option key={u.id} value={u.id}>
-            {u.full_name} ({u.email})
-          </option>
-        ))}
-      </Select>
-
-      <Input
-        label="Nombre visible en la web"
-        value={publicLabel}
-        maxLength={120}
-        onChange={(e) => {
-          setPublicLabel(e.target.value);
-          onDirtyChange(true);
-        }}
-        placeholder="Ej: Camila · Masoterapia"
-        hint="Opcional. Si lo dejas vacío se usará el nombre del calendario."
-      />
-
-      <div className="form-grid-2">
-        <Input
-          label="WhatsApp de este calendario"
-          value={contactPhone}
-          maxLength={32}
-          onChange={(e) => {
-            setContactPhone(e.target.value);
-            onDirtyChange(true);
-          }}
-          placeholder="Ej: +56 9 1234 5678"
-          hint="Opcional. Usado en modo WhatsApp por calendario."
-        />
-
-        <Input
-          label="Orden en la web"
-          type="number"
-          value={displayOrder}
-          onChange={(e) => {
-            setDisplayOrder(e.target.value);
-            onDirtyChange(true);
-          }}
-          hint="Menor número aparece primero."
-        />
-      </div>
-
-      <Checkbox
-        checked={preventOverlaps}
-        onChange={(e) => {
-          setPreventOverlaps(e.target.checked);
-          onDirtyChange(true);
-        }}
-        label="Evitar reservas simultáneas en el mismo horario"
-      />
-
-      <div className="stack-xs">
-        <Checkbox
-          checked={isWebDefault}
-          onChange={(e) => {
-            const nextChecked = e.target.checked;
-            setIsWebDefault(nextChecked);
-            if (nextChecked && !isPublic) {
-              setIsPublic(true);
-            }
-            onDirtyChange(true);
-          }}
-          label="Calendario por defecto en la web"
-        />
-        <span className="text-xs text-muted">
-          Solo 1 calendario por colaborador se muestra en tu sitio web.
-        </span>
-      </div>
-
-      <div className="stack-xs">
-        <Checkbox
-          checked={isPublic}
-          onChange={(e) => {
-            setIsPublic(e.target.checked);
-            onDirtyChange(true);
-          }}
-          label="Calendario público (solo disponibilidad)"
-        />
-      </div>
-
-      {isWebDefault && !isPublic && (
-        <div className="alert-banner alert-banner-warning" role="status">
-          <AlertTriangle size={16} />
-          <div className="alert-banner-body">
-            Activa «Calendario público» para que este calendario aparezca en tu sitio web.
-          </div>
-        </div>
-      )}
-
-      <div className="row-end">
-        <Button variant="secondary" type="button" onClick={onCancel} disabled={saving}>
-          Cancelar
-        </Button>
-        <Button variant="primary" type="submit" isLoading={saving}>
-          Crear calendario
-        </Button>
-      </div>
-    </form>
-  );
-}
-
 interface CalendarSlotDrawerProps {
   selectedCalendar: Calendar;
   calendars: Calendar[];
@@ -950,32 +738,19 @@ function CalendarSlotDrawer({
   return (
     <div className="stack-md">
       {showModeTabs && (
-        <div className="tabs" role="tablist" aria-label="Tipo de registro en agenda">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'booking'}
-            className={`tab-btn ${mode === 'booking' ? 'active' : ''}`}
-            onClick={() => {
-              setMode('booking');
-              onDirtyChange(false);
-            }}
-          >
-            Reserva (con servicio)
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'event'}
-            className={`tab-btn ${mode === 'event' ? 'active' : ''}`}
-            onClick={() => {
-              setMode('event');
-              onDirtyChange(false);
-            }}
-          >
-            Evento libre
-          </button>
-        </div>
+        <Tabs<'booking' | 'event'>
+          variant="segmented"
+          ariaLabel="Tipo de registro en agenda"
+          value={mode}
+          onChange={(next) => {
+            setMode(next);
+            onDirtyChange(false);
+          }}
+          items={[
+            { id: 'booking', label: 'Reserva (con servicio)' },
+            { id: 'event', label: 'Evento libre' },
+          ]}
+        />
       )}
 
       {mode === 'booking' && canCreateBooking ? (
@@ -1032,7 +807,6 @@ export function BookingsView({
   const [calendarSettings, setCalendarSettings] = useState<CalendarSettings>({
     whatsapp_mode: 'GENERAL',
   });
-  const [savingWhatsappMode, setSavingWhatsappMode] = useState(false);
   const [selectedCalendarId, setSelectedCalendarId] = useState<string>('');
   const [favoriteCalendarId, setFavoriteCalendarId] = useState<string | null>(() =>
     readFavoriteCalendarId(user),
@@ -1055,8 +829,13 @@ export function BookingsView({
   const [availLoading, setAvailLoading] = useState(false);
   const [busyBookingId, setBusyBookingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [agendaSettingsState, setAgendaSettingsState] = useState<{
+    open: boolean;
+    initialCreating: boolean;
+  }>({ open: false, initialCreating: false });
 
   const dirtyRef = useRef(false);
+  const settingsDirtyRef = useRef(false);
   const initializedCalendarRef = useRef(false);
 
   const loadBookings = useCallback(async () => {
@@ -1279,30 +1058,36 @@ export function BookingsView({
     onConsumeInitialBookingClient,
   ]);
 
-  const openCalendarDrawer = useCallback(() => {
-    dirtyRef.current = false;
-    openDrawer({
-      title: 'Nuevo calendario',
-      subtitle: 'Agrega una sala, box o profesional con agenda propia.',
-      size: 'sm',
-      hasUnsavedChanges: () => dirtyRef.current,
-      content: (
-        <CalendarDrawerForm
-          defaultTimezone={settings.locale.timezone}
-          tenantUsers={tenantUsers}
-          onDirtyChange={(dirty) => {
-            dirtyRef.current = dirty;
-          }}
-          onCancel={() => closeDrawer(false)}
-          onSaved={(created) => {
-            closeDrawer(true);
-            setSelectedCalendarId(created.id);
-            void loadBaseData();
-          }}
-        />
-      ),
-    });
-  }, [openDrawer, closeDrawer, settings.locale.timezone, tenantUsers, loadBaseData]);
+  const openAgendaSettingsView = useCallback(
+    (opts?: { initialCreating?: boolean }) => {
+      if (!isAdmin || !eventsEnabled) return;
+      settingsDirtyRef.current = false;
+      setAgendaSettingsState({
+        open: true,
+        initialCreating: Boolean(opts?.initialCreating),
+      });
+    },
+    [isAdmin, eventsEnabled],
+  );
+
+  const closeAgendaSettingsView = useCallback(
+    async (force = false) => {
+      if (!force && settingsDirtyRef.current) {
+        const ok = await confirm({
+          title: 'Cambios sin guardar',
+          message:
+            'Tienes cambios sin guardar en la configuración de agenda. ¿Deseas salir y descartarlos?',
+          variant: 'danger',
+          confirmLabel: 'Descartar cambios',
+          cancelLabel: 'Seguir editando',
+        });
+        if (!ok) return;
+      }
+      settingsDirtyRef.current = false;
+      setAgendaSettingsState({ open: false, initialCreating: false });
+    },
+    [confirm],
+  );
 
   const handleTransitionStatus = useCallback(
     async (booking: EnrichedBooking, targetStatus: BookingStatus) => {
@@ -1411,9 +1196,6 @@ export function BookingsView({
   }, [bookings, statusFilter, searchTerm]);
 
   const selectedCalendar = calendars.find((c) => c.id === selectedCalendarId) ?? null;
-  const isSelectedFavorite = Boolean(
-    selectedCalendarId && favoriteCalendarId === selectedCalendarId,
-  );
 
   // Exclude any event_id managed by a booking (unfiltered bookings set) so reservations never render twice
   const freeCalendarEvents = useMemo(() => {
@@ -1427,75 +1209,6 @@ export function BookingsView({
       return ev.title.toLowerCase().includes(q);
     });
   }, [rawCalendarEvents, bookings, searchTerm]);
-
-  const handleWhatsappModeChange = useCallback(
-    async (nextMode: CalendarWhatsappMode) => {
-      if (!isAdmin || !eventsEnabled || savingWhatsappMode) return;
-      const previous = calendarSettings;
-      setCalendarSettings({ whatsapp_mode: nextMode });
-      setSavingWhatsappMode(true);
-      try {
-        const saved = await bffClient.updateCalendarSettings({ whatsapp_mode: nextMode });
-        setCalendarSettings(saved);
-        toast.success(
-          saved.whatsapp_mode === 'PER_CALENDAR'
-            ? 'Reservas web configuradas con WhatsApp individual por calendario.'
-            : 'Reservas web configuradas con el WhatsApp general del negocio.',
-        );
-      } catch (err) {
-        setCalendarSettings(previous);
-        if (!(err instanceof BffApiError && err.notified)) {
-          toast.error(
-            err instanceof Error
-              ? err.message
-              : 'No pudimos actualizar la configuración de WhatsApp.',
-          );
-        }
-      } finally {
-        setSavingWhatsappMode(false);
-      }
-    },
-    [isAdmin, eventsEnabled, savingWhatsappMode, calendarSettings, toast],
-  );
-
-  const openWorkingHoursDrawer = useCallback(() => {
-    if (!selectedCalendar || !isAdmin) return;
-    dirtyRef.current = false;
-    openDrawer({
-      title: 'Configurar calendario',
-      subtitle: selectedCalendar.name,
-      size: 'md',
-      hasUnsavedChanges: () => dirtyRef.current,
-      content: (
-        <CalendarWorkingHoursDrawer
-          calendar={selectedCalendar}
-          tenantUsers={tenantUsers}
-          onDirtyChange={(dirty) => {
-            dirtyRef.current = dirty;
-          }}
-          onCancel={() => closeDrawer(false)}
-          onSaved={(updated) => {
-            closeDrawer(true);
-            setCalendars((prev) =>
-              prev.map((c) => {
-                if (c.id === updated.id) return updated;
-                if (
-                  updated.is_web_default &&
-                  updated.owner_user_id &&
-                  c.owner_user_id === updated.owner_user_id &&
-                  c.is_web_default
-                ) {
-                  return { ...c, is_web_default: false };
-                }
-                return c;
-              }),
-            );
-            void loadAvailability();
-          }}
-        />
-      ),
-    });
-  }, [selectedCalendar, isAdmin, tenantUsers, openDrawer, closeDrawer, loadAvailability]);
 
   const openCalendarEventDrawer = useCallback(
     (existing?: CalendarEventInstance | null, prefillStartLocal?: string) => {
@@ -1584,36 +1297,58 @@ export function BookingsView({
     ],
   );
 
+  if (agendaSettingsState.open && isAdmin && eventsEnabled) {
+    return (
+      <AgendaSettingsDrawer
+        calendars={calendars}
+        selectedCalendarId={selectedCalendarId}
+        defaultTimezone={settings.locale.timezone}
+        tenantUsers={tenantUsers}
+        calendarSettings={calendarSettings}
+        canCreateCalendar={canCreateCalendar}
+        initialCreating={agendaSettingsState.initialCreating}
+        onDirtyChange={(dirty) => {
+          settingsDirtyRef.current = dirty;
+        }}
+        onCalendarCreated={(created) => {
+          setSelectedCalendarId(created.id);
+          void loadBaseData();
+        }}
+        onCalendarUpdated={(updated) => {
+          setCalendars((prev) =>
+            prev.map((c) => {
+              if (c.id === updated.id) return updated;
+              if (
+                updated.is_web_default &&
+                updated.owner_user_id &&
+                c.owner_user_id === updated.owner_user_id &&
+                c.is_web_default
+              ) {
+                return { ...c, is_web_default: false };
+              }
+              return c;
+            }),
+          );
+          void loadAvailability();
+        }}
+        onWhatsappSettingsUpdated={(saved) => {
+          setCalendarSettings(saved);
+        }}
+        onClose={(force) => {
+          void closeAgendaSettingsView(Boolean(force));
+        }}
+      />
+    );
+  }
+
   return (
-    <div className="stack-lg">
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">Agenda y Reservas</h1>
-          <p className="page-subtitle">
-            Visualiza citas, consulta horarios disponibles al instante y gestiona tu agenda.
-          </p>
-        </div>
-        <div className="page-actions">
-          {canCreateCalendar && (
-            <Button
-              variant="secondary"
-              icon={<CalendarPlus size={15} />}
-              onClick={openCalendarDrawer}
-            >
-              Nuevo calendario
-            </Button>
-          )}
-          {canWriteEvents && selectedCalendar && (
-            <Button
-              variant="secondary"
-              icon={<CalendarOff size={15} />}
-              onClick={() => openCalendarEventDrawer(null)}
-            >
-              Nuevo evento
-            </Button>
-          )}
+    <div className="bookings-page">
+      <div className="bookings-compact-header">
+        <h1 className="page-title">Agenda y Reservas</h1>
+        <div className="bookings-compact-actions">
           <Button
-            variant="secondary"
+            variant="ghost"
+            size="sm"
             icon={
               <RefreshCw
                 size={15}
@@ -1624,13 +1359,34 @@ export function BookingsView({
               void refreshAll();
             }}
             disabled={loading || bookingsLoading}
-          >
-            Actualizar
-          </Button>
+            aria-label="Actualizar agenda"
+            title="Actualizar agenda"
+          />
+          {isAdmin && eventsEnabled && (
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={<SlidersHorizontal size={14} />}
+              onClick={() => openAgendaSettingsView()}
+            >
+              Configuración de agenda
+            </Button>
+          )}
+          {canWriteEvents && selectedCalendar && (
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={<CalendarOff size={14} />}
+              onClick={() => openCalendarEventDrawer(null)}
+            >
+              Nuevo evento
+            </Button>
+          )}
           {canCreateBooking && selectedCalendar && (
             <Button
               variant="primary"
-              icon={<Plus size={15} />}
+              size="sm"
+              icon={<Plus size={14} />}
               onClick={() => openBookingDrawer()}
             >
               Nueva reserva
@@ -1642,43 +1398,6 @@ export function BookingsView({
       {error && (
         <div className="alert-banner alert-banner-danger" role="alert">
           <div className="alert-banner-body">{error}</div>
-        </div>
-      )}
-
-      {isAdmin && eventsEnabled && (
-        <div className="card">
-          <div className="card-header">
-            <div className="row-sm">
-              <MessageCircle size={18} />
-              <div>
-                <h2 className="card-title">Destino de reservas por WhatsApp</h2>
-                <p className="card-subtitle">
-                  {calendarSettings.whatsapp_mode === 'PER_CALENDAR'
-                    ? 'Cada calendario público usará su propio WhatsApp configurado. Si un calendario no tiene número propio, usará automáticamente el WhatsApp general del negocio.'
-                    : 'Todas las reservas realizadas desde tu sitio web se enviarán al WhatsApp general del negocio.'}
-                </p>
-              </div>
-            </div>
-            <StatusBadge
-              label={
-                calendarSettings.whatsapp_mode === 'PER_CALENDAR' ? 'Por calendario' : 'General'
-              }
-              tone={calendarSettings.whatsapp_mode === 'PER_CALENDAR' ? 'blue' : 'emerald'}
-            />
-          </div>
-          <div className="form-grid-2">
-            <Select
-              label="Estrategia de WhatsApp web"
-              value={calendarSettings.whatsapp_mode}
-              disabled={savingWhatsappMode}
-              onChange={(e) => {
-                void handleWhatsappModeChange(e.target.value as CalendarWhatsappMode);
-              }}
-            >
-              <option value="GENERAL">WhatsApp general del negocio</option>
-              <option value="PER_CALENDAR">WhatsApp individual por calendario</option>
-            </Select>
-          </div>
         </div>
       )}
 
@@ -1694,7 +1413,7 @@ export function BookingsView({
                   variant="primary"
                   size="sm"
                   icon={<CalendarPlus size={14} />}
-                  onClick={openCalendarDrawer}
+                  onClick={() => openAgendaSettingsView({ initialCreating: true })}
                 >
                   Crear primer calendario
                 </Button>
@@ -1703,141 +1422,52 @@ export function BookingsView({
           />
         </div>
       ) : (
-        <>
-          {/* Unified Calendar Controls */}
-          <div className="card card-compact stack-md">
-            <div className="bcal-controls-grid">
-              <div className="bcal-calendar-picker">
-                <Select
-                  label="Calendario"
-                  value={selectedCalendarId}
-                  onChange={(e) => setSelectedCalendarId(e.target.value)}
-                >
-                  {calendars.map((cal) => (
-                    <option key={cal.id} value={cal.id}>
-                      {cal.name}
-                      {cal.id === favoriteCalendarId ? ' ★' : ''}
-                    </option>
-                  ))}
-                </Select>
-                <Button
-                  variant="secondary"
-                  size="md"
-                  type="button"
-                  className={`bcal-fav-btn ${isSelectedFavorite ? 'is-favorite' : ''}`}
-                  disabled={!selectedCalendarId}
-                  icon={<Star size={16} fill={isSelectedFavorite ? 'currentColor' : 'none'} />}
-                  onClick={handleToggleFavoriteCalendar}
-                  aria-label={
-                    isSelectedFavorite
-                      ? 'Quitar calendario favorito'
-                      : 'Marcar como calendario favorito'
-                  }
-                  title={
-                    isSelectedFavorite
-                      ? 'Calendario favorito (clic para quitar)'
-                      : 'Marcar como calendario favorito'
-                  }
-                />
-                {isAdmin && selectedCalendar && (
-                  <Button
-                    variant="secondary"
-                    size="md"
-                    type="button"
-                    className="bcal-hours-btn"
-                    icon={<SlidersHorizontal size={15} />}
-                    onClick={openWorkingHoursDrawer}
-                    title="Configurar calendario, colaborador, web y horario de atención"
-                  >
-                    Configurar
-                  </Button>
-                )}
-              </div>
-
-              <Select
-                label="Bloque de disponibilidad"
-                value={String(slotDuration)}
-                disabled={!selectedCalendarId}
-                onChange={(e) => setSlotDuration(Number(e.target.value))}
-              >
-                <option value="15">15 minutos</option>
-                <option value="30">30 minutos</option>
-                <option value="45">45 minutos</option>
-                <option value="60">60 minutos</option>
-              </Select>
-
-              <Input
-                label="Buscar en agenda"
-                icon={<Search size={14} />}
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Código, cliente o evento..."
-              />
-            </div>
-
-            <div className="row-between row-wrap">
-              <div className="filter-pills">
-                {(
-                  ['ALL', 'SCHEDULED', 'PENDING', 'COMPLETED', 'CANCELLED', 'NO_SHOW'] as StatusFilter[]
-                ).map((st) => (
-                  <button
-                    key={st}
-                    type="button"
-                    className={`pill-btn ${statusFilter === st ? 'active' : ''}`}
-                    onClick={() => setStatusFilter(st)}
-                  >
-                    {st === 'ALL' ? 'Todos los estados' : BOOKING_STATUS_LABEL[st]}
-                  </button>
-                ))}
-              </div>
-
-              {selectedCalendar && (
-                <StatusBadge
-                  label={
-                    selectedCalendar.allow_overlaps
-                      ? 'Permite reservas simultáneas'
-                      : 'Sin reservas simultáneas'
-                  }
-                  tone={selectedCalendar.allow_overlaps ? 'amber' : 'blue'}
-                />
-              )}
-            </div>
-          </div>
-
-          <BookingsCalendar
-            bookings={filteredBookings}
-            calendarEvents={freeCalendarEvents}
-            workingHours={selectedCalendar?.working_hours ?? null}
-            availableSlots={availableSlots}
-            availabilityLoading={availLoading}
-            selectedCalendarName={selectedCalendar?.name ?? null}
-            slotDurationMinutes={slotDuration}
-            showAvailableSlots={showAvailableSlots}
-            periodMode={calendarPeriod}
-            anchorDate={calendarAnchor}
-            isLoading={loading || bookingsLoading}
-            canCreateBooking={canCreateBooking}
-            canCreateEvent={canWriteEvents && Boolean(selectedCalendar)}
-            canBookPast={isAdmin}
-            statusLabels={BOOKING_STATUS_LABEL}
-            statusTone={bookingStatusTone}
-            onToggleShowAvailable={() => setShowAvailableSlots((prev) => !prev)}
-            onCopyFeedback={(copied, message) => {
-              if (copied) {
-                toast.success(message);
-              } else {
-                toast.info(message);
-              }
-            }}
-            onPeriodModeChange={setCalendarPeriod}
-            onAnchorDateChange={setCalendarAnchor}
-            onSelectBooking={openBookingDetailDrawer}
-            onSelectCalendarEvent={(ev) => openCalendarEventDrawer(ev)}
-            onSelectEmptySlot={(startsAtLocal) => {
-              openSlotDrawer(startsAtLocal);
-            }}
-          />
-        </>
+        <BookingsCalendar
+          calendars={calendars}
+          selectedCalendarId={selectedCalendarId}
+          favoriteCalendarId={favoriteCalendarId}
+          onSelectCalendar={setSelectedCalendarId}
+          onToggleFavoriteCalendar={handleToggleFavoriteCalendar}
+          onConfigureCalendar={
+            isAdmin && eventsEnabled ? () => openAgendaSettingsView() : undefined
+          }
+          bookings={filteredBookings}
+          calendarEvents={freeCalendarEvents}
+          workingHours={selectedCalendar?.working_hours ?? null}
+          availableSlots={availableSlots}
+          availabilityLoading={availLoading}
+          selectedCalendarName={selectedCalendar?.name ?? null}
+          slotDurationMinutes={slotDuration}
+          onSlotDurationChange={setSlotDuration}
+          showAvailableSlots={showAvailableSlots}
+          searchTerm={searchTerm}
+          onSearchTermChange={setSearchTerm}
+          statusFilter={statusFilter}
+          onStatusFilterChange={setStatusFilter}
+          periodMode={calendarPeriod}
+          anchorDate={calendarAnchor}
+          isLoading={loading || bookingsLoading}
+          canCreateBooking={canCreateBooking}
+          canCreateEvent={canWriteEvents && Boolean(selectedCalendar)}
+          canBookPast={isAdmin}
+          statusLabels={BOOKING_STATUS_LABEL}
+          statusTone={bookingStatusTone}
+          onToggleShowAvailable={() => setShowAvailableSlots((prev) => !prev)}
+          onCopyFeedback={(copied, message) => {
+            if (copied) {
+              toast.success(message);
+            } else {
+              toast.info(message);
+            }
+          }}
+          onPeriodModeChange={setCalendarPeriod}
+          onAnchorDateChange={setCalendarAnchor}
+          onSelectBooking={openBookingDetailDrawer}
+          onSelectCalendarEvent={(ev) => openCalendarEventDrawer(ev)}
+          onSelectEmptySlot={(startsAtLocal) => {
+            openSlotDrawer(startsAtLocal);
+          }}
+        />
       )}
     </div>
   );

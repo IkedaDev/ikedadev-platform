@@ -7,28 +7,26 @@ import {
   Pencil,
   Send,
   Trash2,
-  Webhook,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { bffClient } from '../api/bffClient';
 import { usePermissions } from '../auth/permissions';
 import { ArticleEditorDrawer } from '../components/content/ArticleEditorDrawer';
 import { TaxonomyTab } from '../components/content/TaxonomyTab';
-import { WebhooksTab } from '../components/content/WebhooksTab';
+import { usePublishStatus } from '../context/PublishStatusProvider';
 import { upsertSortedTag } from '../utils/tagMatcher';
-import { PendingPublishBanner } from '../components/shared/PendingPublishBanner';
 import type {
   Article,
   ArticleStatus,
   AuthUser,
   ContentCategory,
   ContentTag,
-  PublishWebhook,
 } from '../types/api';
 import {
   Button,
   DataTable,
   StatusBadge,
+  Tabs,
   formatDateTime,
   useModal,
   useToast,
@@ -36,7 +34,7 @@ import {
   type StatusTone,
 } from '../ui';
 
-type ContentTab = 'articles' | 'taxonomy' | 'webhooks';
+type ContentTab = 'articles' | 'taxonomy';
 
 const STATUS_BADGE: Record<ArticleStatus, { label: string; tone: StatusTone }> = {
   DRAFT: { label: 'Borrador', tone: 'gray' },
@@ -54,8 +52,7 @@ export function ContentView({ user }: ContentViewProps) {
   const canWrite = can('content:blog:write');
   const canPublish = can('content:blog:publish');
   const canUploadMedia = can('media:write');
-  const canReadWebhooks = can('content:webhooks:read');
-  const canWriteWebhooks = can('content:webhooks:write');
+  const { notifyContentMutated } = usePublishStatus();
   const { confirm } = useModal();
   const { toast } = useToast();
 
@@ -71,22 +68,8 @@ export function ContentView({ user }: ContentViewProps) {
 
   const [categories, setCategories] = useState<ContentCategory[]>([]);
   const [tags, setTags] = useState<ContentTag[]>([]);
-  const [webhooks, setWebhooks] = useState<PublishWebhook[]>([]);
-  const [webhooksLoading, setWebhooksLoading] = useState(false);
 
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
-  const webhookRetryTimersRef = useRef<number[]>([]);
-
-  const clearWebhookRetryTimers = useCallback(() => {
-    for (const timerId of webhookRetryTimersRef.current) {
-      window.clearTimeout(timerId);
-    }
-    webhookRetryTimersRef.current = [];
-  }, []);
-
-  useEffect(() => {
-    return () => clearWebhookRetryTimers();
-  }, [clearWebhookRetryTimers]);
 
   const loadArticles = useCallback(async () => {
     setArticlesLoading(true);
@@ -120,31 +103,7 @@ export function ContentView({ user }: ContentViewProps) {
     }
   }, []);
 
-  const loadWebhooks = useCallback(
-    async (opts?: { silent?: boolean }) => {
-      if (!canReadWebhooks) return;
-      if (!opts?.silent) setWebhooksLoading(true);
-      try {
-        const list = await bffClient.listContentWebhooks();
-        setWebhooks(list);
-      } catch {
-        // handled
-      } finally {
-        if (!opts?.silent) setWebhooksLoading(false);
-      }
-    },
-    [canReadWebhooks],
-  );
-
-  const refreshWebhooksAfterMutation = useCallback(() => {
-    if (!canReadWebhooks) return;
-    clearWebhookRetryTimers();
-    void loadWebhooks({ silent: true });
-    webhookRetryTimersRef.current = [
-      window.setTimeout(() => void loadWebhooks({ silent: true }), 450),
-      window.setTimeout(() => void loadWebhooks({ silent: true }), 1400),
-    ];
-  }, [canReadWebhooks, clearWebhookRetryTimers, loadWebhooks]);
+  const refreshWebhooksAfterMutation = notifyContentMutated;
 
   useEffect(() => {
     void loadArticles();
@@ -153,12 +112,6 @@ export function ContentView({ user }: ContentViewProps) {
   useEffect(() => {
     void loadTaxonomy();
   }, [loadTaxonomy]);
-
-  useEffect(() => {
-    if (canReadWebhooks) {
-      void loadWebhooks();
-    }
-  }, [canReadWebhooks, loadWebhooks]);
 
   const editorDirtyRef = useRef(false);
 
@@ -393,52 +346,17 @@ export function ContentView({ user }: ContentViewProps) {
         )}
       </div>
 
-      {/* Pending publish banner (visible across all tabs) */}
-      {tab !== 'webhooks' && canWriteWebhooks && (
-        <PendingPublishBanner
-          webhooks={webhooks}
-          canPublish={canWriteWebhooks}
-          onFlushAll={() => bffClient.flushContentWebhooks()}
-          onFlushed={() => void loadWebhooks()}
-          scopeLabel="de contenido"
-        />
-      )}
-
       {/* Tabs */}
-      <div className="content-tabs" role="tablist">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'articles'}
-          className={`content-tab ${tab === 'articles' ? 'is-active' : ''}`}
-          onClick={() => setTab('articles')}
-        >
-          <FileText size={15} />
-          <span>Artículos</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'taxonomy'}
-          className={`content-tab ${tab === 'taxonomy' ? 'is-active' : ''}`}
-          onClick={() => setTab('taxonomy')}
-        >
-          <FolderTree size={15} />
-          <span>Categorías y Etiquetas</span>
-        </button>
-        {canReadWebhooks && (
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'webhooks'}
-            className={`content-tab ${tab === 'webhooks' ? 'is-active' : ''}`}
-            onClick={() => setTab('webhooks')}
-          >
-            <Webhook size={15} />
-            <span>Deploy Hooks (SSG)</span>
-          </button>
-        )}
-      </div>
+      <Tabs<ContentTab>
+        variant="underline"
+        ariaLabel="Secciones de blog"
+        value={tab}
+        onChange={setTab}
+        items={[
+          { id: 'articles', label: 'Artículos', icon: <FileText size={15} /> },
+          { id: 'taxonomy', label: 'Categorías y Etiquetas', icon: <FolderTree size={15} /> },
+        ]}
+      />
 
       {tab === 'articles' && (
         <DataTable
@@ -485,15 +403,6 @@ export function ContentView({ user }: ContentViewProps) {
           canWrite={canWrite}
           canManageTags={canPublish}
           onRefresh={() => void loadTaxonomy()}
-        />
-      )}
-
-      {tab === 'webhooks' && canReadWebhooks && (
-        <WebhooksTab
-          webhooks={webhooks}
-          loading={webhooksLoading}
-          canWrite={canWriteWebhooks}
-          onRefresh={() => void loadWebhooks()}
         />
       )}
     </div>

@@ -32,6 +32,7 @@ import {
   Input,
   Select,
   StatusBadge,
+  Tabs,
   formatDateTime,
   useDrawer,
   useModal,
@@ -1390,24 +1391,16 @@ export function IdentityView({
         </div>
       )}
 
-      <div className="row-between row-wrap">
-        <div className="tabs">
-          <button
-            type="button"
-            className={`tab-btn ${activeTab === 'team' ? 'active' : ''}`}
-            onClick={() => setActiveTab('team')}
-          >
-            Equipo ({users.length})
-          </button>
-          <button
-            type="button"
-            className={`tab-btn ${activeTab === 'integrations' ? 'active' : ''}`}
-            onClick={() => setActiveTab('integrations')}
-          >
-            Integraciones (Avanzado) ({apiKeys.length})
-          </button>
-        </div>
-      </div>
+      <Tabs<'team' | 'integrations'>
+        variant="underline"
+        ariaLabel="Secciones de equipo y accesos"
+        value={activeTab}
+        onChange={setActiveTab}
+        items={[
+          { id: 'team', label: 'Equipo', badge: users.length },
+          { id: 'integrations', label: 'Integraciones (Avanzado)', badge: apiKeys.length },
+        ]}
+      />
 
       {activeTab === 'team' ? (
         <DataTable<TenantUser>

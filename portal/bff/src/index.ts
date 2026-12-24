@@ -37,6 +37,7 @@ import { notificationsRoutes, platformNotificationsRoutes } from './routes/notif
 import { offersRoutes } from './routes/offers.js';
 import { myPlanRoutes, platformBillingRoutes } from './routes/platformBilling.js';
 import { platformTenantsRoutes } from './routes/platformTenants.js';
+import { publishHooksRoutes } from './routes/publishHooks.js';
 import { qstashWebhooksRoutes } from './routes/qstashWebhooks.js';
 import { publicBrandingRoutes, settingsRoutes } from './routes/settings.js';
 import { telemetryRoutes } from './routes/telemetry.js';
@@ -178,6 +179,7 @@ app.route('/api/content', contentRoutes);
 app.route('/api/media', mediaRoutes);
 app.route('/api/notifications', notificationsRoutes);
 app.route('/api/offers', offersRoutes);
+app.route('/api/publish-hooks', publishHooksRoutes);
 app.route('/api/platform/tenants', platformTenantsRoutes);
 app.route('/api/platform/billing-gateways', platformBillingGatewaysRoutes);
 app.route('/api/platform/billing', platformBillingRoutes);

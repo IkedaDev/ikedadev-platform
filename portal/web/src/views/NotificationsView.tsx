@@ -17,6 +17,7 @@ import {
   Input,
   Select,
   StatusBadge,
+  Tabs,
   Textarea,
   formatDateTime,
   useModal,
@@ -359,40 +360,19 @@ export function NotificationsView({ user, mode }: NotificationsViewProps) {
         )}
       </div>
 
-      <div className="platform-tabs" role="tablist" aria-label="Secciones de notificaciones">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'config'}
-          className={`platform-tab-btn ${tab === 'config' ? 'is-active' : ''}`}
-          onClick={() => setTab('config')}
-        >
-          <Settings2 size={14} />
-          <span>Proveedor de Correo</span>
-        </button>
-        {canSend && (
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'send'}
-            className={`platform-tab-btn ${tab === 'send' ? 'is-active' : ''}`}
-            onClick={() => setTab('send')}
-          >
-            <Send size={14} />
-            <span>Enviar Aviso</span>
-          </button>
-        )}
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'deliveries'}
-          className={`platform-tab-btn ${tab === 'deliveries' ? 'is-active' : ''}`}
-          onClick={() => setTab('deliveries')}
-        >
-          <History size={14} />
-          <span>Historial de Entregas</span>
-        </button>
-      </div>
+      <Tabs<'config' | 'send' | 'deliveries'>
+        variant="underline"
+        ariaLabel="Secciones de notificaciones"
+        value={tab}
+        onChange={setTab}
+        items={[
+          { id: 'config', label: 'Proveedor de Correo', icon: <Settings2 size={15} /> },
+          ...(canSend
+            ? [{ id: 'send' as const, label: 'Enviar Aviso', icon: <Send size={15} /> }]
+            : []),
+          { id: 'deliveries', label: 'Historial de Entregas', icon: <History size={15} /> },
+        ]}
+      />
 
       {tab === 'config' && (
         <div className="stack-lg">

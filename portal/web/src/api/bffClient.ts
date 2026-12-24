@@ -77,7 +77,12 @@ import type {
   PreviewTokenResponse,
   ProcessDueResult,
   PublicBrandingResponse,
+  PublishHookModule,
+  PublishHooksSummaryResponse,
   PublishWebhook,
+  SyncPublishHooksPayload,
+  SyncPublishHooksResult,
+  FlushPublishHooksResult,
   SectionFieldDefinition,
   SectionStatus,
   SendEmailPayload,
@@ -2398,6 +2403,33 @@ export const bffClient = {
     const res = await request<{ success: boolean; data: WebhookFlushSummary }>(
       'POST',
       `/api/offers/webhooks/${encodeURIComponent(id)}/flush`,
+    );
+    return res.data;
+  },
+
+  // Unified Publish Hooks Hub (BFF Aggregator — zero cross-service Rust coupling)
+  getPublishHooksSummary: async () => {
+    const res = await request<{ success: boolean; data: PublishHooksSummaryResponse }>(
+      'GET',
+      '/api/publish-hooks/summary',
+    );
+    return res.data;
+  },
+
+  syncPublishHooks: async (payload: SyncPublishHooksPayload) => {
+    const res = await request<{ success: boolean; data: SyncPublishHooksResult }>(
+      'POST',
+      '/api/publish-hooks/sync',
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  flushPublishHooks: async (module?: PublishHookModule) => {
+    const res = await request<{ success: boolean; data: FlushPublishHooksResult }>(
+      'POST',
+      '/api/publish-hooks/flush',
+      module ? { body: { module } } : undefined,
     );
     return res.data;
   },

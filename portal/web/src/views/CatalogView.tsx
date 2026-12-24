@@ -7,16 +7,14 @@ import {
   Plus,
   Trash2,
   Upload,
-  Webhook,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { BffApiError, bffClient } from '../api/bffClient';
 import { usePermissions } from '../auth/permissions';
 import { CatalogItemEditor } from '../components/catalog/CatalogItemEditor';
-import { DeployHooksPanel } from '../components/shared/DeployHooksPanel';
 import { ExcelImportDrawer } from '../components/shared/ExcelImportDrawer';
 import { ExportMenuButton } from '../components/shared/ExportMenuButton';
-import { PendingPublishBanner } from '../components/shared/PendingPublishBanner';
+import { usePublishStatus } from '../context/PublishStatusProvider';
 import { useTheme } from '../context/ThemeProvider';
 import type {
   AuthUser,
@@ -25,13 +23,13 @@ import type {
   CatalogItemType,
   Category,
   Criteria,
-  PublishWebhook,
 } from '../types/api';
 import {
   Button,
   DataTable,
   Input,
   StatusBadge,
+  Tabs,
   Textarea,
   formatMoney,
   useDrawer,
@@ -42,7 +40,7 @@ import {
 import { downloadSpreadsheet, type ImportFieldDefinition } from '../utils/spreadsheet';
 import { sanitizeImageUrl } from '../utils/url';
 
-type CatalogTab = 'items' | 'categories' | 'webhooks';
+type CatalogTab = 'items' | 'categories';
 type TypeFilter = 'ALL' | CatalogItemType;
 
 const ITEM_TYPE_LABEL: Record<CatalogItemType, string> = {
@@ -204,9 +202,8 @@ export function CatalogView({ user }: CatalogViewProps) {
   const canRead = can('catalog:read');
   const canExport = settings.features.catalog !== false && canRead;
   const canImport = settings.features.catalog !== false && canWrite;
-  const canReadWebhooks = can('catalog:webhooks:read');
-  const canWriteWebhooks = can('catalog:webhooks:write');
   const canUploadCatalogMedia = canWriteMediaContext('catalog');
+  const { notifyContentMutated } = usePublishStatus();
   const { openDrawer, closeDrawer } = useDrawer();
   const { confirm } = useModal();
   const { toast } = useToast();
@@ -218,8 +215,6 @@ export function CatalogView({ user }: CatalogViewProps) {
   const [searchCategory, setSearchCategory] = useState('');
   const [categories, setCategories] = useState<Category[]>([]);
   const [items, setItems] = useState<CatalogItem[]>([]);
-  const [webhooks, setWebhooks] = useState<PublishWebhook[]>([]);
-  const [webhooksLoading, setWebhooksLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
@@ -227,44 +222,6 @@ export function CatalogView({ user }: CatalogViewProps) {
 
   const dirtyRef = useRef(false);
   const editorDirtyRef = useRef(false);
-  const webhookRetryTimersRef = useRef<number[]>([]);
-
-  const clearWebhookRetryTimers = useCallback(() => {
-    for (const timerId of webhookRetryTimersRef.current) {
-      window.clearTimeout(timerId);
-    }
-    webhookRetryTimersRef.current = [];
-  }, []);
-
-  useEffect(() => {
-    return () => clearWebhookRetryTimers();
-  }, [clearWebhookRetryTimers]);
-
-  const loadWebhooks = useCallback(
-    async (opts?: { silent?: boolean }) => {
-      if (!canReadWebhooks) return;
-      if (!opts?.silent) setWebhooksLoading(true);
-      try {
-        const data = await bffClient.listCatalogWebhooks();
-        setWebhooks(data);
-      } catch {
-        // handled globally
-      } finally {
-        if (!opts?.silent) setWebhooksLoading(false);
-      }
-    },
-    [canReadWebhooks],
-  );
-
-  const refreshWebhooksAfterMutation = useCallback(() => {
-    if (!canReadWebhooks) return;
-    clearWebhookRetryTimers();
-    void loadWebhooks({ silent: true });
-    webhookRetryTimersRef.current = [
-      window.setTimeout(() => void loadWebhooks({ silent: true }), 450),
-      window.setTimeout(() => void loadWebhooks({ silent: true }), 1400),
-    ];
-  }, [canReadWebhooks, clearWebhookRetryTimers, loadWebhooks]);
 
   const loadData = useCallback(
     async (filter: TypeFilter, opts?: { afterMutation?: boolean }) => {
@@ -287,12 +244,8 @@ export function CatalogView({ user }: CatalogViewProps) {
         ]);
         setCategories(cats);
         setItems(itemsPage.data);
-        if (canReadWebhooks) {
-          if (opts?.afterMutation) {
-            refreshWebhooksAfterMutation();
-          } else {
-            void loadWebhooks();
-          }
+        if (opts?.afterMutation) {
+          notifyContentMutated();
         }
       } catch (err) {
         setError(err instanceof Error ? err.message : 'No pudimos cargar el catálogo.');
@@ -300,7 +253,7 @@ export function CatalogView({ user }: CatalogViewProps) {
         setLoading(false);
       }
     },
-    [canReadWebhooks, loadWebhooks, refreshWebhooksAfterMutation],
+    [notifyContentMutated],
   );
 
   useEffect(() => {
@@ -1047,51 +1000,27 @@ export function CatalogView({ user }: CatalogViewProps) {
         )}
       </div>
 
-      {activeTab !== 'webhooks' && canWriteWebhooks && (
-        <PendingPublishBanner
-          webhooks={webhooks}
-          canPublish={canWriteWebhooks}
-          onFlushAll={() => bffClient.flushCatalogWebhooks()}
-          onFlushed={() => void loadWebhooks()}
-          scopeLabel="del catálogo"
-        />
-      )}
-
-      {/* Navigation Tabs (matching Blog / ContentView) */}
-      <div className="content-tabs" role="tablist">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'items'}
-          className={`content-tab ${activeTab === 'items' ? 'is-active' : ''}`}
-          onClick={() => setActiveTab('items')}
-        >
-          <Package size={15} />
-          <span>Productos y Servicios ({items.length})</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'categories'}
-          className={`content-tab ${activeTab === 'categories' ? 'is-active' : ''}`}
-          onClick={() => setActiveTab('categories')}
-        >
-          <Folder size={15} />
-          <span>Categorías ({categories.length})</span>
-        </button>
-        {canReadWebhooks && (
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'webhooks'}
-            className={`content-tab ${activeTab === 'webhooks' ? 'is-active' : ''}`}
-            onClick={() => setActiveTab('webhooks')}
-          >
-            <Webhook size={15} />
-            <span>Deploy Hooks (SSG)</span>
-          </button>
-        )}
-      </div>
+      {/* Navigation Tabs */}
+      <Tabs<CatalogTab>
+        variant="underline"
+        ariaLabel="Secciones del catálogo"
+        value={activeTab}
+        onChange={setActiveTab}
+        items={[
+          {
+            id: 'items',
+            label: 'Productos y Servicios',
+            icon: <Package size={15} />,
+            badge: items.length,
+          },
+          {
+            id: 'categories',
+            label: 'Categorías',
+            icon: <Folder size={15} />,
+            badge: categories.length,
+          },
+        ]}
+      />
 
       {error && (
         <div className="alert-banner alert-banner-danger" role="alert">
@@ -1169,29 +1098,6 @@ export function CatalogView({ user }: CatalogViewProps) {
               </Button>
             ) : undefined
           }
-        />
-      )}
-
-      {activeTab === 'webhooks' && canReadWebhooks && (
-        <DeployHooksPanel
-          title="Deploy Hooks del Catálogo (SSG)"
-          subtitle="Reconstruye tu sitio web cuando cambian precios, servicios, categorías o variantes."
-          scopeLabel="del catálogo"
-          availableEvents={[
-            'catalog.item.changed',
-            'catalog.category.changed',
-            'catalog.variant.changed',
-          ]}
-          webhooks={webhooks}
-          loading={webhooksLoading}
-          canWrite={canWriteWebhooks}
-          onRefresh={() => void loadWebhooks()}
-          onCreate={(payload) => bffClient.createCatalogWebhook(payload)}
-          onUpdate={(id, payload) => bffClient.updateCatalogWebhook(id, payload)}
-          onDelete={(id) => bffClient.deleteCatalogWebhook(id)}
-          onTest={(id) => bffClient.testCatalogWebhook(id)}
-          onFlushAll={() => bffClient.flushCatalogWebhooks()}
-          onFlushOne={(id) => bffClient.flushCatalogWebhook(id)}
         />
       )}
     </div>

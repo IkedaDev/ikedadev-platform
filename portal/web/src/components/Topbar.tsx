@@ -1,6 +1,17 @@
-import { Building2, ChevronDown, KeyRound, LogOut, Menu, Moon, Settings, Sun } from 'lucide-react';
+import {
+  Building2,
+  ChevronDown,
+  KeyRound,
+  LogOut,
+  Menu,
+  Moon,
+  Rocket,
+  Settings,
+  Sun,
+} from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { usePermissions } from '../auth/permissions';
+import { usePublishStatus } from '../context/PublishStatusProvider';
 import { useTheme } from '../context/ThemeProvider';
 import type { AuthUser } from '../types/api';
 import { Button, StatusBadge } from '../ui';
@@ -35,6 +46,7 @@ export function Topbar({
   onOpenMobileMenu,
 }: TopbarProps) {
   const { settings, tenantMeta, resolvedTheme, toggleTheme } = useTheme();
+  const { totalPending, canFlushAny, flushing, flushAll } = usePublishStatus();
   const { isPlatformAdmin, isAdmin, can } = usePermissions(user);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -83,6 +95,33 @@ export function Topbar({
       </div>
 
       <div className="topbar-right">
+        {!viewAsActive && totalPending > 0 && canFlushAny && (
+          <div className="topbar-publish-pill" role="status" aria-live="polite">
+            <button
+              type="button"
+              className="topbar-publish-link"
+              onClick={() => onSelect('publishing')}
+              title="Ver cambios pendientes en Publicación Web"
+            >
+              <span className="topbar-publish-dot" aria-hidden="true" />
+              <span className="topbar-publish-count">
+                {totalPending} {totalPending === 1 ? 'cambio' : 'cambios'}
+                <span className="topbar-publish-suffix"> sin publicar</span>
+              </span>
+            </button>
+            <Button
+              variant="primary"
+              size="sm"
+              icon={<Rocket size={13} />}
+              isLoading={flushing}
+              disabled={flushing}
+              onClick={() => void flushAll()}
+            >
+              Publicar
+            </Button>
+          </div>
+        )}
+
         <span className="tenant-pill" title={tenantLabel}>
           <Building2 size={14} />
           <span className="truncate">{tenantLabel}</span>

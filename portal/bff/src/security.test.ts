@@ -39,6 +39,12 @@ import { createInternalBillingWebhookRoutes } from './routes/internalBillingWebh
 import { mediaRoutes } from './routes/media.js';
 import { myPlanRoutes, platformBillingRoutes } from './routes/platformBilling.js';
 import { platformTenantsRoutes } from './routes/platformTenants.js';
+import {
+  createPublishHooksRoutes,
+  normalizeWebhookTargetUrl,
+  publishHooksRoutes,
+  type PublishHooksDeps,
+} from './routes/publishHooks.js';
 import { enforceReadOnlyViewAs, requireAuth } from './middleware/auth.js';
 import { notificationsRoutes } from './routes/notifications.js';
 import { createOffersRoutes } from './routes/offers.js';
@@ -5582,5 +5588,313 @@ describe('Security: Multi-collaborator calendars anti-IDOR & calendar settings R
       eventsClient.updateCalendarSettings = originalUpdateSettings;
       telemetryClient.emitAuditEventAsync = originalAudit;
     }
+  });
+});
+
+describe('[BFF-PUBLISH-HUB] Unified Publish Hooks Aggregator (/api/publish-hooks/*)', () => {
+  function mountPublishHooks(
+    opts: {
+      roles: string[];
+      features?: string[];
+      authorization?: string;
+    },
+    routesInstance?: Hono,
+  ) {
+    const testApp = new Hono();
+    testApp.use('/api/publish-hooks/*', async (c, next) => {
+      c.set('authorization' as never, (opts.authorization ?? 'Bearer tenant-admin-jwt') as never);
+      c.set('tenantId' as never, TENANT_A_ID as never);
+      c.set('roles' as never, opts.roles as never);
+      c.set('features' as never, opts.features as never);
+      c.set('authMethod' as never, 'session' as never);
+      c.set('userId' as never, 'user-admin-1' as never);
+      await next();
+    });
+    testApp.route('/api/publish-hooks', routesInstance ?? publishHooksRoutes);
+    return testApp;
+  }
+
+  function makeFakeHook(overrides: Partial<{
+    id: string;
+    name: string;
+    target_url: string;
+    events: string[];
+    is_active: boolean;
+    pending_changes_count: number;
+  }> = {}) {
+    return {
+      id: overrides.id ?? 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      tenant_id: TENANT_A_ID,
+      name: overrides.name ?? 'Cloudflare Pages',
+      target_url: overrides.target_url ?? 'https://api.cloudflare.com/hooks/prod',
+      events: overrides.events ?? ['article.published'],
+      is_active: overrides.is_active ?? true,
+      trigger_mode: 'DEBOUNCED' as const,
+      cooldown_seconds: 300,
+      pending_changes_count: overrides.pending_changes_count ?? 0,
+      pending_since: overrides.pending_changes_count ? '2026-12-23T12:00:00Z' : null,
+      last_triggered_at: null,
+      last_status_code: 200,
+      created_at: '2026-12-23T10:00:00Z',
+      updated_at: '2026-12-23T10:00:00Z',
+      deleted_at: null,
+    };
+  }
+
+  it('never sends X-Api-Key and forwards Authorization: Bearer to all upstream services', async () => {
+    const capturedCalls: Array<{ url: string; headers: Record<string, string> }> = [];
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      capturedCalls.push({
+        url,
+        headers: (init?.headers ?? {}) as Record<string, string>,
+      });
+      return new Response(JSON.stringify({ success: true, data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const app = mountPublishHooks({
+      roles: ['tenant:admin'],
+      features: ['blog', 'catalog', 'offers'],
+      authorization: 'Bearer strict-user-jwt-123',
+    });
+
+    const res = await app.request('/api/publish-hooks/summary');
+    assert.equal(res.status, 200);
+    assert.equal(capturedCalls.length, 3);
+
+    for (const call of capturedCalls) {
+      const lowerKeys = Object.keys(call.headers).map((k) => k.toLowerCase());
+      assert.equal(call.headers['Authorization'], 'Bearer strict-user-jwt-123');
+      assert.equal(lowerKeys.includes('x-api-key'), false);
+    }
+  });
+
+  it('rejects staff without webhook scopes with 403 on sync and flush, and preserves content:publish parity', async () => {
+    let flushedContent = false;
+    const deps: PublishHooksDeps = {
+      contentClient: {
+        listWebhooks: async () => [makeFakeHook({ pending_changes_count: 2 })],
+        createWebhook: async () => makeFakeHook(),
+        updateWebhook: async () => makeFakeHook(),
+        flushAllWebhooks: async () => {
+          flushedContent = true;
+          return { flushed_count: 1, results: [] };
+        },
+      },
+      catalogClient: {
+        listWebhooks: async () => [],
+        createWebhook: async () => makeFakeHook(),
+        updateWebhook: async () => makeFakeHook(),
+        flushAllWebhooks: async () => ({ flushed_count: 0, results: [] }),
+      },
+      offersClient: {
+        listWebhooks: async () => [],
+        createWebhook: async () => makeFakeHook(),
+        updateWebhook: async () => makeFakeHook(),
+        flushAllWebhooks: async () => ({ flushed_count: 0, results: [] }),
+      },
+      telemetryClient: { emitAuditEventAsync: () => {} },
+    };
+
+    const routes = createPublishHooksRoutes(deps);
+
+    const staffNoScopesApp = mountPublishHooks(
+      { roles: ['tenant:member', 'crm:write'], features: ['blog', 'catalog', 'offers'] },
+      routes,
+    );
+
+    const syncRes = await staffNoScopesApp.request('/api/publish-hooks/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Site',
+        target_url: 'https://api.cloudflare.com/hooks/site',
+        trigger_mode: 'DEBOUNCED',
+        cooldown_seconds: 300,
+        modules: [{ module: 'content', events: ['article.published'] }],
+      }),
+    });
+    assert.equal(syncRes.status, 403);
+
+    const flushRes = await staffNoScopesApp.request('/api/publish-hooks/flush', {
+      method: 'POST',
+    });
+    assert.equal(flushRes.status, 403);
+
+    // Staff with content:publish CAN flush content (parity with routes/content.ts)
+    const staffPublisherApp = mountPublishHooks(
+      { roles: ['tenant:member', 'content:publish'], features: ['blog', 'catalog'] },
+      routes,
+    );
+    const pubFlushRes = await staffPublisherApp.request('/api/publish-hooks/flush', {
+      method: 'POST',
+    });
+    assert.equal(pubFlushRes.status, 200);
+    assert.equal(flushedContent, true);
+  });
+
+  it('omits disabled features in summary, rejects disabled/duplicate modules in sync, and blocks private IPv6/IPv4 URLs', async () => {
+    let offersListCalled = false;
+    const deps: PublishHooksDeps = {
+      contentClient: {
+        listWebhooks: async () => [],
+        createWebhook: async () => makeFakeHook(),
+        updateWebhook: async () => makeFakeHook(),
+        flushAllWebhooks: async () => ({ flushed_count: 0, results: [] }),
+      },
+      catalogClient: {
+        listWebhooks: async () => [],
+        createWebhook: async () => makeFakeHook(),
+        updateWebhook: async () => makeFakeHook(),
+        flushAllWebhooks: async () => ({ flushed_count: 0, results: [] }),
+      },
+      offersClient: {
+        listWebhooks: async () => {
+          offersListCalled = true;
+          return [];
+        },
+        createWebhook: async () => makeFakeHook(),
+        updateWebhook: async () => makeFakeHook(),
+        flushAllWebhooks: async () => ({ flushed_count: 0, results: [] }),
+      },
+      telemetryClient: { emitAuditEventAsync: () => {} },
+    };
+
+    const app = mountPublishHooks(
+      { roles: ['tenant:admin'], features: ['blog', 'catalog'] },
+      createPublishHooksRoutes(deps),
+    );
+
+    const summaryRes = await app.request('/api/publish-hooks/summary');
+    assert.equal(summaryRes.status, 200);
+    assert.equal(offersListCalled, false);
+    const summaryBody = (await summaryRes.json()) as {
+      data: { modules: { offers: { enabled: boolean } } };
+    };
+    assert.equal(summaryBody.data.modules.offers.enabled, false);
+
+    // Sync targeting disabled module -> 403 MODULE_DISABLED
+    const disabledSync = await app.request('/api/publish-hooks/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Site',
+        target_url: 'https://api.cloudflare.com/hooks/site',
+        modules: [{ module: 'offers', events: ['offer.created'] }],
+      }),
+    });
+    assert.equal(disabledSync.status, 403);
+
+    // Duplicate modules in sync -> 422
+    const dupSync = await app.request('/api/publish-hooks/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Site',
+        target_url: 'https://api.cloudflare.com/hooks/site',
+        modules: [
+          { module: 'catalog', events: ['catalog.item.changed'] },
+          { module: 'catalog', events: ['catalog.category.changed'] },
+        ],
+      }),
+    });
+    assert.equal(dupSync.status, 422);
+
+    // Anti-SSRF IPv6 & IPv4 validation
+    assert.throws(() => normalizeWebhookTargetUrl('https://[fc00::1]/hook'));
+    assert.throws(() => normalizeWebhookTargetUrl('https://[fd12:3456::1]/hook'));
+    assert.throws(() => normalizeWebhookTargetUrl('https://[fe80::1]/hook'));
+    assert.throws(() => normalizeWebhookTargetUrl('https://[::ffff:127.0.0.1]/hook'));
+    assert.throws(() => normalizeWebhookTargetUrl('http://api.cloudflare.com/hook'));
+    assert.equal(
+      normalizeWebhookTargetUrl('  https://API.Cloudflare.com:443/hooks/prod/// '),
+      'https://api.cloudflare.com/hooks/prod',
+    );
+  });
+
+  it('performs anti-duplicate upsert in sync and skips zero-pending modules on global flush', async () => {
+    const actions: string[] = [];
+    const deps: PublishHooksDeps = {
+      contentClient: {
+        listWebhooks: async () => [
+          makeFakeHook({
+            id: '11111111-1111-4111-8111-111111111111',
+            target_url: 'https://API.Cloudflare.com/hooks/site/',
+            pending_changes_count: 3,
+          }),
+        ],
+        createWebhook: async () => {
+          actions.push('content:create');
+          return makeFakeHook();
+        },
+        updateWebhook: async (id) => {
+          actions.push(`content:update:${id}`);
+          return makeFakeHook({ id });
+        },
+        flushAllWebhooks: async () => {
+          actions.push('content:flush');
+          return { flushed_count: 1, results: [] };
+        },
+      },
+      catalogClient: {
+        listWebhooks: async () => [],
+        createWebhook: async () => {
+          actions.push('catalog:create');
+          return makeFakeHook();
+        },
+        updateWebhook: async () => {
+          actions.push('catalog:update');
+          return makeFakeHook();
+        },
+        flushAllWebhooks: async () => {
+          actions.push('catalog:flush');
+          return { flushed_count: 0, results: [] };
+        },
+      },
+      offersClient: {
+        listWebhooks: async () => [makeFakeHook({ pending_changes_count: 0 })],
+        createWebhook: async () => makeFakeHook(),
+        updateWebhook: async () => makeFakeHook(),
+        flushAllWebhooks: async () => {
+          actions.push('offers:flush');
+          return { flushed_count: 0, results: [] };
+        },
+      },
+      telemetryClient: { emitAuditEventAsync: () => {} },
+    };
+
+    const app = mountPublishHooks(
+      { roles: ['tenant:admin'], features: ['blog', 'catalog', 'offers'] },
+      createPublishHooksRoutes(deps),
+    );
+
+    const syncRes = await app.request('/api/publish-hooks/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Sitio Principal',
+        target_url: 'https://api.cloudflare.com/hooks/site',
+        trigger_mode: 'DEBOUNCED',
+        cooldown_seconds: 180,
+        modules: [
+          { module: 'content', events: ['article.published'] },
+          { module: 'catalog', events: ['catalog.item.changed'] },
+        ],
+      }),
+    });
+    assert.equal(syncRes.status, 200);
+    assert.deepEqual(actions, [
+      'content:update:11111111-1111-4111-8111-111111111111',
+      'catalog:create',
+    ]);
+
+    actions.length = 0;
+    const flushRes = await app.request('/api/publish-hooks/flush', { method: 'POST' });
+    assert.equal(flushRes.status, 200);
+    // Only content had pending_changes_count > 0; catalog & offers must NOT trigger empty builds
+    assert.deepEqual(actions, ['content:flush']);
   });
 });

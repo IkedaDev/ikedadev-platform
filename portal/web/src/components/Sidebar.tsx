@@ -12,6 +12,7 @@ import {
   Package,
   Receipt,
   RefreshCw,
+  Rocket,
   Settings,
   ShieldCheck,
   Tag,
@@ -38,6 +39,7 @@ export type NavSection =
   | 'media'
   | 'telemetry'
   | 'identity'
+  | 'publishing'
   | 'settings'
   | 'my-plan'
   | 'platform-tenants'
@@ -49,13 +51,12 @@ export interface NavItemConfig {
   label: string;
   icon: typeof LayoutDashboard;
   featureKey?: keyof TenantFeatures;
-  section: 'main' | 'admin' | 'platform';
+  section: 'main' | 'web' | 'admin' | 'platform';
 }
 
 export const NAV_ITEMS: NavItemConfig[] = [
+  // Operación
   { id: 'dashboard', label: 'Inicio', icon: LayoutDashboard, section: 'main' },
-  { id: 'clients', label: 'Clientes', icon: Users, featureKey: 'crm', section: 'main' },
-  { id: 'catalog', label: 'Catálogo', icon: Package, featureKey: 'catalog', section: 'main' },
   {
     id: 'bookings',
     label: 'Agenda y Reservas',
@@ -63,6 +64,9 @@ export const NAV_ITEMS: NavItemConfig[] = [
     featureKey: 'bookings',
     section: 'main',
   },
+  { id: 'clients', label: 'Clientes', icon: Users, featureKey: 'crm', section: 'main' },
+  { id: 'catalog', label: 'Catálogo', icon: Package, featureKey: 'catalog', section: 'main' },
+  { id: 'offers', label: 'Ofertas', icon: Tag, featureKey: 'offers', section: 'main' },
   {
     id: 'billing',
     label: 'Cobros y Suscripciones',
@@ -70,62 +74,62 @@ export const NAV_ITEMS: NavItemConfig[] = [
     featureKey: 'billing',
     section: 'main',
   },
+
+  // Sitio Web y Contenido
   {
-    id: 'offers',
-    label: 'Ofertas',
-    icon: Tag,
-    featureKey: 'offers',
-    section: 'main',
-  },
-  {
-    id: 'notifications',
-    label: 'Notificaciones',
-    icon: Mail,
-    featureKey: 'notifications',
-    section: 'main',
+    id: 'site-sections',
+    label: 'Mi Sitio Web',
+    icon: Globe,
+    featureKey: 'site_sections',
+    section: 'web',
   },
   {
     id: 'content',
     label: 'Blog',
     icon: FileText,
     featureKey: 'blog',
-    section: 'main',
-  },
-  {
-    id: 'site-sections',
-    label: 'Mi Sitio Web',
-    icon: Globe,
-    featureKey: 'site_sections',
-    section: 'main',
+    section: 'web',
   },
   {
     id: 'gallery',
     label: 'Galería',
     icon: Images,
     featureKey: 'gallery',
-    section: 'main',
+    section: 'web',
   },
   {
     id: 'media',
     label: 'Biblioteca de Medios',
     icon: ImageIcon,
-    section: 'main',
+    section: 'web',
   },
+
+  // Administración
+  {
+    id: 'notifications',
+    label: 'Notificaciones',
+    icon: Mail,
+    featureKey: 'notifications',
+    section: 'admin',
+  },
+  { id: 'identity', label: 'Equipo y Accesos', icon: ShieldCheck, section: 'admin' },
+  { id: 'publishing', label: 'Publicación Web', icon: Rocket, section: 'admin' },
   {
     id: 'telemetry',
     label: 'Actividad',
     icon: Activity,
     featureKey: 'telemetry',
-    section: 'main',
+    section: 'admin',
   },
-  { id: 'identity', label: 'Equipo y Accesos', icon: ShieldCheck, section: 'admin' },
   { id: 'settings', label: 'Ajustes', icon: Settings, section: 'admin' },
   { id: 'my-plan', label: 'Mi Plan', icon: CreditCard, section: 'admin' },
+
+  // Plataforma
   { id: 'platform-tenants', label: 'Negocios', icon: Building2, section: 'platform' },
   { id: 'platform-billing', label: 'Facturación SaaS', icon: Receipt, section: 'platform' },
   {
     id: 'platform-notifications',
-    label: 'Notificaciones',
+    label: 'Notificaciones Globales',
     icon: Mail,
     section: 'platform',
   },
@@ -173,6 +177,7 @@ export function Sidebar({
     canAccessSection(user, item.id, features, health),
   );
   const mainItems = visibleItems.filter((item) => item.section === 'main');
+  const webItems = visibleItems.filter((item) => item.section === 'web');
   const adminItems = visibleItems.filter((item) => item.section === 'admin');
   const platformItems = visibleItems.filter((item) => item.section === 'platform');
 
@@ -215,21 +220,45 @@ export function Sidebar({
         </div>
 
         <nav className="sidebar-nav">
-          <div className="sidebar-section-label">Operación</div>
-          {mainItems.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                className={`nav-item ${active === item.id ? 'active' : ''}`}
-                onClick={() => handleSelect(item.id)}
-              >
-                <Icon size={18} />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
+          {mainItems.length > 0 && (
+            <>
+              <div className="sidebar-section-label">Operación</div>
+              {mainItems.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`nav-item ${active === item.id ? 'active' : ''}`}
+                    onClick={() => handleSelect(item.id)}
+                  >
+                    <Icon size={18} />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </>
+          )}
+
+          {webItems.length > 0 && (
+            <>
+              <div className="sidebar-section-label">Sitio Web y Contenido</div>
+              {webItems.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`nav-item ${active === item.id ? 'active' : ''}`}
+                    onClick={() => handleSelect(item.id)}
+                  >
+                    <Icon size={18} />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </>
+          )}
 
           {adminItems.length > 0 && (
             <>

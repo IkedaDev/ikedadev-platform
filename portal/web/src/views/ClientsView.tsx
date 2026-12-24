@@ -49,6 +49,7 @@ import {
   StatusBadge,
   Textarea,
   formatDateTime,
+  Tabs,
   formatMoney,
   useDrawer,
   useModal,
@@ -674,26 +675,16 @@ function CustomizeClientSchemaDrawer({
 
   return (
     <div className="stack-md">
-      <div className="tabs" role="tablist" aria-label="Personalización de ficha de clientes">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'fields'}
-          className={`tab-btn ${tab === 'fields' ? 'active' : ''}`}
-          onClick={() => setTab('fields')}
-        >
-          Campos personalizados
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'tags'}
-          className={`tab-btn ${tab === 'tags' ? 'active' : ''}`}
-          onClick={() => setTab('tags')}
-        >
-          Etiquetas
-        </button>
-      </div>
+      <Tabs<'fields' | 'tags'>
+        variant="segmented"
+        ariaLabel="Personalización de ficha de clientes"
+        value={tab}
+        onChange={setTab}
+        items={[
+          { id: 'fields', label: 'Campos personalizados' },
+          { id: 'tags', label: 'Etiquetas' },
+        ]}
+      />
 
       {tab === 'fields' ? (
         <CustomFieldsTab initialFields={initialFields} onUpdated={onFieldsUpdated} />

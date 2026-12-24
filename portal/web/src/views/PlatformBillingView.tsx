@@ -25,6 +25,7 @@ import {
   DataTable,
   StatCard,
   StatusBadge,
+  Tabs,
   formatDateTime,
   useDrawer,
   useToast,
@@ -396,28 +397,26 @@ export function PlatformBillingView() {
         />
       </div>
 
-      <div className="platform-tabs" role="tablist" aria-label="Vistas de facturación SaaS">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'subscriptions'}
-          className={`platform-tab-btn ${tab === 'subscriptions' ? 'is-active' : ''}`}
-          onClick={() => setTab('subscriptions')}
-        >
-          <Building2 size={14} />
-          <span>Estado por Negocio ({overview?.items.length ?? 0})</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'invoices'}
-          className={`platform-tab-btn ${tab === 'invoices' ? 'is-active' : ''}`}
-          onClick={() => setTab('invoices')}
-        >
-          <Receipt size={14} />
-          <span>Facturas SaaS ({overview?.invoices.length ?? 0})</span>
-        </button>
-      </div>
+      <Tabs<'subscriptions' | 'invoices'>
+        variant="underline"
+        ariaLabel="Vistas de facturación SaaS"
+        value={tab}
+        onChange={setTab}
+        items={[
+          {
+            id: 'subscriptions',
+            label: 'Estado por Negocio',
+            icon: <Building2 size={15} />,
+            badge: overview?.items.length ?? 0,
+          },
+          {
+            id: 'invoices',
+            label: 'Facturas SaaS',
+            icon: <Receipt size={15} />,
+            badge: overview?.invoices.length ?? 0,
+          },
+        ]}
+      />
 
       {tab === 'subscriptions' && (
         <DataTable

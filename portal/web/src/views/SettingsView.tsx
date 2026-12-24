@@ -144,8 +144,14 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
   const [branding, setBranding] = useState<TenantBranding>({ ...settings.branding });
   const [locale, setLocale] = useState<TenantLocale>({ ...settings.locale });
   const [features, setFeatures] = useState<TenantFeatures>({ ...settings.features });
+  const [isDirty, setIsDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
+
+  const markDirty = (nextDirty: boolean) => {
+    setIsDirty(nextDirty);
+    onDirtyChange?.(nextDirty);
+  };
 
   const canDropBrandingLogo = canEditSettings && canWriteMediaContext('branding');
 
@@ -187,6 +193,7 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
       setBranding({ ...settings.branding });
       setLocale({ ...settings.locale });
       setFeatures({ ...settings.features });
+      setIsDirty(false);
       onDirtyChange?.(false);
     }
   }, [isLoading, settings, onDirtyChange]);
@@ -212,7 +219,7 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
     const next = { ...branding, [key]: value };
     setBranding(next);
     applyPreview(next);
-    onDirtyChange?.(true);
+    markDirty(true);
   };
 
   const applyPalette = (primaryColor: string, accentColor: string) => {
@@ -220,15 +227,24 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
     const next = { ...branding, primaryColor, accentColor };
     setBranding(next);
     applyPreview(next);
-    onDirtyChange?.(true);
+    markDirty(true);
   };
 
   const handleResetKropy = () => {
     const defaults = { ...KROPY_DEFAULT_BRANDING };
     setBranding(defaults);
     resetToKropy();
-    onDirtyChange?.(true);
+    markDirty(true);
     toast.info('Vista previa restaurada al estilo Kropy. Guarda para aplicar los cambios.');
+  };
+
+  const handleDiscardChanges = () => {
+    setBranding({ ...settings.branding });
+    setLocale({ ...settings.locale });
+    setFeatures({ ...settings.features });
+    applyPreview(null);
+    markDirty(false);
+    toast.info('Cambios descartados.');
   };
 
   const handleToggleFeature = (key: keyof TenantFeatures) => {
@@ -243,7 +259,7 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
         [key]: !currentlyOn,
       };
     });
-    onDirtyChange?.(true);
+    markDirty(true);
   };
 
   const handleCopyAccessLink = async () => {
@@ -298,7 +314,7 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
       setBranding({ ...updated.branding });
       setLocale({ ...updated.locale });
       setFeatures({ ...updated.features });
-      onDirtyChange?.(false);
+      markDirty(false);
       toast.success('Ajustes del negocio guardados correctamente.');
     } catch (err) {
       if (!(err instanceof BffApiError && err.notified)) {
@@ -730,6 +746,35 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
           </p>
         </div>
       </div>
+
+      {isDirty && canEditSettings && (
+        <div className="sticky-save-bar" role="status" aria-live="polite">
+          <div className="sticky-save-bar-info">
+            <span className="sticky-save-bar-dot" aria-hidden="true" />
+            <span className="text-sm font-medium">Tienes cambios sin guardar en los ajustes.</span>
+          </div>
+          <div className="row-xs">
+            <Button
+              variant="secondary"
+              size="sm"
+              type="button"
+              onClick={handleDiscardChanges}
+              disabled={saving}
+            >
+              Descartar
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              type="submit"
+              icon={<Save size={14} />}
+              isLoading={saving}
+            >
+              Guardar cambios
+            </Button>
+          </div>
+        </div>
+      )}
     </form>
   );
 }

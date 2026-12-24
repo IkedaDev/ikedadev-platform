@@ -1671,3 +1671,56 @@ export interface OfferRedemption {
   metadata: Record<string, unknown>;
   created_at: string;
 }
+
+export type PublishHookModule = 'content' | 'catalog' | 'offers';
+
+export interface ModulePublishSummary {
+  module: PublishHookModule;
+  enabled: boolean;
+  canRead: boolean;
+  canWrite: boolean;
+  canFlush: boolean;
+  available_events: string[];
+  hooks: PublishWebhook[];
+  pending_changes_count: number;
+  error?: string;
+}
+
+export interface PublishHooksSummaryResponse {
+  total_pending_changes: number;
+  earliest_pending_since: string | null;
+  modules: Record<PublishHookModule, ModulePublishSummary>;
+}
+
+export interface SyncPublishHooksPayload {
+  name: string;
+  target_url: string;
+  trigger_mode: 'DEBOUNCED' | 'MANUAL';
+  cooldown_seconds: number;
+  is_active: boolean;
+  modules: Array<{
+    module: PublishHookModule;
+    events: string[];
+  }>;
+}
+
+export interface SyncPublishHooksResult {
+  results: Array<{
+    module: PublishHookModule;
+    ok: boolean;
+    action?: 'created' | 'updated';
+    webhook?: PublishWebhook;
+    error?: string;
+  }>;
+}
+
+export interface FlushPublishHooksResult {
+  total_flushed: number;
+  results: Array<{
+    module: PublishHookModule;
+    ok: boolean;
+    skipped: boolean;
+    summary?: WebhookFlushSummary;
+    error?: string;
+  }>;
+}

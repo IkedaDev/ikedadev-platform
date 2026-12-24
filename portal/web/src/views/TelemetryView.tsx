@@ -21,6 +21,7 @@ import {
   Skeleton,
   StatCard,
   StatusBadge,
+  Tabs,
   formatDateTime,
   type DataTableColumn,
 } from '../ui';
@@ -250,18 +251,17 @@ export function TelemetryView() {
         </div>
 
         <div className="page-actions">
-          <div className="tabs">
-            {(['24h', '7d', '30d'] as DateRangeOption[]).map((opt) => (
-              <button
-                key={opt}
-                type="button"
-                className={`tab-btn ${range === opt ? 'active' : ''}`}
-                onClick={() => handleRangeChange(opt)}
-              >
-                {RANGE_LABELS[opt]}
-              </button>
-            ))}
-          </div>
+          <Tabs<DateRangeOption>
+            variant="segmented"
+            size="sm"
+            ariaLabel="Rango de fechas"
+            value={range}
+            onChange={handleRangeChange}
+            items={(['24h', '7d', '30d'] as DateRangeOption[]).map((opt) => ({
+              id: opt,
+              label: RANGE_LABELS[opt],
+            }))}
+          />
 
           <Button
             variant="secondary"
@@ -386,18 +386,17 @@ export function TelemetryView() {
           rowKey={(ev) => ev.id}
           isLoading={eventsLoading}
           toolbar={
-            <div className="tabs">
-              {(['ALL', 'TRACKING', 'AUDIT'] as KindFilter[]).map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  className={`tab-btn ${kindFilter === k ? 'active' : ''}`}
-                  onClick={() => handleKindChange(k)}
-                >
-                  {KIND_TAB_LABELS[k]}
-                </button>
-              ))}
-            </div>
+            <Tabs<KindFilter>
+              variant="segmented"
+              size="sm"
+              ariaLabel="Tipo de actividad"
+              value={kindFilter}
+              onChange={handleKindChange}
+              items={(['ALL', 'TRACKING', 'AUDIT'] as KindFilter[]).map((k) => ({
+                id: k,
+                label: KIND_TAB_LABELS[k],
+              }))}
+            />
           }
           page={pagination?.page ?? page}
           totalPages={pagination?.total_pages ?? 1}
