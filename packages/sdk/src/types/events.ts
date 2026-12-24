@@ -95,6 +95,7 @@ export interface Calendar {
   working_hours: WorkingHoursMap | Record<string, unknown> | null;
   created_at: string;
   updated_at: string;
+  deleted_at?: string | null;
 }
 
 export type CalendarEventStatus = 'CONFIRMED' | 'TENTATIVE' | 'CANCELLED';
@@ -106,6 +107,7 @@ export interface CreateCalendarEventPayload {
   ends_at: string;
   description?: string | null;
   timezone?: string;
+  rrule?: string | null;
   status?: CalendarEventStatus;
   external_resource_id?: string | null;
   metadata?: Record<string, unknown>;

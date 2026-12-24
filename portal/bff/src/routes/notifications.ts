@@ -10,6 +10,7 @@ import {
 import { notificationsClient } from '../clients/notificationsClient.js';
 import { telemetryClient } from '../clients/telemetryClient.js';
 import { getAuthRequestContext as getCtx } from '../middleware/auth.js';
+import { isValidUuid } from '../utils/validation.js';
 
 const upsertConfigSchema = z.object({
   provider: z.enum(['RESEND', 'POSTMARK', 'SMTP']),
@@ -28,7 +29,6 @@ const upsertConfigSchema = z.object({
   smtp_tls_mode: z.enum(['STARTTLS', 'TLS', 'NONE']).optional().nullable(),
   smtp_username: z.string().trim().max(255).optional().nullable(),
   postmark_message_stream: z.string().trim().max(100).optional().nullable(),
-  api_base_url: z.string().trim().url().optional().or(z.literal('')).nullable(),
   api_key: z.string().trim().optional().nullable(),
   server_token: z.string().trim().optional().nullable(),
   smtp_password: z.string().optional().nullable(),
@@ -201,6 +201,13 @@ notificationsRoutes.patch('/templates/:id', async (c) => {
   if (!canManageNotificationsConfig(ctx.roles)) {
     return forbiddenResponse(c, 'Se requiere permiso notifications:config:write o tenant:admin.');
   }
+  const id = c.req.param('id');
+  if (!isValidUuid(id)) {
+    return c.json(
+      { success: false, code: 'VALIDATION_ERROR', message: 'id debe ser un UUID válido' },
+      422,
+    );
+  }
   const raw = await c.req.json().catch(() => null);
   const parsed = updateTemplateSchema.safeParse(raw);
   if (!parsed.success) {
@@ -214,7 +221,7 @@ notificationsRoutes.patch('/templates/:id', async (c) => {
       422,
     );
   }
-  const updated = await notificationsClient.updateTemplate(c.req.param('id'), parsed.data, ctx);
+  const updated = await notificationsClient.updateTemplate(id, parsed.data, ctx);
   return c.json({ success: true, data: updated });
 });
 
@@ -223,7 +230,14 @@ notificationsRoutes.delete('/templates/:id', async (c) => {
   if (!canManageNotificationsConfig(ctx.roles)) {
     return forbiddenResponse(c, 'Se requiere permiso notifications:config:write o tenant:admin.');
   }
-  await notificationsClient.deleteTemplate(c.req.param('id'), ctx);
+  const id = c.req.param('id');
+  if (!isValidUuid(id)) {
+    return c.json(
+      { success: false, code: 'VALIDATION_ERROR', message: 'id debe ser un UUID válido' },
+      422,
+    );
+  }
+  await notificationsClient.deleteTemplate(id, ctx);
   return c.body(null, 204);
 });
 

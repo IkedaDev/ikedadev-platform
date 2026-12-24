@@ -24,29 +24,10 @@ import { telemetryClient } from '../clients/telemetryClient.js';
 import { getAuthRequestContext as getCtx } from '../middleware/auth.js';
 import type { ArticleStatus, Criteria, GalleryStatus, SectionStatus } from '../types/platform.js';
 
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function isValidUuid(value: string): boolean {
-  return UUID_REGEX.test(value);
-}
+import { isSafeImageUrl, isValidUuid } from '../utils/validation.js';
 
 function isSafeGalleryUrl(raw: string): boolean {
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 2048 || trimmed.startsWith('//')) {
-    return false;
-  }
-  const allowHttp =
-    process.env.ALLOW_INSECURE_HTTP_URLS === 'true' ||
-    process.env.ALLOW_INSECURE_HTTP_URLS === '1';
-  try {
-    const parsed = new URL(trimmed);
-    if (!parsed.hostname) return false;
-    if (parsed.protocol === 'https:') return true;
-    if (parsed.protocol === 'http:' && allowHttp) return true;
-    return false;
-  } catch {
-    return false;
-  }
+  return isSafeImageUrl(raw, 2048);
 }
 
 const articleSeoSchema = z.object({

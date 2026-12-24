@@ -409,25 +409,7 @@
   width: 14px;
   height: 14px;
   border-radius: var(--radius-pill);
-  border: 1px solid rgba(0, 0, 0, 0.12);
-}
-
-/* Visual Key-Value Custom Fields Editor (ClientsView) */
-.kv-editor {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px;
-  border-radius: var(--radius-panel);
-  background-color: var(--color-bg-subtle);
-  border: 1px solid var(--color-border);
-}
-
-.kv-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
-  gap: 8px;
-  align-items: center;
+  border: 1px solid var(--color-subtle-border);
 }
 
 /* Activity Timeline (Client 360 Drawer) */
@@ -473,40 +455,6 @@
 /* ============================================================================
    Content CMS (Headless Blog, TipTap Visual Editor & Media Library)
    ============================================================================ */
-
-.content-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  border-bottom: 1px solid var(--color-border);
-  padding-bottom: 10px;
-}
-
-.content-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 8px 14px;
-  border-radius: var(--radius-pill);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--color-text-muted);
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
-}
-
-.content-tab:hover {
-  background: var(--color-bg-subtle);
-  color: var(--color-text);
-}
-
-.content-tab.is-active {
-  background: var(--color-primary-soft);
-  color: var(--color-primary);
-  border-color: color-mix(in srgb, var(--color-primary) 28%, transparent);
-}
 
 .content-two-col {
   display: grid;
@@ -1143,52 +1091,6 @@
   text-align: left;
 }
 
-.platform-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  border-bottom: 1px solid var(--color-border);
-  padding-bottom: 10px;
-}
-
-.platform-tab-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 12px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-input);
-  background: transparent;
-  color: var(--color-text-muted);
-  font-size: 13.5px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease;
-}
-
-.platform-tab-btn:hover {
-  background-color: var(--color-bg-subtle);
-  color: var(--color-text);
-}
-
-.platform-tab-btn.is-active {
-  background-color: var(--color-primary-soft);
-  color: var(--color-primary);
-  border-color: var(--color-primary);
-}
-
-.platform-status-box {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px;
-  padding: 16px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-input);
-  background-color: var(--color-bg-subtle);
-}
-
 .platform-inline-card {
   padding: 16px;
   border: 1px solid var(--color-border);
@@ -1297,63 +1199,6 @@
   display: flex;
   align-items: center;
   gap: 10px;
-}
-
-.platform-detail-tabs {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 6px;
-  border-radius: var(--radius-panel);
-  background-color: var(--color-surface);
-  border: 1px solid var(--color-border);
-  box-shadow: var(--shadow-card);
-}
-
-.platform-detail-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 8px 14px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-input);
-  background: transparent;
-  color: var(--color-text-muted);
-  font-size: 13.5px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
-}
-
-.platform-detail-tab:hover {
-  background-color: var(--color-bg-subtle);
-  color: var(--color-text);
-}
-
-.platform-detail-tab.is-active {
-  background-color: var(--color-primary-soft);
-  color: var(--color-primary);
-  border-color: color-mix(in srgb, var(--color-primary) 35%, transparent);
-}
-
-.platform-detail-tab-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 6px;
-  border-radius: var(--radius-pill);
-  background-color: var(--color-bg-subtle);
-  color: var(--color-text-muted);
-  font-size: 11px;
-  font-weight: 700;
-}
-
-.platform-detail-tab.is-active .platform-detail-tab-badge {
-  background-color: var(--color-surface);
-  color: var(--color-primary);
 }
 
 .platform-toggle-grid-wide {

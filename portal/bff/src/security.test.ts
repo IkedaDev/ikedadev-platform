@@ -5898,3 +5898,77 @@ describe('[BFF-PUBLISH-HUB] Unified Publish Hooks Aggregator (/api/publish-hooks
     assert.deepEqual(actions, ['content:flush']);
   });
 });
+
+describe('[PASADA-2] BFF RBAC Alignment, UUID Validation, and Disabled Bookings Contract', () => {
+  it('denies crm:read, catalog:read, and content:webhooks:read to a user with only content:blog:read', async () => {
+    const perms = await import('./auth/permissions.js');
+    const blogOnly = ['content:blog:read'];
+    assert.equal(perms.canReadCrm(blogOnly), false);
+    assert.equal(perms.canReadCatalog(blogOnly), false);
+    assert.equal(perms.canReadContentWebhooks(blogOnly), false);
+    assert.equal(perms.canReadContentWebhooks(['content:read']), false);
+    assert.equal(perms.canReadContentWebhooks(['content:webhooks:read']), true);
+    assert.equal(perms.canReadCrm(['crm:read']), true);
+    assert.equal(perms.canReadCatalog(['catalog:read']), true);
+  });
+
+  it('rejects non-UUID :id with 422 on PATCH and DELETE /api/notifications/templates/:id', async () => {
+    const { notificationsRoutes } = await import('./routes/notifications.js');
+    const app = new Hono();
+    app.use('/api/notifications/*', async (c, next) => {
+      c.set('tenantId' as never, TENANT_A_ID as never);
+      c.set('actorId' as never, TENANT_A_ID as never);
+      c.set('requestId' as never, 'req-notif-uuid' as never);
+      c.set('roles' as never, ['tenant:admin'] as never);
+      c.set('features' as never, ['notifications'] as never);
+      c.set('authorization' as never, 'Bearer jwt' as never);
+      await next();
+    });
+    app.route('/api/notifications', notificationsRoutes);
+
+    const patchRes = await app.request('/api/notifications/templates/not-a-uuid', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Updated' }),
+    });
+    assert.equal(patchRes.status, 422);
+
+    const delRes = await app.request('/api/notifications/templates/not-a-uuid', {
+      method: 'DELETE',
+    });
+    assert.equal(delRes.status, 422);
+  });
+
+  it('returns { summary, upcoming: [], recent: [] } object shape on GET /api/clients/:id/bookings when bookings feature is disabled', async () => {
+    const app = new Hono();
+    app.use('/api/clients/*', async (c, next) => {
+      c.set('tenantId' as never, TENANT_A_ID as never);
+      c.set('actorId' as never, TENANT_A_ID as never);
+      c.set('requestId' as never, 'req-client-bookings' as never);
+      c.set('roles' as never, ['tenant:admin'] as never);
+      c.set('features' as never, ['crm'] as never);
+      c.set('authorization' as never, 'Bearer jwt' as never);
+      await next();
+    });
+    app.route('/api/clients', clientsRoutes);
+
+    const res = await app.request(`/api/clients/${TENANT_A_ID}/bookings`);
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as {
+      success: boolean;
+      data: { summary: { total: number }; upcoming: unknown[]; recent: unknown[] };
+    };
+    assert.equal(body.success, true);
+    assert.equal(body.data.summary.total, 0);
+    assert.deepEqual(body.data.upcoming, []);
+    assert.deepEqual(body.data.recent, []);
+  });
+
+  it('validates image URLs safely via shared isSafeImageUrl helper', async () => {
+    const { isSafeImageUrl } = await import('./utils/validation.js');
+    assert.equal(isSafeImageUrl('https://cdn.kropy.cl/img.webp'), true);
+    assert.equal(isSafeImageUrl('javascript:alert(1)'), false);
+    assert.equal(isSafeImageUrl('//evil.com/img.png'), false);
+    assert.equal(isSafeImageUrl('https://cdn.kropy.cl/a\nb.png'), false);
+  });
+});

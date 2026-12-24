@@ -58,13 +58,6 @@ export const mediaClient = {
     });
   },
 
-  search(criteria: Criteria, ctx?: RequestContext): Promise<PaginatedApiResponse<MediaAsset>> {
-    return http.request<PaginatedApiResponse<MediaAsset>>('POST', '/v1/media/search', {
-      body: criteria,
-      ctx,
-    });
-  },
-
   getQuota(ctx?: RequestContext): Promise<MediaQuotaUsage> {
     return http.requestData<MediaQuotaUsage>('GET', '/v1/media/quota', { ctx });
   },

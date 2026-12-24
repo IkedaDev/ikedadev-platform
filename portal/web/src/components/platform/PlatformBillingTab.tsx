@@ -31,6 +31,7 @@ import {
   useToast,
   type StatusTone,
 } from '../../ui';
+import { sanitizeExternalHref } from '../../utils/url';
 
 const STATUS_META: Record<PlatformSubscriptionStatus, { label: string; tone: StatusTone }> = {
   TRIALING: { label: 'Prueba (TRIALING)', tone: 'blue' },
@@ -717,15 +718,17 @@ export function PlatformBillingTab({ tenant, onDirtyChange }: PlatformBillingTab
                 >
                   {copiedRecurringUrl ? 'Copiado' : 'Copiar'}
                 </Button>
-                <a
-                  href={recurringResult.checkout_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="btn btn-primary btn-sm"
-                >
-                  <ExternalLink size={14} />
-                  <span>Abrir</span>
-                </a>
+                {sanitizeExternalHref(recurringResult.checkout_url) && (
+                  <a
+                    href={sanitizeExternalHref(recurringResult.checkout_url) ?? undefined}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn btn-primary btn-sm"
+                  >
+                    <ExternalLink size={14} />
+                    <span>Abrir</span>
+                  </a>
+                )}
               </div>
             </div>
           )}
@@ -777,15 +780,19 @@ export function PlatformBillingTab({ tenant, onDirtyChange }: PlatformBillingTab
                     >
                       {copiedCheckoutUrl ? 'Copiado' : 'Copiar'}
                     </Button>
-                    <a
-                      href={checkoutResult.transaction.checkout_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="btn btn-primary btn-sm"
-                    >
-                      <ExternalLink size={14} />
-                      <span>Abrir</span>
-                    </a>
+                    {sanitizeExternalHref(checkoutResult.transaction.checkout_url) && (
+                      <a
+                        href={
+                          sanitizeExternalHref(checkoutResult.transaction.checkout_url) ?? undefined
+                        }
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="btn btn-primary btn-sm"
+                      >
+                        <ExternalLink size={14} />
+                        <span>Abrir</span>
+                      </a>
+                    )}
                   </div>
                 </div>
               )}

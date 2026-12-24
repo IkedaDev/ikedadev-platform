@@ -12,11 +12,13 @@ ikedadev-platform/
 ├── docker-compose.yml                   # Entorno local por perfiles (postgres, apis, full, observability)
 ├── docker-compose.lite.yml              # Modo Lite (< 1 GB RAM): Postgres 17 + ikeda-monolith + portal-bff
 ├── crates/
-│   └── ikeda-core/                      # Librería compartida por los 9 microservicios
+│   └── ikeda-core/                      # Librería compartida por los 11 microservicios
 │       ├── response/                    # ApiResponse<T>, PaginatedApiResponse<T>, PaginationMeta
 │       ├── error/                       # AppError mapeado a HTTP con enmascaramiento seguro en 500
 │       ├── tenant/                      # TenantContext, Extractor Axum (JWT JWKS + CachedApiKeyValidator)
 │       ├── criteria/                    # Criteria Pattern (AND/OR recursivo) + sqlx_builder (feature `sqlx`)
+│       ├── crypto.rs                    # AesGcmSecretCipher (AES-256-GCM para billing-api y notifications-api)
+│       ├── db.rs / etag.rs              # Pool PostgreSQL (create_pool, begin_tenant_tx) y helpers ETag
 │       ├── money.rs                     # Multi-moneda ISO 4217 (CurrencyCode) y aritmética entera i128 (impuestos/descuentos)
 │       └── observability/               # init_tracing (JSON/pretty), http_trace_layer y request_id_layer (X-Request-Id)
 ├── services/
@@ -30,17 +32,16 @@ ikedadev-platform/
 │   ├── content-api/                     # Headless CMS multi-tenant (TipTap JSON/HTML, SSR+SSG, Deploy Hooks)
 │   ├── media-api/                       # Servicio transversal de medios multi-tenant (Cloudflare R2/BYOS, cuotas, RLS)
 │   ├── billing-api/                     # Cobros multi-pasarela (Mercado Pago/Manual), suscripciones, multi-moneda y RLS
-│   └── notifications-api/               # Notificaciones agnósticas (v1 Email: Resend/Postmark/SMTP), AES-256-GCM, idempotencia y RLS
+│   ├── notifications-api/               # Notificaciones agnósticas (v1 Email: Resend/Postmark/SMTP), AES-256-GCM, idempotencia y RLS
+│   └── offers-api/                      # Promociones, cupones, horarios Happy Hour, evaluación de descuentos, canjes y Deploy Hooks
 ├── deploy/
-│   ├── observability/                   # Stack opcional local/K3s: Grafana Loki, Promtail y Grafana pre-aprovisionado
-│   ├── k8s/base/                        # Manifiestos Kustomize genéricos (Deployment, Service, ConfigMap)
-│   └── argo/workflow-template.yaml      # Plantilla declarativa para Argo Workflows
+│   └── observability/                   # Stack opcional local/K3s: Grafana Loki, Promtail y Grafana pre-aprovisionado
 ├── scripts/
-│   ├── init-databases.sh                # Crea las 9 DBs, aplica migraciones y siembra tenant/key local
+│   ├── init-databases.sh                # Crea las 11 DBs, aplica migraciones y siembra tenant/key local
 │   ├── test-api.sh / test-api.ps1       # Scripts de smoke test local
 ├── docs/
 │   ├── hosting-k3s-argocd.md            # Guía operativa de hosting en K3s con ArgoCD (multi-stage QA/Prod)
-│   ├── ikeda-api-contract.md            # Contrato oficial de APIs, DTOs y 29 scopes
+│   ├── ikeda-api-contract.md            # Contrato oficial de APIs, DTOs y 40 scopes
 │   ├── monolith-lite-and-custom-builds.md # Guía de builds Lite/Full/Custom del monolito
 │   └── platform-documentation.html      # Documentación técnica interactiva de la plataforma
 ├── packages/
@@ -50,10 +51,12 @@ ikedadev-platform/
 │   ├── bff/                             # Backend-for-Frontend con sesiones HttpOnly, /api/settings, X-Request-Id y AUDIT
 │   └── web/                             # SPA administrativa en React 19 + TypeScript + Vite (Cloudflare Pages)
 └── .github/workflows/
-    ├── ci.yml                           # Quality Gate del workspace (fmt, clippy -D warnings, tests)
+    ├── ci.yml                           # Quality Gate del workspace en PRs a main (fmt, clippy -D warnings, tests)
+    ├── _dockerhub-publish.yml           # Workflow reusable multi-arch (linux/amd64, linux/arm64) + GitOps ikedadev-infra
     ├── ikeda-monolith-dockerhub.yml     # Build OCI multi-arch (cargo-chef) y push a Docker Hub
     ├── portal-bff-dockerhub.yml         # Build Node 22 Alpine de portal/bff y push a Docker Hub
     ├── platform-billing-cron.yml        # Cron diario de facturación SaaS (process-due + notify-expiring)
+    ├── demo-site-ci.yml                 # Validación de ejemplo Astro SSG contra @ikedadev/sdk
     └── sdk-ts.yml                       # Pipeline del SDK oficial TypeScript (@ikedadev/sdk)
 ```
 
@@ -73,8 +76,9 @@ ikedadev-platform/
 | **`media-api`** | `8087` | `media_db` | `http://localhost:8087/swagger-ui` | `http://localhost:8087/openapi.json` | `http://localhost:8087/health` |
 | **`billing-api`** | `8088` | `billing_db` | `http://localhost:8088/swagger-ui` | `http://localhost:8088/openapi.json` | `http://localhost:8088/health` |
 | **`notifications-api`** | `8089` | `notifications_db` | `http://localhost:8089/swagger-ui` | `http://localhost:8089/openapi.json` | `http://localhost:8089/health` |
+| **`offers-api`** | `8090` | `offers_db` | `http://localhost:8090/swagger-ui` | `http://localhost:8090/openapi.json` | `http://localhost:8090/health` |
 | **Monolito Lite (`ikeda-monolith`)** | `8080` | Multi-DB (`lite` / `full`) | `/identity/.well-known/jwks.json` | `/<mod>/swagger-ui` | `http://localhost:8080/health` · `/ready` |
-| **PostgreSQL 17** | `5432` | Multi-DB (`events_db`, `crm_db`, `identity_db`, `catalog_db`, `bookings_db`, `telemetry_db`, `content_db`, `media_db`, `billing_db`, `notifications_db`) | — | — | `pg_isready` |
+| **PostgreSQL 17** | `5432` | Multi-DB (`events_db`, `crm_db`, `identity_db`, `catalog_db`, `bookings_db`, `telemetry_db`, `content_db`, `media_db`, `billing_db`, `notifications_db`, `offers_db`) | — | — | `pg_isready` |
 | **Grafana / Loki** *(opcional)* | `3000` / `3100` | Volumen `loki_data` | — | — | `http://localhost:3100/ready` |
 | **Portal SaaS BFF (`portal/bff`)** | `4000` | — (`SessionStore` + Auth Nativo) | — | — | `http://localhost:4000/health` |
 | **Portal SaaS Web (`portal/web`)** | `5173` | — | — | — | `http://localhost:5173` |
@@ -104,7 +108,7 @@ const hero = sections.find((s: { section_key: string }) => s.section_key === 'he
 
 ## 🔒 Aislamiento Multi-Tenant y Seguridad
 
-Todas las tablas de negocio en los 9 servicios aplican **RLS estricto** basado en la variable de sesión transaccional `app.current_tenant`:
+Todas las tablas de negocio en los 11 servicios aplican **RLS estricto** basado en la variable de sesión transaccional `app.current_tenant`:
 
 ```sql
 ALTER TABLE <tabla> ENABLE ROW LEVEL SECURITY;
@@ -117,7 +121,7 @@ CREATE POLICY tenant_isolation_<tabla> ON <tabla>
 ```
 
 - Cada repositorio SQLx abre una transacción mediante `begin_tenant_tx(pool, tenant_id)` ejecutando `SELECT set_config('app.current_tenant', $1, true);` (local a la transacción, seguro con connection poolers como PgBouncer/Neon).
-- `events-api`, `crm-api`, `catalog-api`, `bookings-api`, `telemetry-api`, `content-api`, `media-api` y `billing-api` validan `X-Api-Key` contra `IDENTITY_DATABASE_URL` mediante la función `SECURITY DEFINER` `authenticate_api_key($1)` envuelta en `CachedApiKeyValidator` (con fallback a `DATABASE_URL` solo para pruebas locales aisladas).
+- `events-api`, `crm-api`, `catalog-api`, `bookings-api`, `telemetry-api`, `content-api`, `media-api`, `billing-api`, `notifications-api` y `offers-api` validan `X-Api-Key` contra `IDENTITY_DATABASE_URL` mediante la función `SECURITY DEFINER` `authenticate_api_key($1)` envuelta en `CachedApiKeyValidator` (con fallback a `DATABASE_URL` solo para pruebas locales aisladas).
 - El traductor de `Criteria` a SQLx (`ikeda-core` con feature `sqlx`) valida todos los campos contra una whitelist por entidad, escapa wildcards `ILIKE` (`ESCAPE '\'`), limita la profundidad de anidamiento y usa parámetros vinculados (`push_bind`).
 - El feature flag `dev-auth` está **deshabilitado por defecto** en todos los `Cargo.toml` y `Dockerfile`.
 
@@ -140,6 +144,8 @@ La plataforma desacopla el **servicio técnico (API)** del **módulo comercial (
 | **`bookings-api`** | `bookings` | Reservas | `bookings:read`, `bookings:write` | `tenant:admin` / `platform:admin` |
 | **`telemetry-api`** | `telemetry` | Tracking, Auditoría y Métricas | `telemetry:read`, `telemetry:write` | `tenant:admin` / `platform:admin` |
 | **`billing-api`** | `billing` | Facturas, Planes, Suscripciones y Pasarelas | `billing:read`, `billing:write`, `billing:refund`, `billing:gateways:write` | `tenant:admin` / `platform:admin` |
+| **`notifications-api`** | `notifications` | Proveedores de Correo, Plantillas y Envíos | `notifications:read`, `notifications:send`, `notifications:config:write` | `tenant:admin` / `platform:admin` |
+| **`offers-api`** | `offers` | Promociones, Cupones, Happy Hour, Canjes y Deploy Hooks | `offers:read`, `offers:write`, `offers:redeem`, `offers:webhooks:read`, `offers:webhooks:write` | `tenant:admin` / `platform:admin` |
 | **`identity-api`** | — | Usuarios y API Keys del Tenant | `identity:read`, `identity:write` | Nunca permite escalar a `tenant:admin`, `platform:admin` ni `*` |
 
 ---
@@ -158,10 +164,10 @@ docker compose -f docker-compose.lite.yml up -d --build
 # Opcionalmente con módulos custom o Full (en PowerShell usar $env:IKEDA_FEATURES="full"):
 IKEDA_FEATURES="full" docker compose -f docker-compose.lite.yml up -d --build
 
-# 3. PostgreSQL + los 9 microservicios Rust compilados en contenedor
+# 3. PostgreSQL + los 11 microservicios Rust compilados en contenedor
 docker compose --profile apis up -d
 
-# 4. Stack completo (PostgreSQL + los 9 microservicios Rust)
+# 4. Stack completo (PostgreSQL + los 11 microservicios Rust)
 docker compose --profile full up -d
 
 # 5. Stack completo + observabilidad local opcional (Loki :3100 + Promtail + Grafana :3000)
@@ -229,9 +235,10 @@ cd portal/web && npx tsc --noEmit && npm run build
 
 Los workflows en `.github/workflows/` operan de forma independiente con filtros `paths:`:
 
-1. **[`ci.yml`](.github/workflows/ci.yml):** Quality Gate en PRs y pushes a `main`/`develop` (`cargo fmt`, `cargo clippy -D warnings`, `cargo test --workspace --lib`).
-2. **[`ikeda-monolith-dockerhub.yml`](.github/workflows/ikeda-monolith-dockerhub.yml) y [`portal-bff-dockerhub.yml`](.github/workflows/portal-bff-dockerhub.yml):** Construyen imágenes multi-arquitectura (`cargo-chef` / Node 22 Alpine) y las publican en Docker Hub para despliegue continuo en K3s + ArgoCD ([`deploy/k8s/base`](deploy/k8s/base), [`docs/hosting-k3s-argocd.md`](docs/hosting-k3s-argocd.md)). El frontend `portal/web` se despliega en Cloudflare Pages.
+1. **[`ci.yml`](.github/workflows/ci.yml):** Quality Gate en `pull_request` hacia `main` y `workflow_dispatch` (`cargo fmt`, `cargo clippy -D warnings`, `cargo test --workspace --lib`, BFF y Web).
+2. **[`ikeda-monolith-dockerhub.yml`](.github/workflows/ikeda-monolith-dockerhub.yml) y [`portal-bff-dockerhub.yml`](.github/workflows/portal-bff-dockerhub.yml):** Construyen imágenes multi-arquitectura (`cargo-chef` / Node 22 Alpine) y las publican en Docker Hub para despliegue continuo en K3s + ArgoCD vía `ikedadev-infra` ([`docs/hosting-k3s-argocd.md`](docs/hosting-k3s-argocd.md)). El frontend `portal/web` se despliega en Cloudflare Pages.
 3. **[`platform-billing-cron.yml`](.github/workflows/platform-billing-cron.yml):** Evalúa suscripciones SaaS vencidas (`process-due`) y dispara recordatorios de próximo vencimiento (`notify-expiring`).
+4. **[`sdk-ts.yml`](.github/workflows/sdk-ts.yml) y [`demo-site-ci.yml`](.github/workflows/demo-site-ci.yml):** Validación y publicación del SDK oficial `@ikedadev/sdk` y verificación del sitio de ejemplo Astro SSG.
 
 ---
 

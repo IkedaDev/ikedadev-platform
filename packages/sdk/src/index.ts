@@ -159,7 +159,14 @@ export type {
   CreateBookingPayload,
 } from './types/bookings.js';
 
-export type { ListMediaParams, MediaAsset, MediaContext, MediaStatus } from './types/media.js';
+export type {
+  AssetKind,
+  ListMediaParams,
+  MediaAsset,
+  MediaContext,
+  MediaStatus,
+  MediaVisibility,
+} from './types/media.js';
 
 export type {
   ActiveOffersConditionalResult,

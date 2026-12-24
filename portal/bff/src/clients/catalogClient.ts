@@ -57,10 +57,6 @@ export const catalogClient = {
     });
   },
 
-  getItem(id: string, ctx?: RequestContext): Promise<CatalogItem> {
-    return http.requestData<CatalogItem>('GET', `/v1/items/${encodeURIComponent(id)}`, { ctx });
-  },
-
   getItemById(id: string, ctx?: RequestContext): Promise<CatalogItem> {
     return http.requestData<CatalogItem>('GET', `/v1/items/${encodeURIComponent(id)}`, { ctx });
   },

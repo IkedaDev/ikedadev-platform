@@ -45,16 +45,7 @@ const CONTENT_ALL_EVENTS = new Set<string>([
 const CATALOG_ALL_EVENTS = new Set<string>(CATALOG_EVENTS);
 const OFFERS_ALL_EVENTS = new Set<string>(OFFERS_EVENTS);
 
-function getCtx(c: Context): RequestContext {
-  return {
-    authorization: c.get('authorization'),
-    tenantId: c.get('tenantId'),
-    requestId: c.get('requestId'),
-    roles: c.get('roles'),
-    features: c.get('features'),
-    authMethod: c.get('authMethod'),
-  };
-}
+import { getAuthRequestContext as getCtx } from '../middleware/auth.js';
 
 function isPrivateOrBlockedHost(rawHostname: string): boolean {
   const host = rawHostname.trim().toLowerCase().replace(/^\[/, '').replace(/\]$/, '');

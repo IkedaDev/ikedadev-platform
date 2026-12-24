@@ -9,6 +9,16 @@ export type MediaContext = 'general' | 'branding' | 'catalog' | 'content' | 'ava
 export type MediaStatus = 'PENDING' | 'READY';
 
 /**
+ * Media asset kind (`services/media-api`).
+ */
+export type AssetKind = 'IMAGE' | 'DOCUMENT' | 'AUDIO' | 'VIDEO';
+
+/**
+ * Media asset visibility (`services/media-api`).
+ */
+export type MediaVisibility = 'PUBLIC' | 'PRIVATE';
+
+/**
  * Multi-tenant media asset (`services/media-api`).
  */
 export interface MediaAsset {
@@ -16,6 +26,8 @@ export interface MediaAsset {
   tenant_id: string;
   storage_provider: string;
   context: MediaContext;
+  asset_kind: AssetKind;
+  visibility: MediaVisibility;
   status: MediaStatus;
   file_name: string;
   storage_key: string;

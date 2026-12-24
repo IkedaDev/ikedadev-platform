@@ -300,7 +300,7 @@ pub fn has_webhooks_write(ctx: &TenantContext) -> bool {
 }
 
 /// Checks if the caller has Deploy Hooks read privileges (`content:webhooks:read`,
-/// `content:webhooks:write`, legacy `content:read`/`content:publish`, or admin).
+/// `content:webhooks:write`, legacy `content:read` for M2M API keys, `content:publish`, or admin).
 #[must_use]
 pub fn has_webhooks_read(ctx: &TenantContext) -> bool {
     has_webhooks_write(ctx)
@@ -308,7 +308,7 @@ pub fn has_webhooks_read(ctx: &TenantContext) -> bool {
         || ctx.has_scope("content:read")
 }
 
-/// Enforces Deploy Hooks read access (`blog`, `site_sections`, or `gallery` feature + `content:webhooks:read`, `content:webhooks:write`, or legacy `content:read`/`content:publish`).
+/// Enforces Deploy Hooks read access (`blog`, `site_sections`, or `gallery` feature + `content:webhooks:read`, `content:webhooks:write`, or legacy `content:publish`).
 pub fn require_webhooks_read(ctx: &TenantContext) -> Result<(), AppError> {
     ctx.require_any_feature(&["blog", "site_sections", "gallery"])?;
     if has_webhooks_read(ctx) {

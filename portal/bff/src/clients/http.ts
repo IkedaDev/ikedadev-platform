@@ -47,8 +47,8 @@ export interface ServiceRequestOptions {
   ctx?: RequestContext;
   extraHeaders?: Record<string, string>;
   /**
-   * Explicit M2M API Key override. Used ONLY by trusted server routes (e.g. `settings.ts`
-   * with `PLATFORM_ADMIN_API_KEY`) or CLI scripts (`seed.ts`).
+   * Explicit M2M API Key override. Used ONLY by trusted internal server flows
+   * (signed billing webhooks, internal cron, password reset dispatch) or CLI scripts (`seed.ts`).
    * When omitted, requests strictly forward the user's `Authorization: Bearer <jwt>`.
    */
   apiKeyOverride?: string;
@@ -101,8 +101,7 @@ export class ServiceHttpClient {
     }
 
     // Strict multi-tenant auth propagation (mutually exclusive):
-    // - Use `X-Api-Key` ONLY when an explicit `apiKeyOverride` is passed (e.g. settings.ts
-    //   with PLATFORM_ADMIN_API_KEY on a verified BFF session, or CLI seed script).
+    // - Use `X-Api-Key` ONLY when an explicit `apiKeyOverride` is passed by trusted internal routes.
     // - Otherwise, forward ONLY the authenticated user's `Authorization: Bearer <access_token>`
     //   so Rust microservices validate RS256 JWKS and extract tenant_id, user_id, and roles.
     if (options?.apiKeyOverride) {
@@ -129,10 +128,13 @@ export class ServiceHttpClient {
         );
       }
       const reason = err instanceof Error ? err.message : String(err);
+      console.error(
+        `[BFF Upstream] Unable to reach ${this.serviceName} (${this.baseUrl}): ${reason}`,
+      );
       throw new UpstreamApiError(
         this.serviceName,
         503,
-        `Unable to reach ${this.serviceName} at ${this.baseUrl}: ${reason}`,
+        `Servicio ${this.serviceName} no disponible temporalmente`,
       );
     }
 

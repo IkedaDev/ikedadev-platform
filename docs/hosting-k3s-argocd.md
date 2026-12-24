@@ -14,9 +14,9 @@ Documentación operativa y de arquitectura para hospedar **`ikedadev-platform`**
 
 | Feature / Perfil Cargo | Módulos incluidos | Prefijos HTTP en `:8080` | Bases PostgreSQL requeridas |
 | :--- | :--- | :--- | :--- |
-| **`lite`** *(default)* | `identity`, `crm`, `events`, `catalog`, `bookings`, `content`, `media`, `billing`, `notifications` (**9 módulos**) | `/identity`, `/crm`, `/events`, `/catalog`, `/bookings`, `/content`, `/media`, `/billing`, `/notifications` | `identity_db`, `crm_db`, `events_db`, `catalog_db`, `bookings_db`, `content_db`, `media_db`, `billing_db`, `notifications_db` |
-| **`full`** | `lite` + `telemetry` (**10 módulos**) | Todos los de `lite` + `/telemetry` | Las 9 de `lite` + `telemetry_db` |
-| **Individuales** | `identity`, `crm`, `events`, `catalog`, `bookings`, `content`, `media`, `telemetry`, `billing`, `notifications` | `/<modulo>` | `<modulo>_db` *(siempre incluir `identity_db`)* |
+| **`lite`** *(default)* | `identity`, `crm`, `events`, `catalog`, `bookings`, `content`, `media`, `billing`, `notifications`, `offers` (**10 módulos**) | `/identity`, `/crm`, `/events`, `/catalog`, `/bookings`, `/content`, `/media`, `/billing`, `/notifications`, `/offers` | `identity_db`, `crm_db`, `events_db`, `catalog_db`, `bookings_db`, `content_db`, `media_db`, `billing_db`, `notifications_db`, `offers_db` |
+| **`full`** | `lite` + `telemetry` (**11 módulos**) | Todos los de `lite` + `/telemetry` | Las 10 de `lite` + `telemetry_db` |
+| **Individuales** | `identity`, `crm`, `events`, `catalog`, `bookings`, `content`, `media`, `telemetry`, `billing`, `notifications`, `offers` | `/<modulo>` | `<modulo>_db` *(siempre incluir `identity_db`)* |
 
 > **Nota sobre `notifications-api`:** El módulo `notifications` **ya está integrado** en `services/ikeda-monolith/Cargo.toml` y `src/lib.rs` (incluido tanto en `lite` como en `full`, montado bajo `/notifications` con `NOTIFICATIONS_DATABASE_URL`).
 
@@ -27,7 +27,7 @@ Documentación operativa y de arquitectura para hospedar **`ikedadev-platform`**
   - `GET /ready` (**Readiness**): ejecuta `SELECT 1` concurrentemente (timeout `2s` por pool) contra todos los pools montados. Responde `200 OK` (`status: "ready"`) o `503 Service Unavailable` (`status: "degraded"`).
   - Cada módulo montado además conserva `/<modulo>/health`, `/<modulo>/openapi.json` y `/<modulo>/swagger-ui` vía `RouterOptions::nested("/<modulo>")`.
 - **Pools de PostgreSQL:** Abre un `PgPool` independiente por cada base lógica compilada, todos acotados por `MONOLITH_DB_MAX_CONNECTIONS` (default `4`, `min_connections = 1`, `acquire_timeout = 10s`).
-  - Presupuesto de conexiones por réplica: **`lite` = 9 × 4 = 36 máx**, **`full` = 10 × 4 = 40 máx**.
+  - Presupuesto de conexiones por réplica: **`lite` = 10 × 4 = 40 máx**, **`full` = 11 × 4 = 44 máx**.
 - **Autenticación compartida en proceso:**
   - **1 instancia** de `CachedApiKeyValidator` (TTL `60s`, SHA-256 vía `authenticate_api_key` sobre `identity_db`).
   - **1 instancia** de `JwksJwtValidator`: si `identity` está compilado y `JWKS_URI` está vacía, reutiliza el `JwkSet` estático en memoria de `identity-api` (**cero loopback HTTP**). Si se define `JWKS_URI` (topología híbrida), valida contra ese endpoint remoto.
@@ -89,8 +89,7 @@ Para poder extraer uno o todos los servicios (ej. sacar `billing-api` o `events-
 
 | Artefacto | Estado en el repo | Detalle verificado |
 | :--- | :---: | :--- |
-| `deploy/k8s/base/` | Parcial (solo plantilla) | Contiene `deployment.yaml`, `service.yaml`, `configmap.yaml`, `kustomization.yaml` únicamente como ejemplo genérico de `events-api` con tag `:latest`. **No incluye** manifiestos para `ikeda-monolith`, `portal-bff`, `postgres` ni `Ingress`. |
-| `deploy/argo/workflow-template.yaml` | **Argo Workflows** (no ArgoCD) | Es un `WorkflowTemplate` (`argoproj.io/v1alpha1`) de CI/CD para `events-api` (tests + Kaniko + Kustomize). **No existen** manifiestos `Application` ni `ApplicationSet` de **ArgoCD**. |
+| `ikedadev-infra` (repo separado) | Producción / QA | Los manifiestos reales de K3s + ArgoCD (`ikeda-monolith`, `portal-bff`, `SealedSecret`, `initContainer --migrate-only`, etc.) viven en `IkedaDev/ikedadev-infra` (`tenants/ikedadev/qa/` y `prod/`). Los antiguos directorios legacy `deploy/k8s/base/` y `deploy/argo/` fueron retirados de este monorepo. |
 | `.github/workflows/*.yml` | Listo (Docker Hub + CI + Cron) | Existen workflows de publicación a **Docker Hub** (repos públicos, ARM64/AMD64 nativo) para `ikeda-monolith` (`.github/workflows/ikeda-monolith-dockerhub.yml`) y `portal-bff` (`.github/workflows/portal-bff-dockerhub.yml`) basados en el workflow reusable `.github/workflows/_dockerhub-publish.yml`, además de `ci.yml`, `sdk-ts.yml` y `platform-billing-cron.yml`. |
 
 ---
@@ -286,7 +285,7 @@ Verificado contra `scripts/init-databases.sh` y `services/*-api/migrations/*.sql
 
 ### 3.3 Estrategia de Migraciones y Persistencia en K3s
 
-- **Hallazgo crítico verificado en código:** Ningún servicio Rust ni `ikeda-monolith` invoca `sqlx::migrate!` al iniciar. Las migraciones **no** corren automáticamente al levantar el pod de la aplicación.
+- **Migraciones automáticas con `--migrate-only`:** `ikeda-monolith` incluye soporte nativo para `/app/ikeda-monolith --migrate-only` (invocado como `initContainer` en K3s antes de arrancar el pod principal), aplicando las migraciones SQLx embebidas de todos los módulos compilados en orden determinista (iniciando por `identity_db`) usando `MIGRATE_PG_HOST`/`MIGRATE_PG_USER`/`MIGRATE_PG_PASSWORD` (o fallback `*_DATABASE_URL`) y abortando fail-fast ante cualquier error.
 - **Por qué no depender solo de `/docker-entrypoint-initdb.d/`:** PostgreSQL únicamente ejecuta `/docker-entrypoint-initdb.d/` cuando `PGDATA` está vacío (primer arranque). En deploys posteriores con nuevas migraciones SQL, ese script **no** vuelve a ejecutarse.
 - **Estrategia recomendada en K3s + ArgoCD:**
   1. **Bootstrap inicial (DBs + rol `ikeda_app`):** Job idempotente (o `init-databases.sh` sin el bloque de seed dev) usando el rol privilegiado `postgres` (o un rol dedicado `ikeda_migrator` con `CREATEROLE` / dueño del schema).
@@ -378,8 +377,8 @@ La plataforma centraliza la publicación y verificación de firma en `crates/ike
 | Variable | Leída en | Requerida en K3s | Default en código | Tipo K8s | Descripción |
 | :--- | :--- | :---: | :--- | :---: | :--- |
 | `HOST` | `ikeda-monolith`, todos los `*-api` (`main.rs`) | No | `0.0.0.0` | ConfigMap | Dirección IP de escucha del servidor Axum. |
-| `PORT` | `ikeda-monolith`, todos los `*-api`, `media-api` | No | `8080` *(monolito)* / `8080–8089` *(standalone)* | ConfigMap | Puerto HTTP de escucha. En `media-api` también construye el default de `LOCAL_MEDIA_BASE_URL`. |
-| `APP_ENV` | `identity-api` (`key_ring.rs`), `media-api`, `billing-api`, `notifications-api` | **Sí** | `development` *(Dockerfile monolito fija `production`)* | ConfigMap | Entorno de ejecución. Si es `production` o `prod`: prohíbe `JWT_DEV_EPHEMERAL_KEY`, exige `NOTIFICATIONS_ENCRYPTION_KEY`, rechaza `LOCAL_MEDIA_SIGNING_SECRET` por defecto y fuerza fail-closed en webhooks de pasarelas sin `webhook_secret` en `billing-api`. |
+| `PORT` | `ikeda-monolith`, todos los `*-api`, `media-api` | No | `8080` *(monolito)* / `8080–8090` *(standalone)* | ConfigMap | Puerto HTTP de escucha. En `media-api` también construye el default de `LOCAL_MEDIA_BASE_URL`. |
+| `APP_ENV` | `identity-api` (`key_ring.rs`), `media-api`, `billing-api`, `notifications-api` | **Sí** | `development` *(Dockerfiles fijan `production`)* | ConfigMap | Entorno de ejecución. Si es `production` o `prod`: prohíbe `JWT_DEV_EPHEMERAL_KEY`, exige `BILLING_ENCRYPTION_KEY` y `NOTIFICATIONS_ENCRYPTION_KEY`, rechaza `LOCAL_MEDIA_SIGNING_SECRET` por defecto y fuerza fail-closed en webhooks de pasarelas sin `webhook_secret` en `billing-api`. |
 | `NODE_ENV` | `identity-api` (`key_ring.rs`) | No | *(fallback de `APP_ENV`)* | ConfigMap | Fallback leído solo por `KeyRingConfig::from_env()` si `APP_ENV` no está definida. |
 | `MONOLITH_DB_MAX_CONNECTIONS` | `ikeda-monolith/src/lib.rs` | Recomendada | `4` | ConfigMap | Máximo de conexiones por cada `PgPool` lógico en el monolito. Sobreescribe `DB_MAX_CONNECTIONS` de los módulos montados. |
 | `IDENTITY_DATABASE_URL` | `ikeda-monolith`, `ikeda-core/src/runtime.rs` | **Sí** | `postgres://ikeda_app:ikeda_app_password@localhost:5432/identity_db?sslmode=disable` | **Secret** | URL PostgreSQL de `identity_db` (rol `ikeda_app` `NOBYPASSRLS`). Usada por `identity-api` y `CachedApiKeyValidator`. |

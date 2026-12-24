@@ -260,6 +260,7 @@ serve(
     console.log(`   CONTENT_API_URL:   ${config.CONTENT_API_URL}`);
     console.log(`   MEDIA_API_URL:     ${config.MEDIA_API_URL}`);
     console.log(`   BILLING_API_URL:       ${config.BILLING_API_URL}`);
+    console.log(`   OFFERS_API_URL:        ${config.OFFERS_API_URL}`);
     console.log(
       `   NOTIFICATIONS_API_URL: ${config.NOTIFICATIONS_API_URL ?? config.EMAIL_API_URL ?? '(disabled / no-op)'}`,
     );

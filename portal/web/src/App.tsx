@@ -1,5 +1,5 @@
 import { AlertTriangle, RefreshCw } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { BffApiError, bffClient, registerUnauthorizedHandler } from './api/bffClient';
 import { tracker } from './api/tracker';
 import {
@@ -21,26 +21,63 @@ import type {
   ViewAsSessionState,
 } from './types/api';
 import { Button, Skeleton, useDrawer, useModal, useToast } from './ui';
-import { BillingView } from './views/BillingView';
-import { BookingsView } from './views/BookingsView';
-import { CatalogView } from './views/CatalogView';
-import { ClientsView } from './views/ClientsView';
-import { ContentView } from './views/ContentView';
-import { DashboardView } from './views/DashboardView';
-import { GalleryView } from './views/GalleryView';
-import { IdentityView } from './views/IdentityView';
 import { LoginView } from './views/LoginView';
-import { MediaView } from './views/MediaView';
-import { MyPlanView } from './views/MyPlanView';
-import { NotificationsView } from './views/NotificationsView';
-import { OffersView } from './views/OffersView';
-import { PlatformBillingView } from './views/PlatformBillingView';
-import { PlatformTenantsView } from './views/PlatformTenantsView';
-import { PublishingView } from './views/PublishingView';
 import { ResetPasswordView } from './views/ResetPasswordView';
-import { SettingsView } from './views/SettingsView';
-import { SiteSectionsView } from './views/SiteSectionsView';
-import { TelemetryView } from './views/TelemetryView';
+
+const BillingView = lazy(() =>
+  import('./views/BillingView').then((m) => ({ default: m.BillingView })),
+);
+const BookingsView = lazy(() =>
+  import('./views/BookingsView').then((m) => ({ default: m.BookingsView })),
+);
+const CatalogView = lazy(() =>
+  import('./views/CatalogView').then((m) => ({ default: m.CatalogView })),
+);
+const ClientsView = lazy(() =>
+  import('./views/ClientsView').then((m) => ({ default: m.ClientsView })),
+);
+const ContentView = lazy(() =>
+  import('./views/ContentView').then((m) => ({ default: m.ContentView })),
+);
+const DashboardView = lazy(() =>
+  import('./views/DashboardView').then((m) => ({ default: m.DashboardView })),
+);
+const GalleryView = lazy(() =>
+  import('./views/GalleryView').then((m) => ({ default: m.GalleryView })),
+);
+const IdentityView = lazy(() =>
+  import('./views/IdentityView').then((m) => ({ default: m.IdentityView })),
+);
+const MediaView = lazy(() =>
+  import('./views/MediaView').then((m) => ({ default: m.MediaView })),
+);
+const MyPlanView = lazy(() =>
+  import('./views/MyPlanView').then((m) => ({ default: m.MyPlanView })),
+);
+const NotificationsView = lazy(() =>
+  import('./views/NotificationsView').then((m) => ({ default: m.NotificationsView })),
+);
+const OffersView = lazy(() =>
+  import('./views/OffersView').then((m) => ({ default: m.OffersView })),
+);
+const PlatformBillingView = lazy(() =>
+  import('./views/PlatformBillingView').then((m) => ({ default: m.PlatformBillingView })),
+);
+const PlatformTenantsView = lazy(() =>
+  import('./views/PlatformTenantsView').then((m) => ({ default: m.PlatformTenantsView })),
+);
+const PublishingView = lazy(() =>
+  import('./views/PublishingView').then((m) => ({ default: m.PublishingView })),
+);
+const SettingsView = lazy(() =>
+  import('./views/SettingsView').then((m) => ({ default: m.SettingsView })),
+);
+const SiteSectionsView = lazy(() =>
+  import('./views/SiteSectionsView').then((m) => ({ default: m.SiteSectionsView })),
+);
+const TelemetryView = lazy(() =>
+  import('./views/TelemetryView').then((m) => ({ default: m.TelemetryView })),
+);
 
 const VALID_NAV_SECTIONS = new Set<NavSection>(NAV_ITEMS.map((item) => item.id));
 
@@ -596,6 +633,15 @@ export function App() {
           </Button>
         </div>
       )}
+      <Suspense
+        fallback={
+          <div className="stack-md">
+            <Skeleton variant="line-lg" />
+            <Skeleton variant="line" />
+            <Skeleton variant="line-sm" />
+          </div>
+        }
+      >
       {section === 'dashboard' && !suspendedBillingOnly && (
         <DashboardView
           user={user}
@@ -686,6 +732,7 @@ export function App() {
         canAccessSection(user, 'platform-notifications', settings.features, health) && (
           <NotificationsView user={user} mode="platform" />
         )}
+      </Suspense>
       </AppLayout>
     </PublishStatusProvider>
   );

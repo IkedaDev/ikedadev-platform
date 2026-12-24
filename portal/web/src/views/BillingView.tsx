@@ -21,6 +21,7 @@ import { BffApiError, bffClient } from '../api/bffClient';
 import { usePermissions } from '../auth/permissions';
 import { PaymentGatewaysPanel } from '../components/billing/PaymentGatewaysPanel';
 import { useTheme } from '../context/ThemeProvider';
+import { sanitizeExternalHref } from '../utils/url';
 import type {
   AuthUser,
   BillingInterval,
@@ -140,7 +141,8 @@ export function BillingView({ user }: BillingViewProps) {
   const { confirm } = useModal();
   const { toast } = useToast();
   const { settings } = useTheme();
-  const crmEnabled = settings.features.crm !== false;
+  const canReadCrm = perms.can('crm:read');
+  const crmEnabled = settings.features.crm !== false && canReadCrm;
 
   const [tab, setTab] = useState<BillingTab>('invoices');
   const [invoices, setInvoices] = useState<Invoice[]>([]);
@@ -155,13 +157,10 @@ export function BillingView({ user }: BillingViewProps) {
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
   const [processingDue, setProcessingDue] = useState(false);
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
+  const loadBase = useCallback(async () => {
     try {
-      const [invRes, planList, subRes, expList, clientList] = await Promise.all([
-        bffClient.listBillingInvoices({ status: invoiceStatusFilter || undefined, limit: 50 }),
+      const [planList, expList, clientList] = await Promise.all([
         bffClient.listBillingPlans(),
-        bffClient.listBillingSubscriptions({ status: subStatusFilter || undefined, limit: 50 }),
         bffClient.listExpiringSubscriptions(7).catch(() => []),
         crmEnabled
           ? bffClient
@@ -170,23 +169,67 @@ export function BillingView({ user }: BillingViewProps) {
               .catch(() => [])
           : Promise.resolve([] as Client[]),
       ]);
-      setInvoices(invRes.data);
       setPlans(planList);
-      setSubscriptions(subRes.data);
       setExpiringEvents(expList);
       setClients(clientList);
     } catch (err) {
       if (!(err instanceof BffApiError && err.notified)) {
-        toast.error(err instanceof Error ? err.message : 'No se pudieron cargar los cobros.');
+        toast.error(err instanceof Error ? err.message : 'No se pudieron cargar los datos base.');
+      }
+    }
+  }, [crmEnabled, toast]);
+
+  const loadInvoices = useCallback(async () => {
+    setLoading(true);
+    try {
+      const invRes = await bffClient.listBillingInvoices({
+        status: invoiceStatusFilter || undefined,
+        limit: 50,
+      });
+      setInvoices(invRes.data);
+    } catch (err) {
+      if (!(err instanceof BffApiError && err.notified)) {
+        toast.error(err instanceof Error ? err.message : 'No se pudieron cargar las facturas.');
       }
     } finally {
       setLoading(false);
     }
-  }, [crmEnabled, invoiceStatusFilter, subStatusFilter, toast]);
+  }, [invoiceStatusFilter, toast]);
+
+  const loadSubscriptions = useCallback(async () => {
+    setLoading(true);
+    try {
+      const subRes = await bffClient.listBillingSubscriptions({
+        status: subStatusFilter || undefined,
+        limit: 50,
+      });
+      setSubscriptions(subRes.data);
+    } catch (err) {
+      if (!(err instanceof BffApiError && err.notified)) {
+        toast.error(
+          err instanceof Error ? err.message : 'No se pudieron cargar las suscripciones.',
+        );
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [subStatusFilter, toast]);
+
+  const loadAll = useCallback(async () => {
+    await Promise.all([loadBase(), loadInvoices(), loadSubscriptions()]);
+  }, [loadBase, loadInvoices, loadSubscriptions]);
 
   useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
+    void loadBase();
+  }, [loadBase]);
+
+  useEffect(() => {
+    void loadInvoices();
+  }, [loadInvoices]);
+
+  useEffect(() => {
+    void loadSubscriptions();
+  }, [loadSubscriptions]);
 
   const planById = useMemo(() => new Map(plans.map((p) => [p.id, p])), [plans]);
   const clientById = useMemo(() => new Map(clients.map((c) => [c.id, c])), [clients]);
@@ -1109,15 +1152,17 @@ function CheckoutInvoiceForm({
                 >
                   Copiar link
                 </Button>
-                <a
-                  href={checkoutUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="btn btn-primary btn-sm"
-                >
-                  <ExternalLink size={13} />
-                  <span>Abrir checkout</span>
-                </a>
+                {sanitizeExternalHref(checkoutUrl) && (
+                  <a
+                    href={sanitizeExternalHref(checkoutUrl) ?? undefined}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn btn-primary btn-sm"
+                  >
+                    <ExternalLink size={13} />
+                    <span>Abrir checkout</span>
+                  </a>
+                )}
               </div>
             )}
           </div>

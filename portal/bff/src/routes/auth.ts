@@ -300,6 +300,12 @@ authRoutes.post('/logout', async (c) => {
   const removed = await deleteSession(sessionId);
   deleteCookie(c, config.SESSION_COOKIE_NAME, { path: '/', secure: IS_HTTPS });
 
+  if (removed?.viewAs) {
+    emitViewAsAuditEvent('auth.view_as.stopped', removed, removed.viewAs, {
+      reason: 'logout',
+    });
+  }
+
   if (removed?.refreshToken) {
     await authClient.logout(removed.refreshToken);
   }

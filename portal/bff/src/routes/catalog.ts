@@ -110,21 +110,10 @@ const variantAttributesSchema = z
   )
   .refine((attrs) => Object.keys(attrs).length <= 10, 'Máximo 10 atributos por variante');
 
+import { isSafeImageUrl } from '../utils/validation.js';
+
 export function isSafeCatalogImageUrl(raw: string): boolean {
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > MAX_IMAGE_URL_LEN) return false;
-  if (/[\u0000-\u001F\u007F]/.test(trimmed)) return false;
-  if (trimmed.startsWith('//')) return false;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol === 'https:') return Boolean(parsed.hostname);
-    if (parsed.protocol === 'http:' && !config.BFF_PUBLIC_URL.startsWith('https://')) {
-      return Boolean(parsed.hostname);
-    }
-    return false;
-  } catch {
-    return false;
-  }
+  return isSafeImageUrl(raw, MAX_IMAGE_URL_LEN);
 }
 
 const safeImageUrlSchema = z

@@ -819,19 +819,3 @@ billingRoutes.post('/payments/:id/refund', async (c) => {
   );
   return c.json({ success: true, data }, 201);
 });
-
-// =============================================================================
-// Current Tenant's Own Platform Subscription (read-only)
-// =============================================================================
-
-billingRoutes.get('/platform-subscription', async (c) => {
-  const ctx = getCtx(c);
-  if (!canReadBilling(ctx.roles)) {
-    return forbiddenResponse(
-      c,
-      'Se requiere permiso billing:read para consultar la suscripción de plataforma.',
-    );
-  }
-  const data = await billingClient.getCurrentPlatformSubscription(ctx);
-  return c.json({ success: true, data });
-});

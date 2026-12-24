@@ -22,6 +22,7 @@ import {
   useToast,
 } from '../ui';
 import { formatMediaBytes } from '../utils/mediaProcessor';
+import { sanitizeExternalHref } from '../utils/url';
 import {
   filterDroppedFiles,
   uploadPreparedMediaFile,
@@ -236,15 +237,17 @@ export function MediaView({ user }: MediaViewProps) {
               >
                 Copiar URL
               </Button>
-              <a
-                href={asset.public_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="btn btn-ghost btn-sm"
-              >
-                <ExternalLink size={14} aria-hidden="true" />
-                Abrir original
-              </a>
+              {sanitizeExternalHref(asset.public_url) && (
+                <a
+                  href={sanitizeExternalHref(asset.public_url) ?? undefined}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn btn-ghost btn-sm"
+                >
+                  <ExternalLink size={14} aria-hidden="true" />
+                  Abrir original
+                </a>
+              )}
             </div>
           </div>
         </div>

@@ -52,6 +52,10 @@ jobs:
             echo "Missing BILLING_API_URL or PLATFORM_ADMIN_API_KEY"
             exit 1
           fi
+          if ! [[ "${GRACE_PERIOD_DAYS}" =~ ^[0-9]+$ ]]; then
+            echo "Invalid GRACE_PERIOD_DAYS (must be a non-negative integer): ${GRACE_PERIOD_DAYS}"
+            exit 1
+          fi
           HTTP_STATUS="$(curl -sS -o /tmp/process-due.json -w '%{http_code}' \
             -X POST "${BILLING_API_URL%/}/v1/platform-subscriptions/process-due" \
             -H "X-Api-Key: ${PLATFORM_ADMIN_API_KEY}" \
@@ -73,6 +77,10 @@ jobs:
         run: |
           if [ -z "${BFF_PUBLIC_URL}" ] || [ -z "${PLATFORM_ADMIN_API_KEY}" ]; then
             echo "Missing BFF_PUBLIC_URL or PLATFORM_ADMIN_API_KEY"
+            exit 1
+          fi
+          if ! [[ "${DAYS_AHEAD}" =~ ^[0-9]+$ ]]; then
+            echo "Invalid DAYS_AHEAD (must be a non-negative integer): ${DAYS_AHEAD}"
             exit 1
           fi
           HTTP_STATUS="$(curl -sS -o /tmp/notify-expiring.json -w '%{http_code}' \

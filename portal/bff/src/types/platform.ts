@@ -1556,7 +1556,6 @@ export interface EmailProviderPublicSettings {
   smtp_tls_mode?: SmtpTlsMode | null;
   smtp_username?: string | null;
   postmark_message_stream?: string | null;
-  api_base_url?: string | null;
 }
 
 export interface EmailProviderConfigPublicView {

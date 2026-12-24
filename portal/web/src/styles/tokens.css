@@ -19,6 +19,9 @@
   --color-text-muted: #64748b;
   --color-border: #e2e8f0;
   --color-border-strong: #cbd5e1;
+  --color-subtle-border: rgba(0, 0, 0, 0.12);
+  --color-backdrop: rgba(2, 6, 23, 0.45);
+  --color-backdrop-strong: rgba(2, 6, 23, 0.5);
 
   /* Semantic Status Colors (Light) */
   --color-success: #059669;
@@ -81,6 +84,9 @@ html.dark {
   --color-text-muted: #a3a3a3;
   --color-border: #262626;
   --color-border-strong: #404040;
+  --color-subtle-border: rgba(255, 255, 255, 0.14);
+  --color-backdrop: rgba(2, 6, 23, 0.65);
+  --color-backdrop-strong: rgba(2, 6, 23, 0.72);
 
   /* Semantic Status Colors (Dark) */
   --color-success: #10b981;

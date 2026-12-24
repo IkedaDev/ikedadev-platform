@@ -872,8 +872,8 @@ export function BookingsView({
   }, [calendarAnchor, calendarPeriod, selectedCalendarId]);
 
   const eventsEnabled = settings.features.events !== false;
-  const crmEnabled = settings.features.crm !== false;
-  const catalogEnabled = settings.features.catalog !== false;
+  const crmEnabled = settings.features.crm !== false && can('crm:read');
+  const catalogEnabled = settings.features.catalog !== false && can('catalog:read');
 
   const loadBaseData = useCallback(async () => {
     setLoading(true);

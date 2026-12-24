@@ -98,6 +98,16 @@ const createTenantSchema = z.object({
   features: featuresSchema.optional(),
 });
 
+const PLATFORM_BILLING_INTERVALS = ['DAY', 'WEEK', 'MONTH', 'YEAR'] as const;
+const PLATFORM_GATEWAY_PROVIDERS = [
+  'MERCADOPAGO',
+  'TRANSBANK',
+  'KHIPU',
+  'PAYPAL',
+  'STRIPE',
+  'MANUAL',
+] as const;
+
 const onboardTenantSchema = createTenantSchema.extend({
   initialAdmin: z
     .object({
@@ -121,7 +131,7 @@ const onboardTenantSchema = createTenantSchema.extend({
       plan_code: z.string().trim().min(2, 'El código de plan es obligatorio').max(64),
       plan_name: z.string().trim().min(2, 'El nombre del plan es obligatorio').max(120),
       status: z.enum(['TRIALING', 'ACTIVE']).optional().default('TRIALING'),
-      billing_interval: z.enum(['WEEK', 'MONTH', 'QUARTER', 'YEAR']).optional().default('MONTH'),
+      billing_interval: z.enum(PLATFORM_BILLING_INTERVALS).optional().default('MONTH'),
       interval_count: z.coerce.number().int().min(1).max(24).optional().default(1),
       amount: z.coerce.number().int().min(0, 'El monto debe ser >= 0'),
       currency: z
@@ -133,7 +143,7 @@ const onboardTenantSchema = createTenantSchema.extend({
         .default('CLP'),
       tax_rate_bps: z.coerce.number().int().min(0).max(10000).optional().default(0),
       tax_included: z.boolean().optional().default(true),
-      gateway_provider: z.enum(['MERCADOPAGO', 'MANUAL']).optional().default('MERCADOPAGO'),
+      gateway_provider: z.enum(PLATFORM_GATEWAY_PROVIDERS).optional().default('MERCADOPAGO'),
       trial_days: z.coerce.number().int().min(1).max(90).optional(),
     })
     .optional(),
@@ -1019,15 +1029,6 @@ platformTenantsRoutes.post('/:id/webhooks/:webhookId/flush', async (c) => {
 // =============================================================================
 
 const PLATFORM_SUB_STATUSES = ['TRIALING', 'ACTIVE', 'PAST_DUE', 'SUSPENDED', 'CANCELED'] as const;
-const PLATFORM_BILLING_INTERVALS = ['DAY', 'WEEK', 'MONTH', 'YEAR'] as const;
-const PLATFORM_GATEWAY_PROVIDERS = [
-  'MERCADOPAGO',
-  'TRANSBANK',
-  'KHIPU',
-  'PAYPAL',
-  'STRIPE',
-  'MANUAL',
-] as const;
 
 const PLATFORM_BILLING_WEBHOOK_EVENTS = [
   'platform.subscription.expiring_soon',

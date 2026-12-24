@@ -394,7 +394,10 @@ export async function switchSessionTenant(
         name: switched.data.tenant_name,
       };
 
-  const switchedFeatures = extractFeaturesFromClaims(decodeJwtPayload(switched.data.access_token));
+  const switchedClaims = decodeJwtPayload(switched.data.access_token);
+  const switchedFeatures = extractFeaturesFromClaims(switchedClaims);
+  const switchedStatus = extractTenantStatusFromClaims(switchedClaims) ?? 'ACTIVE';
+  const switchedSuspensionReasons = extractSuspensionReasonsFromClaims(switchedClaims) ?? [];
 
   const updated: BffSession = {
     ...session,
@@ -408,6 +411,8 @@ export async function switchSessionTenant(
       ...session.user,
       tenant_id: switched.data.tenant_id,
       ...(switchedFeatures !== undefined ? { features: switchedFeatures } : {}),
+      tenant_status: switchedStatus,
+      suspension_reasons: switchedSuspensionReasons,
       home_tenant_id: homeTenantId,
       impersonating_tenant: nextImpersonating,
     },

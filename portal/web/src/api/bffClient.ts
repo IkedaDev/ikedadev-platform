@@ -192,6 +192,13 @@ function notifyIfHandledStatus(error: BffApiError, silent?: boolean): void {
   }
 }
 
+const PUBLIC_AUTH_PATHS = new Set([
+  '/auth/login',
+  '/auth/me',
+  '/auth/forgot-password',
+  '/auth/reset-password',
+]);
+
 async function request<T>(
   method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
   path: string,
@@ -201,6 +208,7 @@ async function request<T>(
     headers?: Record<string, string>;
     silent?: boolean;
     skipUnauthorizedHandler?: boolean;
+    signal?: AbortSignal;
   },
 ): Promise<T> {
   const url = new URL(`${BASE_URL}${path}`);
@@ -227,8 +235,12 @@ async function request<T>(
       headers,
       credentials: 'include',
       body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: options?.signal,
     });
   } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw err;
+    }
     const apiErr = new BffApiError(
       0,
       'No se pudo conectar con el servidor. Verifica tu conexión a internet e intenta nuevamente.',
@@ -257,9 +269,12 @@ async function request<T>(
       typeof data?.code === 'string' ? data.code : undefined,
       data?.details ?? data?.errors ?? data,
     );
+    const isProtectedRoute =
+      path.startsWith('/api/') ||
+      (path.startsWith('/auth/') && !PUBLIC_AUTH_PATHS.has(path.split('?')[0]));
     if (
       res.status === 401 &&
-      path.startsWith('/api/') &&
+      isProtectedRoute &&
       !options?.skipUnauthorizedHandler &&
       unauthorizedHandler
     ) {

@@ -68,6 +68,15 @@ export const envSchema = z
       z.string().url().optional(),
     ),
 
+    // Allow http:// image/media URLs in local dev (strictly false in HTTPS production)
+    ALLOW_INSECURE_HTTP_URLS: z.preprocess((val) => {
+      if (typeof val === 'boolean') return val;
+      if (typeof val === 'string') {
+        return ['1', 'true', 'yes'].includes(val.trim().toLowerCase());
+      }
+      return false;
+    }, z.boolean().default(false)),
+
     // Legacy alias kept for backwards compatibility with NOTIFICATIONS_API_URL
     EMAIL_API_URL: z.preprocess(
       (val) => (typeof val === 'string' && val.trim() === '' ? undefined : val),

@@ -9,15 +9,13 @@ import type {
   TelemetryMetricsQuery,
   TelemetryMetricsSummary,
 } from '../types/platform.js';
+import { isValidUuid } from '../utils/validation.js';
 import { ServiceHttpClient, type RequestContext } from './http.js';
-
-const UUID_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function normalizeUuid(value?: string | null): string | null {
   if (!value) return null;
   const trimmed = value.trim();
-  return UUID_REGEX.test(trimmed) ? trimmed : null;
+  return isValidUuid(trimmed) ? trimmed : null;
 }
 
 const http = new ServiceHttpClient({
@@ -98,6 +96,11 @@ export const telemetryClient = {
    * Fire-and-forget audit event emitter. Never throws or blocks the caller response.
    */
   emitAuditEventAsync(input: AuditEventInput, ctx?: RequestContext): void {
+    // Skip unnecessary HTTP round-trips when telemetry module is disabled (e.g. Lite builds)
+    if (ctx?.features !== undefined && !ctx.features.includes('telemetry')) {
+      return;
+    }
+
     const payload: IngestTelemetryEventPayload = {
       kind: 'AUDIT',
       event_name: input.event_name,

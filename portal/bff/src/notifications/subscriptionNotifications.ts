@@ -375,10 +375,6 @@ export function resetSubscriptionNotificationHook(): void {
   activeHook = buildDefaultHook();
 }
 
-export function isEmailNotificationEnabled(): boolean {
-  return Boolean(getNotificationsBaseUrl()) && activeHook.name !== 'noop';
-}
-
 /**
  * Dispatches a subscription lifecycle notification without ever blocking or failing
  * the primary billing operation.
