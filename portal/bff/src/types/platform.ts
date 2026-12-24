@@ -417,6 +417,11 @@ export interface Calendar {
   timezone: string;
   allow_overlaps: boolean;
   is_public: boolean;
+  owner_user_id: string | null;
+  is_web_default: boolean;
+  public_label: string | null;
+  contact_phone: string | null;
+  display_order: number;
   working_hours: Record<string, unknown> | null;
   created_at: string;
   updated_at: string;
@@ -428,6 +433,11 @@ export interface CreateCalendarCommand {
   timezone?: string;
   allow_overlaps?: boolean;
   is_public?: boolean;
+  owner_user_id?: string | null;
+  is_web_default?: boolean;
+  public_label?: string | null;
+  contact_phone?: string | null;
+  display_order?: number;
   working_hours?: Record<string, unknown> | null;
 }
 
@@ -436,6 +446,11 @@ export interface UpdateCalendarCommand {
   timezone?: string;
   allow_overlaps?: boolean;
   is_public?: boolean;
+  owner_user_id?: string | null;
+  is_web_default?: boolean;
+  public_label?: string | null;
+  contact_phone?: string | null;
+  display_order?: number;
   working_hours?: Record<string, unknown> | null;
 }
 
@@ -580,6 +595,12 @@ export interface TenantFeatureFlags {
   offers?: boolean;
   /** @deprecated Legacy unified flag kept optional for backwards-compatible reads only. */
   content?: boolean;
+}
+
+export type CalendarWhatsappMode = 'GENERAL' | 'PER_CALENDAR';
+
+export interface CalendarSettings {
+  whatsapp_mode: CalendarWhatsappMode;
 }
 
 export interface TenantSettings {

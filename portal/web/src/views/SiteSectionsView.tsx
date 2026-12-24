@@ -16,24 +16,23 @@ import {
   Trash2,
   Undo2,
   Upload,
-  Webhook,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BffApiError, bffClient } from '../api/bffClient';
 import { usePermissions } from '../auth/permissions';
-import { WebhooksTab } from '../components/content/WebhooksTab';
 import { SectionBlueprintImportDrawer } from '../components/sections/SectionBlueprintImportDrawer';
 import { SectionContentDrawer } from '../components/sections/SectionContentDrawer';
 import { SectionSchemaDrawer } from '../components/sections/SectionSchemaDrawer';
 import { SiteSettingsTab } from '../components/sections/SiteSettingsTab';
-import { PendingPublishBanner } from '../components/shared/PendingPublishBanner';
-import type { AuthUser, PublishWebhook, SectionStatus, SiteSection } from '../types/api';
+import { usePublishStatus } from '../context/PublishStatusProvider';
+import type { AuthUser, SectionStatus, SiteSection } from '../types/api';
 import {
   Button,
   Checkbox,
   EmptyState,
   Skeleton,
   StatusBadge,
+  Tabs,
   formatDateTime,
   useDrawer,
   useModal,
@@ -44,27 +43,23 @@ export interface SiteSectionsViewProps {
   user: AuthUser;
 }
 
-type SectionsTab = 'sections' | 'design' | 'webhooks';
+type SectionsTab = 'sections' | 'design';
 
 export function SiteSectionsView({ user }: SiteSectionsViewProps) {
   const { can, canWriteMediaContext, isPlatformAdmin } = usePermissions(user);
   const canWrite = can('content:sections:write');
   const canPublish = can('content:sections:publish');
   const canUploadMedia = can('media:write');
-  const canReadWebhooks = can('content:webhooks:read');
-  const canManageWebhooks = can('content:webhooks:write');
+  const { notifyContentMutated } = usePublishStatus();
 
   const { openDrawer, closeDrawer } = useDrawer();
   const { confirm, openModal, closeModal } = useModal();
   const { toast } = useToast();
   const drawerDirtyRef = useRef(false);
-  const webhookRetryTimersRef = useRef<number[]>([]);
 
   const [tab, setTab] = useState<SectionsTab>('sections');
   const [settingsRefreshKey, setSettingsRefreshKey] = useState(0);
   const [sections, setSections] = useState<SiteSection[]>([]);
-  const [webhooks, setWebhooks] = useState<PublishWebhook[]>([]);
-  const [webhooksLoading, setWebhooksLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState<'ALL' | SectionStatus>('ALL');
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
@@ -90,55 +85,14 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
     };
   }, [blueprintMenuOpen]);
 
-  const clearWebhookRetryTimers = useCallback(() => {
-    for (const timerId of webhookRetryTimersRef.current) {
-      window.clearTimeout(timerId);
-    }
-    webhookRetryTimersRef.current = [];
-  }, []);
-
-  useEffect(() => {
-    return () => clearWebhookRetryTimers();
-  }, [clearWebhookRetryTimers]);
-
-  const loadWebhooks = useCallback(
-    async (opts?: { silent?: boolean }) => {
-      if (!canReadWebhooks) return;
-      if (!opts?.silent) setWebhooksLoading(true);
-      try {
-        const data = await bffClient.listContentWebhooks();
-        setWebhooks(data);
-      } catch {
-        // handled globally
-      } finally {
-        if (!opts?.silent) setWebhooksLoading(false);
-      }
-    },
-    [canReadWebhooks],
-  );
-
-  const refreshWebhooksAfterMutation = useCallback(() => {
-    if (!canReadWebhooks) return;
-    clearWebhookRetryTimers();
-    void loadWebhooks({ silent: true });
-    webhookRetryTimersRef.current = [
-      window.setTimeout(() => void loadWebhooks({ silent: true }), 450),
-      window.setTimeout(() => void loadWebhooks({ silent: true }), 1400),
-    ];
-  }, [canReadWebhooks, clearWebhookRetryTimers, loadWebhooks]);
-
   const loadSections = useCallback(
     async (opts?: { afterMutation?: boolean }) => {
       setLoading(true);
       try {
         const data = await bffClient.listSiteSections();
         setSections(data);
-        if (canReadWebhooks) {
-          if (opts?.afterMutation) {
-            refreshWebhooksAfterMutation();
-          } else {
-            void loadWebhooks();
-          }
+        if (opts?.afterMutation) {
+          notifyContentMutated();
         }
       } catch {
         // handled globally
@@ -146,7 +100,7 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
         setLoading(false);
       }
     },
-    [canReadWebhooks, loadWebhooks, refreshWebhooksAfterMutation],
+    [notifyContentMutated],
   );
 
   useEffect(() => {
@@ -498,48 +452,16 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
         </div>
       </div>
 
-      <PendingPublishBanner
-        webhooks={webhooks}
-        canPublish={canManageWebhooks}
-        onFlushAll={() => bffClient.flushContentWebhooks()}
-        onFlushed={() => void loadWebhooks()}
-        scopeLabel="de tu sitio web"
+      <Tabs<SectionsTab>
+        variant="underline"
+        ariaLabel="Secciones de Mi Sitio Web"
+        value={tab}
+        onChange={setTab}
+        items={[
+          { id: 'sections', label: 'Secciones', icon: <Globe size={15} /> },
+          { id: 'design', label: 'Diseño y SEO', icon: <Palette size={15} /> },
+        ]}
       />
-
-      <div className="content-tabs" role="tablist" aria-label="Secciones de Mi Sitio Web">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'sections'}
-          className={`content-tab ${tab === 'sections' ? 'is-active' : ''}`}
-          onClick={() => setTab('sections')}
-        >
-          <Globe size={15} />
-          <span>Secciones</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'design'}
-          className={`content-tab ${tab === 'design' ? 'is-active' : ''}`}
-          onClick={() => setTab('design')}
-        >
-          <Palette size={15} />
-          <span>Diseño y SEO</span>
-        </button>
-        {canReadWebhooks && (
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'webhooks'}
-            className={`content-tab ${tab === 'webhooks' ? 'is-active' : ''}`}
-            onClick={() => setTab('webhooks')}
-          >
-            <Webhook size={15} />
-            <span>Deploy Hooks (SSG)</span>
-          </button>
-        )}
-      </div>
 
       {tab === 'design' ? (
         <SiteSettingsTab
@@ -547,15 +469,8 @@ export function SiteSectionsView({ user }: SiteSectionsViewProps) {
           canWriteMediaContext={canWriteMediaContext}
           isPlatformAdmin={isPlatformAdmin}
           refreshSignal={settingsRefreshKey}
-          onSaved={refreshWebhooksAfterMutation}
+          onSaved={notifyContentMutated}
           onOpenImportBlueprint={isPlatformAdmin ? openImportBlueprintDrawer : undefined}
-        />
-      ) : tab === 'webhooks' && canReadWebhooks ? (
-        <WebhooksTab
-          webhooks={webhooks}
-          loading={webhooksLoading}
-          canWrite={canManageWebhooks}
-          onRefresh={() => void loadWebhooks()}
         />
       ) : (
         <>

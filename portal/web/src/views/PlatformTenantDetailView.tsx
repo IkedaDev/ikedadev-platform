@@ -23,6 +23,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import { BffApiError, bffClient } from '../api/bffClient';
 import { ApiKeyScopeSelector, isScopeAllowedForFeatures } from '../components/identity/ApiKeyScopeSelector';
 import { PlatformBillingTab } from '../components/platform/PlatformBillingTab';
+import { PlatformBillingWebhooksPanel } from '../components/platform/PlatformBillingWebhooksPanel';
 import {
   CURRENCY_OPTIONS,
   LANGUAGE_OPTIONS,
@@ -51,6 +52,7 @@ import {
   Select,
   Skeleton,
   StatusBadge,
+  Tabs,
   formatDateTime,
   useModal,
   useToast,
@@ -226,6 +228,8 @@ export function PlatformTenantDetailView({
   const [webhooks, setWebhooks] = useState<PublishWebhook[]>([]);
   const [webhooksLoading, setWebhooksLoading] = useState(false);
   const [webhooksLoaded, setWebhooksLoaded] = useState(false);
+  const [webhookSubTab, setWebhookSubTab] = useState<'ssg' | 'billing'>('ssg');
+  const [billingWebhooksCount, setBillingWebhooksCount] = useState<number | null>(null);
 
   const activeModulesCount = useMemo(
     () => MODULE_OPTIONS.filter((m) => features[m.key]).length,
@@ -639,74 +643,43 @@ export function PlatformTenantDetailView({
       </div>
 
       {/* Full-Width Section Tabs */}
-      <div className="platform-detail-tabs" role="tablist" aria-label="Gestión del negocio">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'general'}
-          className={`platform-detail-tab ${tab === 'general' ? 'is-active' : ''}`}
-          onClick={() => setTab('general')}
-        >
-          <Settings2 size={15} />
-          <span>General</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'modules'}
-          className={`platform-detail-tab ${tab === 'modules' ? 'is-active' : ''}`}
-          onClick={() => setTab('modules')}
-        >
-          <Palette size={15} />
-          <span>Módulos y Branding</span>
-          <span className="platform-detail-tab-badge">
-            {activeModulesCount}/{MODULE_OPTIONS.length}
-          </span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'users'}
-          className={`platform-detail-tab ${tab === 'users' ? 'is-active' : ''}`}
-          onClick={() => setTab('users')}
-        >
-          <Users size={15} />
-          <span>Usuarios</span>
-          {usersLoaded && <span className="platform-detail-tab-badge">{users.length}</span>}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'api-keys'}
-          className={`platform-detail-tab ${tab === 'api-keys' ? 'is-active' : ''}`}
-          onClick={() => setTab('api-keys')}
-        >
-          <KeyRound size={15} />
-          <span>API Keys</span>
-          {keysLoaded && <span className="platform-detail-tab-badge">{apiKeys.length}</span>}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'webhooks'}
-          className={`platform-detail-tab ${tab === 'webhooks' ? 'is-active' : ''}`}
-          onClick={() => setTab('webhooks')}
-        >
-          <Webhook size={15} />
-          <span>Deploy Hooks (Sitio)</span>
-          {webhooksLoaded && <span className="platform-detail-tab-badge">{webhooks.length}</span>}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'billing'}
-          className={`platform-detail-tab ${tab === 'billing' ? 'is-active' : ''}`}
-          onClick={() => setTab('billing')}
-        >
-          <CreditCard size={15} />
-          <span>Suscripción y Cobro</span>
-        </button>
-      </div>
+      <Tabs<ManageTab>
+        variant="underline"
+        ariaLabel="Gestión del negocio"
+        value={tab}
+        onChange={setTab}
+        items={[
+          { id: 'general', label: 'General', icon: <Settings2 size={15} /> },
+          {
+            id: 'modules',
+            label: 'Módulos y Branding',
+            icon: <Palette size={15} />,
+            badge: `${activeModulesCount}/${MODULE_OPTIONS.length}`,
+          },
+          {
+            id: 'users',
+            label: 'Usuarios',
+            icon: <Users size={15} />,
+            badge: usersLoaded ? users.length : undefined,
+          },
+          {
+            id: 'api-keys',
+            label: 'API Keys',
+            icon: <KeyRound size={15} />,
+            badge: keysLoaded ? apiKeys.length : undefined,
+          },
+          {
+            id: 'webhooks',
+            label: 'Webhooks del Negocio',
+            icon: <Webhook size={15} />,
+            badge:
+              webhooksLoaded || billingWebhooksCount !== null
+                ? webhooks.length + (billingWebhooksCount ?? 0)
+                : undefined,
+          },
+          { id: 'billing', label: 'Suscripción y Cobro', icon: <CreditCard size={15} /> },
+        ]}
+      />
 
       {/* TAB 1: General & Status */}
       {tab === 'general' && (
@@ -1259,29 +1232,58 @@ export function PlatformTenantDetailView({
         </div>
       )}
 
-      {/* TAB 5: Tenant Lifecycle Deploy Hooks (Site Rebuild) */}
+      {/* TAB 5: Consolidated Tenant Webhooks (SSG Rebuild + Billing Suspension HMAC) */}
       {tab === 'webhooks' && (
-        <div className="card">
-          <DeployHooksPanel
-            title="Deploy Hooks del Sitio (Plan y Estado)"
-            subtitle="Reconstruye automáticamente el sitio web (Astro / Cloudflare Pages / Vercel / Netlify) cuando cambian los módulos contratados o el estado del negocio."
-            scopeLabel="de configuración del negocio"
-            infoBanner="Cuando activas o desactivas módulos comerciales (por ejemplo Blog o Catálogo), el Deploy Hook se agendará con una espera mínima de 70 segundos (90 s por defecto) para asegurar que la caché de API Keys haya expirado antes de iniciar el build del sitio."
-            availableEvents={TENANT_WEBHOOK_EVENTS}
-            allowedTriggerModes={TENANT_WEBHOOK_MODES}
-            minCooldownSeconds={70}
-            defaultCooldownSeconds={90}
-            webhooks={webhooks}
-            loading={webhooksLoading}
-            canWrite={true}
-            onRefresh={() => void loadWebhooks()}
-            onCreate={(payload) => bffClient.createPlatformTenantWebhook(tenant.id, payload)}
-            onUpdate={(id, payload) => bffClient.updatePlatformTenantWebhook(tenant.id, id, payload)}
-            onDelete={(id) => bffClient.deletePlatformTenantWebhook(tenant.id, id)}
-            onTest={(id) => bffClient.testPlatformTenantWebhook(tenant.id, id)}
-            onFlushAll={() => bffClient.flushPlatformTenantWebhooks(tenant.id)}
-            onFlushOne={(id) => bffClient.flushPlatformTenantWebhook(tenant.id, id)}
+        <div className="card stack-lg">
+          <Tabs<'ssg' | 'billing'>
+            variant="segmented"
+            size="sm"
+            ariaLabel="Tipo de webhooks del negocio"
+            value={webhookSubTab}
+            onChange={setWebhookSubTab}
+            items={[
+              {
+                id: 'ssg',
+                label: 'Reconstrucción SSG (Plan y Estado)',
+                badge: webhooksLoaded ? webhooks.length : undefined,
+              },
+              {
+                id: 'billing',
+                label: 'Suspensión por Mora (HMAC)',
+                badge: billingWebhooksCount !== null ? billingWebhooksCount : undefined,
+              },
+            ]}
           />
+
+          {webhookSubTab === 'ssg' ? (
+            <DeployHooksPanel
+              title="Deploy Hooks del Sitio (Plan y Estado)"
+              subtitle="Reconstruye automáticamente el sitio web (Astro / Cloudflare Pages / Vercel / Netlify) cuando cambian los módulos contratados o el estado del negocio."
+              scopeLabel="de configuración del negocio"
+              infoBanner="Cuando activas o desactivas módulos comerciales (por ejemplo Blog o Catálogo), el Deploy Hook se agendará con una espera mínima de 70 segundos (90 s por defecto) para asegurar que la caché de API Keys haya expirado antes de iniciar el build del sitio."
+              availableEvents={TENANT_WEBHOOK_EVENTS}
+              allowedTriggerModes={TENANT_WEBHOOK_MODES}
+              minCooldownSeconds={70}
+              defaultCooldownSeconds={90}
+              webhooks={webhooks}
+              loading={webhooksLoading}
+              canWrite={true}
+              onRefresh={() => void loadWebhooks()}
+              onCreate={(payload) => bffClient.createPlatformTenantWebhook(tenant.id, payload)}
+              onUpdate={(id, payload) =>
+                bffClient.updatePlatformTenantWebhook(tenant.id, id, payload)
+              }
+              onDelete={(id) => bffClient.deletePlatformTenantWebhook(tenant.id, id)}
+              onTest={(id) => bffClient.testPlatformTenantWebhook(tenant.id, id)}
+              onFlushAll={() => bffClient.flushPlatformTenantWebhooks(tenant.id)}
+              onFlushOne={(id) => bffClient.flushPlatformTenantWebhook(tenant.id, id)}
+            />
+          ) : (
+            <PlatformBillingWebhooksPanel
+              tenant={tenant}
+              onCountChange={setBillingWebhooksCount}
+            />
+          )}
         </div>
       )}
 

@@ -1,12 +1,14 @@
 import { IkedaValidationError } from '../errors.js';
 import { assertUuid, encodePathSegment, type HttpClient } from '../http.js';
-import type { RequestOptions } from '../types/core.js';
+import type { ConditionalResult, RequestOptions } from '../types/core.js';
 import type {
   Calendar,
   CalendarEvent,
+  CalendarSettings,
   CreateCalendarEventPayload,
   GetPublicCalendarScheduleParams,
   PublicCalendarSchedule,
+  PublicCalendarsResponse,
 } from '../types/events.js';
 
 const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
@@ -74,6 +76,54 @@ export class EventsModule {
       skipAuth: true,
     });
 
+    return result.data;
+  }
+
+  /**
+   * Lists active public web-default calendars plus `whatsapp_mode` for the authenticated tenant
+   * (`GET /v1/public/calendars`), ordered by `display_order ASC, created_at ASC`.
+   *
+   * Returns zero-PII `{ whatsapp_mode, calendars }` (never exposes `owner_user_id`).
+   * Supports conditional caching via `options.ifNoneMatch` (`ETag` / `304 Not Modified`).
+   */
+  public async listPublicCalendars(
+    options?: RequestOptions,
+  ): Promise<ConditionalResult<PublicCalendarsResponse>> {
+    return this.http.requestConditional<PublicCalendarsResponse>({
+      service: 'events',
+      method: 'GET',
+      path: '/v1/public/calendars',
+      options,
+    });
+  }
+
+  /**
+   * Retrieves per-tenant calendar settings (`GET /v1/calendar-settings`).
+   */
+  public async getCalendarSettings(options?: RequestOptions): Promise<CalendarSettings> {
+    const result = await this.http.requestData<CalendarSettings>({
+      service: 'events',
+      method: 'GET',
+      path: '/v1/calendar-settings',
+      options,
+    });
+    return result.data;
+  }
+
+  /**
+   * Updates per-tenant calendar settings (`PATCH /v1/calendar-settings`, admin only).
+   */
+  public async updateCalendarSettings(
+    payload: CalendarSettings,
+    options?: RequestOptions,
+  ): Promise<CalendarSettings> {
+    const result = await this.http.requestData<CalendarSettings>({
+      service: 'events',
+      method: 'PATCH',
+      path: '/v1/calendar-settings',
+      body: payload,
+      options,
+    });
     return result.data;
   }
 

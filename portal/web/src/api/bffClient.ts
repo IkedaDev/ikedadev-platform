@@ -14,6 +14,7 @@ import type {
   Calendar,
   CalendarEventInstance,
   CalendarEventRecord,
+  CalendarSettings,
   CatalogItem,
   CatalogItemMutationPayload,
   CatalogVariant,
@@ -76,7 +77,12 @@ import type {
   PreviewTokenResponse,
   ProcessDueResult,
   PublicBrandingResponse,
+  PublishHookModule,
+  PublishHooksSummaryResponse,
   PublishWebhook,
+  SyncPublishHooksPayload,
+  SyncPublishHooksResult,
+  FlushPublishHooksResult,
   SectionFieldDefinition,
   SectionStatus,
   SendEmailPayload,
@@ -665,6 +671,11 @@ export const bffClient = {
     timezone: string;
     allow_overlaps: boolean;
     is_public?: boolean;
+    owner_user_id?: string | null;
+    is_web_default?: boolean;
+    public_label?: string | null;
+    contact_phone?: string | null;
+    display_order?: number;
     working_hours?: WorkingHoursMap | null;
   }) => {
     const res = await request<{ success: boolean; data: Calendar }>('POST', '/api/calendars', {
@@ -680,12 +691,34 @@ export const bffClient = {
       timezone?: string;
       allow_overlaps?: boolean;
       is_public?: boolean;
+      owner_user_id?: string | null;
+      is_web_default?: boolean;
+      public_label?: string | null;
+      contact_phone?: string | null;
+      display_order?: number;
       working_hours?: WorkingHoursMap | null;
     },
   ) => {
     const res = await request<{ success: boolean; data: Calendar }>(
       'PATCH',
       `/api/calendars/${id}`,
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  getCalendarSettings: async () => {
+    const res = await request<{ success: boolean; data: CalendarSettings }>(
+      'GET',
+      '/api/calendars/settings',
+    );
+    return res.data;
+  },
+
+  updateCalendarSettings: async (payload: CalendarSettings) => {
+    const res = await request<{ success: boolean; data: CalendarSettings }>(
+      'PATCH',
+      '/api/calendars/settings',
       { body: payload },
     );
     return res.data;
@@ -2370,6 +2403,33 @@ export const bffClient = {
     const res = await request<{ success: boolean; data: WebhookFlushSummary }>(
       'POST',
       `/api/offers/webhooks/${encodeURIComponent(id)}/flush`,
+    );
+    return res.data;
+  },
+
+  // Unified Publish Hooks Hub (BFF Aggregator — zero cross-service Rust coupling)
+  getPublishHooksSummary: async () => {
+    const res = await request<{ success: boolean; data: PublishHooksSummaryResponse }>(
+      'GET',
+      '/api/publish-hooks/summary',
+    );
+    return res.data;
+  },
+
+  syncPublishHooks: async (payload: SyncPublishHooksPayload) => {
+    const res = await request<{ success: boolean; data: SyncPublishHooksResult }>(
+      'POST',
+      '/api/publish-hooks/sync',
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  flushPublishHooks: async (module?: PublishHookModule) => {
+    const res = await request<{ success: boolean; data: FlushPublishHooksResult }>(
+      'POST',
+      '/api/publish-hooks/flush',
+      module ? { body: { module } } : undefined,
     );
     return res.data;
   },

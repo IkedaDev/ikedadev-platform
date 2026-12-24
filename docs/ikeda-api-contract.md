@@ -286,11 +286,14 @@ Scopes: `ev_read` = `events:read|write|tenant:admin|platform:admin|tenant:member
 
 | Método y Ruta | Scope | Request / Query / Headers | Response (`2xx`) |
 | :--- | :--- | :--- | :--- |
-| `POST /v1/calendars` | `ev_write` | `{ name, timezone?: "UTC", allow_overlaps?: true, is_public?: false, working_hours?: Value }` | `201` `Api<Calendar>` |
+| `POST /v1/calendars` | `tenant:admin` \| `platform:admin` | `{ name, timezone?: "UTC", allow_overlaps?: true, is_public?: false, owner_user_id?: UUID \| null, is_web_default?: false, public_label?: string \| null, contact_phone?: string \| null, display_order?: 0, working_hours?: Value }` | `201` `Api<Calendar>` (`422` si `contact_phone`/`public_label` inválido) |
 | `GET /v1/calendars` | `ev_read` | — | `200` `Api<Calendar[]>` |
+| `GET /v1/calendar-settings` | `ev_read` | — (RLS en `calendar_settings`, default `"GENERAL"`) | `200` `Api<CalendarSettings>` (`{ whatsapp_mode: "GENERAL" \| "PER_CALENDAR" }`) |
+| `PATCH /v1/calendar-settings` | `tenant:admin` \| `platform:admin` | `{ whatsapp_mode: "GENERAL" \| "PER_CALENDAR" }` | `200` `Api<CalendarSettings>` (`403` para `staff`) |
+| `GET /v1/public/calendars` | `ev_read` (API Key read-only o JWT del tenant; requiere feature `events`) | Header `If-None-Match?` | `200` `Api<PublicCalendarsResponse>` (`{ whatsapp_mode, calendars: PublicWebCalendar[] }`, cero PII / sin `owner_user_id`, `ETag` sobre `whatsapp_mode` + calendarios + `Cache-Control`) \| `304 Not Modified` |
 | `GET /v1/calendars/{id}` | `ev_read` | — | `200` `Api<Calendar>` |
-| `PATCH /v1/calendars/{id}` | `ev_write` | `{ name?, timezone?, allow_overlaps?, is_public?, working_hours? (null limpia) }` | `200` `Api<Calendar>` |
-| `DELETE /v1/calendars/{id}` | `ev_write` | — | `200` `Api<Value>` |
+| `PATCH /v1/calendars/{id}` | `tenant:admin` \| `platform:admin` | `{ name?, timezone?, allow_overlaps?, is_public?, owner_user_id? (null limpia), is_web_default? (swap atómico por colaborador), public_label? (null limpia), contact_phone? (null limpia), display_order?, working_hours? (null limpia) }` | `200` `Api<Calendar>` (`422` si `contact_phone`/`public_label` inválido) |
+| `DELETE /v1/calendars/{id}` | `tenant:admin` \| `platform:admin` | — | `200` `Api<Value>` |
 | `GET /v1/calendars/{id}/availability` | `ev_read` | Query: `starts_at, ends_at, slot_duration_minutes?: 30` | `200` `Api<AvailabilityResult>` |
 | `GET /v1/public/calendars/{id}/schedule` | Pública (opt-in `is_public=true`) | Query: `from (YYYY-MM-DD), to (YYYY-MM-DD, máx 31 días), slot_duration_minutes?: 30 (5..=480)` | `200` `Api<PublicCalendarSchedule>` (`404` si privado/inexistente, `422` rango inválido) |
 | `POST /v1/events` | `ev_write` | Body `CreateEventCommand`; Header `Idempotency-Key?` | `201` `Api<Event>` |

@@ -403,6 +403,14 @@ export function canAccessSection(
       return effective.telemetry && can(user, 'telemetry:read');
     case 'identity':
       return can(user, 'identity:read');
+    case 'publishing': {
+      const contentActive = effective.blog || effective.site_sections || effective.gallery;
+      return (
+        (contentActive && can(user, 'content:webhooks:read')) ||
+        (effective.catalog && can(user, 'catalog:webhooks:read')) ||
+        (effective.offers && can(user, 'offers:webhooks:read'))
+      );
+    }
     case 'settings':
       return can(user, 'settings:read');
     case 'my-plan':

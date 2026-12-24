@@ -3,13 +3,8 @@ import {
   Copy,
   CreditCard,
   ExternalLink,
-  Play,
-  Plus,
   Receipt,
   Repeat,
-  ShieldAlert,
-  Trash2,
-  Webhook,
   XCircle,
 } from 'lucide-react';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
@@ -18,7 +13,6 @@ import type {
   BillingInterval,
   GatewayProvider,
   Invoice,
-  PlatformBillingWebhook,
   PlatformCheckoutGatewayOption,
   PlatformRecurringSetupResult,
   PlatformSubscription,
@@ -28,7 +22,6 @@ import type {
 } from '../../types/api';
 import {
   Button,
-  Checkbox,
   Input,
   Select,
   Skeleton,
@@ -38,14 +31,6 @@ import {
   useToast,
   type StatusTone,
 } from '../../ui';
-
-const PLATFORM_WEBHOOK_EVENT_OPTIONS = [
-  { id: 'platform.subscription.expiring_soon', label: 'Vencimiento próximo (expiring_soon)' },
-  { id: 'platform.subscription.past_due', label: 'En mora (past_due)' },
-  { id: 'platform.subscription.suspended', label: 'Suspendido / desactivar web (suspended)' },
-  { id: 'platform.subscription.canceled', label: 'Cancelado (canceled)' },
-  { id: 'platform.subscription.reactivated', label: 'Reactivado / habilitar web (reactivated)' },
-] as const;
 
 const STATUS_META: Record<PlatformSubscriptionStatus, { label: string; tone: StatusTone }> = {
   TRIALING: { label: 'Prueba (TRIALING)', tone: 'blue' },
@@ -107,7 +92,6 @@ export function PlatformBillingTab({ tenant, onDirtyChange }: PlatformBillingTab
 
   const [loading, setLoading] = useState(true);
   const [subscription, setSubscription] = useState<PlatformSubscription | null>(null);
-  const [webhooks, setWebhooks] = useState<PlatformBillingWebhook[]>([]);
   const [gateways, setGateways] = useState<PlatformCheckoutGatewayOption[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
 
@@ -137,19 +121,6 @@ export function PlatformBillingTab({ tenant, onDirtyChange }: PlatformBillingTab
   const [graceEndDate, setGraceEndDate] = useState('');
   const [savingSub, setSavingSub] = useState(false);
 
-  // Suspension webhook form state
-  const [showNewHook, setShowNewHook] = useState(false);
-  const [hookName, setHookName] = useState('');
-  const [hookUrl, setHookUrl] = useState('');
-  const [hookSecret, setHookSecret] = useState('');
-  const [hookEvents, setHookEvents] = useState<string[]>([
-    'platform.subscription.past_due',
-    'platform.subscription.suspended',
-    'platform.subscription.reactivated',
-  ]);
-  const [savingHook, setSavingHook] = useState(false);
-  const [busyHookId, setBusyHookId] = useState<string | null>(null);
-
   const hydrateSubForm = useCallback((sub: PlatformSubscription | null) => {
     if (!sub) return;
     setPlanCode(sub.plan_code);
@@ -166,15 +137,13 @@ export function PlatformBillingTab({ tenant, onDirtyChange }: PlatformBillingTab
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [sub, hooks, gwList, invList] = await Promise.all([
+      const [sub, gwList, invList] = await Promise.all([
         bffClient.getPlatformTenantSubscription(tenant.id),
-        bffClient.listPlatformTenantBillingWebhooks(tenant.id),
         bffClient.listPlatformTenantSubscriptionGateways(tenant.id).catch(() => []),
         bffClient.listPlatformTenantSubscriptionInvoices(tenant.id).catch(() => []),
       ]);
       setSubscription(sub);
       hydrateSubForm(sub);
-      setWebhooks(hooks);
       setGateways(gwList);
       setInvoices(invList);
       if (gwList.length > 0) {
@@ -265,9 +234,6 @@ export function PlatformBillingTab({ tenant, onDirtyChange }: PlatformBillingTab
       hydrateSubForm(saved);
       onDirtyChange(false);
       toast.success('Suscripción SaaS guardada correctamente.');
-      // Reload webhooks to reflect any freshly triggered last_triggered_at / last_status_code
-      const refreshedHooks = await bffClient.listPlatformTenantBillingWebhooks(tenant.id).catch(() => webhooks);
-      setWebhooks(refreshedHooks);
     } catch (err) {
       if (!(err instanceof BffApiError && err.notified)) {
         toast.error(err instanceof Error ? err.message : 'No se pudo guardar la suscripción.');
@@ -345,10 +311,6 @@ export function PlatformBillingTab({ tenant, onDirtyChange }: PlatformBillingTab
 
       if (result.transaction.status === 'APPROVED') {
         toast.success('Cobro confirmado y vigencia de suscripción SaaS actualizada.');
-        const refreshedHooks = await bffClient
-          .listPlatformTenantBillingWebhooks(tenant.id)
-          .catch(() => webhooks);
-        setWebhooks(refreshedHooks);
       } else {
         toast.success('Enlace de cobro generado correctamente.');
       }
@@ -447,89 +409,6 @@ export function PlatformBillingTab({ tenant, onDirtyChange }: PlatformBillingTab
       }
     } finally {
       setCancelingRecurring(false);
-    }
-  };
-
-  const toggleHookEvent = (eventId: string) => {
-    setHookEvents((prev) =>
-      prev.includes(eventId) ? prev.filter((e) => e !== eventId) : [...prev, eventId],
-    );
-  };
-
-  const handleCreateHook = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!hookName.trim() || !hookUrl.trim() || hookEvents.length === 0 || savingHook) {
-      toast.error('Completa nombre, URL HTTPS y al menos un evento.');
-      return;
-    }
-    setSavingHook(true);
-    try {
-      const created = await bffClient.createPlatformTenantBillingWebhook(tenant.id, {
-        name: hookName.trim(),
-        target_url: hookUrl.trim(),
-        signing_secret: hookSecret.trim() || undefined,
-        events: hookEvents,
-        is_active: true,
-      });
-      setWebhooks((prev) => [created, ...prev]);
-      setHookName('');
-      setHookUrl('');
-      setHookSecret('');
-      setShowNewHook(false);
-      toast.success('Webhook de suspensión creado.');
-    } catch (err) {
-      if (!(err instanceof BffApiError && err.notified)) {
-        toast.error(err instanceof Error ? err.message : 'No se pudo crear el webhook.');
-      }
-    } finally {
-      setSavingHook(false);
-    }
-  };
-
-  const handleTestHook = async (hook: PlatformBillingWebhook) => {
-    setBusyHookId(hook.id);
-    try {
-      const res = await bffClient.testPlatformTenantBillingWebhook(tenant.id, hook.id);
-      if (res.ok) {
-        toast.success(`HTTP ${res.status_code}`, {
-          title: 'Webhook de suspensión respondió correctamente',
-        });
-      } else {
-        toast.error(res.error || `HTTP ${res.status_code || 'sin respuesta'}`, {
-          title: 'Error al probar webhook de suspensión',
-        });
-      }
-      const refreshed = await bffClient.listPlatformTenantBillingWebhooks(tenant.id);
-      setWebhooks(refreshed);
-    } catch (err) {
-      if (!(err instanceof BffApiError && err.notified)) {
-        toast.error(err instanceof Error ? err.message : 'No se pudo probar el webhook.');
-      }
-    } finally {
-      setBusyHookId(null);
-    }
-  };
-
-  const handleDeleteHook = async (hook: PlatformBillingWebhook) => {
-    const ok = await confirm({
-      title: `Eliminar webhook "${hook.name}"`,
-      message: 'Dejará de enviarse señal de suspensión/reactivación a esta URL. ¿Continuar?',
-      variant: 'danger',
-      confirmLabel: 'Eliminar',
-      cancelLabel: 'Cancelar',
-    });
-    if (!ok) return;
-    setBusyHookId(hook.id);
-    try {
-      await bffClient.deletePlatformTenantBillingWebhook(tenant.id, hook.id);
-      setWebhooks((prev) => prev.filter((w) => w.id !== hook.id));
-      toast.success('Webhook de suspensión eliminado.');
-    } catch (err) {
-      if (!(err instanceof BffApiError && err.notified)) {
-        toast.error(err instanceof Error ? err.message : 'No se pudo eliminar el webhook.');
-      }
-    } finally {
-      setBusyHookId(null);
     }
   };
 
@@ -973,161 +852,6 @@ export function PlatformBillingTab({ tenant, onDirtyChange }: PlatformBillingTab
         </div>
       )}
 
-      {/* SECTION 2: Exclusive platform:admin Suspension / Website Status Webhooks */}
-      <div className="stack-md">
-        <div className="row-between row-wrap gap-sm">
-          <div className="row-xs">
-            <ShieldAlert size={16} />
-            <h4 className="platform-section-title">
-              Webhook de Suspensión / Estado de Web (Solo Plataforma)
-            </h4>
-          </div>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            icon={<Plus size={14} />}
-            onClick={() => setShowNewHook((v) => !v)}
-          >
-            {showNewHook ? 'Cancelar' : 'Agregar webhook'}
-          </Button>
-        </div>
-
-        <div className="alert-banner alert-banner-info" role="note">
-          <div className="alert-banner-body text-xs">
-            Canal exclusivo de <strong>platform:admin</strong> (separado de los Deploy Hooks de
-            contenido). Al pasar la suscripción a mora, suspensión o reactivación, se envía un POST
-            firmado con <code>X-Ikeda-Signature</code> (HMAC-SHA256) y{' '}
-            <code>site_action: &quot;suspend&quot; | &quot;warn&quot; | &quot;activate&quot;</code>{' '}
-            para pausar o reactivar la web sin eliminar datos.
-          </div>
-        </div>
-
-        {showNewHook && (
-          <form className="card stack-md" onSubmit={handleCreateHook}>
-            <Input
-              label="Nombre descriptivo"
-              required
-              value={hookName}
-              onChange={(e) => setHookName(e.target.value)}
-              placeholder="Ej: Cloudflare Worker Suspensión Web"
-            />
-            <Input
-              label="URL de destino (https:// público)"
-              required
-              value={hookUrl}
-              onChange={(e) => setHookUrl(e.target.value)}
-              placeholder="https://site-controller.ejemplo.cl/webhooks/ikeda-billing"
-            />
-            <Input
-              label="Secreto HMAC-SHA256 (opcional, recomendado)"
-              type="password"
-              value={hookSecret}
-              onChange={(e) => setHookSecret(e.target.value)}
-              placeholder="whsec_..."
-              hint="Nunca se vuelve a mostrar tras guardarse."
-            />
-            <div className="field">
-              <span className="field-label">Eventos que disparan este webhook</span>
-              <div className="stack-xs">
-                {PLATFORM_WEBHOOK_EVENT_OPTIONS.map((ev) => (
-                  <Checkbox
-                    key={ev.id}
-                    checked={hookEvents.includes(ev.id)}
-                    onChange={() => toggleHookEvent(ev.id)}
-                  >
-                    <span className="text-xs">{ev.label}</span>
-                  </Checkbox>
-                ))}
-              </div>
-            </div>
-            <div className="row-end gap-sm">
-              <Button type="button" variant="ghost" onClick={() => setShowNewHook(false)}>
-                Cancelar
-              </Button>
-              <Button
-                type="submit"
-                variant="primary"
-                isLoading={savingHook}
-                disabled={hookEvents.length === 0 || savingHook}
-              >
-                Guardar webhook
-              </Button>
-            </div>
-          </form>
-        )}
-
-        {webhooks.length === 0 ? (
-          <div className="platform-empty-box text-sm text-muted">
-            <div className="row-xs">
-              <Webhook size={15} />
-              <span>Este negocio aún no tiene webhooks de suspensión/estado configurados.</span>
-            </div>
-          </div>
-        ) : (
-          <div className="stack-xs">
-            {webhooks.map((hook) => (
-              <div key={hook.id} className="platform-list-row">
-                <div className="stack-xs min-w-0">
-                  <div className="row-xs row-wrap">
-                    <strong className="text-sm">{hook.name}</strong>
-                    <StatusBadge
-                      label={hook.is_active ? 'Activo' : 'Inactivo'}
-                      tone={hook.is_active ? 'emerald' : 'gray'}
-                    />
-                    {hook.has_signing_secret && <StatusBadge label="HMAC firmado" tone="blue" />}
-                    {hook.last_status_code !== null && (
-                      <StatusBadge
-                        label={`HTTP ${hook.last_status_code}`}
-                        tone={
-                          hook.last_status_code >= 200 && hook.last_status_code < 300
-                            ? 'emerald'
-                            : 'red'
-                        }
-                      />
-                    )}
-                  </div>
-                  <code className="text-xs text-muted truncate">{hook.target_url}</code>
-                  <div className="chip-list">
-                    {hook.events.map((ev) => (
-                      <StatusBadge key={ev} label={ev} tone="gray" />
-                    ))}
-                  </div>
-                  {hook.last_triggered_at && (
-                    <span className="text-xs text-muted">
-                      Último envío: {formatDateTime(hook.last_triggered_at)}
-                    </span>
-                  )}
-                </div>
-
-                <div className="row-xs row-wrap">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    icon={<Play size={13} />}
-                    isLoading={busyHookId === hook.id}
-                    disabled={busyHookId !== null}
-                    onClick={() => void handleTestHook(hook)}
-                  >
-                    Probar
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    icon={<Trash2 size={13} />}
-                    disabled={busyHookId !== null}
-                    onClick={() => void handleDeleteHook(hook)}
-                    aria-label={`Eliminar ${hook.name}`}
-                    title="Eliminar webhook"
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
     </div>
   );
 }

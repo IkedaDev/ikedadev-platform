@@ -180,3 +180,121 @@ describe('EventsModule.getPublicCalendarSchedule', () => {
     ).rejects.toBeInstanceOf(IkedaApiError);
   });
 });
+
+describe('EventsModule.listPublicCalendars & CalendarSettings', () => {
+  it('fetches zero-PII { whatsapp_mode, calendars } with ETag and handles 304 Not Modified', async () => {
+    const samplePayload = {
+      whatsapp_mode: 'PER_CALENDAR' as const,
+      calendars: [
+        {
+          id: CALENDAR_ID,
+          name: 'Box Camila',
+          public_label: 'Camila · Masoterapia',
+          timezone: 'America/Santiago',
+          slot_interval_minutes: 30,
+          contact_phone: '+56 9 1234 5678',
+          display_order: 1,
+        },
+      ],
+    };
+
+    const fetchMock = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: samplePayload,
+            timestamp: '2026-12-24T12:00:00Z',
+          }),
+          {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json',
+              ETag: '"abc123def456"',
+            },
+          },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 304,
+          headers: {
+            ETag: '"abc123def456"',
+          },
+        }),
+      );
+
+    const client = createIkedaClient({
+      routing: { mode: 'monolith', baseUrl: 'https://api.example.com' },
+      auth: { type: 'apiKey', apiKey: 'ik_live_public_read_key' },
+      fetch: fetchMock,
+      retry: false,
+    });
+
+    const first = await client.events.listPublicCalendars();
+    expect(first.notModified).toBe(false);
+    expect(first.etag).toBe('"abc123def456"');
+    if (!first.notModified) {
+      expect(first.data).toEqual(samplePayload);
+      expect(first.data.whatsapp_mode).toBe('PER_CALENDAR');
+      expect('owner_user_id' in first.data.calendars[0]!).toBe(false);
+    }
+
+    const second = await client.events.listPublicCalendars({
+      ifNoneMatch: '"abc123def456"',
+    });
+    expect(second.notModified).toBe(true);
+    expect(second.etag).toBe('"abc123def456"');
+
+    const [url1, init1] = fetchMock.mock.calls[0]!;
+    expect(url1).toBe('https://api.example.com/events/v1/public/calendars');
+    expect((init1?.headers as Headers).get('X-Api-Key')).toBe('ik_live_public_read_key');
+
+    const [, init2] = fetchMock.mock.calls[1]!;
+    expect((init2?.headers as Headers).get('If-None-Match')).toBe('"abc123def456"');
+  });
+
+  it('reads and updates calendar settings via GET/PATCH /v1/calendar-settings', async () => {
+    const fetchMock = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          success: true,
+          data: { whatsapp_mode: 'GENERAL' },
+          timestamp: '2026-12-24T12:00:00Z',
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          success: true,
+          data: { whatsapp_mode: 'PER_CALENDAR' },
+          timestamp: '2026-12-24T12:00:00Z',
+        }),
+      );
+
+    const client = createIkedaClient({
+      routing: { mode: 'monolith', baseUrl: 'https://api.example.com' },
+      auth: { type: 'bearer', token: 'admin-jwt' },
+      fetch: fetchMock,
+      retry: false,
+    });
+
+    const current = await client.events.getCalendarSettings();
+    expect(current.whatsapp_mode).toBe('GENERAL');
+
+    const updated = await client.events.updateCalendarSettings({
+      whatsapp_mode: 'PER_CALENDAR',
+    });
+    expect(updated.whatsapp_mode).toBe('PER_CALENDAR');
+
+    const [url1, init1] = fetchMock.mock.calls[0]!;
+    expect(url1).toBe('https://api.example.com/events/v1/calendar-settings');
+    expect(init1?.method).toBe('GET');
+
+    const [url2, init2] = fetchMock.mock.calls[1]!;
+    expect(url2).toBe('https://api.example.com/events/v1/calendar-settings');
+    expect(init2?.method).toBe('PATCH');
+    expect(init2?.body).toBe(JSON.stringify({ whatsapp_mode: 'PER_CALENDAR' }));
+  });
+});

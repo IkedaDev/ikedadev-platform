@@ -122,8 +122,9 @@ function parseSelectOptions(children: ReactNode, groupLabel?: string): ParsedSel
 
 export interface SelectProps
   extends BaseFieldProps,
-    Omit<SelectHTMLAttributes<HTMLSelectElement>, 'required'> {
+    Omit<SelectHTMLAttributes<HTMLSelectElement>, 'required' | 'size'> {
   children: ReactNode;
+  size?: 'sm' | 'md';
 }
 
 export function Select({
@@ -138,6 +139,7 @@ export function Select({
   defaultValue,
   disabled,
   onChange,
+  size = 'md',
   className = '',
   children,
   'aria-label': ariaLabel,
@@ -272,9 +274,10 @@ export function Select({
   };
 
   const isPlaceholderSelected = selectedOption?.value === '' && Boolean(selectedOption?.label);
+  const isCompactInline = size === 'sm' && !label && !error && !hint;
 
   return (
-    <div className="field" ref={containerRef}>
+    <div className={isCompactInline ? 'field-inline' : 'field'} ref={containerRef}>
       {label && (
         <label className="field-label" htmlFor={fieldId}>
           {label}
@@ -298,6 +301,7 @@ export function Select({
           aria-invalid={Boolean(error) || undefined}
           className={[
             'kropy-select-trigger',
+            size === 'sm' ? 'kropy-select-sm' : '',
             icon ? 'has-icon' : '',
             isOpen ? 'is-open' : '',
             error ? 'is-error' : '',

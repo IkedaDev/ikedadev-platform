@@ -12,15 +12,13 @@ import {
   RefreshCw,
   Star,
   Trash2,
-  Webhook,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BffApiError, bffClient } from '../api/bffClient';
 import { can } from '../auth/permissions';
-import { WebhooksTab } from '../components/content/WebhooksTab';
 import { GalleryEditorDrawer } from '../components/gallery/GalleryEditorDrawer';
-import { PendingPublishBanner } from '../components/shared/PendingPublishBanner';
-import type { AuthUser, Gallery, GalleryStatus, PublishWebhook } from '../types/api';
+import { usePublishStatus } from '../context/PublishStatusProvider';
+import type { AuthUser, Gallery, GalleryStatus } from '../types/api';
 import {
   Button,
   EmptyState,
@@ -37,7 +35,6 @@ export interface GalleryViewProps {
   user: AuthUser;
 }
 
-type GalleryTab = 'galleries' | 'webhooks';
 type StatusFilter = 'ALL' | GalleryStatus;
 
 function formatEventDate(isoDate: string | null): string | null {
@@ -55,11 +52,9 @@ export function GalleryView({ user }: GalleryViewProps) {
 
   const canWrite = can(user, 'content:gallery:write');
   const canPublish = can(user, 'content:gallery:publish');
-  const canReadWebhooks = can(user, 'content:webhooks:read');
-  const canWriteWebhooks = can(user, 'content:webhooks:write');
+  const { notifyContentMutated } = usePublishStatus();
 
   const [activeGalleryId, setActiveGalleryId] = useState<string | 'new' | null>(null);
-  const [tab, setTab] = useState<GalleryTab>('galleries');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
@@ -70,18 +65,6 @@ export function GalleryView({ user }: GalleryViewProps) {
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
   const [copiedSlugId, setCopiedSlugId] = useState<string | null>(null);
   const [brokenCoverIds, setBrokenCoverIds] = useState<Record<string, boolean>>({});
-
-  const [webhooks, setWebhooks] = useState<PublishWebhook[]>([]);
-  const [webhooksLoading, setWebhooksLoading] = useState(false);
-
-  const timersRef = useRef<number[]>([]);
-
-  useEffect(() => {
-    return () => {
-      timersRef.current.forEach((id) => window.clearTimeout(id));
-      timersRef.current = [];
-    };
-  }, []);
 
   const loadGalleries = useCallback(async () => {
     setLoading(true);
@@ -97,40 +80,11 @@ export function GalleryView({ user }: GalleryViewProps) {
     }
   }, [toast]);
 
-  const loadWebhooks = useCallback(
-    async (silent = false) => {
-      if (!canReadWebhooks) return;
-      if (!silent) setWebhooksLoading(true);
-      try {
-        const data = await bffClient.listContentWebhooks();
-        setWebhooks(data);
-      } catch (err) {
-        if (!silent && !(err instanceof BffApiError && err.notified)) {
-          toast.error(
-            err instanceof Error ? err.message : 'No se pudieron cargar los Deploy Hooks.',
-          );
-        }
-      } finally {
-        if (!silent) setWebhooksLoading(false);
-      }
-    },
-    [canReadWebhooks, toast],
-  );
-
-  const refreshWebhooksAfterMutation = useCallback(() => {
-    if (!canReadWebhooks) return;
-    void loadWebhooks(true);
-    const t1 = window.setTimeout(() => void loadWebhooks(true), 450);
-    const t2 = window.setTimeout(() => void loadWebhooks(true), 1400);
-    timersRef.current.push(t1, t2);
-  }, [canReadWebhooks, loadWebhooks]);
+  const refreshWebhooksAfterMutation = notifyContentMutated;
 
   useEffect(() => {
     void loadGalleries();
-    if (canReadWebhooks) {
-      void loadWebhooks();
-    }
-  }, [loadGalleries, loadWebhooks, canReadWebhooks]);
+  }, [loadGalleries]);
 
   const categories = useMemo(() => {
     const set = new Set<string>();
@@ -242,10 +196,9 @@ export function GalleryView({ user }: GalleryViewProps) {
       await navigator.clipboard.writeText(gallery.slug);
       setCopiedSlugId(gallery.id);
       toast.success('Slug copiado al portapapeles.');
-      const t = window.setTimeout(() => {
+      window.setTimeout(() => {
         setCopiedSlugId((curr) => (curr === gallery.id ? null : curr));
       }, 1800);
-      timersRef.current.push(t);
     } catch {
       toast.error('No se pudo copiar el slug.');
     }
@@ -284,7 +237,6 @@ export function GalleryView({ user }: GalleryViewProps) {
             icon={<RefreshCw size={15} />}
             onClick={() => {
               void loadGalleries();
-              if (canReadWebhooks) void loadWebhooks();
             }}
             disabled={loading}
           >
@@ -303,50 +255,7 @@ export function GalleryView({ user }: GalleryViewProps) {
         </div>
       </div>
 
-      {canReadWebhooks && (
-        <PendingPublishBanner
-          webhooks={webhooks}
-          canPublish={canWriteWebhooks}
-          scopeLabel="de contenido"
-          onFlushAll={() => bffClient.flushContentWebhooks()}
-          onFlushed={() => void loadWebhooks(true)}
-        />
-      )}
-
-      {canReadWebhooks && (
-        <div className="content-tabs" role="tablist" aria-label="Secciones de Galería">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'galleries'}
-            className={`content-tab ${tab === 'galleries' ? 'is-active' : ''}`}
-            onClick={() => setTab('galleries')}
-          >
-            <Images size={15} />
-            <span>Galerías ({galleries.length})</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'webhooks'}
-            className={`content-tab ${tab === 'webhooks' ? 'is-active' : ''}`}
-            onClick={() => setTab('webhooks')}
-          >
-            <Webhook size={15} />
-            <span>Deploy Hooks ({webhooks.length})</span>
-          </button>
-        </div>
-      )}
-
-      {tab === 'webhooks' && canReadWebhooks ? (
-        <WebhooksTab
-          webhooks={webhooks}
-          loading={webhooksLoading}
-          canWrite={canWriteWebhooks}
-          onRefresh={() => void loadWebhooks()}
-        />
-      ) : (
-        <div className="stack-md">
+      <div className="stack-md">
           <div className="gallery-filters-bar">
             <div className="gallery-search-box">
               <Input
@@ -597,7 +506,6 @@ export function GalleryView({ user }: GalleryViewProps) {
             </div>
           )}
         </div>
-      )}
     </div>
   );
 }

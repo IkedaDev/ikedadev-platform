@@ -10,7 +10,8 @@ import {
 } from './auth/permissions';
 import { AppLayout } from './components/AppLayout';
 import { ChangePasswordForm } from './components/auth/ChangePasswordModal';
-import type { NavSection } from './components/Sidebar';
+import { NAV_ITEMS, type NavSection } from './components/Sidebar';
+import { PublishStatusProvider } from './context/PublishStatusProvider';
 import { useTheme } from './context/ThemeProvider';
 import type {
   AuthUser,
@@ -35,17 +36,54 @@ import { NotificationsView } from './views/NotificationsView';
 import { OffersView } from './views/OffersView';
 import { PlatformBillingView } from './views/PlatformBillingView';
 import { PlatformTenantsView } from './views/PlatformTenantsView';
+import { PublishingView } from './views/PublishingView';
 import { ResetPasswordView } from './views/ResetPasswordView';
 import { SettingsView } from './views/SettingsView';
 import { SiteSectionsView } from './views/SiteSectionsView';
 import { TelemetryView } from './views/TelemetryView';
+
+const VALID_NAV_SECTIONS = new Set<NavSection>(NAV_ITEMS.map((item) => item.id));
+
+function readSectionFromUrl(): NavSection {
+  try {
+    if (window.location.pathname.replace(/\/+$/, '') === '/reset-password') {
+      return 'dashboard';
+    }
+    const raw = (new URLSearchParams(window.location.search).get('section') ?? '').trim();
+    if (raw && VALID_NAV_SECTIONS.has(raw as NavSection)) {
+      return raw as NavSection;
+    }
+  } catch {
+    // ignore URL errors
+  }
+  return 'dashboard';
+}
+
+function writeSectionToUrl(next: NavSection | null): void {
+  try {
+    if (window.location.pathname.replace(/\/+$/, '') === '/reset-password') return;
+    const url = new URL(window.location.href);
+    if (next) {
+      url.searchParams.set('section', next);
+    } else {
+      url.searchParams.delete('section');
+    }
+    const nextHref = `${url.pathname}${url.search}${url.hash}`;
+    const currentHref = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (nextHref !== currentHref) {
+      window.history.replaceState({}, '', nextHref);
+    }
+  } catch {
+    // ignore history errors
+  }
+}
 
 export function App() {
   const { settings, isLoading: settingsLoading, reloadSettings, clearTenantState } = useTheme();
   const { confirm, openModal, closeModal, clearModals } = useModal();
   const { closeDrawer } = useDrawer();
   const { toast, clearToasts } = useToast();
-  const [section, setSection] = useState<NavSection>('dashboard');
+  const [section, setSection] = useState<NavSection>(() => readSectionFromUrl());
   const [user, setUser] = useState<AuthUser | null>(null);
   const [viewAs, setViewAs] = useState<ViewAsSessionState | null>(null);
   const [startingViewAsUserId, setStartingViewAsUserId] = useState<string | null>(null);
@@ -84,6 +122,7 @@ export function App() {
     clearModals();
     clearToasts();
     setSection('dashboard');
+    writeSectionToUrl(null);
     setUser(null);
     setViewAs(null);
     setStartingViewAsUserId(null);
@@ -171,10 +210,18 @@ export function App() {
       }
       return;
     }
+    if (settingsLoading) return;
     if (!canAccessSection(user, section, settings.features, health)) {
       setSection('dashboard');
     }
-  }, [user, suspendedBillingOnly, section, settings.features, health]);
+  }, [user, suspendedBillingOnly, settingsLoading, section, settings.features, health]);
+
+  // Keep `?section=<id>` synced with active NavSection for F5 persistence
+  useEffect(() => {
+    if (!user || resetRoute.active) return;
+    const effectiveSection: NavSection = suspendedBillingOnly ? 'my-plan' : section;
+    writeSectionToUrl(effectiveSection);
+  }, [user, resetRoute.active, suspendedBillingOnly, section]);
 
   // Preserve telemetry page view tracking on navigation (only when effective telemetry is enabled, permitted, and NOT in read-only viewAs mode)
   const effectiveFeatures = resolveEffectiveFeatures(settings.features, health);
@@ -495,7 +542,14 @@ export function App() {
   }
 
   return (
-    <AppLayout
+    <PublishStatusProvider
+      user={user}
+      viewAs={viewAs}
+      features={settings.features}
+      health={health}
+      settingsLoading={settingsLoading}
+    >
+      <AppLayout
       key={`${user.tenant_id ?? 'no-tenant'}:${user.id}:${viewAs?.targetUser.id ?? 'self'}`}
       active={section}
       onSelect={(next) => {
@@ -605,6 +659,8 @@ export function App() {
           onStartViewAs={handleStartViewAs}
         />
       )}
+      {section === 'publishing' &&
+        canAccessSection(user, 'publishing', settings.features, health) && <PublishingView />}
       {section === 'settings' && canAccessSection(user, 'settings', settings.features, health) && (
         <SettingsView user={user} onDirtyChange={handleSettingsDirtyChange} />
       )}
@@ -630,7 +686,8 @@ export function App() {
         canAccessSection(user, 'platform-notifications', settings.features, health) && (
           <NotificationsView user={user} mode="platform" />
         )}
-    </AppLayout>
+      </AppLayout>
+    </PublishStatusProvider>
   );
 }
 

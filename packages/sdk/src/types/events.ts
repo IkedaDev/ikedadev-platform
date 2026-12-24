@@ -49,6 +49,37 @@ export interface GetPublicCalendarScheduleParams {
   slotDurationMinutes?: number;
 }
 
+export type CalendarWhatsappMode = 'GENERAL' | 'PER_CALENDAR';
+
+/**
+ * Per-tenant calendar settings returned by `GET/PATCH /v1/calendar-settings`.
+ */
+export interface CalendarSettings {
+  whatsapp_mode: CalendarWhatsappMode;
+}
+
+/**
+ * Zero-PII public web-default calendar returned inside `GET /v1/public/calendars`.
+ * Never includes `owner_user_id`, emails, or internal user metadata.
+ */
+export interface PublicWebCalendar {
+  id: string;
+  name: string;
+  public_label: string | null;
+  timezone: string;
+  slot_interval_minutes: number;
+  contact_phone: string | null;
+  display_order: number;
+}
+
+/**
+ * Zero-PII response payload for `GET /v1/public/calendars`.
+ */
+export interface PublicCalendarsResponse {
+  whatsapp_mode: CalendarWhatsappMode;
+  calendars: PublicWebCalendar[];
+}
+
 export interface Calendar {
   id: string;
   tenant_id: string;
@@ -56,6 +87,11 @@ export interface Calendar {
   timezone: string;
   allow_overlaps: boolean;
   is_public: boolean;
+  owner_user_id: string | null;
+  is_web_default: boolean;
+  public_label: string | null;
+  contact_phone: string | null;
+  display_order: number;
   working_hours: WorkingHoursMap | Record<string, unknown> | null;
   created_at: string;
   updated_at: string;

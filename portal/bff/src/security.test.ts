@@ -30,6 +30,7 @@ import {
 import { authRoutes } from './routes/auth.js';
 import { billingRoutes } from './routes/billing.js';
 import { bookingsRoutes } from './routes/bookings.js';
+import { calendarsRoutes } from './routes/calendars.js';
 import { itemsRoutes } from './routes/catalog.js';
 import { clientsRoutes } from './routes/clients.js';
 import { contentRoutes } from './routes/content.js';
@@ -38,6 +39,12 @@ import { createInternalBillingWebhookRoutes } from './routes/internalBillingWebh
 import { mediaRoutes } from './routes/media.js';
 import { myPlanRoutes, platformBillingRoutes } from './routes/platformBilling.js';
 import { platformTenantsRoutes } from './routes/platformTenants.js';
+import {
+  createPublishHooksRoutes,
+  normalizeWebhookTargetUrl,
+  publishHooksRoutes,
+  type PublishHooksDeps,
+} from './routes/publishHooks.js';
 import { enforceReadOnlyViewAs, requireAuth } from './middleware/auth.js';
 import { notificationsRoutes } from './routes/notifications.js';
 import { createOffersRoutes } from './routes/offers.js';
@@ -910,6 +917,11 @@ describe('[BFF-08] Booking Orchestration Resilience', () => {
       timezone: 'America/Santiago',
       allow_overlaps: false,
       is_public: false,
+      owner_user_id: null,
+      is_web_default: false,
+      public_label: null,
+      contact_phone: null,
+      display_order: 0,
       working_hours: null,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
@@ -2119,6 +2131,11 @@ describe('CRM Custom Fields RBAC & Client Bookings Summary', () => {
         timezone: 'America/Santiago',
         allow_overlaps: false,
         is_public: false,
+        owner_user_id: null,
+        is_web_default: false,
+        public_label: null,
+        contact_phone: null,
+        display_order: 0,
         working_hours: {},
         created_at: pastIso,
         updated_at: pastIso,
@@ -5397,5 +5414,487 @@ describe('[BFF-OFFERS] Offers API Routes — RBAC, Zod Validation, ViewAs & Auth
     assert.equal(okExpected.status, 200);
     assert.equal(capturedRedeems[0]?.expected_discount_total, 2500);
     assert.equal(capturedRedeems[0]?.expected_final_total, 17500);
+  });
+});
+
+describe('Security: Multi-collaborator calendars anti-IDOR & calendar settings RBAC', () => {
+  const OWNER_IN_TENANT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const OWNER_FOREIGN_TENANT = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const CALENDAR_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
+  function mountCalendarsWithSession(session: {
+    tenantId: string;
+    roles: string[];
+    authorization?: string;
+  }) {
+    const app = new Hono();
+    app.use('/api/calendars/*', async (c, next) => {
+      c.set('tenantId' as never, session.tenantId as never);
+      c.set('roles' as never, session.roles as never);
+      c.set('authMethod' as never, 'session' as never);
+      if (session.authorization) {
+        c.set('authorization' as never, session.authorization as never);
+      }
+      await next();
+    });
+    app.route('/api/calendars', calendarsRoutes);
+    return app;
+  }
+
+  it('rejects owner_user_id not belonging to active tenant with 422 without calling events-api', async () => {
+    const originalListUsers = identityClient.listUsers;
+    const originalCreateCalendar = eventsClient.createCalendar;
+    const originalUpdateCalendar = eventsClient.updateCalendar;
+    let eventsCreateCalled = false;
+    let eventsUpdateCalled = false;
+
+    identityClient.listUsers = async () => [
+      {
+        id: OWNER_IN_TENANT,
+        tenant_id: TENANT_A_ID,
+        email: 'camila@tenant-a.cl',
+        full_name: 'Camila',
+        roles: ['tenant:member'],
+        is_active: true,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        deleted_at: null,
+      },
+    ];
+    eventsClient.createCalendar = async () => {
+      eventsCreateCalled = true;
+      throw new Error('should not be called');
+    };
+    eventsClient.updateCalendar = async () => {
+      eventsUpdateCalled = true;
+      throw new Error('should not be called');
+    };
+
+    try {
+      const app = mountCalendarsWithSession({
+        tenantId: TENANT_A_ID,
+        roles: ['tenant:admin'],
+        authorization: 'Bearer admin-a-jwt',
+      });
+
+      const postRes = await app.request('/api/calendars', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Box Foreign',
+          owner_user_id: OWNER_FOREIGN_TENANT,
+          is_web_default: true,
+        }),
+      });
+      assert.equal(postRes.status, 422);
+      assert.equal(((await postRes.json()) as { code: string }).code, 'INVALID_OWNER_USER');
+      assert.equal(eventsCreateCalled, false);
+
+      const patchRes = await app.request(`/api/calendars/${CALENDAR_ID}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          owner_user_id: OWNER_FOREIGN_TENANT,
+        }),
+      });
+      assert.equal(patchRes.status, 422);
+      assert.equal(((await patchRes.json()) as { code: string }).code, 'INVALID_OWNER_USER');
+      assert.equal(eventsUpdateCalled, false);
+    } finally {
+      identityClient.listUsers = originalListUsers;
+      eventsClient.createCalendar = originalCreateCalendar;
+      eventsClient.updateCalendar = originalUpdateCalendar;
+    }
+  });
+
+  it('blocks staff (even with events:write) from modifying calendars or PATCH /api/calendars/settings with 403', async () => {
+    const originalUpdateSettings = eventsClient.updateCalendarSettings;
+    let upstreamSettingsCalled = false;
+    eventsClient.updateCalendarSettings = async () => {
+      upstreamSettingsCalled = true;
+      return { whatsapp_mode: 'PER_CALENDAR' };
+    };
+
+    try {
+      const calApp = mountCalendarsWithSession({
+        tenantId: TENANT_A_ID,
+        roles: ['tenant:member', 'events:write'],
+        authorization: 'Bearer staff-jwt',
+      });
+
+      const postCal = await calApp.request('/api/calendars', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Staff Attempt' }),
+      });
+      assert.equal(postCal.status, 403);
+
+      const patchCal = await calApp.request(`/api/calendars/${CALENDAR_ID}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ is_web_default: true, owner_user_id: OWNER_IN_TENANT }),
+      });
+      assert.equal(patchCal.status, 403);
+
+      const patchSettings = await calApp.request('/api/calendars/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ whatsapp_mode: 'PER_CALENDAR' }),
+      });
+      assert.equal(patchSettings.status, 403);
+      assert.equal(upstreamSettingsCalled, false);
+    } finally {
+      eventsClient.updateCalendarSettings = originalUpdateSettings;
+    }
+  });
+
+  it('allows tenant:admin to update PATCH /api/calendars/settings and validates enum via Zod', async () => {
+    const originalUpdateSettings = eventsClient.updateCalendarSettings;
+    const originalAudit = telemetryClient.emitAuditEventAsync;
+    let capturedMode: string | undefined;
+    let auditEventName: string | undefined;
+
+    eventsClient.updateCalendarSettings = async (cmd) => {
+      capturedMode = cmd.whatsapp_mode;
+      return { whatsapp_mode: cmd.whatsapp_mode };
+    };
+    telemetryClient.emitAuditEventAsync = (payload) => {
+      auditEventName = payload.event_name;
+    };
+
+    try {
+      const calApp = mountCalendarsWithSession({
+        tenantId: TENANT_A_ID,
+        roles: ['tenant:admin'],
+        authorization: 'Bearer admin-jwt',
+      });
+
+      const badRes = await calApp.request('/api/calendars/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ whatsapp_mode: 'INVALID' }),
+      });
+      assert.equal(badRes.status, 422);
+
+      const okRes = await calApp.request('/api/calendars/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ whatsapp_mode: 'PER_CALENDAR' }),
+      });
+      assert.equal(okRes.status, 200);
+      assert.equal(capturedMode, 'PER_CALENDAR');
+      assert.equal(auditEventName, 'calendar_settings.updated');
+    } finally {
+      eventsClient.updateCalendarSettings = originalUpdateSettings;
+      telemetryClient.emitAuditEventAsync = originalAudit;
+    }
+  });
+});
+
+describe('[BFF-PUBLISH-HUB] Unified Publish Hooks Aggregator (/api/publish-hooks/*)', () => {
+  function mountPublishHooks(
+    opts: {
+      roles: string[];
+      features?: string[];
+      authorization?: string;
+    },
+    routesInstance?: Hono,
+  ) {
+    const testApp = new Hono();
+    testApp.use('/api/publish-hooks/*', async (c, next) => {
+      c.set('authorization' as never, (opts.authorization ?? 'Bearer tenant-admin-jwt') as never);
+      c.set('tenantId' as never, TENANT_A_ID as never);
+      c.set('roles' as never, opts.roles as never);
+      c.set('features' as never, opts.features as never);
+      c.set('authMethod' as never, 'session' as never);
+      c.set('userId' as never, 'user-admin-1' as never);
+      await next();
+    });
+    testApp.route('/api/publish-hooks', routesInstance ?? publishHooksRoutes);
+    return testApp;
+  }
+
+  function makeFakeHook(overrides: Partial<{
+    id: string;
+    name: string;
+    target_url: string;
+    events: string[];
+    is_active: boolean;
+    pending_changes_count: number;
+  }> = {}) {
+    return {
+      id: overrides.id ?? 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      tenant_id: TENANT_A_ID,
+      name: overrides.name ?? 'Cloudflare Pages',
+      target_url: overrides.target_url ?? 'https://api.cloudflare.com/hooks/prod',
+      events: overrides.events ?? ['article.published'],
+      is_active: overrides.is_active ?? true,
+      trigger_mode: 'DEBOUNCED' as const,
+      cooldown_seconds: 300,
+      pending_changes_count: overrides.pending_changes_count ?? 0,
+      pending_since: overrides.pending_changes_count ? '2026-12-23T12:00:00Z' : null,
+      last_triggered_at: null,
+      last_status_code: 200,
+      created_at: '2026-12-23T10:00:00Z',
+      updated_at: '2026-12-23T10:00:00Z',
+      deleted_at: null,
+    };
+  }
+
+  it('never sends X-Api-Key and forwards Authorization: Bearer to all upstream services', async () => {
+    const capturedCalls: Array<{ url: string; headers: Record<string, string> }> = [];
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      capturedCalls.push({
+        url,
+        headers: (init?.headers ?? {}) as Record<string, string>,
+      });
+      return new Response(JSON.stringify({ success: true, data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const app = mountPublishHooks({
+      roles: ['tenant:admin'],
+      features: ['blog', 'catalog', 'offers'],
+      authorization: 'Bearer strict-user-jwt-123',
+    });
+
+    const res = await app.request('/api/publish-hooks/summary');
+    assert.equal(res.status, 200);
+    assert.equal(capturedCalls.length, 3);
+
+    for (const call of capturedCalls) {
+      const lowerKeys = Object.keys(call.headers).map((k) => k.toLowerCase());
+      assert.equal(call.headers['Authorization'], 'Bearer strict-user-jwt-123');
+      assert.equal(lowerKeys.includes('x-api-key'), false);
+    }
+  });
+
+  it('rejects staff without webhook scopes with 403 on sync and flush, and preserves content:publish parity', async () => {
+    let flushedContent = false;
+    const deps: PublishHooksDeps = {
+      contentClient: {
+        listWebhooks: async () => [makeFakeHook({ pending_changes_count: 2 })],
+        createWebhook: async () => makeFakeHook(),
+        updateWebhook: async () => makeFakeHook(),
+        flushAllWebhooks: async () => {
+          flushedContent = true;
+          return { flushed_count: 1, results: [] };
+        },
+      },
+      catalogClient: {
+        listWebhooks: async () => [],
+        createWebhook: async () => makeFakeHook(),
+        updateWebhook: async () => makeFakeHook(),
+        flushAllWebhooks: async () => ({ flushed_count: 0, results: [] }),
+      },
+      offersClient: {
+        listWebhooks: async () => [],
+        createWebhook: async () => makeFakeHook(),
+        updateWebhook: async () => makeFakeHook(),
+        flushAllWebhooks: async () => ({ flushed_count: 0, results: [] }),
+      },
+      telemetryClient: { emitAuditEventAsync: () => {} },
+    };
+
+    const routes = createPublishHooksRoutes(deps);
+
+    const staffNoScopesApp = mountPublishHooks(
+      { roles: ['tenant:member', 'crm:write'], features: ['blog', 'catalog', 'offers'] },
+      routes,
+    );
+
+    const syncRes = await staffNoScopesApp.request('/api/publish-hooks/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Site',
+        target_url: 'https://api.cloudflare.com/hooks/site',
+        trigger_mode: 'DEBOUNCED',
+        cooldown_seconds: 300,
+        modules: [{ module: 'content', events: ['article.published'] }],
+      }),
+    });
+    assert.equal(syncRes.status, 403);
+
+    const flushRes = await staffNoScopesApp.request('/api/publish-hooks/flush', {
+      method: 'POST',
+    });
+    assert.equal(flushRes.status, 403);
+
+    // Staff with content:publish CAN flush content (parity with routes/content.ts)
+    const staffPublisherApp = mountPublishHooks(
+      { roles: ['tenant:member', 'content:publish'], features: ['blog', 'catalog'] },
+      routes,
+    );
+    const pubFlushRes = await staffPublisherApp.request('/api/publish-hooks/flush', {
+      method: 'POST',
+    });
+    assert.equal(pubFlushRes.status, 200);
+    assert.equal(flushedContent, true);
+  });
+
+  it('omits disabled features in summary, rejects disabled/duplicate modules in sync, and blocks private IPv6/IPv4 URLs', async () => {
+    let offersListCalled = false;
+    const deps: PublishHooksDeps = {
+      contentClient: {
+        listWebhooks: async () => [],
+        createWebhook: async () => makeFakeHook(),
+        updateWebhook: async () => makeFakeHook(),
+        flushAllWebhooks: async () => ({ flushed_count: 0, results: [] }),
+      },
+      catalogClient: {
+        listWebhooks: async () => [],
+        createWebhook: async () => makeFakeHook(),
+        updateWebhook: async () => makeFakeHook(),
+        flushAllWebhooks: async () => ({ flushed_count: 0, results: [] }),
+      },
+      offersClient: {
+        listWebhooks: async () => {
+          offersListCalled = true;
+          return [];
+        },
+        createWebhook: async () => makeFakeHook(),
+        updateWebhook: async () => makeFakeHook(),
+        flushAllWebhooks: async () => ({ flushed_count: 0, results: [] }),
+      },
+      telemetryClient: { emitAuditEventAsync: () => {} },
+    };
+
+    const app = mountPublishHooks(
+      { roles: ['tenant:admin'], features: ['blog', 'catalog'] },
+      createPublishHooksRoutes(deps),
+    );
+
+    const summaryRes = await app.request('/api/publish-hooks/summary');
+    assert.equal(summaryRes.status, 200);
+    assert.equal(offersListCalled, false);
+    const summaryBody = (await summaryRes.json()) as {
+      data: { modules: { offers: { enabled: boolean } } };
+    };
+    assert.equal(summaryBody.data.modules.offers.enabled, false);
+
+    // Sync targeting disabled module -> 403 MODULE_DISABLED
+    const disabledSync = await app.request('/api/publish-hooks/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Site',
+        target_url: 'https://api.cloudflare.com/hooks/site',
+        modules: [{ module: 'offers', events: ['offer.created'] }],
+      }),
+    });
+    assert.equal(disabledSync.status, 403);
+
+    // Duplicate modules in sync -> 422
+    const dupSync = await app.request('/api/publish-hooks/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Site',
+        target_url: 'https://api.cloudflare.com/hooks/site',
+        modules: [
+          { module: 'catalog', events: ['catalog.item.changed'] },
+          { module: 'catalog', events: ['catalog.category.changed'] },
+        ],
+      }),
+    });
+    assert.equal(dupSync.status, 422);
+
+    // Anti-SSRF IPv6 & IPv4 validation
+    assert.throws(() => normalizeWebhookTargetUrl('https://[fc00::1]/hook'));
+    assert.throws(() => normalizeWebhookTargetUrl('https://[fd12:3456::1]/hook'));
+    assert.throws(() => normalizeWebhookTargetUrl('https://[fe80::1]/hook'));
+    assert.throws(() => normalizeWebhookTargetUrl('https://[::ffff:127.0.0.1]/hook'));
+    assert.throws(() => normalizeWebhookTargetUrl('http://api.cloudflare.com/hook'));
+    assert.equal(
+      normalizeWebhookTargetUrl('  https://API.Cloudflare.com:443/hooks/prod/// '),
+      'https://api.cloudflare.com/hooks/prod',
+    );
+  });
+
+  it('performs anti-duplicate upsert in sync and skips zero-pending modules on global flush', async () => {
+    const actions: string[] = [];
+    const deps: PublishHooksDeps = {
+      contentClient: {
+        listWebhooks: async () => [
+          makeFakeHook({
+            id: '11111111-1111-4111-8111-111111111111',
+            target_url: 'https://API.Cloudflare.com/hooks/site/',
+            pending_changes_count: 3,
+          }),
+        ],
+        createWebhook: async () => {
+          actions.push('content:create');
+          return makeFakeHook();
+        },
+        updateWebhook: async (id) => {
+          actions.push(`content:update:${id}`);
+          return makeFakeHook({ id });
+        },
+        flushAllWebhooks: async () => {
+          actions.push('content:flush');
+          return { flushed_count: 1, results: [] };
+        },
+      },
+      catalogClient: {
+        listWebhooks: async () => [],
+        createWebhook: async () => {
+          actions.push('catalog:create');
+          return makeFakeHook();
+        },
+        updateWebhook: async () => {
+          actions.push('catalog:update');
+          return makeFakeHook();
+        },
+        flushAllWebhooks: async () => {
+          actions.push('catalog:flush');
+          return { flushed_count: 0, results: [] };
+        },
+      },
+      offersClient: {
+        listWebhooks: async () => [makeFakeHook({ pending_changes_count: 0 })],
+        createWebhook: async () => makeFakeHook(),
+        updateWebhook: async () => makeFakeHook(),
+        flushAllWebhooks: async () => {
+          actions.push('offers:flush');
+          return { flushed_count: 0, results: [] };
+        },
+      },
+      telemetryClient: { emitAuditEventAsync: () => {} },
+    };
+
+    const app = mountPublishHooks(
+      { roles: ['tenant:admin'], features: ['blog', 'catalog', 'offers'] },
+      createPublishHooksRoutes(deps),
+    );
+
+    const syncRes = await app.request('/api/publish-hooks/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Sitio Principal',
+        target_url: 'https://api.cloudflare.com/hooks/site',
+        trigger_mode: 'DEBOUNCED',
+        cooldown_seconds: 180,
+        modules: [
+          { module: 'content', events: ['article.published'] },
+          { module: 'catalog', events: ['catalog.item.changed'] },
+        ],
+      }),
+    });
+    assert.equal(syncRes.status, 200);
+    assert.deepEqual(actions, [
+      'content:update:11111111-1111-4111-8111-111111111111',
+      'catalog:create',
+    ]);
+
+    actions.length = 0;
+    const flushRes = await app.request('/api/publish-hooks/flush', { method: 'POST' });
+    assert.equal(flushRes.status, 200);
+    // Only content had pending_changes_count > 0; catalog & offers must NOT trigger empty builds
+    assert.deepEqual(actions, ['content:flush']);
   });
 });
