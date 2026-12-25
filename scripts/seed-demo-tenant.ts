@@ -391,13 +391,31 @@ async function main() {
   if (WRITE_DEMO_ENV_PATH && !ROTATE_SITE_API_KEY) {
     const candidateKey = readExistingEnvKey(WRITE_DEMO_ENV_PATH, 'IKEDA_API_KEY');
     if (candidateKey) {
-      const probe = await apiRequest<{ status: string }>('identity', 'GET', '/v1/tenants/me/status', {
-        apiKey: candidateKey,
-        allowStatuses: [401, 403, 404],
-      });
-      if (probe.status === 200) {
+      const [statusProbe, authProbe, billingProbe] = await Promise.all([
+        apiRequest<{ status: string }>('identity', 'GET', '/v1/tenants/me/status', {
+          apiKey: candidateKey,
+          allowStatuses: [401, 403, 404],
+        }),
+        apiRequest('identity', 'GET', '/v1/customer-auth/admin/config', {
+          apiKey: candidateKey,
+          allowStatuses: [401, 403, 404],
+        }),
+        apiRequest('billing', 'GET', '/v1/plans', {
+          apiKey: candidateKey,
+          allowStatuses: [401, 403, 404],
+        }),
+      ]);
+      if (
+        statusProbe.status === 200 &&
+        authProbe.status !== 401 &&
+        authProbe.status !== 403 &&
+        billingProbe.status !== 401 &&
+        billingProbe.status !== 403
+      ) {
         activeEnvKey = candidateKey;
-        console.log('  ✓ Reutilizando IKEDA_API_KEY válida existente desde .env (sin rotar)');
+        console.log('  ✓ Reutilizando IKEDA_API_KEY válida con scopes completos desde .env (sin rotar)');
+      } else {
+        console.log('  ↻ IKEDA_API_KEY existente en .env no tiene todos los scopes requeridos; emitiendo clave actualizada...');
       }
     }
   }
