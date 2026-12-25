@@ -93,6 +93,7 @@ services:
       JWT_KEY_ID: "${JWT_KEY_ID:-ikeda-key-1}"
       JWT_PRIVATE_KEY_PEM: "${JWT_PRIVATE_KEY_PEM:-}"
       JWT_DEV_EPHEMERAL_KEY: "${JWT_DEV_EPHEMERAL_KEY:-true}"
+      IDENTITY_ENCRYPTION_KEY: "${IDENTITY_ENCRYPTION_KEY:-dev-identity-encryption-key-change-me}"
       AUTH_TRUST_FORWARDED_FOR: "${AUTH_TRUST_FORWARDED_FOR:-false}"
       CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-}"
       PREVIEW_TOKEN_SECRET: "${PREVIEW_TOKEN_SECRET:-dev-preview-token-secret-change-in-production}"

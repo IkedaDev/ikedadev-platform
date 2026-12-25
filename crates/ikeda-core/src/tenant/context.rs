@@ -4,6 +4,45 @@ use std::collections::HashSet;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+/// Discriminator for cryptographic B2B vs. B2C token isolation.
+///
+/// - `TenantUser` (`"tenant_user"`): B2B portal users / staff / admins.
+/// - `Customer` (`"customer"`): B2C end-customers authenticated via `customer_auth`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ActorType {
+    /// B2B tenant collaborator or administrator.
+    #[default]
+    TenantUser,
+    /// B2C end-customer account.
+    Customer,
+}
+
+impl ActorType {
+    /// Canonical JWT claim string representation.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::TenantUser => "tenant_user",
+            Self::Customer => "customer",
+        }
+    }
+
+    /// Parses an optional `actor_type` JWT claim.
+    ///
+    /// Missing claim defaults to `TenantUser` for backwards compatibility with in-flight
+    /// legacy B2B tokens. Any unknown value is rejected.
+    pub fn parse_jwt_claim(raw: Option<&str>) -> Result<Self, AppError> {
+        match raw.map(str::trim) {
+            None | Some("" | "tenant_user") => Ok(Self::TenantUser),
+            Some("customer") => Ok(Self::Customer),
+            Some(other) => Err(AppError::Unauthorized(format!(
+                "Invalid JWT 'actor_type' claim: '{other}'"
+            ))),
+        }
+    }
+}
+
 /// Source of authentication from which the TenantContext was resolved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]

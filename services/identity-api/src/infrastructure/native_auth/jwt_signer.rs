@@ -1,8 +1,9 @@
 use super::key_ring::RsaKeyRing;
 use crate::domain::models::AuthUserInfo;
-use crate::domain::services::TokenIssuerPort;
+use crate::domain::services::{CustomerAccessTokenInput, TokenIssuerPort};
 use chrono::Utc;
 use ikeda_core::error::AppError;
+use ikeda_core::tenant::ActorType;
 use jsonwebtoken::{encode, jwk::JwkSet, Algorithm, Header};
 use serde::Serialize;
 use uuid::Uuid;
@@ -71,6 +72,7 @@ struct NativeAccessTokenClaims<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     aud: Option<&'a str>,
     sub: String,
+    actor_type: &'static str,
     tenant_id: String,
     tenant_status: &'a str,
     suspension_reasons: &'a [String],
@@ -79,6 +81,27 @@ struct NativeAccessTokenClaims<'a> {
     features: &'a [String],
     email: &'a str,
     name: &'a str,
+    iat: i64,
+    exp: i64,
+    jti: String,
+}
+
+#[derive(Debug, Serialize)]
+struct CustomerAccessTokenClaims<'a> {
+    iss: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    aud: Option<&'a str>,
+    sub: String,
+    actor_type: &'static str,
+    tenant_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    crm_client_id: Option<String>,
+    scope: &'static str,
+    roles: [&'static str; 1],
+    features: &'a [String],
+    email: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<&'a str>,
     iat: i64,
     exp: i64,
     jti: String,
@@ -118,6 +141,7 @@ impl TokenIssuerPort for Rs256TokenIssuer {
             iss: &self.config.issuer,
             aud: self.config.audience.as_deref(),
             sub: user.id.to_string(),
+            actor_type: ActorType::TenantUser.as_str(),
             tenant_id: user.tenant_id.to_string(),
             tenant_status: &user.tenant_status,
             suspension_reasons: &user.suspension_reasons,
@@ -139,6 +163,42 @@ impl TokenIssuerPort for Rs256TokenIssuer {
         })?;
 
         Ok((token, self.config.access_token_ttl_secs))
+    }
+
+    fn issue_customer_access_token(
+        &self,
+        customer: &CustomerAccessTokenInput,
+    ) -> Result<(String, u64), AppError> {
+        let ttl_secs = customer.ttl_secs.clamp(60, 86_400);
+        let now = Utc::now().timestamp();
+        let ttl_i64 = i64::try_from(ttl_secs).unwrap_or(900);
+        let claims = CustomerAccessTokenClaims {
+            iss: &self.config.issuer,
+            aud: self.config.audience.as_deref(),
+            sub: customer.customer_account_id.to_string(),
+            actor_type: ActorType::Customer.as_str(),
+            tenant_id: customer.tenant_id.to_string(),
+            crm_client_id: customer.crm_client_id.map(|id| id.to_string()),
+            scope: "customer:self",
+            roles: ["customer:self"],
+            features: &customer.features,
+            email: &customer.email,
+            name: customer.full_name.as_deref(),
+            iat: now,
+            exp: now.saturating_add(ttl_i64),
+            jti: Uuid::new_v4().to_string(),
+        };
+
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some(self.key_ring.primary_kid().to_string());
+
+        let token = encode(&header, &claims, self.key_ring.encoding_key()).map_err(|e| {
+            AppError::InternalServerError(format!(
+                "Failed to sign RS256 customer access token: {e}"
+            ))
+        })?;
+
+        Ok((token, ttl_secs))
     }
 
     fn jwk_set(&self) -> JwkSet {

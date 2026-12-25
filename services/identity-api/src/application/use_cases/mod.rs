@@ -1,5 +1,6 @@
 pub mod api_key_use_cases;
 pub mod auth_use_cases;
+pub mod customer_auth_use_cases;
 pub mod tenant_use_cases;
 pub mod tenant_webhook_use_cases;
 pub mod user_use_cases;
@@ -12,6 +13,15 @@ pub use auth_use_cases::{
     LogoutUseCase, RefreshCommand, RefreshTokenUseCase, RequestPasswordResetCommand,
     RequestPasswordResetUseCase, ResetPasswordCommand, ResetPasswordUseCase, SwitchTenantCommand,
     SwitchTenantTokenResponse, SwitchTenantUseCase,
+};
+pub use customer_auth_use_cases::{
+    AdminListCustomerAccountsQuery, AdminUpdateCustomerAccountCommand, CustomerAuthError,
+    CustomerAuthService, CustomerEmailVerificationRequestCommand, CustomerEmailVerifyCommand,
+    CustomerLoginCommand, CustomerLogoutCommand, CustomerOAuthExchangeCommand,
+    CustomerOAuthStartCommand, CustomerOtpRequestCommand, CustomerOtpVerifyCommand,
+    CustomerPasswordForgotCommand, CustomerPasswordResetCommand, CustomerRefreshCommand,
+    CustomerRegisterCommand, UpdateCustomerProfileCommand, UpsertCustomerAuthConfigCommand,
+    UpsertCustomerOAuthProviderCommand,
 };
 pub use tenant_use_cases::{
     CreateTenantCommand, CreateTenantUseCase, DeleteTenantUseCase, GetTenantUseCase,

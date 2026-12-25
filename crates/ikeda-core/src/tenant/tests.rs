@@ -1180,3 +1180,176 @@ fn test_resolve_enabled_features_gallery_is_opt_in_false_by_default() {
     let explicit_true = resolve_enabled_features_from_json(&serde_json::json!({ "gallery": true }));
     assert!(explicit_true.contains("gallery"));
 }
+
+#[test]
+fn test_resolve_enabled_features_customer_auth_is_opt_in_false_by_default() {
+    use super::resolve_enabled_features_from_json;
+
+    let empty = resolve_enabled_features_from_json(&serde_json::json!({}));
+    assert!(!empty.contains("customer_auth"));
+
+    let explicit_false =
+        resolve_enabled_features_from_json(&serde_json::json!({ "customer_auth": false }));
+    assert!(!explicit_false.contains("customer_auth"));
+
+    let explicit_true =
+        resolve_enabled_features_from_json(&serde_json::json!({ "customer_auth": true }));
+    assert!(explicit_true.contains("customer_auth"));
+}
+
+#[tokio::test]
+async fn test_b2b_b2c_cryptographic_actor_type_isolation() {
+    use super::customer::CustomerContext;
+
+    let kp = TestRsaKeyPair::generate("kid-b2c-iso");
+    let issuer = "ikeda-identity";
+    let cfg = JwksConfig::new("", issuer);
+    let jwt_validator: Arc<dyn JwtValidator> =
+        Arc::new(JwksJwtValidator::with_static_jwks(cfg, kp.jwk_set.clone()).unwrap());
+    let state = TestAppState::new(Arc::new(MockApiKeyValidator::new())).with_jwt(jwt_validator);
+
+    let tenant_id = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    let customer_id = Uuid::new_v4();
+    let crm_client_id = Uuid::new_v4();
+    let exp = Utc::now().timestamp() + 600;
+
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some(kp.kid.clone());
+
+    // 1. Customer JWT (actor_type: "customer") -> rejected with 403 by TenantContext, accepted by CustomerContext
+    let customer_token = encode(
+        &header,
+        &json!({
+            "iss": issuer,
+            "sub": customer_id.to_string(),
+            "tenant_id": tenant_id.to_string(),
+            "actor_type": "customer",
+            "crm_client_id": crm_client_id.to_string(),
+            "roles": ["customer:self"],
+            "scope": "customer:self",
+            "features": ["customer_auth"],
+            "exp": exp,
+        }),
+        &kp.encoding_key,
+    )
+    .unwrap();
+
+    let (mut parts_b2b, _) = Request::builder()
+        .header(header::AUTHORIZATION, format!("Bearer {customer_token}"))
+        .body(Body::empty())
+        .unwrap()
+        .into_parts();
+    let err = TenantContext::from_request_parts(&mut parts_b2b, &state)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, AppError::Forbidden(_)),
+        "expected 403 Forbidden for customer JWT on TenantContext, got {err:?}"
+    );
+
+    let (mut parts_b2c, _) = Request::builder()
+        .header(header::AUTHORIZATION, format!("Bearer {customer_token}"))
+        .body(Body::empty())
+        .unwrap()
+        .into_parts();
+    let customer_ctx = CustomerContext::from_request_parts(&mut parts_b2c, &state)
+        .await
+        .unwrap();
+    assert_eq!(customer_ctx.tenant_id, tenant_id);
+    assert_eq!(customer_ctx.customer_account_id, customer_id);
+    assert_eq!(customer_ctx.crm_client_id, Some(crm_client_id));
+    assert!(customer_ctx.require_feature("customer_auth").is_ok());
+    assert!(matches!(
+        customer_ctx.require_feature("billing"),
+        Err(AppError::ModuleDisabled(_))
+    ));
+
+    // 2. B2B TenantUser JWT (actor_type: "tenant_user") -> accepted by TenantContext, rejected with 403 by CustomerContext
+    let b2b_token = encode(
+        &header,
+        &json!({
+            "iss": issuer,
+            "sub": user_id.to_string(),
+            "tenant_id": tenant_id.to_string(),
+            "actor_type": "tenant_user",
+            "roles": ["tenant:admin"],
+            "scope": "tenant:admin",
+            "features": ["crm", "customer_auth"],
+            "exp": exp,
+        }),
+        &kp.encoding_key,
+    )
+    .unwrap();
+
+    let (mut parts_b2b_ok, _) = Request::builder()
+        .header(header::AUTHORIZATION, format!("Bearer {b2b_token}"))
+        .body(Body::empty())
+        .unwrap()
+        .into_parts();
+    let tenant_ctx = TenantContext::from_request_parts(&mut parts_b2b_ok, &state)
+        .await
+        .unwrap();
+    assert_eq!(tenant_ctx.tenant_id, tenant_id);
+    assert_eq!(tenant_ctx.user_id, Some(user_id));
+
+    let (mut parts_b2c_reject, _) = Request::builder()
+        .header(header::AUTHORIZATION, format!("Bearer {b2b_token}"))
+        .body(Body::empty())
+        .unwrap()
+        .into_parts();
+    let err = CustomerContext::from_request_parts(&mut parts_b2c_reject, &state)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, AppError::Forbidden(_)),
+        "expected 403 Forbidden for tenant_user JWT on CustomerContext, got {err:?}"
+    );
+
+    // 3. Legacy B2B JWT WITHOUT actor_type -> accepted by TenantContext, rejected with 403 by CustomerContext
+    let legacy_b2b_token = encode(
+        &header,
+        &json!({
+            "iss": issuer,
+            "sub": user_id.to_string(),
+            "tenant_id": tenant_id.to_string(),
+            "roles": ["tenant:member"],
+            "features": ["crm"],
+            "exp": exp,
+        }),
+        &kp.encoding_key,
+    )
+    .unwrap();
+
+    let (mut parts_legacy_ok, _) = Request::builder()
+        .header(header::AUTHORIZATION, format!("Bearer {legacy_b2b_token}"))
+        .body(Body::empty())
+        .unwrap()
+        .into_parts();
+    let legacy_ctx = TenantContext::from_request_parts(&mut parts_legacy_ok, &state)
+        .await
+        .unwrap();
+    assert_eq!(legacy_ctx.tenant_id, tenant_id);
+    assert_eq!(legacy_ctx.user_id, Some(user_id));
+
+    let (mut parts_legacy_b2c, _) = Request::builder()
+        .header(header::AUTHORIZATION, format!("Bearer {legacy_b2b_token}"))
+        .body(Body::empty())
+        .unwrap()
+        .into_parts();
+    let err = CustomerContext::from_request_parts(&mut parts_legacy_b2c, &state)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Forbidden(_)));
+
+    // 4. CustomerContext rejects X-Api-Key
+    let (mut parts_apikey, _) = Request::builder()
+        .header(HEADER_API_KEY, "ik_live_some_key")
+        .body(Body::empty())
+        .unwrap()
+        .into_parts();
+    let err = CustomerContext::from_request_parts(&mut parts_apikey, &state)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Unauthorized(_)));
+}

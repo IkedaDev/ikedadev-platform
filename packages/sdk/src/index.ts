@@ -42,11 +42,13 @@ export {
 } from './modules/content.js';
 export { CatalogModule } from './modules/catalog.js';
 export { IdentityModule } from './modules/identity.js';
+export { CustomerAuthModule } from './modules/customer-auth.js';
 export { EventsModule } from './modules/events.js';
 export { CrmModule } from './modules/crm.js';
 export { BookingsModule } from './modules/bookings.js';
 export { MediaModule } from './modules/media.js';
 export { OffersModule } from './modules/offers.js';
+export { BillingModule } from './modules/billing.js';
 
 export {
   MONOLITH_SERVICE_PREFIXES,
@@ -195,3 +197,49 @@ export type {
   ScheduleWindow,
   TargetScopeType,
 } from './types/offers.js';
+
+export type {
+  AdminListCustomerAccountsParams,
+  AdminUpdateCustomerAccountPayload,
+  CustomerAccountView,
+  CustomerAuthCodeRequestResponse,
+  CustomerAuthConfig,
+  CustomerAuthPublicConfig,
+  CustomerAuthTokenPurpose,
+  CustomerAuthTokenResponse,
+  CustomerEmailVerifyPayload,
+  CustomerIdentity,
+  CustomerLoginPayload,
+  CustomerOAuthExchangePayload,
+  CustomerOAuthProviderAdminView,
+  CustomerOAuthProviderName,
+  CustomerOAuthStartPayload,
+  CustomerOAuthStartResponse,
+  CustomerOtpVerifyPayload,
+  CustomerPasswordResetPayload,
+  CustomerRegisterPayload,
+  IssuedCustomerAuthDelivery,
+  PublicOAuthProviderInfo,
+  RevokeCustomerSessionsResult,
+  UpdateCustomerProfilePayload,
+  UpsertCustomerAuthConfigPayload,
+  UpsertCustomerOAuthProviderPayload,
+} from './types/customer-auth.js';
+
+export type {
+  BillingSummary,
+  CreateCheckoutPayload,
+  CreateInvoicePayload,
+  CurrencyBillingSummary,
+  GatewayEnvironment,
+  GatewayProvider,
+  GetBillingSummaryParams,
+  Invoice,
+  InvoiceItem,
+  InvoiceItemInput,
+  InvoiceStatus,
+  PaymentSource,
+  PaymentTransaction,
+  PaymentTransactionStatus,
+  RefundStatus,
+} from './types/billing.js';

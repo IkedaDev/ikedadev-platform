@@ -1,5 +1,6 @@
 pub mod api_key_repository;
 pub mod credential_repository;
+pub mod customer_auth_repository;
 pub mod password_reset_repository;
 pub mod refresh_token_repository;
 pub mod tenant_repository;
@@ -8,6 +9,11 @@ pub mod tenant_webhook_repository;
 
 pub use api_key_repository::ApiKeyRepository;
 pub use credential_repository::CredentialRepository;
+pub use customer_auth_repository::{
+    AdminUpdateCustomerAccountData, CreateCustomerAccountData, CustomerAccountListFilter,
+    CustomerAuthRepository, InsertCustomerOAuthStateData, UpdateCustomerProfileData,
+    UpsertCustomerAuthConfigData, UpsertCustomerOAuthProviderData,
+};
 pub use password_reset_repository::{
     ConsumePasswordResetOutcome, NoopPasswordResetTokenRepository, PasswordResetTokenRepository,
 };

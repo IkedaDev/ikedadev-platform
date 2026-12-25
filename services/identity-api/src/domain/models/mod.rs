@@ -1,5 +1,6 @@
 pub mod api_key;
 pub mod auth;
+pub mod customer_auth;
 pub mod tenant;
 pub mod tenant_user;
 pub mod tenant_webhook;
@@ -9,6 +10,17 @@ pub use auth::{
     AuthError, AuthTokenResponse, AuthUserInfo, ClientMeta, IssuedPasswordResetToken,
     LoginCandidate, LoginOutcome, PasswordResetCandidate, PasswordResetRequestResponse,
     RateLimitDecision, RefreshTokenRecord, TenantSelectionOption,
+};
+pub use customer_auth::{
+    normalize_allowed_origin, validate_redirect_uri, ConsumedCustomerOAuthState, CustomerAccount,
+    CustomerAccountView, CustomerAuthCodeRequestResponse, CustomerAuthConfig,
+    CustomerAuthPublicConfig, CustomerAuthTokenPurpose, CustomerAuthTokenResponse,
+    CustomerIdentity, CustomerOAuthProviderAdminView, CustomerOAuthProviderRecord,
+    CustomerOAuthStartResponse, CustomerRefreshTokenRecord, IssuedCustomerAuthDelivery,
+    PublicOAuthProviderInfo, ResolvedCustomerOAuthStateTenant, ResolvedCustomerRefreshTenant,
+    ResolvedCustomerTenant, RotateCustomerRefreshOutcome, VerifyCustomerAuthTokenOutcome,
+    DEFAULT_TOKEN_MAX_ATTEMPTS, EMAIL_VERIFICATION_TTL_SECS, FEATURE_CUSTOMER_AUTH,
+    OAUTH_STATE_TTL_SECS, OTP_CODE_TTL_SECS, PASSWORD_RESET_TTL_SECS,
 };
 pub use tenant::{
     normalize_suspension_reasons, resolve_primary_suspension_reason, validate_suspension_reason,

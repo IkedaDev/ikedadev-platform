@@ -57,7 +57,7 @@
   - `429`: header `Retry-After: <secs>`, `data: { retry_after_secs }`.
 
 ### 2.3 Catálogo Completo de Scopes (`GET /v1/api-keys/scopes`)
-El catálogo oficial en `services/identity-api/src/domain/scopes.rs` define **40 scopes granulares** (más 3 legacy de compatibilidad). Wildcard `*` y roles `platform:admin`/`tenant:admin` están **prohibidos** en API Keys (`403`).
+El catálogo oficial en `services/identity-api/src/domain/scopes.rs` define **42 scopes granulares** (más 3 legacy de compatibilidad). Wildcard `*` y roles `platform:admin`/`tenant:admin` están **prohibidos** en API Keys (`403`).
 
 | API | Feature | Scope | Permiso Efectivo |
 | :--- | :--- | :--- | :--- |
@@ -101,6 +101,8 @@ El catálogo oficial en `services/identity-api/src/domain/scopes.rs` define **40
 | `offers` | `webhooks` | `offers:webhooks:write` | Crear, editar, probar, publicar cambios pendientes y eliminar deploy hooks de ofertas. |
 | `identity` | `general` | `identity:read` | Leer usuarios, API Keys y catálogo de scopes del tenant. |
 | `identity` | `general` | `identity:write` | Crear/revocar API Keys y crear/eliminar usuarios del tenant (sin escalar admin). |
+| `identity` | `customer_auth` | `customer_auth:read` | Leer configuración B2C, proveedores OAuth (redactados) y cuentas de clientes finales (`features.customer_auth`). |
+| `identity` | `customer_auth` | `customer_auth:write` | Administrar configuración B2C, proveedores OAuth, cuentas de clientes, vínculos CRM, revocación de sesiones y emisión server-to-server de OTP/reset/verificación (`features.customer_auth`). |
 
 - **Legacy compatibles** (aceptados al crear API Keys/roles, omitidos de `GET /v1/api-keys/scopes`): `content:read` (equivale a leer blog+sections+webhooks), `content:write` (blog+sections write; **NO** otorga `webhooks:write`), `content:publish` (publicar blog+sections y escribir webhooks).
 - **Roles de usuario base:** `platform:admin`, `tenant:admin` (acceso total tenant), `tenant:member`, `staff` (otorgan lectura base en `crm`, `catalog`, `events`, `bookings`; **NO** en `telemetry`, `content`, `media`, `identity`).
@@ -196,10 +198,35 @@ Solo **3 endpoints** implementan `ETag` (SHA-256 truncado a 24 hex entre comilla
 | `POST /v1/users` | `identity:write` \| admin | `CreateTenantUserCommand` | `201` `Api<CreatedTenantUser>` |
 | `DELETE /v1/users/{id}` | `identity:write` \| admin (no self/plat) | — | `200` `Api<()>` |
 | `PATCH /v1/users/{id}/roles` | `tenant:admin` \| `platform:admin` | `{ roles: string[] }` (1..=64) | `200` `Api<TenantUser>` |
+| `GET /v1/customer-auth/{tenant_slug}/public-config` | Pública (`features.customer_auth`) | — | `200` `Api<CustomerAuthPublicConfig>` |
+| `POST /v1/customer-auth/{tenant_slug}/register` | Pública (`features.customer_auth`) | `{ email, password (8..128), full_name?, metadata? }` | `201` `Api<CustomerAuthTokenResponse>` (`403 SELF_REGISTRATION_DISABLED`) |
+| `POST /v1/customer-auth/{tenant_slug}/login` | Pública (`features.customer_auth`) | `{ email, password }` | `200` `Api<CustomerAuthTokenResponse>` (`403 EMAIL_NOT_VERIFIED`) |
+| `POST /v1/customer-auth/{tenant_slug}/otp/request` | Server-to-server `X-Api-Key` (`customer_auth:write`) | `{ email }` | `200` `Api<CustomerAuthCodeRequestResponse>` |
+| `POST /v1/customer-auth/{tenant_slug}/otp/verify` | Pública (`features.customer_auth`) | `{ email, code }` | `200` `Api<CustomerAuthTokenResponse>` (`429` al exceder `max_attempts`) |
+| `POST /v1/customer-auth/{tenant_slug}/password/forgot` | Server-to-server `X-Api-Key` (`customer_auth:write`) | `{ email }` | `200` `Api<CustomerAuthCodeRequestResponse>` |
+| `POST /v1/customer-auth/{tenant_slug}/password/reset` | Pública (`features.customer_auth`) | `{ email, token, new_password (8..128) }` | `200` `Api<()>` |
+| `POST /v1/customer-auth/{tenant_slug}/email/verification/request` | Server-to-server `X-Api-Key` (`customer_auth:write`) | `{ email }` | `200` `Api<CustomerAuthCodeRequestResponse>` |
+| `POST /v1/customer-auth/{tenant_slug}/email/verify` | Pública (`features.customer_auth`) | `{ email, token }` | `200` `Api<()>` |
+| `POST /v1/customer-auth/{tenant_slug}/oauth/{provider}/start` | Pública (`features.customer_auth`) | `{ redirect_uri }` (validado contra `allowed_redirect_origins`) | `200` `Api<CustomerOAuthStartResponse>` |
+| `POST /v1/customer-auth/{tenant_slug}/oauth/{provider}/exchange` | Pública (`features.customer_auth`) | `{ code, state }` (PKCE + estado atómico de 1 uso) | `200` `Api<CustomerAuthTokenResponse>` (`409 ACCOUNT_LINK_REQUIRED`, `403 SELF_REGISTRATION_DISABLED`, `422 OAUTH_EMAIL_REQUIRED`) |
+| `POST /v1/customer-auth/refresh` | Pública (`features.customer_auth`) | `{ refresh_token }` (rotación + revocación de familia ante reuso) | `200` `Api<CustomerAuthTokenResponse>` |
+| `POST /v1/customer-auth/logout` | Pública | `{ refresh_token }` | `200` `Api<()>` |
+| `GET /v1/customer-auth/me` | `CustomerContext` (`actor_type: "customer"`) | — | `200` `Api<CustomerAccountView>` |
+| `PATCH /v1/customer-auth/me` | `CustomerContext` (`actor_type: "customer"`) | `{ full_name?, avatar_url?, metadata? }` | `200` `Api<CustomerAccountView>` |
+| `DELETE /v1/customer-auth/me` | `CustomerContext` (`actor_type: "customer"`) | — (soft-delete + revoca sesiones) | `200` `Api<()>` |
+| `GET /v1/customer-auth/admin/config` | `customer_auth:read\|write` \| admin (`features.customer_auth`) | — | `200` `Api<CustomerAuthConfig>` |
+| `PUT /v1/customer-auth/admin/config` | `customer_auth:write` \| admin (`features.customer_auth`) | `UpsertCustomerAuthConfigCommand` | `200` `Api<CustomerAuthConfig>` |
+| `GET /v1/customer-auth/admin/providers` | `customer_auth:read\|write` \| admin (`features.customer_auth`) | — (secretos redactados: solo `has_client_secret`) | `200` `Api<CustomerOAuthProviderAdminView[]>` |
+| `PUT /v1/customer-auth/admin/providers/{provider}` | `customer_auth:write` \| admin (`features.customer_auth`) | `{ is_enabled, client_id, client_secret?, scopes?, extra_config? }` | `200` `Api<CustomerOAuthProviderAdminView>` |
+| `DELETE /v1/customer-auth/admin/providers/{provider}` | `customer_auth:write` \| admin (`features.customer_auth`) | — | `200` `Api<()>` |
+| `GET /v1/customer-auth/admin/accounts` | `customer_auth:read\|write` \| admin (`features.customer_auth`) | Query: `q?, is_active?, crm_client_id?, page?, limit?` | `200` `Paginated<CustomerAccountView>` |
+| `PATCH /v1/customer-auth/admin/accounts/{id}` | `customer_auth:write` \| admin (`features.customer_auth`) | `{ is_active?, crm_client_id?: Uuid\|null, full_name?, metadata? }` | `200` `Api<CustomerAccountView>` |
+| `POST /v1/customer-auth/admin/accounts/{id}/revoke-sessions` | `customer_auth:write` \| admin (`features.customer_auth`) | — | `200` `Api<{ revoked_sessions: u64 }>` |
+| `DELETE /v1/customer-auth/admin/accounts/{id}` | `customer_auth:write` \| admin (`features.customer_auth`) | — (soft-delete + revoca sesiones) | `200` `Api<()>` |
 
 - `*PATCH /v1/tenants/{id}` como `tenant:admin`: solo permite enviar `config` (objeto JSON sin clave `"features"`, hace merge preservando `features`; `slug/name/status/add_suspension_reason/remove_suspension_reason/suspension_reasons` deben omitirse).
 - **Suspensión extensible multi-razón (`suspension_reasons`):** Soporta razones independientes en `UPPER_SNAKE_CASE` (`BILLING`, `ADMIN`, `MAINTENANCE`, `ABUSE`, o códigos futuros). Agregar una razón (`add_suspension_reason`) pasa `ACTIVE` → `SUSPENDED`; quitarla (`remove_suspension_reason`) solo vuelve a `ACTIVE` cuando `suspension_reasons` queda vacío (`[]`). Un `status: "SUSPENDED"` manual sin razones agrega `"ADMIN"` por defecto; `status: "ACTIVE"` manual limpia todas las razones (override de `platform:admin`). Cuando `platform:admin` cambia realmente `config.features`, `status` o `suspension_reasons` (operaciones idempotentes *no-op* se omiten), `identity-api` invalida la caché de API Keys del tenant objetivo y dispara de forma no bloqueante los `tenant_webhooks` suscritos a `tenant.features.updated` / `tenant.status.updated`.
-- **JWT y `/auth/me`:** Los tokens RS256 emitidos por `identity-api` incluyen el claim `suspension_reasons: string[]` (junto a `tenant_status`), propagado por `portal/bff` en `GET /auth/me`.
+- **JWT y `/auth/me`:** Los tokens RS256 emitidos por `identity-api` incluyen el claim `actor_type` (`"tenant_user"` para B2B, `"customer"` para B2C; ausencia tratada como `"tenant_user"` por retrocompatibilidad) y `suspension_reasons: string[]` (junto a `tenant_status`) en tokens B2B. `TenantContext` en `ikeda-core` rechaza por defecto (`403`) cualquier JWT con `actor_type == "customer"`, mientras que `CustomerContext` acepta exclusivamente `actor_type == "customer"` (con rol único `customer:self` y `crm_client_id?`). El módulo comercial `features.customer_auth` es estrictamente opt-in (`default: false`).
 - **Eventos y reglas de `tenant_webhooks`:** Eventos válidos: `tenant.features.updated` (default), `tenant.status.updated`. Solo admite `trigger_mode`: `"DEBOUNCED"` (`cooldown_seconds` `70..=3600`, default `90` para superar el TTL de 60s de `CachedApiKeyValidator`) o `"MANUAL"` (`IMMEDIATE` rechazado con `400`).
 - **DTOs:**
   - `CreateTenantUserCommand`: `{ email, full_name, initial_password? (alias temporary_password), roles?: string[], must_change_password? }`.

@@ -1,3 +1,4 @@
+use crate::application::use_cases::CustomerAuthService;
 use crate::domain::repositories::{
     ApiKeyRepository, NoopTenantWebhookRepository, TenantRepository, TenantUserRepository,
     TenantWebhookRepository,
@@ -17,6 +18,7 @@ pub struct AppState {
     pub webhook_repo: Arc<dyn TenantWebhookRepository>,
     pub webhook_scheduler: Arc<dyn WebhookDelayScheduler>,
     pub idp: Arc<dyn IdentityProviderPort>,
+    pub customer_auth: Option<Arc<CustomerAuthService>>,
     pub api_key_validator: Arc<dyn ApiKeyValidator>,
     pub jwt_validator: Option<Arc<dyn JwtValidator>>,
     /// Whether to trust `X-Forwarded-For` when extracting client IP for login rate limiting.
@@ -40,6 +42,7 @@ impl AppState {
             webhook_repo: Arc::new(NoopTenantWebhookRepository),
             webhook_scheduler: Arc::new(InMemoryWebhookScheduler::noop(None)),
             idp,
+            customer_auth: None,
             api_key_validator,
             jwt_validator: None,
             trust_forwarded_for: false,
@@ -55,6 +58,13 @@ impl AppState {
     ) -> Self {
         self.webhook_repo = webhook_repo;
         self.webhook_scheduler = webhook_scheduler;
+        self
+    }
+
+    /// Attaches the B2C Customer Auth service.
+    #[must_use]
+    pub fn with_customer_auth(mut self, customer_auth: Arc<CustomerAuthService>) -> Self {
+        self.customer_auth = Some(customer_auth);
         self
     }
 

@@ -248,6 +248,39 @@ grant_app_privileges() {
                     current_setting('init.app_user')
                 );
             END IF;
+            IF EXISTS (
+                SELECT 1
+                FROM pg_proc p
+                JOIN pg_namespace n ON n.oid = p.pronamespace
+                WHERE n.nspname = 'public' AND p.proname = 'customer_auth_resolve_tenant_by_slug'
+            ) THEN
+                EXECUTE format(
+                    'GRANT EXECUTE ON FUNCTION public.customer_auth_resolve_tenant_by_slug(VARCHAR) TO %I',
+                    current_setting('init.app_user')
+                );
+            END IF;
+            IF EXISTS (
+                SELECT 1
+                FROM pg_proc p
+                JOIN pg_namespace n ON n.oid = p.pronamespace
+                WHERE n.nspname = 'public' AND p.proname = 'customer_auth_resolve_refresh_token'
+            ) THEN
+                EXECUTE format(
+                    'GRANT EXECUTE ON FUNCTION public.customer_auth_resolve_refresh_token(VARCHAR) TO %I',
+                    current_setting('init.app_user')
+                );
+            END IF;
+            IF EXISTS (
+                SELECT 1
+                FROM pg_proc p
+                JOIN pg_namespace n ON n.oid = p.pronamespace
+                WHERE n.nspname = 'public' AND p.proname = 'customer_auth_resolve_oauth_state'
+            ) THEN
+                EXECUTE format(
+                    'GRANT EXECUTE ON FUNCTION public.customer_auth_resolve_oauth_state(VARCHAR) TO %I',
+                    current_setting('init.app_user')
+                );
+            END IF;
         END
         $$;
 EOSQL
