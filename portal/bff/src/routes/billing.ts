@@ -13,8 +13,10 @@ import { telemetryClient } from '../clients/telemetryClient.js';
 import { getAuthRequestContext as getCtx } from '../middleware/auth.js';
 import { dispatchSubscriptionNotificationsAsync } from '../notifications/subscriptionNotifications.js';
 import type { Criteria, FilterRule } from '../types/platform.js';
+import { createSendInvoiceReceiptHandler } from './billingReceipt.js';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MONTH_REGEX = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 function isValidUuid(value: string): boolean {
   return UUID_REGEX.test(value);
@@ -162,9 +164,14 @@ const createInvoiceSchema = z.object({
   items: z.array(invoiceItemInputSchema).min(1, 'Debes incluir al menos un ítem'),
 });
 
+const PAYMENT_SOURCES = ['GATEWAY', 'MANUAL', 'VOUCHER', 'GIFTCARD', 'CREDIT'] as const;
+
 const checkoutInvoiceSchema = z.object({
   provider: z.enum(GATEWAY_PROVIDERS).optional(),
   environment: z.enum(GATEWAY_ENVS).optional(),
+  amount: z.coerce.number().int().positive('El monto del abono debe ser mayor a 0').optional(),
+  payment_source: z.enum(PAYMENT_SOURCES).optional(),
+  reference: z.string().trim().max(120, 'La referencia no puede superar 120 caracteres').optional(),
   payer_email: z.string().trim().email().optional(),
   notification_url: z.string().url().optional(),
   success_url: z.string().url().optional(),
@@ -633,8 +640,28 @@ billingRoutes.post('/subscriptions/:id/cancel', async (c) => {
 });
 
 // =============================================================================
-// Invoices, Checkouts & Refunds
+// Billing Summary & Invoices, Checkouts & Refunds
 // =============================================================================
+
+billingRoutes.get('/summary', async (c) => {
+  const ctx = getCtx(c);
+  if (!canReadBilling(ctx.roles)) {
+    return forbiddenResponse(c, 'Se requiere permiso billing:read para consultar el resumen financiero.');
+  }
+  const month = c.req.query('month')?.trim() || undefined;
+  if (month && !MONTH_REGEX.test(month)) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'month debe tener formato YYYY-MM válido',
+      },
+      422,
+    );
+  }
+  const data = await billingClient.getBillingSummary(month, ctx);
+  return c.json({ success: true, data });
+});
 
 billingRoutes.get('/invoices', async (c) => {
   const ctx = getCtx(c);
@@ -645,10 +672,17 @@ billingRoutes.get('/invoices', async (c) => {
   const limit = Math.min(100, Math.max(1, Number(c.req.query('limit') ?? 20) || 20));
   const status = c.req.query('status')?.trim().toUpperCase();
   const clientId = c.req.query('client_id')?.trim();
+  const bookingId = c.req.query('booking_id')?.trim();
 
   if (clientId && !isValidUuid(clientId)) {
     return c.json(
       { success: false, code: 'VALIDATION_ERROR', message: 'client_id debe ser un UUID válido' },
+      422,
+    );
+  }
+  if (bookingId && !isValidUuid(bookingId)) {
+    return c.json(
+      { success: false, code: 'VALIDATION_ERROR', message: 'booking_id debe ser un UUID válido' },
       422,
     );
   }
@@ -662,6 +696,9 @@ billingRoutes.get('/invoices', async (c) => {
   }
   if (clientId) {
     rules.push({ field: 'client_id', operator: 'eq', value: clientId });
+  }
+  if (bookingId) {
+    rules.push({ field: 'booking_id', operator: 'eq', value: bookingId });
   }
 
   const criteria: Criteria = {
@@ -712,6 +749,24 @@ billingRoutes.get('/invoices/:id', async (c) => {
   const data = await billingClient.getInvoice(id, ctx);
   return c.json({ success: true, data });
 });
+
+billingRoutes.get('/invoices/:id/payments', async (c) => {
+  const ctx = getCtx(c);
+  if (!canReadBilling(ctx.roles)) {
+    return forbiddenResponse(c, 'Se requiere permiso billing:read para consultar pagos de facturas.');
+  }
+  const id = c.req.param('id');
+  if (!isValidUuid(id)) {
+    return c.json(
+      { success: false, code: 'VALIDATION_ERROR', message: 'id debe ser un UUID válido' },
+      422,
+    );
+  }
+  const data = await billingClient.listInvoicePayments(id, ctx);
+  return c.json({ success: true, data });
+});
+
+billingRoutes.post('/invoices/:id/send-receipt', createSendInvoiceReceiptHandler());
 
 billingRoutes.post('/invoices/:id/void', async (c) => {
   const ctx = getCtx(c);

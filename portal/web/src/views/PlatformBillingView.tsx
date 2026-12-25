@@ -48,6 +48,8 @@ function invoiceStatusMeta(status: InvoiceStatus): { label: string; tone: Status
   switch (status) {
     case 'PAID':
       return { label: 'Pagada', tone: 'emerald' };
+    case 'PARTIALLY_PAID':
+      return { label: 'Abono parcial', tone: 'amber' };
     case 'OPEN':
       return { label: 'Abierta', tone: 'blue' };
     case 'DRAFT':

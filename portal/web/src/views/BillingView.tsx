@@ -1,9 +1,9 @@
 import {
-  AlertTriangle,
   Ban,
-  CheckCircle2,
   CreditCard,
+  FileText,
   Layers,
+  MessageCircle,
   PauseCircle,
   PlayCircle,
   Plus,
@@ -14,36 +14,41 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BffApiError, bffClient } from '../api/bffClient';
-import { usePermissions } from '../auth/permissions';
+import { resolveEffectiveFeatures, usePermissions } from '../auth/permissions';
+import { BillingSummarySection } from '../components/billing/BillingSummarySection';
 import {
   CheckoutInvoiceForm,
   CreateInvoiceForm,
   RefundPaymentForm,
 } from '../components/billing/InvoiceDrawers';
+import { InvoiceReceiptModal } from '../components/billing/InvoiceReceiptModal';
 import { PaymentGatewaysPanel } from '../components/billing/PaymentGatewaysPanel';
 import { CreateSubscriptionForm, PlanForm } from '../components/billing/SubscriptionDrawers';
 import {
   INTERVAL_LABELS,
+  buildWhatsAppInvoiceHref,
   formatMinorMoney,
+  getCurrentYearMonth,
+  getInvoiceAmountDue,
   invoiceStatusMeta,
   subscriptionStatusMeta,
 } from '../components/billing/billingHelpers';
 import { useTheme } from '../context/ThemeProvider';
 import type {
   AuthUser,
+  BffHealth,
+  BillingSummary,
   Client,
   CustomerSubscription,
   Invoice,
-  SubscriptionLifecycleEvent,
   SubscriptionPlan,
 } from '../types/api';
 import {
   Button,
   DataTable,
   Select,
-  StatCard,
   StatusBadge,
   Tabs,
   formatDateTime,
@@ -57,25 +62,33 @@ type BillingTab = 'invoices' | 'plans' | 'subscriptions' | 'gateways';
 
 export interface BillingViewProps {
   user: AuthUser;
+  health?: BffHealth | null;
 }
 
-export function BillingView({ user }: BillingViewProps) {
+export function BillingView({ user, health }: BillingViewProps) {
   const perms = usePermissions(user);
   const canWrite = perms.can('billing:write');
   const canRefund = perms.can('billing:refund');
   const canManageGateways = perms.can('billing:gateways:write');
   const { openDrawer, closeDrawer } = useDrawer();
-  const { confirm } = useModal();
+  const { confirm, openModal, closeModal } = useModal();
   const { toast } = useToast();
   const { settings } = useTheme();
+  const effectiveFeatures = useMemo(
+    () => resolveEffectiveFeatures(settings.features, health),
+    [settings.features, health],
+  );
   const canReadCrm = perms.can('crm:read');
-  const crmEnabled = settings.features.crm !== false && canReadCrm;
+  const crmEnabled = effectiveFeatures.crm && canReadCrm;
+  const canSendReceiptEmail = effectiveFeatures.notifications && perms.can('notifications:send');
 
   const [tab, setTab] = useState<BillingTab>('invoices');
+  const [summary, setSummary] = useState<BillingSummary | null>(null);
+  const [summaryLoading, setSummaryLoading] = useState(true);
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => getCurrentYearMonth());
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
   const [subscriptions, setSubscriptions] = useState<CustomerSubscription[]>([]);
-  const [expiringEvents, setExpiringEvents] = useState<SubscriptionLifecycleEvent[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
 
   const [loading, setLoading] = useState(true);
@@ -83,12 +96,35 @@ export function BillingView({ user }: BillingViewProps) {
   const [subStatusFilter, setSubStatusFilter] = useState<string>('');
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
   const [processingDue, setProcessingDue] = useState(false);
+  const checkoutDirtyRef = useRef(false);
+
+  const loadSummary = useCallback(
+    async (signal?: AbortSignal) => {
+      setSummaryLoading(true);
+      try {
+        const data = await bffClient.getBillingSummary(selectedMonth, signal);
+        if (!signal?.aborted) {
+          setSummary(data);
+        }
+      } catch (err) {
+        if (!signal?.aborted && !(err instanceof BffApiError && err.notified)) {
+          toast.error(
+            err instanceof Error ? err.message : 'No se pudo cargar el resumen financiero.',
+          );
+        }
+      } finally {
+        if (!signal?.aborted) {
+          setSummaryLoading(false);
+        }
+      }
+    },
+    [selectedMonth, toast],
+  );
 
   const loadBase = useCallback(async () => {
     try {
-      const [planList, expList, clientList] = await Promise.all([
+      const [planList, clientList] = await Promise.all([
         bffClient.listBillingPlans(),
-        bffClient.listExpiringSubscriptions(7).catch(() => []),
         crmEnabled
           ? bffClient
               .searchClients({ pagination: { page: 1, limit: 100 } })
@@ -97,7 +133,6 @@ export function BillingView({ user }: BillingViewProps) {
           : Promise.resolve([] as Client[]),
       ]);
       setPlans(planList);
-      setExpiringEvents(expList);
       setClients(clientList);
     } catch (err) {
       if (!(err instanceof BffApiError && err.notified)) {
@@ -143,8 +178,14 @@ export function BillingView({ user }: BillingViewProps) {
   }, [subStatusFilter, toast]);
 
   const loadAll = useCallback(async () => {
-    await Promise.all([loadBase(), loadInvoices(), loadSubscriptions()]);
-  }, [loadBase, loadInvoices, loadSubscriptions]);
+    await Promise.all([loadSummary(), loadBase(), loadInvoices(), loadSubscriptions()]);
+  }, [loadSummary, loadBase, loadInvoices, loadSubscriptions]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadSummary(controller.signal);
+    return () => controller.abort();
+  }, [loadSummary]);
 
   useEffect(() => {
     void loadBase();
@@ -160,16 +201,6 @@ export function BillingView({ user }: BillingViewProps) {
 
   const planById = useMemo(() => new Map(plans.map((p) => [p.id, p])), [plans]);
   const clientById = useMemo(() => new Map(clients.map((c) => [c.id, c])), [clients]);
-
-  const stats = useMemo(() => {
-    const openInvoices = invoices.filter((i) => i.status === 'OPEN').length;
-    const paidInvoices = invoices.filter((i) => i.status === 'PAID').length;
-    const activeSubs = subscriptions.filter(
-      (s) => s.status === 'ACTIVE' || s.status === 'TRIALING',
-    ).length;
-    const pastDueSubs = subscriptions.filter((s) => s.status === 'PAST_DUE').length;
-    return { openInvoices, paidInvoices, activeSubs, pastDueSubs };
-  }, [invoices, subscriptions]);
 
   // ---------------------------------------------------------------------------
   // Drawer: Create Invoice
@@ -194,20 +225,48 @@ export function BillingView({ user }: BillingViewProps) {
   };
 
   // ---------------------------------------------------------------------------
-  // Drawer: Checkout Invoice (Mercado Pago / Manual)
+  // Drawer: Checkout Invoice (Mercado Pago / Manual / Partial Payment)
   // ---------------------------------------------------------------------------
   const openCheckoutDrawer = (invoice: Invoice) => {
+    const due = getInvoiceAmountDue(invoice);
+    const client = invoice.client_id ? clientById.get(invoice.client_id) : undefined;
+    checkoutDirtyRef.current = false;
     openDrawer({
       title: `Cobrar ${invoice.invoice_number}`,
-      subtitle: `Total: ${formatMinorMoney(invoice.total_amount, invoice.currency, invoice.minor_unit_decimals)}`,
+      subtitle: `Saldo pendiente: ${formatMinorMoney(due, invoice.currency, invoice.minor_unit_decimals)}`,
       size: 'sm',
+      hasUnsavedChanges: () => checkoutDirtyRef.current,
       content: (
         <CheckoutInvoiceForm
           invoice={invoice}
-          onClose={() => closeDrawer(true)}
+          defaultPayerEmail={client?.email ?? null}
+          onDirtyChange={(dirty) => {
+            checkoutDirtyRef.current = dirty;
+          }}
+          onClose={() => closeDrawer(false)}
           onCompleted={() => {
             void loadAll();
           }}
+        />
+      ),
+    });
+  };
+
+  // ---------------------------------------------------------------------------
+  // Modal: Printable Receipt & 1-Click Email
+  // ---------------------------------------------------------------------------
+  const openReceiptModal = (invoice: Invoice) => {
+    const client = invoice.client_id ? clientById.get(invoice.client_id) ?? null : null;
+    const modalId = openModal({
+      title: `Comprobante ${invoice.invoice_number}`,
+      subtitle: client?.full_name ?? 'Cobro directo',
+      size: 'lg',
+      content: (
+        <InvoiceReceiptModal
+          invoice={invoice}
+          client={client}
+          canSendEmail={canSendReceiptEmail}
+          onClose={() => closeModal(modalId)}
         />
       ),
     });
@@ -415,10 +474,32 @@ export function BillingView({ user }: BillingViewProps) {
     },
     {
       key: 'total',
-      header: 'Total',
-      render: (inv) => (
-        <strong>{formatMinorMoney(inv.total_amount, inv.currency, inv.minor_unit_decimals)}</strong>
-      ),
+      header: 'Total / Saldo',
+      render: (inv) => {
+        const due = getInvoiceAmountDue(inv);
+        if (inv.status === 'PARTIALLY_PAID' && inv.total_amount > 0) {
+          return (
+            <div className="billing-partial-meta">
+              <strong>
+                {formatMinorMoney(inv.total_amount, inv.currency, inv.minor_unit_decimals)}
+              </strong>
+              <progress
+                className="billing-progress-meter"
+                value={inv.amount_paid}
+                max={inv.total_amount}
+                aria-label={`Abonado ${inv.amount_paid} de ${inv.total_amount}`}
+              />
+              <span className="text-xs text-muted">
+                Pagado: {formatMinorMoney(inv.amount_paid, inv.currency, inv.minor_unit_decimals)} ·
+                Pendiente: {formatMinorMoney(due, inv.currency, inv.minor_unit_decimals)}
+              </span>
+            </div>
+          );
+        }
+        return (
+          <strong>{formatMinorMoney(inv.total_amount, inv.currency, inv.minor_unit_decimals)}</strong>
+        );
+      },
     },
     {
       key: 'status',
@@ -436,18 +517,50 @@ export function BillingView({ user }: BillingViewProps) {
     {
       key: 'actions',
       header: 'Acciones',
-      render: (inv) => (
-        <div className="row-xs row-wrap">
-          {canWrite && inv.status === 'OPEN' && (
-            <>
+      render: (inv) => {
+        const canCollect = inv.status === 'OPEN' || inv.status === 'PARTIALLY_PAID';
+        const canViewReceipt =
+          inv.status === 'PAID' || inv.status === 'PARTIALLY_PAID' || inv.status === 'OPEN';
+        const client = inv.client_id ? clientById.get(inv.client_id) : undefined;
+        const whatsappHref = canCollect
+          ? buildWhatsAppInvoiceHref(inv, client, settings.branding.displayName)
+          : null;
+
+        return (
+          <div className="row-xs row-wrap">
+            {canWrite && canCollect && (
               <Button
                 size="sm"
                 variant="primary"
                 icon={<CreditCard size={13} />}
                 onClick={() => openCheckoutDrawer(inv)}
               >
-                Cobrar
+                {inv.status === 'PARTIALLY_PAID' ? 'Abonar' : 'Cobrar'}
               </Button>
+            )}
+            {whatsappHref && (
+              <a
+                href={whatsappHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-secondary btn-sm"
+                title="Enviar cobro por WhatsApp"
+              >
+                <MessageCircle size={13} />
+                <span>WhatsApp</span>
+              </a>
+            )}
+            {canViewReceipt && (
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<FileText size={13} />}
+                onClick={() => openReceiptModal(inv)}
+              >
+                Comprobante
+              </Button>
+            )}
+            {canWrite && inv.status === 'OPEN' && inv.amount_paid === 0 && (
               <Button
                 size="sm"
                 variant="ghost"
@@ -458,10 +571,10 @@ export function BillingView({ user }: BillingViewProps) {
                 title="Anular factura"
                 aria-label={`Anular ${inv.invoice_number}`}
               />
-            </>
-          )}
-        </div>
-      ),
+            )}
+          </div>
+        );
+      },
     },
   ];
 
@@ -680,29 +793,13 @@ export function BillingView({ user }: BillingViewProps) {
         </div>
       </div>
 
-      {/* KPIs */}
-      <div className="kpi-grid">
-        <StatCard
-          label="Facturas abiertas"
-          value={String(stats.openInvoices)}
-          icon={<Receipt size={18} />}
-        />
-        <StatCard
-          label="Facturas pagadas"
-          value={String(stats.paidInvoices)}
-          icon={<CheckCircle2 size={18} />}
-        />
-        <StatCard
-          label="Suscripciones activas"
-          value={String(stats.activeSubs)}
-          icon={<Layers size={18} />}
-        />
-        <StatCard
-          label="En mora / por vencer (7d)"
-          value={`${stats.pastDueSubs} / ${expiringEvents.length}`}
-          icon={<AlertTriangle size={18} />}
-        />
-      </div>
+      {/* Multi-currency Financial KPIs */}
+      <BillingSummarySection
+        summary={summary}
+        loading={summaryLoading}
+        selectedMonth={selectedMonth}
+        onMonthChange={setSelectedMonth}
+      />
 
       {/* Tabs */}
       <Tabs<BillingTab>
@@ -748,6 +845,7 @@ export function BillingView({ user }: BillingViewProps) {
             >
               <option value="">Todos los estados</option>
               <option value="OPEN">Abierta</option>
+              <option value="PARTIALLY_PAID">Abono parcial</option>
               <option value="PAID">Pagada</option>
               <option value="DRAFT">Borrador</option>
               <option value="VOID">Anulada</option>

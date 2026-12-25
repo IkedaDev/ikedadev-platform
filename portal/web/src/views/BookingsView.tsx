@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BffApiError, bffClient } from '../api/bffClient';
-import { usePermissions } from '../auth/permissions';
+import { resolveEffectiveFeatures, usePermissions } from '../auth/permissions';
 import { AgendaSettingsDrawer } from '../components/bookings/AgendaSettingsDrawer';
 import { BookingDetailDrawer } from '../components/bookings/BookingDetailDrawer';
 import { BookingDrawerForm } from '../components/bookings/BookingDrawerForm';
@@ -31,6 +31,7 @@ import {
 import { useTheme } from '../context/ThemeProvider';
 import type {
   AuthUser,
+  BffHealth,
   BookingStatus,
   Calendar,
   CalendarEventInstance,
@@ -47,20 +48,28 @@ type StatusFilter = BookingsStatusFilter;
 
 export interface BookingsViewProps {
   user: AuthUser;
+  health?: BffHealth | null;
   initialBookingClient?: Client | null;
   onConsumeInitialBookingClient?: () => void;
 }
 
 export function BookingsView({
   user,
+  health,
   initialBookingClient,
   onConsumeInitialBookingClient,
 }: BookingsViewProps) {
   const { settings } = useTheme();
   const { can, isAdmin } = usePermissions(user);
+  const effectiveFeatures = useMemo(
+    () => resolveEffectiveFeatures(settings.features, health),
+    [settings.features, health],
+  );
   const canWriteBookings = can('bookings:write');
   const canWriteEvents = can('events:write');
-  const canCreateCalendar = settings.features.events !== false && isAdmin;
+  const canChargeBooking = effectiveFeatures.billing && can('billing:write');
+  const canSendReceiptEmail = effectiveFeatures.notifications && can('notifications:send');
+  const canCreateCalendar = effectiveFeatures.events && isAdmin;
   const canCreateBooking = canWriteBookings && canWriteEvents;
   const { openDrawer, closeDrawer } = useDrawer();
   const { confirm } = useModal();
@@ -429,6 +438,8 @@ export function BookingsView({
           <BookingDetailDrawer
             booking={booking}
             canWriteBookings={canWriteBookings}
+            canChargeBooking={canChargeBooking}
+            canSendReceiptEmail={canSendReceiptEmail}
             onTransition={async (b, targetStatus) => {
               await handleTransitionStatus(b, targetStatus);
               closeDrawer(true);
@@ -441,7 +452,15 @@ export function BookingsView({
         ),
       });
     },
-    [openDrawer, closeDrawer, canWriteBookings, handleTransitionStatus, handleDeleteBooking],
+    [
+      openDrawer,
+      closeDrawer,
+      canWriteBookings,
+      canChargeBooking,
+      canSendReceiptEmail,
+      handleTransitionStatus,
+      handleDeleteBooking,
+    ],
   );
 
   const filteredBookings = useMemo(() => {

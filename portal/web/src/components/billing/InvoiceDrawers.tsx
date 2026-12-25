@@ -1,10 +1,17 @@
 import { Copy, ExternalLink } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { BffApiError, bffClient } from '../../api/bffClient';
-import type { Client, GatewayProvider, Invoice } from '../../types/api';
+import type { Client, GatewayProvider, Invoice, PaymentSource } from '../../types/api';
 import { Button, Input, Select, Textarea, useToast } from '../../ui';
 import { sanitizeExternalHref } from '../../utils/url';
-import { CURRENCY_OPTIONS, currencyDecimals, generateIdempotencyKey } from './billingHelpers';
+import {
+  CURRENCY_OPTIONS,
+  MANUAL_PAYMENT_SOURCE_OPTIONS,
+  currencyDecimals,
+  formatMinorMoney,
+  generateIdempotencyKey,
+  getInvoiceAmountDue,
+} from './billingHelpers';
 
 export function CreateInvoiceForm({
   clients,
@@ -134,39 +141,88 @@ export function CreateInvoiceForm({
 
 export function CheckoutInvoiceForm({
   invoice,
+  defaultPayerEmail,
+  onDirtyChange,
   onClose,
   onCompleted,
 }: {
   invoice: Invoice;
+  defaultPayerEmail?: string | null;
+  onDirtyChange?: (dirty: boolean) => void;
   onClose: () => void;
   onCompleted: () => void;
 }) {
   const { toast } = useToast();
+  const decimals = invoice.minor_unit_decimals;
+  const divisor = 10 ** Math.max(0, decimals);
+  const amountDue = getInvoiceAmountDue(invoice);
+  const initialAmountStr = (amountDue / divisor).toFixed(decimals);
+
   const [provider, setProvider] = useState<GatewayProvider>('MANUAL');
+  const [paymentSource, setPaymentSource] = useState<Exclude<PaymentSource, 'GATEWAY'>>('MANUAL');
   const [paymentMethod, setPaymentMethod] = useState('bank_transfer');
-  const [payerEmail, setPayerEmail] = useState('');
+  const [amountMajor, setAmountMajor] = useState(initialAmountStr);
+  const [reference, setReference] = useState('');
+  const [payerEmail, setPayerEmail] = useState(defaultPayerEmail ?? '');
   const [saving, setSaving] = useState(false);
   const [checkoutUrl, setCheckoutUrl] = useState<string | null>(null);
   const [txId, setTxId] = useState<string | null>(null);
 
+  useEffect(() => {
+    const isDirty =
+      !txId &&
+      (amountMajor !== initialAmountStr ||
+        reference.trim() !== '' ||
+        provider !== 'MANUAL' ||
+        paymentSource !== 'MANUAL');
+    onDirtyChange?.(isDirty);
+  }, [amountMajor, initialAmountStr, reference, provider, paymentSource, txId, onDirtyChange]);
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (saving) return;
+
+    const parsedMajor = Number(amountMajor);
+    const amountMinor = Math.round(parsedMajor * divisor);
+    if (invoice.total_amount > 0) {
+      if (!Number.isFinite(parsedMajor) || amountMinor < 1) {
+        toast.error('Ingresa un monto de abono mayor a 0.');
+        return;
+      }
+      if (amountMinor > amountDue) {
+        toast.error(
+          `El monto no puede superar el saldo pendiente (${formatMinorMoney(amountDue, invoice.currency, decimals)}).`,
+        );
+        return;
+      }
+    }
+
     setSaving(true);
     try {
+      const payload: Record<string, unknown> = {
+        provider,
+        amount: invoice.total_amount > 0 ? amountMinor : undefined,
+        payment_source: provider === 'MANUAL' ? paymentSource : 'GATEWAY',
+        reference: reference.trim() || undefined,
+      };
+      if (provider === 'MANUAL') {
+        payload.payment_method_type = paymentSource === 'MANUAL' ? paymentMethod : paymentSource.toLowerCase();
+      } else {
+        payload.payer_email = payerEmail.trim() || undefined;
+      }
+
       const tx = await bffClient.checkoutBillingInvoice(
         invoice.id,
-        {
-          provider,
-          payer_email: payerEmail.trim() || undefined,
-          payment_method_type: provider === 'MANUAL' ? paymentMethod : undefined,
-        },
+        payload,
         generateIdempotencyKey(`chk-${invoice.id.slice(0, 8)}`),
       );
       setTxId(tx.id);
+      onDirtyChange?.(false);
       if (tx.checkout_url) {
         setCheckoutUrl(tx.checkout_url);
         toast.success('Enlace de pago generado.');
+      } else if (amountMinor < amountDue) {
+        toast.success('Abono parcial registrado correctamente.');
       } else {
         toast.success('Pago registrado y factura marcada como pagada.');
       }
@@ -189,27 +245,81 @@ export function CheckoutInvoiceForm({
     }
   };
 
+  const minStep = decimals === 0 ? 1 : Number((1 / divisor).toFixed(decimals));
+
   return (
     <form className="stack-md" onSubmit={handleSubmit}>
+      <div className="billing-booking-card">
+        <div className="detail-row">
+          <span className="text-muted">Total factura</span>
+          <span className="font-medium">
+            {formatMinorMoney(invoice.total_amount, invoice.currency, decimals)}
+          </span>
+        </div>
+        {invoice.amount_paid > 0 && (
+          <div className="detail-row">
+            <span className="text-muted">Abonado a la fecha</span>
+            <span className="font-medium">
+              {formatMinorMoney(invoice.amount_paid, invoice.currency, decimals)}
+            </span>
+          </div>
+        )}
+        <div className="detail-row">
+          <span className="text-muted">Saldo pendiente</span>
+          <strong>{formatMinorMoney(amountDue, invoice.currency, decimals)}</strong>
+        </div>
+      </div>
+
+      {invoice.total_amount > 0 && (
+        <Input
+          label={`Monto a cobrar / abonar (${invoice.currency})`}
+          type="number"
+          min={minStep}
+          max={Number((amountDue / divisor).toFixed(decimals))}
+          step={minStep}
+          required
+          value={amountMajor}
+          onChange={(e) => setAmountMajor(e.target.value)}
+          hint={`Puedes ingresar un abono parcial o el saldo total (${formatMinorMoney(amountDue, invoice.currency, decimals)}).`}
+        />
+      )}
+
       <Select
         label="Pasarela de cobro"
         value={provider}
         onChange={(e) => setProvider(e.target.value as GatewayProvider)}
       >
-        <option value="MANUAL">Registro manual (efectivo / transferencia / POS)</option>
+        <option value="MANUAL">Registro manual (efectivo / transferencia / POS / voucher)</option>
         <option value="MERCADOPAGO">Mercado Pago (generar link de checkout)</option>
       </Select>
 
       {provider === 'MANUAL' ? (
-        <Select
-          label="Método de pago"
-          value={paymentMethod}
-          onChange={(e) => setPaymentMethod(e.target.value)}
-        >
-          <option value="bank_transfer">Transferencia bancaria</option>
-          <option value="cash">Efectivo</option>
-          <option value="pos">Tarjeta presencial (POS)</option>
-        </Select>
+        <>
+          <Select
+            label="Origen del pago"
+            value={paymentSource}
+            onChange={(e) => setPaymentSource(e.target.value as Exclude<PaymentSource, 'GATEWAY'>)}
+          >
+            {MANUAL_PAYMENT_SOURCE_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </Select>
+
+          {paymentSource === 'MANUAL' && (
+            <Select
+              label="Método de pago"
+              value={paymentMethod}
+              onChange={(e) => setPaymentMethod(e.target.value)}
+            >
+              <option value="bank_transfer">Transferencia bancaria</option>
+              <option value="cash">Efectivo</option>
+              <option value="pos">Tarjeta presencial (POS)</option>
+              <option value="other">Otro medio</option>
+            </Select>
+          )}
+        </>
       ) : (
         <Input
           label="Correo del pagador (opcional)"
@@ -219,6 +329,14 @@ export function CheckoutInvoiceForm({
           placeholder="cliente@ejemplo.cl"
         />
       )}
+
+      <Input
+        label="Referencia / comprobante (opcional)"
+        maxLength={120}
+        value={reference}
+        onChange={(e) => setReference(e.target.value)}
+        placeholder="Ej: N.º de transferencia 482910 o código de voucher"
+      />
 
       {txId && (
         <div className="alert-banner alert-banner-info" role="status">
@@ -260,7 +378,7 @@ export function CheckoutInvoiceForm({
         </Button>
         {!txId && (
           <Button type="submit" variant="primary" isLoading={saving}>
-            {provider === 'MANUAL' ? 'Registrar pago' : 'Generar link de pago'}
+            {provider === 'MANUAL' ? 'Registrar abono / pago' : 'Generar link de pago'}
           </Button>
         )}
       </div>

@@ -668,12 +668,13 @@ export function App() {
       {section === 'bookings' && canAccessSection(user, 'bookings', settings.features, health) && (
         <BookingsView
           user={user}
+          health={health}
           initialBookingClient={pendingBookingClient}
           onConsumeInitialBookingClient={() => setPendingBookingClient(null)}
         />
       )}
       {section === 'billing' && canAccessSection(user, 'billing', settings.features, health) && (
-        <BillingView user={user} />
+        <BillingView user={user} health={health} />
       )}
       {section === 'offers' && canAccessSection(user, 'offers', settings.features, health) && (
         <OffersView user={user} health={health} />

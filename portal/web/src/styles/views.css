@@ -3617,3 +3617,326 @@
     flex-wrap: wrap;
   }
 }
+
+/* ============================================================================
+   Billing Refinement — Multi-currency KPIs, Partial Progress, Printable Receipt
+   ============================================================================ */
+
+.billing-currency-block {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background-color: var(--color-surface);
+}
+
+.billing-currency-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.billing-currency-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  background-color: var(--color-primary-soft);
+  color: var(--color-primary);
+}
+
+.billing-month-control {
+  min-width: 170px;
+}
+
+.billing-partial-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 140px;
+}
+
+.billing-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background-color: var(--color-border);
+  overflow: hidden;
+}
+
+.billing-progress-meter {
+  width: 100%;
+  height: 8px;
+  appearance: none;
+  border: none;
+  border-radius: 999px;
+  overflow: hidden;
+  background-color: var(--color-border);
+}
+
+.billing-progress-meter::-webkit-progress-bar {
+  background-color: var(--color-border);
+  border-radius: 999px;
+}
+
+.billing-progress-meter::-webkit-progress-value {
+  background-color: var(--color-warning);
+  border-radius: 999px;
+}
+
+.billing-progress-meter::-moz-progress-bar {
+  background-color: var(--color-warning);
+  border-radius: 999px;
+}
+
+.billing-booking-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--color-border);
+  background-color: var(--color-bg-subtle);
+}
+
+/* Printable Invoice Receipt Sheet */
+.receipt-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background-color: var(--color-surface);
+  color: var(--color-text);
+}
+
+.receipt-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding-bottom: 14px;
+  border-bottom: 2px solid var(--color-border);
+}
+
+.receipt-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.receipt-logo {
+  max-height: 40px;
+  max-width: 140px;
+  object-fit: contain;
+}
+
+.receipt-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.receipt-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.receipt-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+}
+
+.receipt-table th,
+.receipt-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--color-border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.receipt-table th {
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--color-text-muted);
+  background-color: var(--color-bg-subtle);
+}
+
+.receipt-table .is-num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.receipt-table .is-center {
+  text-align: center;
+  white-space: nowrap;
+}
+
+.receipt-totals {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  max-width: 300px;
+  margin-left: auto;
+  padding-top: 8px;
+}
+
+.receipt-total-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 0.875rem;
+}
+
+.receipt-total-row.is-grand {
+  padding-top: 8px;
+  margin-top: 4px;
+  border-top: 1px solid var(--color-border);
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.receipt-total-row.is-due {
+  font-weight: 700;
+  color: var(--color-warning);
+}
+
+.receipt-total-row.is-paid {
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+.receipt-notes {
+  padding: 10px 12px;
+  border-radius: var(--radius-input);
+  background-color: var(--color-bg-subtle);
+  border-left: 3px solid var(--color-primary);
+  font-size: 0.825rem;
+}
+
+.receipt-legal-footer {
+  padding-top: 12px;
+  border-top: 1px dashed var(--color-border);
+  text-align: center;
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+}
+
+.receipt-email-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--radius-input);
+  border: 1px solid var(--color-border);
+  background-color: var(--color-bg-subtle);
+}
+
+@media (max-width: 640px) {
+  .receipt-sheet {
+    padding: 14px;
+  }
+
+  .receipt-meta-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .receipt-totals {
+    max-width: 100%;
+  }
+}
+
+@media print {
+  html,
+  html.dark,
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .app-shell,
+  .sidebar,
+  .topbar,
+  .drawer-backdrop,
+  .toast-viewport,
+  .receipt-no-print,
+  .modal-header,
+  .modal-footer {
+    display: none !important;
+  }
+
+  .modal-backdrop {
+    position: static !important;
+    inset: auto !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    display: block !important;
+  }
+
+  .modal-panel {
+    box-shadow: none !important;
+    border: none !important;
+    max-width: 100% !important;
+    max-height: none !important;
+    width: 100% !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    overflow: visible !important;
+  }
+
+  .modal-body {
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+
+  .receipt-sheet {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    border: none !important;
+    padding: 0 !important;
+  }
+
+  .receipt-header,
+  .receipt-table th,
+  .receipt-table td,
+  .receipt-total-row.is-grand,
+  .receipt-legal-footer {
+    border-color: #cbd5e1 !important;
+  }
+
+  .receipt-table th,
+  .receipt-notes {
+    background: #f8fafc !important;
+    color: #334155 !important;
+  }
+
+  .receipt-sheet .text-muted,
+  .receipt-legal-footer {
+    color: #475569 !important;
+  }
+
+  .receipt-total-row.is-paid {
+    color: #047857 !important;
+  }
+
+  .receipt-total-row.is-due {
+    color: #b45309 !important;
+  }
+}

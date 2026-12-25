@@ -1,5 +1,7 @@
 import type {
+  BillingSummary,
   CustomerSubscription,
+  EmailDelivery,
   Invoice,
   MyPlanResponse,
   PaginatedResponse,
@@ -142,14 +144,57 @@ export const billingApi = {
     return res.data;
   },
 
-  listBillingInvoices: (params?: { status?: string; page?: number; limit?: number }) =>
+  getBillingSummary: async (month?: string, signal?: AbortSignal) => {
+    const res = await request<{ success: boolean; data: BillingSummary }>(
+      'GET',
+      '/api/billing/summary',
+      {
+        query: month ? { month } : undefined,
+        signal,
+      },
+    );
+    return res.data;
+  },
+
+  listBillingInvoices: (
+    params?: { status?: string; booking_id?: string; client_id?: string; page?: number; limit?: number },
+    signal?: AbortSignal,
+  ) =>
     request<PaginatedResponse<Invoice>>('GET', '/api/billing/invoices', {
       query: {
         status: params?.status || undefined,
+        booking_id: params?.booking_id || undefined,
+        client_id: params?.client_id || undefined,
         page: params?.page,
         limit: params?.limit,
       },
+      signal,
     }),
+
+  listBillingInvoicePayments: async (invoiceId: string, signal?: AbortSignal) => {
+    const res = await request<{ success: boolean; data: PaymentTransaction[] }>(
+      'GET',
+      `/api/billing/invoices/${encodeURIComponent(invoiceId)}/payments`,
+      { signal },
+    );
+    return res.data;
+  },
+
+  sendBillingInvoiceReceipt: async (
+    invoiceId: string,
+    payload?: { email?: string },
+    idempotencyKey?: string,
+  ) => {
+    const res = await request<{ success: boolean; data: EmailDelivery }>(
+      'POST',
+      `/api/billing/invoices/${encodeURIComponent(invoiceId)}/send-receipt`,
+      {
+        body: payload ?? {},
+        headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+      },
+    );
+    return res.data;
+  },
 
   createBillingInvoice: async (payload: Record<string, unknown>, idempotencyKey?: string) => {
     const res = await request<{ success: boolean; data: Invoice }>('POST', '/api/billing/invoices', {
