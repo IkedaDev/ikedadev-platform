@@ -593,6 +593,7 @@ export interface TenantFeatureFlags {
   billing?: boolean;
   notifications?: boolean;
   offers?: boolean;
+  customer_auth?: boolean;
   /** @deprecated Legacy unified flag kept optional for backwards-compatible reads only. */
   content?: boolean;
 }
@@ -1886,3 +1887,100 @@ export interface RedeemOffersUpstreamResponse {
 }
 
 export type OfferWebhook = PublishWebhook;
+
+// ============================================================================
+// Customer Auth B2C Admin (identity-api `/v1/customer-auth/admin/*`)
+// ============================================================================
+
+export type CustomerOAuthProviderKey = 'google' | 'facebook';
+
+export interface CustomerAuthConfig {
+  tenant_id: string;
+  allow_self_registration: boolean;
+  password_enabled: boolean;
+  otp_enabled: boolean;
+  require_email_verification: boolean;
+  allowed_redirect_origins: string[];
+  access_token_ttl_seconds: number;
+  refresh_token_ttl_days: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UpsertCustomerAuthConfigCommand {
+  allow_self_registration: boolean;
+  password_enabled: boolean;
+  otp_enabled: boolean;
+  require_email_verification: boolean;
+  allowed_redirect_origins: string[];
+  access_token_ttl_seconds: number;
+  refresh_token_ttl_days: number;
+}
+
+export interface CustomerOAuthProviderAdminView {
+  id: string;
+  tenant_id: string;
+  provider: string;
+  is_enabled: boolean;
+  client_id: string;
+  has_client_secret: boolean;
+  scopes: string[];
+  extra_config: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UpsertCustomerOAuthProviderCommand {
+  is_enabled: boolean;
+  client_id: string;
+  client_secret?: string;
+  scopes?: string[];
+  extra_config?: Record<string, unknown>;
+}
+
+export interface CustomerIdentity {
+  id: string;
+  tenant_id: string;
+  customer_account_id: string;
+  provider: string;
+  provider_subject: string;
+  provider_email: string | null;
+  email_verified: boolean;
+  linked_at: string;
+}
+
+export interface CustomerAccountView {
+  id: string;
+  tenant_id: string;
+  email: string;
+  full_name: string | null;
+  avatar_url: string | null;
+  email_verified_at: string | null;
+  is_active: boolean;
+  crm_client_id: string | null;
+  has_password: boolean;
+  metadata: Record<string, unknown>;
+  last_login_at: string | null;
+  created_at: string;
+  updated_at: string;
+  identities: CustomerIdentity[];
+}
+
+export interface AdminListCustomerAccountsQuery {
+  q?: string;
+  is_active?: boolean;
+  crm_client_id?: string;
+  page?: number;
+  limit?: number;
+}
+
+export interface AdminUpdateCustomerAccountCommand {
+  is_active?: boolean;
+  crm_client_id?: string | null;
+  full_name?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface RevokeCustomerSessionsResult {
+  revoked_sessions: number;
+}

@@ -1,7 +1,10 @@
 import type { Context, Next } from 'hono';
 import { getCookie } from 'hono/cookie';
 import {
+  CustomerActorForbiddenError,
   decodeJwtPayload,
+  deleteSession,
+  extractActorTypeFromClaims,
   extractFeaturesFromClaims,
   extractRolesFromClaims,
   extractTenantStatusFromClaims,
@@ -101,19 +104,34 @@ function suspendedBillingOnlyResponse(c: Context) {
   );
 }
 
+export function customerActorForbiddenResponse(c: Context) {
+  return c.json(
+    {
+      success: false,
+      code: 'CUSTOMER_ACTOR_FORBIDDEN',
+      message: 'Las cuentas de clientes (B2C) no tienen acceso al portal administrativo.',
+    },
+    403,
+  );
+}
+
 /**
  * Production BFF authentication middleware for `/api/*`.
  * - Accepts a valid HttpOnly session cookie (auto-refreshing expired native RS256 access tokens)
  *   OR an explicit `Authorization: Bearer <jwt>` header.
+ * - Rejects B2C customer tokens (`actor_type === 'customer'`) with HTTP 403.
  * - Extracts `actorId`, `tenantId`, `roles`, and `authMethod` onto the Hono request context.
  * - Rejects unauthenticated browser requests with HTTP 401.
  */
 export async function requireAuth(c: Context, next: Next) {
   const headerAuth = c.req.header('Authorization');
   if (headerAuth?.startsWith('Bearer ')) {
+    const claims = decodeJwtPayload(headerAuth.slice('Bearer '.length).trim());
+    if (extractActorTypeFromClaims(claims) === 'customer') {
+      return customerActorForbiddenResponse(c);
+    }
     c.set('authorization', headerAuth);
     c.set('authMethod', 'bearer');
-    const claims = decodeJwtPayload(headerAuth.slice('Bearer '.length).trim());
     if (typeof claims.sub === 'string' && claims.sub) {
       c.set('actorId', claims.sub);
     }
@@ -139,7 +157,15 @@ export async function requireAuth(c: Context, next: Next) {
   }
 
   const sessionId = getCookie(c, config.SESSION_COOKIE_NAME);
-  const session = await getValidSession(sessionId);
+  let session;
+  try {
+    session = await getValidSession(sessionId);
+  } catch (err) {
+    if (err instanceof CustomerActorForbiddenError) {
+      return customerActorForbiddenResponse(c);
+    }
+    throw err;
+  }
 
   if (!session) {
     return c.json(
@@ -150,6 +176,12 @@ export async function requireAuth(c: Context, next: Next) {
       },
       401,
     );
+  }
+
+  const accessClaims = decodeJwtPayload(session.accessToken);
+  if (extractActorTypeFromClaims(accessClaims) === 'customer') {
+    await deleteSession(sessionId);
+    return customerActorForbiddenResponse(c);
   }
 
   c.set('authorization', `Bearer ${session.accessToken}`);
@@ -166,7 +198,6 @@ export async function requireAuth(c: Context, next: Next) {
   c.set('realRoles', session.user.roles);
   c.set('viewAs', activeViewAs);
   c.set('roles', effectiveRoles);
-  const accessClaims = decodeJwtPayload(session.accessToken);
   const sessionFeatures = session.user.features ?? extractFeaturesFromClaims(accessClaims);
   if (sessionFeatures !== undefined) {
     c.set('features', sessionFeatures);

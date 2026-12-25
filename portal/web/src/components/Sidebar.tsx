@@ -16,6 +16,7 @@ import {
   Settings,
   ShieldCheck,
   Tag,
+  UserCheck,
   Users,
   X,
 } from 'lucide-react';
@@ -39,6 +40,7 @@ export type NavSection =
   | 'media'
   | 'telemetry'
   | 'identity'
+  | 'customer-auth'
   | 'publishing'
   | 'settings'
   | 'my-plan'
@@ -113,6 +115,13 @@ export const NAV_ITEMS: NavItemConfig[] = [
     section: 'admin',
   },
   { id: 'identity', label: 'Equipo y Accesos', icon: ShieldCheck, section: 'admin' },
+  {
+    id: 'customer-auth',
+    label: 'Acceso Clientes',
+    icon: UserCheck,
+    featureKey: 'customer_auth',
+    section: 'admin',
+  },
   { id: 'publishing', label: 'Publicación Web', icon: Rocket, section: 'admin' },
   {
     id: 'telemetry',

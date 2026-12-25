@@ -61,6 +61,7 @@ export const DEFAULT_TENANT_SETTINGS: TenantSettings = {
     billing: false,
     notifications: false,
     offers: false,
+    customer_auth: false,
   },
 };
 
@@ -116,6 +117,7 @@ const featuresPatchSchema = z.object({
   billing: z.boolean().optional(),
   notifications: z.boolean().optional(),
   offers: z.boolean().optional(),
+  customer_auth: z.boolean().optional(),
 });
 
 const patchSettingsSchema = z
@@ -255,6 +257,10 @@ export function mergeTenantConfigWithDefaults(rawConfig: unknown): TenantSetting
       typeof rawFeatures.offers === 'boolean'
         ? rawFeatures.offers
         : (DEFAULT_TENANT_SETTINGS.features.offers ?? false),
+    customer_auth:
+      typeof rawFeatures.customer_auth === 'boolean'
+        ? rawFeatures.customer_auth
+        : (DEFAULT_TENANT_SETTINGS.features.customer_auth ?? false),
   };
 
   return { branding, locale, features };

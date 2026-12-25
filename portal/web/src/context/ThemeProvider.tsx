@@ -46,6 +46,7 @@ export const KROPY_DEFAULT_SETTINGS: TenantSettings = {
     billing: false,
     notifications: false,
     offers: false,
+    customer_auth: false,
   },
 };
 

@@ -39,6 +39,9 @@ const ClientsView = lazy(() =>
 const ContentView = lazy(() =>
   import('./views/ContentView').then((m) => ({ default: m.ContentView })),
 );
+const CustomerAuthView = lazy(() =>
+  import('./views/CustomerAuthView').then((m) => ({ default: m.CustomerAuthView })),
+);
 const DashboardView = lazy(() =>
   import('./views/DashboardView').then((m) => ({ default: m.DashboardView })),
 );
@@ -145,6 +148,7 @@ export function App() {
 
   const settingsDirtyRef = useRef(false);
   const platformManageDirtyRef = useRef(false);
+  const customerAuthDirtyRef = useRef(false);
   const loggingOutRef = useRef(false);
 
   /**
@@ -154,6 +158,7 @@ export function App() {
   const clearClientSessionState = useCallback(() => {
     settingsDirtyRef.current = false;
     platformManageDirtyRef.current = false;
+    customerAuthDirtyRef.current = false;
     setPendingBookingClient(null);
     closeDrawer(true);
     clearModals();
@@ -314,6 +319,18 @@ export function App() {
         if (!ok) return;
         platformManageDirtyRef.current = false;
       }
+      if (section === 'customer-auth' && customerAuthDirtyRef.current) {
+        const ok = await confirm({
+          title: 'Cambios sin guardar',
+          message:
+            'Tienes cambios sin guardar en Acceso de Clientes. ¿Deseas salir y descartarlos?',
+          variant: 'danger',
+          confirmLabel: 'Descartar cambios',
+          cancelLabel: 'Seguir editando',
+        });
+        if (!ok) return;
+        customerAuthDirtyRef.current = false;
+      }
       setSection(next);
     },
     [section, confirm, user, settings.features, health],
@@ -325,6 +342,10 @@ export function App() {
 
   const handlePlatformManageDirtyChange = useCallback((dirty: boolean) => {
     platformManageDirtyRef.current = dirty;
+  }, []);
+
+  const handleCustomerAuthDirtyChange = useCallback((dirty: boolean) => {
+    customerAuthDirtyRef.current = dirty;
   }, []);
 
   const openChangePasswordModal = useCallback(
@@ -706,6 +727,10 @@ export function App() {
           onStartViewAs={handleStartViewAs}
         />
       )}
+      {section === 'customer-auth' &&
+        canAccessSection(user, 'customer-auth', settings.features, health) && (
+          <CustomerAuthView user={user} onDirtyChange={handleCustomerAuthDirtyChange} />
+        )}
       {section === 'publishing' &&
         canAccessSection(user, 'publishing', settings.features, health) && <PublishingView />}
       {section === 'settings' && canAccessSection(user, 'settings', settings.features, health) && (

@@ -172,6 +172,24 @@ export const USER_SCOPE_GROUPS: UserScopeGroup[] = [
     ],
   },
   {
+    id: 'customer_auth',
+    label: 'Acceso Clientes (B2C)',
+    featureKey: 'customer_auth',
+    options: [
+      {
+        scope: 'customer_auth:read',
+        label: 'Ver configuración y cuentas',
+        description: 'Consultar métodos de acceso, proveedores OAuth (sin secretos) y cuentas B2C.',
+      },
+      {
+        scope: 'customer_auth:write',
+        label: 'Administrar acceso B2C',
+        description:
+          'Editar políticas, configurar login social, suspender cuentas, revocar sesiones y vincular CRM.',
+      },
+    ],
+  },
+  {
     id: 'telemetry',
     label: 'Actividad',
     featureKey: 'telemetry',
@@ -215,6 +233,15 @@ export function isUserScopeGroupInactive(
     return group.requiresAnyFeature.every((k) => features[k] === false);
   }
   if (group.featureKey) {
+    if (
+      group.featureKey === 'gallery' ||
+      group.featureKey === 'billing' ||
+      group.featureKey === 'notifications' ||
+      group.featureKey === 'offers' ||
+      group.featureKey === 'customer_auth'
+    ) {
+      return features[group.featureKey] !== true;
+    }
     return features[group.featureKey] === false;
   }
   return false;
@@ -282,6 +309,9 @@ export function toggleUserScope(current: string[], scope: string): string[] {
       next.add('media:read');
       next.add('media:write');
     }
+    if (scope === 'customer_auth:write') {
+      next.add('customer_auth:read');
+    }
   } else {
     next.delete(scope);
     if (scope === 'events:write') {
@@ -317,6 +347,9 @@ export function toggleUserScope(current: string[], scope: string): string[] {
     }
     if (scope === 'media:write') {
       next.delete('media:delete');
+    }
+    if (scope === 'customer_auth:read') {
+      next.delete('customer_auth:write');
     }
   }
 

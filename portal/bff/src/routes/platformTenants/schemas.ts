@@ -56,6 +56,7 @@ export const featuresSchema = z.object({
   billing: z.boolean().optional(),
   notifications: z.boolean().optional(),
   offers: z.boolean().optional(),
+  customer_auth: z.boolean().optional(),
 });
 
 export const createTenantSchema = z.object({

@@ -7,3 +7,135 @@
 @import './components.css';
 @import './calendar.css';
 @import './views.css';
+
+/* ============================================================================
+ * Customer Auth (B2C) Module
+ * ========================================================================== */
+
+.customer-auth-warning-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 0.875rem 1rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-warning);
+  background: var(--color-warning-soft);
+  color: var(--color-text);
+}
+
+.customer-auth-warning-icon {
+  flex-shrink: 0;
+  color: var(--color-warning);
+  margin-top: 2px;
+}
+
+.customer-auth-toggle-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.customer-auth-origins-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.customer-auth-origin-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  max-width: 100%;
+  padding: 0.375rem 0.625rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-subtle);
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+
+.customer-auth-origin-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.125rem;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
+.customer-auth-origin-remove:hover:not(:disabled) {
+  color: var(--color-danger);
+  background: color-mix(in srgb, var(--color-danger) 12%, transparent);
+}
+
+.customer-auth-providers-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.customer-auth-provider-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.customer-auth-provider-meta {
+  padding: 0.75rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-subtle);
+  border: 1px solid var(--color-border);
+}
+
+.customer-auth-callback-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+  padding: 0.875rem;
+  border-radius: var(--radius-md);
+  background: var(--color-bg-subtle);
+  border: 1px solid var(--color-border);
+}
+
+.customer-auth-callback-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.375rem 0.5rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+}
+
+.customer-auth-callback-code {
+  font-size: 0.75rem;
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.customer-auth-external-link {
+  color: var(--color-primary-text, var(--color-primary));
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.customer-auth-external-link:hover {
+  text-decoration: underline;
+}
+
+@media (max-width: 640px) {
+  .customer-auth-toggle-grid,
+  .customer-auth-providers-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .customer-auth-callback-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

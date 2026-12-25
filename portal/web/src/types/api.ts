@@ -5,3 +5,4 @@ export * from './api/scheduling';
 export * from './api/content-media';
 export * from './api/billing';
 export * from './api/notifications-offers';
+export * from './api/customer-auth';

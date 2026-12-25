@@ -26,6 +26,7 @@ import { calendarsRoutes } from './routes/calendars.js';
 import { catalogWebhooksRoutes, categoriesRoutes, itemsRoutes } from './routes/catalog/index.js';
 import { clientsRoutes } from './routes/clients.js';
 import { contentRoutes } from './routes/content/index.js';
+import { customerAuthRoutes } from './routes/customerAuth.js';
 import { dashboardRoutes } from './routes/dashboard.js';
 import { eventsRoutes } from './routes/events.js';
 import { gatewayWebhooksRoutes } from './routes/gatewayWebhooks.js';
@@ -161,6 +162,8 @@ app.use('/api/notifications', requireFeature('notifications'));
 app.use('/api/notifications/*', requireFeature('notifications'));
 app.use('/api/offers', requireFeature('offers'));
 app.use('/api/offers/*', requireFeature('offers'));
+app.use('/api/customer-auth', requireFeature('customer_auth'));
+app.use('/api/customer-auth/*', requireFeature('customer_auth'));
 
 // BFF Orchestration & CRUD Routes
 app.route('/api/settings', settingsRoutes);
@@ -179,6 +182,7 @@ app.route('/api/content', contentRoutes);
 app.route('/api/media', mediaRoutes);
 app.route('/api/notifications', notificationsRoutes);
 app.route('/api/offers', offersRoutes);
+app.route('/api/customer-auth', customerAuthRoutes);
 app.route('/api/publish-hooks', publishHooksRoutes);
 app.route('/api/platform/tenants', platformTenantsRoutes);
 app.route('/api/platform/billing-gateways', platformBillingGatewaysRoutes);

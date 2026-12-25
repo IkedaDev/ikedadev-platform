@@ -1,5 +1,7 @@
 import { config } from '../config.js';
 import type {
+  AdminListCustomerAccountsQuery,
+  AdminUpdateCustomerAccountCommand,
   ApiKeyScopeCatalog,
   ApiKeySummary,
   CreateApiKeyCommand,
@@ -7,11 +9,17 @@ import type {
   CreateTenantUserCommand,
   CreatedApiKey,
   CreatedTenantUser,
+  CustomerAccountView,
+  CustomerAuthConfig,
+  CustomerOAuthProviderAdminView,
   PaginatedApiResponse,
   PublishWebhook,
+  RevokeCustomerSessionsResult,
   Tenant,
   TenantUser,
   UpdateTenantCommand,
+  UpsertCustomerAuthConfigCommand,
+  UpsertCustomerOAuthProviderCommand,
   WebhookFlushSummary,
   WebhookTestResult,
   WebhookTriggerMode,
@@ -264,5 +272,93 @@ export const identityClient = {
 
   revokeApiKey(id: string, ctx?: RequestContext): Promise<void> {
     return http.request<void>('DELETE', `/v1/api-keys/${encodeURIComponent(id)}`, { ctx });
+  },
+
+  // Customer Auth B2C Admin (`/v1/customer-auth/admin/*`)
+  getCustomerAuthConfig(ctx?: RequestContext): Promise<CustomerAuthConfig> {
+    return http.requestData<CustomerAuthConfig>('GET', '/v1/customer-auth/admin/config', { ctx });
+  },
+
+  upsertCustomerAuthConfig(
+    cmd: UpsertCustomerAuthConfigCommand,
+    ctx?: RequestContext,
+  ): Promise<CustomerAuthConfig> {
+    return http.requestData<CustomerAuthConfig>('PUT', '/v1/customer-auth/admin/config', {
+      body: cmd,
+      ctx,
+    });
+  },
+
+  listCustomerAuthProviders(ctx?: RequestContext): Promise<CustomerOAuthProviderAdminView[]> {
+    return http.requestData<CustomerOAuthProviderAdminView[]>(
+      'GET',
+      '/v1/customer-auth/admin/providers',
+      { ctx },
+    );
+  },
+
+  upsertCustomerAuthProvider(
+    provider: string,
+    cmd: UpsertCustomerOAuthProviderCommand,
+    ctx?: RequestContext,
+  ): Promise<CustomerOAuthProviderAdminView> {
+    return http.requestData<CustomerOAuthProviderAdminView>(
+      'PUT',
+      `/v1/customer-auth/admin/providers/${encodeURIComponent(provider)}`,
+      { body: cmd, ctx },
+    );
+  },
+
+  deleteCustomerAuthProvider(provider: string, ctx?: RequestContext): Promise<void> {
+    return http.request<void>(
+      'DELETE',
+      `/v1/customer-auth/admin/providers/${encodeURIComponent(provider)}`,
+      { ctx },
+    );
+  },
+
+  listCustomerAuthAccounts(
+    query: AdminListCustomerAccountsQuery,
+    ctx?: RequestContext,
+  ): Promise<PaginatedApiResponse<CustomerAccountView>> {
+    return http.request<PaginatedApiResponse<CustomerAccountView>>(
+      'GET',
+      '/v1/customer-auth/admin/accounts',
+      {
+        query: query as Record<string, string | number | boolean | undefined | null>,
+        ctx,
+      },
+    );
+  },
+
+  updateCustomerAuthAccount(
+    id: string,
+    cmd: AdminUpdateCustomerAccountCommand,
+    ctx?: RequestContext,
+  ): Promise<CustomerAccountView> {
+    return http.requestData<CustomerAccountView>(
+      'PATCH',
+      `/v1/customer-auth/admin/accounts/${encodeURIComponent(id)}`,
+      { body: cmd, ctx },
+    );
+  },
+
+  revokeCustomerAuthAccountSessions(
+    id: string,
+    ctx?: RequestContext,
+  ): Promise<RevokeCustomerSessionsResult> {
+    return http.requestData<RevokeCustomerSessionsResult>(
+      'POST',
+      `/v1/customer-auth/admin/accounts/${encodeURIComponent(id)}/revoke-sessions`,
+      { ctx },
+    );
+  },
+
+  deleteCustomerAuthAccount(id: string, ctx?: RequestContext): Promise<void> {
+    return http.request<void>(
+      'DELETE',
+      `/v1/customer-auth/admin/accounts/${encodeURIComponent(id)}`,
+      { ctx },
+    );
   },
 };
