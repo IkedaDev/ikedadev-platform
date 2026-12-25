@@ -63,12 +63,91 @@ impl FromStr for PaymentTransactionStatus {
     }
 }
 
+/// Agnostic payment origin supporting gateways, offline manual tenders, and future vouchers/giftcards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PaymentSource {
+    #[default]
+    Gateway,
+    Manual,
+    Voucher,
+    Giftcard,
+    Credit,
+}
+
+impl PaymentSource {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Gateway => "GATEWAY",
+            Self::Manual => "MANUAL",
+            Self::Voucher => "VOUCHER",
+            Self::Giftcard => "GIFTCARD",
+            Self::Credit => "CREDIT",
+        }
+    }
+
+    /// Validates coherence between `GatewayProvider` and `PaymentSource`:
+    /// - External gateways (e.g. `MERCADOPAGO`) must use `GATEWAY`.
+    /// - `MANUAL` provider must use `MANUAL`, `VOUCHER`, `GIFTCARD`, or `CREDIT`.
+    pub fn validate_for_provider(self, provider: GatewayProvider) -> Result<(), AppError> {
+        match (provider, self) {
+            (GatewayProvider::Manual, Self::Gateway) => Err(AppError::validation(
+                "Invalid payment_source for MANUAL provider",
+                [ValidationErrorDetail::new(
+                    "payment_source",
+                    "Manual payments must use MANUAL, VOUCHER, GIFTCARD, or CREDIT",
+                )],
+            )),
+            (p, src) if p != GatewayProvider::Manual && src != Self::Gateway => {
+                Err(AppError::validation(
+                    "Invalid payment_source for external payment gateway",
+                    [ValidationErrorDetail::new(
+                        "payment_source",
+                        format!("Provider {} requires payment_source GATEWAY", p.as_str()),
+                    )],
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+impl fmt::Display for PaymentSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for PaymentSource {
+    type Err = AppError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_uppercase().as_str() {
+            "GATEWAY" => Ok(Self::Gateway),
+            "MANUAL" => Ok(Self::Manual),
+            "VOUCHER" => Ok(Self::Voucher),
+            "GIFTCARD" => Ok(Self::Giftcard),
+            "CREDIT" => Ok(Self::Credit),
+            other => Err(AppError::validation(
+                "Invalid payment source",
+                [ValidationErrorDetail::new(
+                    "payment_source",
+                    format!("Unknown payment source '{other}'"),
+                )],
+            )),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct PaymentTransaction {
     pub id: Uuid,
     pub tenant_id: Uuid,
     pub invoice_id: Uuid,
     pub gateway_provider: GatewayProvider,
+    #[serde(default)]
+    pub payment_source: PaymentSource,
     pub external_payment_id: Option<String>,
     pub external_preference_id: Option<String>,
     pub checkout_url: Option<String>,
@@ -77,12 +156,39 @@ pub struct PaymentTransaction {
     pub currency: String,
     pub minor_unit_decimals: i16,
     pub payment_method_type: Option<String>,
+    #[serde(default)]
+    pub reference: Option<String>,
     pub failure_code: Option<String>,
     pub failure_message: Option<String>,
     pub raw_provider_payload: serde_json::Value,
     pub processed_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// Multi-currency financial summary row for tenant end-customer billing (excludes SaaS platform invoices).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CurrencyBillingSummary {
+    pub currency: String,
+    pub minor_unit_decimals: i16,
+    pub collected_in_period: i64,
+    pub pending_amount: i64,
+    pub overdue_amount: i64,
+    pub open_invoices_count: i64,
+    pub partially_paid_invoices_count: i64,
+    pub paid_invoices_count: i64,
+    pub overdue_invoices_count: i64,
+    pub active_subscriptions_count: i64,
+    pub past_due_subscriptions_count: i64,
+}
+
+/// Financial KPI summary grouped by currency for a calendar month (`YYYY-MM`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BillingSummary {
+    pub period: String,
+    pub period_start: DateTime<Utc>,
+    pub period_end: DateTime<Utc>,
+    pub currencies: Vec<CurrencyBillingSummary>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]

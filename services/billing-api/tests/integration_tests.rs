@@ -64,8 +64,13 @@ fn test_billing_openapi_spec_generation() {
         .paths
         .paths
         .contains_key("/v1/platform/tenants/{tenant_id}/billing-webhooks/{webhook_id}/test"));
+    assert!(openapi.paths.paths.contains_key("/v1/billing/summary"));
     assert!(openapi.paths.paths.contains_key("/v1/invoices"));
     assert!(openapi.paths.paths.contains_key("/v1/invoices/search"));
+    assert!(openapi
+        .paths
+        .paths
+        .contains_key("/v1/invoices/{id}/payments"));
     assert!(openapi
         .paths
         .paths
@@ -268,6 +273,9 @@ async fn test_billing_rls_multicurrency_mercadopago_webhook_subscriptions_and_pl
     )));
     let auth = SharedAuth::new(validator, None);
     let mut cfg = Config::from_env();
+    cfg.encryption_key = cfg
+        .encryption_key
+        .or_else(|| Some("test-integration-billing-encryption-key-0123456789".to_string()));
     cfg.mercadopago_api_base_url = Some(mock_base_url.clone());
     cfg.allow_insecure_http_urls = true;
 
@@ -291,8 +299,7 @@ async fn test_billing_rls_multicurrency_mercadopago_webhook_subscriptions_and_pl
             "supported_currencies": ["CLP", "USD"],
             "credentials": {
                 "access_token": "TEST-123456",
-                "webhook_secret": webhook_secret,
-                "api_base_url": mock_base_url
+                "webhook_secret": webhook_secret
             },
             "is_default": true
         })),

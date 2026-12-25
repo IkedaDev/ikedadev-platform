@@ -12,6 +12,7 @@ use uuid::Uuid;
 pub enum InvoiceStatus {
     Draft,
     Open,
+    PartiallyPaid,
     Paid,
     Void,
     Uncollectible,
@@ -25,6 +26,7 @@ impl InvoiceStatus {
         match self {
             Self::Draft => "DRAFT",
             Self::Open => "OPEN",
+            Self::PartiallyPaid => "PARTIALLY_PAID",
             Self::Paid => "PAID",
             Self::Void => "VOID",
             Self::Uncollectible => "UNCOLLECTIBLE",
@@ -35,8 +37,10 @@ impl InvoiceStatus {
 
     /// Validates allowed transitions in the invoice state machine:
     /// - `DRAFT` -> `OPEN`, `VOID`
-    /// - `OPEN` -> `PAID`, `VOID`, `UNCOLLECTIBLE`
-    /// - `PAID` -> `REFUNDED`, `PARTIALLY_REFUNDED`
+    /// - `OPEN` -> `PARTIALLY_PAID`, `PAID`, `VOID`, `UNCOLLECTIBLE`
+    /// - `PARTIALLY_PAID` -> `PARTIALLY_PAID`, `PAID`, `REFUNDED`, `PARTIALLY_REFUNDED`
+    ///   (`VOID` is forbidden once payments have been collected)
+    /// - `PAID` -> `PAID`, `REFUNDED`, `PARTIALLY_REFUNDED`
     /// - `PARTIALLY_REFUNDED` -> `REFUNDED`, `PARTIALLY_REFUNDED`
     /// - `VOID`, `UNCOLLECTIBLE`, `REFUNDED` -> terminal
     #[must_use]
@@ -44,13 +48,49 @@ impl InvoiceStatus {
         matches!(
             (self, next),
             (Self::Draft, Self::Open | Self::Void)
-                | (Self::Open, Self::Paid | Self::Void | Self::Uncollectible)
-                | (Self::Paid, Self::Refunded | Self::PartiallyRefunded)
+                | (
+                    Self::Open,
+                    Self::PartiallyPaid | Self::Paid | Self::Void | Self::Uncollectible
+                )
+                | (
+                    Self::PartiallyPaid,
+                    Self::PartiallyPaid | Self::Paid | Self::Refunded | Self::PartiallyRefunded
+                )
+                | (
+                    Self::Paid,
+                    Self::Paid | Self::Refunded | Self::PartiallyRefunded
+                )
                 | (
                     Self::PartiallyRefunded,
                     Self::Refunded | Self::PartiallyRefunded
                 )
         )
+    }
+
+    /// Deterministic status resolution combining `total_amount`, `amount_paid`, and `amount_refunded`.
+    #[must_use]
+    pub const fn resolve_for_amounts(
+        current: Self,
+        total_amount: i64,
+        amount_paid: i64,
+        amount_refunded: i64,
+    ) -> Self {
+        if amount_refunded > 0 && amount_paid > 0 {
+            if amount_refunded >= amount_paid {
+                return Self::Refunded;
+            }
+            return Self::PartiallyRefunded;
+        }
+        if total_amount == 0 && matches!(current, Self::Open | Self::PartiallyPaid | Self::Paid) {
+            return Self::Paid;
+        }
+        if amount_paid >= total_amount && total_amount > 0 {
+            return Self::Paid;
+        }
+        if amount_paid > 0 {
+            return Self::PartiallyPaid;
+        }
+        current
     }
 
     pub fn transition_to(&self, next: Self) -> Result<Self, AppError> {
@@ -79,6 +119,7 @@ impl FromStr for InvoiceStatus {
         match s.trim().to_ascii_uppercase().as_str() {
             "DRAFT" => Ok(Self::Draft),
             "OPEN" => Ok(Self::Open),
+            "PARTIALLY_PAID" => Ok(Self::PartiallyPaid),
             "PAID" => Ok(Self::Paid),
             "VOID" => Ok(Self::Void),
             "UNCOLLECTIBLE" => Ok(Self::Uncollectible),
@@ -123,6 +164,19 @@ pub struct Invoice {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub deleted_at: Option<DateTime<Utc>>,
+}
+
+impl Invoice {
+    /// Remaining unpaid balance in integer minor units (never negative).
+    #[must_use]
+    pub const fn amount_due(&self) -> i64 {
+        let diff = self.total_amount.saturating_sub(self.amount_paid);
+        if diff < 0 {
+            0
+        } else {
+            diff
+        }
+    }
 }
 
 /// Frozen line item inside an invoice (ready for catalog-api items and future offers-api).

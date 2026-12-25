@@ -20,6 +20,24 @@ fn extract_idempotency_key(headers: &HeaderMap) -> Option<&str> {
 }
 
 #[utoipa::path(
+    get,
+    path = "/v1/invoices/{id}/payments",
+    tag = "Payments",
+    params(("id" = Uuid, Path, description = "Invoice ID")),
+    responses(
+        (status = 200, description = "Payment transactions recorded for the invoice", body = ApiResponse<Vec<PaymentTransaction>>)
+    )
+)]
+pub async fn list_invoice_payments(
+    State(state): State<AppState>,
+    ctx: TenantContext,
+    Path(id): Path<Uuid>,
+) -> Result<ApiResponse<Vec<PaymentTransaction>>, AppError> {
+    let txs = state.payment_uc.list_invoice_payments(&ctx, id).await?;
+    Ok(ApiResponse::ok(txs))
+}
+
+#[utoipa::path(
     post,
     path = "/v1/invoices/{id}/checkout",
     tag = "Payments",
@@ -36,16 +54,7 @@ pub async fn checkout_invoice(
     headers: HeaderMap,
     payload: Option<Json<CreateCheckoutCommand>>,
 ) -> Result<(StatusCode, ApiResponse<PaymentTransaction>), AppError> {
-    let cmd = payload.map(|j| j.0).unwrap_or(CreateCheckoutCommand {
-        provider: None,
-        environment: None,
-        payer_email: None,
-        notification_url: None,
-        success_url: None,
-        failure_url: None,
-        pending_url: None,
-        payment_method_type: None,
-    });
+    let cmd = payload.map(|j| j.0).unwrap_or_default();
     let tx = state
         .payment_uc
         .create_checkout(&ctx, id, cmd, extract_idempotency_key(&headers))

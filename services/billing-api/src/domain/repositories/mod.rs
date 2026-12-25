@@ -1,10 +1,32 @@
 use crate::domain::models::{
-    GatewayEnvironment, GatewayProvider, GatewayWebhookEvent, IdempotencyRecord, Invoice,
-    InvoiceStatus, PaymentGatewayConfig, PaymentRefund, PaymentTransaction,
+    BillingSummary, GatewayEnvironment, GatewayProvider, GatewayWebhookEvent, IdempotencyRecord,
+    Invoice, InvoiceStatus, PaymentGatewayConfig, PaymentRefund, PaymentTransaction,
     PaymentTransactionStatus, PlatformBillingMode, PlatformBillingWebhook, PlatformSubscription,
     PlatformSubscriptionStatus, ResolvedWebhookContext, Subscription, SubscriptionPlan,
     SubscriptionStatus, WebhookProcessingStatus,
 };
+
+/// Input to update an existing `payment_transactions` row atomically during settlement.
+#[derive(Debug, Clone)]
+pub struct UpdatePaymentTxSettlement {
+    pub tx_id: Uuid,
+    pub external_payment_id: Option<String>,
+    pub status: PaymentTransactionStatus,
+    pub payment_method_type: Option<String>,
+    pub failure_code: Option<String>,
+    pub failure_message: Option<String>,
+    pub raw_payload: serde_json::Value,
+    pub processed_at: Option<DateTime<Utc>>,
+}
+
+/// Outcome of an atomic (`SELECT ... FOR UPDATE`) invoice payment settlement.
+#[derive(Debug, Clone)]
+pub struct AtomicPaymentSettlementResult {
+    pub invoice: Invoice,
+    pub transaction: PaymentTransaction,
+    pub overpayment_amount: i64,
+    pub became_paid: bool,
+}
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ikeda_core::criteria::Criteria;
@@ -216,6 +238,23 @@ pub trait InvoiceRepository: Send + Sync {
         invoice_id: Uuid,
         metadata: &serde_json::Value,
     ) -> Result<Invoice, AppError>;
+
+    async fn record_payment_settlement(
+        &self,
+        tenant_id: Uuid,
+        invoice_id: Uuid,
+        tx_to_insert: Option<&PaymentTransaction>,
+        tx_to_update: Option<&UpdatePaymentTxSettlement>,
+        allow_overpayment: bool,
+    ) -> Result<AtomicPaymentSettlementResult, AppError>;
+
+    async fn get_billing_summary(
+        &self,
+        tenant_id: Uuid,
+        period: &str,
+        period_start: DateTime<Utc>,
+        period_end: DateTime<Utc>,
+    ) -> Result<BillingSummary, AppError>;
 }
 
 #[async_trait]
@@ -269,6 +308,24 @@ pub trait PaymentRepository: Send + Sync {
         &self,
         tenant_id: Uuid,
         payment_transaction_id: Uuid,
+    ) -> Result<i64, AppError>;
+
+    async fn list_transactions_for_invoice(
+        &self,
+        tenant_id: Uuid,
+        invoice_id: Uuid,
+    ) -> Result<Vec<PaymentTransaction>, AppError>;
+
+    async fn sum_approved_refunds_for_invoice(
+        &self,
+        tenant_id: Uuid,
+        invoice_id: Uuid,
+    ) -> Result<i64, AppError>;
+
+    async fn sum_approved_payments_for_invoice(
+        &self,
+        tenant_id: Uuid,
+        invoice_id: Uuid,
     ) -> Result<i64, AppError>;
 }
 

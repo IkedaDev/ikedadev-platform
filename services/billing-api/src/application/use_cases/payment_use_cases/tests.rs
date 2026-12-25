@@ -1,10 +1,11 @@
 use super::*;
 use crate::domain::models::{
-    BillingInterval, GatewayEnvironment, GatewayProvider, GatewayWebhookEvent, IdempotencyRecord,
-    Invoice, InvoiceStatus, PaymentGatewayConfig, PaymentRefund, PaymentTransaction,
-    PaymentTransactionStatus, PlatformBillingMode, PlatformBillingWebhook, PlatformSubscription,
-    PlatformSubscriptionStatus, RefundStatus, ResolvedWebhookContext, Subscription,
-    SubscriptionStatus, WebhookProcessingStatus,
+    BillingInterval, BillingSummary, CurrencyBillingSummary, GatewayEnvironment, GatewayProvider,
+    GatewayWebhookEvent, IdempotencyRecord, Invoice, InvoiceStatus, PaymentGatewayConfig,
+    PaymentRefund, PaymentSource, PaymentTransaction, PaymentTransactionStatus,
+    PlatformBillingMode, PlatformBillingWebhook, PlatformSubscription, PlatformSubscriptionStatus,
+    RefundStatus, ResolvedWebhookContext, Subscription, SubscriptionStatus,
+    WebhookProcessingStatus,
 };
 use crate::domain::ports::{
     CheckoutSessionResult, CreateCheckoutRequest, CreateProviderSubscriptionRequest,
@@ -13,8 +14,9 @@ use crate::domain::ports::{
     ProviderSubscriptionResult, ProviderSubscriptionStatus, RefundPaymentRequest,
 };
 use crate::domain::repositories::{
-    GatewayConfigRepository, IdempotencyRepository, InvoiceRepository, PaymentRepository,
-    PlatformBillingWebhookRepository, PlatformSubscriptionRepository, SubscriptionRepository,
+    AtomicPaymentSettlementResult, GatewayConfigRepository, IdempotencyRepository,
+    InvoiceRepository, PaymentRepository, PlatformBillingWebhookRepository,
+    PlatformSubscriptionRepository, SubscriptionRepository, UpdatePaymentTxSettlement,
     WebhookEventRepository,
 };
 use crate::infrastructure::ManualGatewayAdapter;
@@ -36,6 +38,8 @@ struct MemStore {
     gateways: Vec<PaymentGatewayConfig>,
     invoices: HashMap<(Uuid, Uuid), Invoice>,
     txs: HashMap<(Uuid, Uuid), PaymentTransaction>,
+    refunds: Vec<PaymentRefund>,
+    subscriptions: Vec<Subscription>,
     platform_subs: HashMap<(Uuid, Uuid), PlatformSubscription>,
     idempotency: HashMap<(Uuid, String), IdempotencyRecord>,
     webhook_events: HashMap<(GatewayProvider, String), GatewayWebhookEvent>,
@@ -397,6 +401,293 @@ impl InvoiceRepository for MemRepos {
         list.truncate(usize::try_from(limit.max(0)).unwrap_or(50));
         Ok(list)
     }
+
+    async fn record_payment_settlement(
+        &self,
+        tenant_id: Uuid,
+        invoice_id: Uuid,
+        tx_to_insert: Option<&PaymentTransaction>,
+        tx_to_update: Option<&UpdatePaymentTxSettlement>,
+        allow_overpayment: bool,
+    ) -> Result<AtomicPaymentSettlementResult, AppError> {
+        let mut guard = self.store.lock().unwrap();
+        let inv = guard
+            .invoices
+            .get(&(tenant_id, invoice_id))
+            .cloned()
+            .ok_or_else(|| AppError::NotFound("Invoice not found".to_string()))?;
+
+        let current_approved_sum: i64 = guard
+            .txs
+            .values()
+            .filter(|t| {
+                t.tenant_id == tenant_id
+                    && t.invoice_id == invoice_id
+                    && t.status == PaymentTransactionStatus::Approved
+            })
+            .map(|t| t.amount)
+            .sum();
+        let effective_paid_before = std::cmp::max(inv.amount_paid, current_approved_sum);
+        let amount_due = (inv.total_amount - effective_paid_before).max(0);
+
+        if !allow_overpayment {
+            if !matches!(
+                inv.status,
+                InvoiceStatus::Open | InvoiceStatus::PartiallyPaid
+            ) {
+                return Err(AppError::Conflict(format!(
+                    "Only OPEN or PARTIALLY_PAID invoices can initiate checkout (current status: {})",
+                    inv.status.as_str()
+                )));
+            }
+            if let Some(new_tx) = tx_to_insert {
+                if new_tx.amount > amount_due {
+                    return Err(AppError::Conflict(format!(
+                        "Payment amount ({}) exceeds remaining invoice balance ({})",
+                        new_tx.amount, amount_due
+                    )));
+                }
+            }
+        }
+
+        let persisted_tx = if let Some(upd) = tx_to_update {
+            let tx = guard
+                .txs
+                .get_mut(&(tenant_id, upd.tx_id))
+                .ok_or_else(|| AppError::NotFound("Tx not found".to_string()))?;
+            if let Some(ref ext) = upd.external_payment_id {
+                tx.external_payment_id = Some(ext.clone());
+            }
+            tx.status = upd.status;
+            if let Some(ref pm) = upd.payment_method_type {
+                tx.payment_method_type = Some(pm.clone());
+            }
+            tx.failure_code = upd.failure_code.clone();
+            tx.failure_message = upd.failure_message.clone();
+            tx.raw_provider_payload = upd.raw_payload.clone();
+            if upd.processed_at.is_some() {
+                tx.processed_at = upd.processed_at;
+            }
+            tx.clone()
+        } else if let Some(new_tx) = tx_to_insert {
+            guard.txs.insert((tenant_id, new_tx.id), new_tx.clone());
+            new_tx.clone()
+        } else {
+            return Err(AppError::InternalServerError(
+                "Missing tx_to_insert or tx_to_update".to_string(),
+            ));
+        };
+
+        let new_approved_sum: i64 = guard
+            .txs
+            .values()
+            .filter(|t| {
+                t.tenant_id == tenant_id
+                    && t.invoice_id == invoice_id
+                    && t.status == PaymentTransactionStatus::Approved
+            })
+            .map(|t| t.amount)
+            .sum();
+
+        let inv_mut = guard
+            .invoices
+            .get_mut(&(tenant_id, invoice_id))
+            .ok_or_else(|| AppError::NotFound("Invoice not found".to_string()))?;
+
+        let mut overpayment_amount = 0_i64;
+        let mut became_paid = false;
+
+        if persisted_tx.status == PaymentTransactionStatus::Approved {
+            inv_mut.amount_paid = new_approved_sum;
+            overpayment_amount = (new_approved_sum - inv_mut.total_amount).max(0);
+            if let Some(obj) = inv_mut.metadata.as_object_mut() {
+                obj.remove("checkout_url");
+                obj.remove("checkout_amount");
+                if overpayment_amount > 0 {
+                    obj.insert(
+                        "overpayment_amount".to_string(),
+                        serde_json::Value::Number(serde_json::Number::from(overpayment_amount)),
+                    );
+                }
+            }
+            if matches!(
+                inv_mut.status,
+                InvoiceStatus::Open | InvoiceStatus::PartiallyPaid | InvoiceStatus::Paid
+            ) {
+                let resolved = InvoiceStatus::resolve_for_amounts(
+                    inv_mut.status,
+                    inv_mut.total_amount,
+                    inv_mut.amount_paid,
+                    inv_mut.amount_refunded,
+                );
+                if inv_mut.status.can_transition_to(resolved) {
+                    if resolved == InvoiceStatus::Paid && inv_mut.status != InvoiceStatus::Paid {
+                        became_paid = true;
+                    }
+                    inv_mut.status = resolved;
+                    if resolved == InvoiceStatus::Paid && inv_mut.paid_at.is_none() {
+                        inv_mut.paid_at = Some(Utc::now());
+                    }
+                }
+            }
+        } else if persisted_tx.status == PaymentTransactionStatus::Pending {
+            if let Some(ref url) = persisted_tx.checkout_url {
+                if let Some(obj) = inv_mut.metadata.as_object_mut() {
+                    obj.insert(
+                        "gateway_provider".to_string(),
+                        serde_json::Value::String(
+                            persisted_tx.gateway_provider.as_str().to_string(),
+                        ),
+                    );
+                    obj.insert(
+                        "checkout_url".to_string(),
+                        serde_json::Value::String(url.clone()),
+                    );
+                    obj.insert(
+                        "checkout_amount".to_string(),
+                        serde_json::Value::Number(serde_json::Number::from(persisted_tx.amount)),
+                    );
+                }
+            }
+        }
+
+        let updated_inv = inv_mut.clone();
+        Ok(AtomicPaymentSettlementResult {
+            invoice: updated_inv,
+            transaction: persisted_tx,
+            overpayment_amount,
+            became_paid,
+        })
+    }
+
+    async fn get_billing_summary(
+        &self,
+        tenant_id: Uuid,
+        period: &str,
+        period_start: DateTime<Utc>,
+        period_end: DateTime<Utc>,
+    ) -> Result<BillingSummary, AppError> {
+        let guard = self.store.lock().unwrap();
+        let now = Utc::now();
+        let mut by_currency: std::collections::BTreeMap<String, CurrencyBillingSummary> =
+            std::collections::BTreeMap::new();
+
+        for inv in guard.invoices.values().filter(|i| {
+            i.tenant_id == tenant_id
+                && i.platform_subscription_id.is_none()
+                && i.deleted_at.is_none()
+        }) {
+            let entry =
+                by_currency
+                    .entry(inv.currency.clone())
+                    .or_insert_with(|| CurrencyBillingSummary {
+                        currency: inv.currency.clone(),
+                        minor_unit_decimals: inv.minor_unit_decimals,
+                        collected_in_period: 0,
+                        pending_amount: 0,
+                        overdue_amount: 0,
+                        open_invoices_count: 0,
+                        partially_paid_invoices_count: 0,
+                        paid_invoices_count: 0,
+                        overdue_invoices_count: 0,
+                        active_subscriptions_count: 0,
+                        past_due_subscriptions_count: 0,
+                    });
+            let due = inv.amount_due();
+            match inv.status {
+                InvoiceStatus::Open => {
+                    entry.open_invoices_count += 1;
+                    entry.pending_amount += due;
+                    if inv.due_at.is_some_and(|d| d < now) {
+                        entry.overdue_invoices_count += 1;
+                        entry.overdue_amount += due;
+                    }
+                }
+                InvoiceStatus::PartiallyPaid => {
+                    entry.partially_paid_invoices_count += 1;
+                    entry.pending_amount += due;
+                    if inv.due_at.is_some_and(|d| d < now) {
+                        entry.overdue_invoices_count += 1;
+                        entry.overdue_amount += due;
+                    }
+                }
+                InvoiceStatus::Paid => {
+                    entry.paid_invoices_count += 1;
+                }
+                _ => {}
+            }
+        }
+
+        for tx in guard
+            .txs
+            .values()
+            .filter(|t| t.tenant_id == tenant_id && t.status == PaymentTransactionStatus::Approved)
+        {
+            let Some(inv) = guard.invoices.get(&(tenant_id, tx.invoice_id)) else {
+                continue;
+            };
+            if inv.platform_subscription_id.is_some() || inv.deleted_at.is_some() {
+                continue;
+            }
+            let ts = tx.processed_at.unwrap_or(tx.created_at);
+            if ts >= period_start && ts < period_end {
+                let entry = by_currency.entry(tx.currency.clone()).or_insert_with(|| {
+                    CurrencyBillingSummary {
+                        currency: tx.currency.clone(),
+                        minor_unit_decimals: tx.minor_unit_decimals,
+                        collected_in_period: 0,
+                        pending_amount: 0,
+                        overdue_amount: 0,
+                        open_invoices_count: 0,
+                        partially_paid_invoices_count: 0,
+                        paid_invoices_count: 0,
+                        overdue_invoices_count: 0,
+                        active_subscriptions_count: 0,
+                        past_due_subscriptions_count: 0,
+                    }
+                });
+                entry.collected_in_period += tx.amount;
+            }
+        }
+
+        for sub in guard
+            .subscriptions
+            .iter()
+            .filter(|s| s.tenant_id == tenant_id && s.deleted_at.is_none())
+        {
+            let entry =
+                by_currency
+                    .entry(sub.currency.clone())
+                    .or_insert_with(|| CurrencyBillingSummary {
+                        currency: sub.currency.clone(),
+                        minor_unit_decimals: sub.minor_unit_decimals,
+                        collected_in_period: 0,
+                        pending_amount: 0,
+                        overdue_amount: 0,
+                        open_invoices_count: 0,
+                        partially_paid_invoices_count: 0,
+                        paid_invoices_count: 0,
+                        overdue_invoices_count: 0,
+                        active_subscriptions_count: 0,
+                        past_due_subscriptions_count: 0,
+                    });
+            if matches!(
+                sub.status,
+                SubscriptionStatus::Active | SubscriptionStatus::Trialing
+            ) {
+                entry.active_subscriptions_count += 1;
+            } else if sub.status == SubscriptionStatus::PastDue {
+                entry.past_due_subscriptions_count += 1;
+            }
+        }
+
+        Ok(BillingSummary {
+            period: period.to_string(),
+            period_start,
+            period_end,
+            currencies: by_currency.into_values().collect(),
+        })
+    }
 }
 
 #[async_trait]
@@ -490,10 +781,86 @@ impl PaymentRepository for MemRepos {
         Ok(tx.clone())
     }
     async fn create_refund(&self, _t: Uuid, r: &PaymentRefund) -> Result<PaymentRefund, AppError> {
+        self.store.lock().unwrap().refunds.push(r.clone());
         Ok(r.clone())
     }
-    async fn sum_approved_refunds_for_tx(&self, _t: Uuid, _id: Uuid) -> Result<i64, AppError> {
-        Ok(0)
+    async fn sum_approved_refunds_for_tx(
+        &self,
+        tenant_id: Uuid,
+        payment_transaction_id: Uuid,
+    ) -> Result<i64, AppError> {
+        Ok(self
+            .store
+            .lock()
+            .unwrap()
+            .refunds
+            .iter()
+            .filter(|r| {
+                r.tenant_id == tenant_id
+                    && r.payment_transaction_id == payment_transaction_id
+                    && r.status == RefundStatus::Approved
+            })
+            .map(|r| r.amount)
+            .sum())
+    }
+    async fn list_transactions_for_invoice(
+        &self,
+        tenant_id: Uuid,
+        invoice_id: Uuid,
+    ) -> Result<Vec<PaymentTransaction>, AppError> {
+        let mut txs: Vec<PaymentTransaction> = self
+            .store
+            .lock()
+            .unwrap()
+            .txs
+            .values()
+            .filter(|t| t.tenant_id == tenant_id && t.invoice_id == invoice_id)
+            .cloned()
+            .collect();
+        txs.sort_by_key(|t| t.created_at);
+        Ok(txs)
+    }
+    async fn sum_approved_refunds_for_invoice(
+        &self,
+        tenant_id: Uuid,
+        invoice_id: Uuid,
+    ) -> Result<i64, AppError> {
+        let guard = self.store.lock().unwrap();
+        let tx_ids: std::collections::HashSet<Uuid> = guard
+            .txs
+            .values()
+            .filter(|t| t.tenant_id == tenant_id && t.invoice_id == invoice_id)
+            .map(|t| t.id)
+            .collect();
+        Ok(guard
+            .refunds
+            .iter()
+            .filter(|r| {
+                r.tenant_id == tenant_id
+                    && tx_ids.contains(&r.payment_transaction_id)
+                    && r.status == RefundStatus::Approved
+            })
+            .map(|r| r.amount)
+            .sum())
+    }
+    async fn sum_approved_payments_for_invoice(
+        &self,
+        tenant_id: Uuid,
+        invoice_id: Uuid,
+    ) -> Result<i64, AppError> {
+        Ok(self
+            .store
+            .lock()
+            .unwrap()
+            .txs
+            .values()
+            .filter(|t| {
+                t.tenant_id == tenant_id
+                    && t.invoice_id == invoice_id
+                    && t.status == PaymentTransactionStatus::Approved
+            })
+            .map(|t| t.amount)
+            .sum())
     }
 }
 
@@ -1905,13 +2272,7 @@ async fn rejects_non_platform_admin_checkout_on_platform_subscription_invoice() 
             invoice_id,
             CreateCheckoutCommand {
                 provider: Some(GatewayProvider::Manual),
-                environment: None,
-                payer_email: None,
-                notification_url: None,
-                success_url: None,
-                failure_url: None,
-                pending_url: None,
-                payment_method_type: None,
+                ..Default::default()
             },
             None,
         )
@@ -2159,4 +2520,627 @@ async fn process_due_platform_subscriptions_enforces_rbac_protects_collector_and
     assert_eq!(second.transitioned_to_past_due, 0);
     assert_eq!(second.transitioned_to_suspended, 0);
     assert!(second.transitions.is_empty());
+}
+
+#[tokio::test]
+async fn partial_payments_lifecycle_open_to_partially_paid_to_paid_and_blocks_overpayment_and_void()
+{
+    use crate::application::use_cases::invoice_use_cases::InvoiceUseCases;
+
+    let repos = MemRepos::default();
+    let uc = build_uc(&repos);
+    let inv_uc = InvoiceUseCases::new(Arc::new(repos.clone()), Arc::new(repos.clone()));
+    let tenant_id = Uuid::new_v4();
+    let now = Utc::now();
+    let invoice_id = Uuid::new_v4();
+
+    let inv = Invoice {
+        id: invoice_id,
+        tenant_id,
+        invoice_number: "INV-2026-PART01".to_string(),
+        client_id: Some(Uuid::new_v4()),
+        subscription_id: None,
+        platform_subscription_id: None,
+        booking_id: Some(Uuid::new_v4()),
+        status: InvoiceStatus::Open,
+        currency: "CLP".to_string(),
+        minor_unit_decimals: 0,
+        subtotal: 10_000,
+        discount_total: 0,
+        tax_total: 0,
+        total_amount: 10_000,
+        amount_paid: 0,
+        amount_refunded: 0,
+        due_at: None,
+        paid_at: None,
+        voided_at: None,
+        notes: None,
+        metadata: serde_json::json!({}),
+        items: vec![],
+        created_at: now,
+        updated_at: now,
+        deleted_at: None,
+    };
+    InvoiceRepository::create(&repos, tenant_id, &inv)
+        .await
+        .unwrap();
+
+    let ctx = TenantContext::new(tenant_id).with_scopes(vec![
+        "billing:read".to_string(),
+        "billing:write".to_string(),
+    ]);
+
+    // 1. Incoherent payment_source (GATEWAY with MANUAL) -> 422
+    let bad_src = uc
+        .create_checkout(
+            &ctx,
+            invoice_id,
+            CreateCheckoutCommand {
+                provider: Some(GatewayProvider::Manual),
+                amount: Some(4_000),
+                payment_source: Some(PaymentSource::Gateway),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(bad_src, AppError::UnprocessableEntity { .. }));
+
+    // 2. First partial payment (4_000 CLP via MANUAL / TRANSFER) -> PARTIALLY_PAID
+    let tx1 = uc
+        .create_checkout(
+            &ctx,
+            invoice_id,
+            CreateCheckoutCommand {
+                provider: Some(GatewayProvider::Manual),
+                amount: Some(4_000),
+                payment_source: Some(PaymentSource::Manual),
+                payment_method_type: Some("TRANSFER".to_string()),
+                reference: Some("TRF-101".to_string()),
+                ..Default::default()
+            },
+            Some("partial-pay-1"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(tx1.amount, 4_000);
+    assert_eq!(tx1.payment_source, PaymentSource::Manual);
+    assert_eq!(tx1.reference.as_deref(), Some("TRF-101"));
+
+    let after_1 = InvoiceRepository::find_by_id(&repos, tenant_id, invoice_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after_1.status, InvoiceStatus::PartiallyPaid);
+    assert_eq!(after_1.amount_paid, 4_000);
+    assert_eq!(after_1.amount_due(), 6_000);
+
+    // 3. Cannot VOID an invoice with approved payments
+    let void_err = inv_uc.void_invoice(&ctx, invoice_id).await.unwrap_err();
+    assert!(matches!(void_err, AppError::Conflict(_)));
+
+    // 4. Cannot overpay remaining balance (7_000 > 6_000)
+    let overpay_err = uc
+        .create_checkout(
+            &ctx,
+            invoice_id,
+            CreateCheckoutCommand {
+                provider: Some(GatewayProvider::Manual),
+                amount: Some(7_000),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(overpay_err, AppError::Conflict(_)));
+
+    // 5. Second partial payment covering remaining balance (6_000 CLP via VOUCHER) -> PAID
+    let tx2 = uc
+        .create_checkout(
+            &ctx,
+            invoice_id,
+            CreateCheckoutCommand {
+                provider: Some(GatewayProvider::Manual),
+                amount: None, // defaults to remaining amount_due (6_000)
+                payment_source: Some(PaymentSource::Voucher),
+                payment_method_type: Some("CASH".to_string()),
+                reference: Some("VCH-202".to_string()),
+                ..Default::default()
+            },
+            Some("partial-pay-2"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(tx2.amount, 6_000);
+    assert_eq!(tx2.payment_source, PaymentSource::Voucher);
+
+    let after_2 = InvoiceRepository::find_by_id(&repos, tenant_id, invoice_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after_2.status, InvoiceStatus::Paid);
+    assert_eq!(after_2.amount_paid, 10_000);
+    assert_eq!(after_2.amount_due(), 0);
+    assert!(after_2.paid_at.is_some());
+
+    // 6. Payment history lists both payments chronologically
+    let history = uc.list_invoice_payments(&ctx, invoice_id).await.unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].id, tx1.id);
+    assert_eq!(history[1].id, tx2.id);
+}
+
+#[tokio::test]
+async fn multi_transaction_refund_aggregates_across_all_payments_on_invoice() {
+    let repos = MemRepos::default();
+    let uc = build_uc(&repos);
+    let tenant_id = Uuid::new_v4();
+    let now = Utc::now();
+    let invoice_id = Uuid::new_v4();
+
+    let inv = Invoice {
+        id: invoice_id,
+        tenant_id,
+        invoice_number: "INV-2026-REF01".to_string(),
+        client_id: None,
+        subscription_id: None,
+        platform_subscription_id: None,
+        booking_id: None,
+        status: InvoiceStatus::Open,
+        currency: "CLP".to_string(),
+        minor_unit_decimals: 0,
+        subtotal: 10_000,
+        discount_total: 0,
+        tax_total: 0,
+        total_amount: 10_000,
+        amount_paid: 0,
+        amount_refunded: 0,
+        due_at: None,
+        paid_at: None,
+        voided_at: None,
+        notes: None,
+        metadata: serde_json::json!({}),
+        items: vec![],
+        created_at: now,
+        updated_at: now,
+        deleted_at: None,
+    };
+    InvoiceRepository::create(&repos, tenant_id, &inv)
+        .await
+        .unwrap();
+
+    let ctx = TenantContext::new(tenant_id).with_scopes(vec![
+        "billing:write".to_string(),
+        "billing:refund".to_string(),
+    ]);
+
+    let tx1 = uc
+        .create_checkout(
+            &ctx,
+            invoice_id,
+            CreateCheckoutCommand {
+                provider: Some(GatewayProvider::Manual),
+                amount: Some(6_000),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let tx2 = uc
+        .create_checkout(
+            &ctx,
+            invoice_id,
+            CreateCheckoutCommand {
+                provider: Some(GatewayProvider::Manual),
+                amount: Some(4_000),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+    // Refund tx1 (6_000) -> PARTIALLY_REFUNDED with amount_refunded = 6_000
+    let _ = uc
+        .refund_payment(
+            &ctx,
+            tx1.id,
+            RefundPaymentCommand {
+                amount: Some(6_000),
+                reason: Some("Partial refund 1".to_string()),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let inv_mid = InvoiceRepository::find_by_id(&repos, tenant_id, invoice_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(inv_mid.status, InvoiceStatus::PartiallyRefunded);
+    assert_eq!(inv_mid.amount_refunded, 6_000);
+
+    // Refund tx2 (4_000) -> REFUNDED with aggregated amount_refunded = 10_000
+    let _ = uc
+        .refund_payment(
+            &ctx,
+            tx2.id,
+            RefundPaymentCommand {
+                amount: Some(4_000),
+                reason: Some("Final refund 2".to_string()),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let inv_end = InvoiceRepository::find_by_id(&repos, tenant_id, invoice_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(inv_end.status, InvoiceStatus::Refunded);
+    assert_eq!(inv_end.amount_refunded, 10_000);
+}
+
+#[tokio::test]
+async fn pending_checkout_syncs_metadata_and_parallel_webhook_records_overpayment() {
+    let repos = MemRepos::default();
+    let tenant_id = Uuid::new_v4();
+    let now = Utc::now();
+    let invoice_id = Uuid::new_v4();
+    let creds = enc_creds(serde_json::json!({
+        "access_token": "TEST-TOKEN",
+        "webhook_secret": "whsec_parallel_test"
+    }));
+    GatewayConfigRepository::create(
+        &repos,
+        tenant_id,
+        &PaymentGatewayConfig {
+            id: Uuid::new_v4(),
+            tenant_id,
+            provider: GatewayProvider::MercadoPago,
+            display_name: "MP Test".to_string(),
+            environment: GatewayEnvironment::Sandbox,
+            supported_currencies: vec!["CLP".to_string()],
+            credentials_encrypted: creds,
+            webhook_secret_hash: None,
+            is_active: true,
+            is_default: true,
+            metadata: serde_json::json!({}),
+            created_at: now,
+            updated_at: now,
+            deleted_at: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let inv = Invoice {
+        id: invoice_id,
+        tenant_id,
+        invoice_number: "INV-2026-PAR01".to_string(),
+        client_id: None,
+        subscription_id: None,
+        platform_subscription_id: None,
+        booking_id: None,
+        status: InvoiceStatus::Open,
+        currency: "CLP".to_string(),
+        minor_unit_decimals: 0,
+        subtotal: 10_000,
+        discount_total: 0,
+        tax_total: 0,
+        total_amount: 10_000,
+        amount_paid: 0,
+        amount_refunded: 0,
+        due_at: None,
+        paid_at: None,
+        voided_at: None,
+        notes: None,
+        metadata: serde_json::json!({}),
+        items: vec![],
+        created_at: now,
+        updated_at: now,
+        deleted_at: None,
+    };
+    InvoiceRepository::create(&repos, tenant_id, &inv)
+        .await
+        .unwrap();
+
+    let uc = build_uc(&repos);
+    let ctx = TenantContext::new(tenant_id).with_scopes(vec!["billing:write".to_string()]);
+
+    // 1. Create PENDING Mercado Pago checkout -> persists checkout_url & checkout_amount in metadata
+    let pending_tx = uc
+        .create_checkout(
+            &ctx,
+            invoice_id,
+            CreateCheckoutCommand {
+                provider: Some(GatewayProvider::MercadoPago),
+                amount: Some(10_000),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(pending_tx.status, PaymentTransactionStatus::Pending);
+    let inv_pending = InvoiceRepository::find_by_id(&repos, tenant_id, invoice_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(inv_pending.metadata.get("checkout_url").is_some());
+    assert_eq!(
+        inv_pending
+            .metadata
+            .get("checkout_amount")
+            .and_then(serde_json::Value::as_i64),
+        Some(10_000)
+    );
+
+    // 2. Manual payment settles the full balance in parallel -> clears checkout_url & checkout_amount
+    let _ = uc
+        .create_checkout(
+            &ctx,
+            invoice_id,
+            CreateCheckoutCommand {
+                provider: Some(GatewayProvider::Manual),
+                amount: Some(10_000),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let inv_paid = InvoiceRepository::find_by_id(&repos, tenant_id, invoice_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(inv_paid.status, InvoiceStatus::Paid);
+    assert!(inv_paid.metadata.get("checkout_url").is_none());
+    assert!(inv_paid.metadata.get("checkout_amount").is_none());
+
+    // 3. Delayed external gateway webhook arrives APPROVED -> records payment & logs overpayment_amount
+    let mut headers = HeaderMap::new();
+    headers.insert("x-stub-signature", "whsec_parallel_test".parse().unwrap());
+    let body = serde_json::json!({
+        "event_id": "evt_parallel_1",
+        "payment_id": format!("pay:{invoice_id}:10000:CLP"),
+        "invoice_id": invoice_id.to_string(),
+    });
+    let ack = uc
+        .process_gateway_webhook(
+            GatewayProvider::MercadoPago,
+            &headers,
+            body.to_string().as_bytes(),
+            Some(tenant_id),
+            Some(invoice_id),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ack.status, "processed");
+
+    let inv_overpaid = InvoiceRepository::find_by_id(&repos, tenant_id, invoice_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(inv_overpaid.status, InvoiceStatus::Paid);
+    assert_eq!(inv_overpaid.amount_paid, 20_000);
+    assert_eq!(
+        inv_overpaid
+            .metadata
+            .get("overpayment_amount")
+            .and_then(serde_json::Value::as_i64),
+        Some(10_000)
+    );
+}
+
+#[tokio::test]
+async fn billing_summary_multi_currency_excludes_saas_and_validates_month() {
+    use crate::application::use_cases::invoice_use_cases::InvoiceUseCases;
+
+    let repos = MemRepos::default();
+    let inv_uc = InvoiceUseCases::new(Arc::new(repos.clone()), Arc::new(repos.clone()));
+    let tenant_id = Uuid::new_v4();
+    let now = Utc::now();
+    let ctx = TenantContext::new(tenant_id).with_scopes(vec!["billing:read".to_string()]);
+
+    // 1. Strict YYYY-MM validation -> 422
+    assert!(matches!(
+        inv_uc.get_summary(&ctx, Some("2026-13")).await,
+        Err(AppError::UnprocessableEntity { .. })
+    ));
+    assert!(matches!(
+        inv_uc.get_summary(&ctx, Some("not-a-month")).await,
+        Err(AppError::UnprocessableEntity { .. })
+    ));
+
+    // 2. Seed CLP partially paid overdue invoice (10_000 total, 4_000 paid -> 6_000 pending & overdue)
+    let clp_inv_id = Uuid::new_v4();
+    InvoiceRepository::create(
+        &repos,
+        tenant_id,
+        &Invoice {
+            id: clp_inv_id,
+            tenant_id,
+            invoice_number: "INV-SUM-CLP1".to_string(),
+            client_id: None,
+            subscription_id: None,
+            platform_subscription_id: None,
+            booking_id: None,
+            status: InvoiceStatus::PartiallyPaid,
+            currency: "CLP".to_string(),
+            minor_unit_decimals: 0,
+            subtotal: 10_000,
+            discount_total: 0,
+            tax_total: 0,
+            total_amount: 10_000,
+            amount_paid: 4_000,
+            amount_refunded: 0,
+            due_at: Some(now - Duration::days(3)),
+            paid_at: None,
+            voided_at: None,
+            notes: None,
+            metadata: serde_json::json!({}),
+            items: vec![],
+            created_at: now,
+            updated_at: now,
+            deleted_at: None,
+        },
+    )
+    .await
+    .unwrap();
+    PaymentRepository::create_transaction(
+        &repos,
+        tenant_id,
+        &PaymentTransaction {
+            id: Uuid::new_v4(),
+            tenant_id,
+            invoice_id: clp_inv_id,
+            gateway_provider: GatewayProvider::Manual,
+            payment_source: PaymentSource::Manual,
+            external_payment_id: Some("man_1".to_string()),
+            external_preference_id: None,
+            checkout_url: None,
+            status: PaymentTransactionStatus::Approved,
+            amount: 4_000,
+            currency: "CLP".to_string(),
+            minor_unit_decimals: 0,
+            payment_method_type: Some("TRANSFER".to_string()),
+            reference: None,
+            failure_code: None,
+            failure_message: None,
+            raw_provider_payload: serde_json::json!({}),
+            processed_at: Some(now),
+            created_at: now,
+            updated_at: now,
+        },
+    )
+    .await
+    .unwrap();
+
+    // 3. Seed USD open future invoice (5_000 cents = $50.00)
+    InvoiceRepository::create(
+        &repos,
+        tenant_id,
+        &Invoice {
+            id: Uuid::new_v4(),
+            tenant_id,
+            invoice_number: "INV-SUM-USD1".to_string(),
+            client_id: None,
+            subscription_id: None,
+            platform_subscription_id: None,
+            booking_id: None,
+            status: InvoiceStatus::Open,
+            currency: "USD".to_string(),
+            minor_unit_decimals: 2,
+            subtotal: 5_000,
+            discount_total: 0,
+            tax_total: 0,
+            total_amount: 5_000,
+            amount_paid: 0,
+            amount_refunded: 0,
+            due_at: Some(now + Duration::days(5)),
+            paid_at: None,
+            voided_at: None,
+            notes: None,
+            metadata: serde_json::json!({}),
+            items: vec![],
+            created_at: now,
+            updated_at: now,
+            deleted_at: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    // 4. Seed SaaS platform invoice (MUST BE EXCLUDED)
+    let saas_inv_id = Uuid::new_v4();
+    InvoiceRepository::create(
+        &repos,
+        tenant_id,
+        &Invoice {
+            id: saas_inv_id,
+            tenant_id,
+            invoice_number: "INV-SAAS-EXCL".to_string(),
+            client_id: None,
+            subscription_id: None,
+            platform_subscription_id: Some(Uuid::new_v4()),
+            booking_id: None,
+            status: InvoiceStatus::Paid,
+            currency: "CLP".to_string(),
+            minor_unit_decimals: 0,
+            subtotal: 99_990,
+            discount_total: 0,
+            tax_total: 0,
+            total_amount: 99_990,
+            amount_paid: 99_990,
+            amount_refunded: 0,
+            due_at: None,
+            paid_at: Some(now),
+            voided_at: None,
+            notes: None,
+            metadata: serde_json::json!({}),
+            items: vec![],
+            created_at: now,
+            updated_at: now,
+            deleted_at: None,
+        },
+    )
+    .await
+    .unwrap();
+    PaymentRepository::create_transaction(
+        &repos,
+        tenant_id,
+        &PaymentTransaction {
+            id: Uuid::new_v4(),
+            tenant_id,
+            invoice_id: saas_inv_id,
+            gateway_provider: GatewayProvider::Manual,
+            payment_source: PaymentSource::Manual,
+            external_payment_id: Some("man_saas".to_string()),
+            external_preference_id: None,
+            checkout_url: None,
+            status: PaymentTransactionStatus::Approved,
+            amount: 99_990,
+            currency: "CLP".to_string(),
+            minor_unit_decimals: 0,
+            payment_method_type: Some("TRANSFER".to_string()),
+            reference: None,
+            failure_code: None,
+            failure_message: None,
+            raw_provider_payload: serde_json::json!({}),
+            processed_at: Some(now),
+            created_at: now,
+            updated_at: now,
+        },
+    )
+    .await
+    .unwrap();
+
+    let summary = inv_uc.get_summary(&ctx, None).await.unwrap();
+    assert_eq!(summary.currencies.len(), 2);
+
+    let clp = summary
+        .currencies
+        .iter()
+        .find(|c| c.currency == "CLP")
+        .unwrap();
+    assert_eq!(clp.collected_in_period, 4_000); // excludes 99_990 SaaS payment
+    assert_eq!(clp.pending_amount, 6_000);
+    assert_eq!(clp.overdue_amount, 6_000); // real remaining balance, not 10_000
+    assert_eq!(clp.partially_paid_invoices_count, 1);
+    assert_eq!(clp.paid_invoices_count, 0); // excludes SaaS invoice
+    assert_eq!(clp.overdue_invoices_count, 1);
+
+    let usd = summary
+        .currencies
+        .iter()
+        .find(|c| c.currency == "USD")
+        .unwrap();
+    assert_eq!(usd.collected_in_period, 0);
+    assert_eq!(usd.pending_amount, 5_000);
+    assert_eq!(usd.overdue_amount, 0);
+    assert_eq!(usd.open_invoices_count, 1);
 }

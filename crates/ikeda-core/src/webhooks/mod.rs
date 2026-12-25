@@ -13,7 +13,8 @@ pub use dispatcher::{
     deliver_webhook, deliver_webhook_with_timeout, DEFAULT_WEBHOOK_TIMEOUT,
 };
 pub use qstash::{
-    publish_qstash_delayed, verify_upstash_signature, verify_upstash_signature_with_key,
+    publish_qstash_delayed, publish_qstash_with_headers, verify_upstash_signature,
+    verify_upstash_signature_with_key,
 };
 pub use scheduler::{
     build_webhook_callback_url, FlushCallback, InMemoryWebhookScheduler, QStashWebhookScheduler,

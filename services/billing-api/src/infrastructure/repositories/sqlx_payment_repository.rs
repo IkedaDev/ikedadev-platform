@@ -1,5 +1,6 @@
 use crate::domain::models::{
-    GatewayProvider, PaymentRefund, PaymentTransaction, PaymentTransactionStatus, RefundStatus,
+    GatewayProvider, PaymentRefund, PaymentSource, PaymentTransaction, PaymentTransactionStatus,
+    RefundStatus,
 };
 use crate::domain::repositories::PaymentRepository;
 use crate::infrastructure::database::begin_tenant_tx;
@@ -16,6 +17,7 @@ struct PaymentTxRow {
     tenant_id: Uuid,
     invoice_id: Uuid,
     gateway_provider: String,
+    payment_source: String,
     external_payment_id: Option<String>,
     external_preference_id: Option<String>,
     checkout_url: Option<String>,
@@ -24,6 +26,7 @@ struct PaymentTxRow {
     currency: String,
     minor_unit_decimals: i16,
     payment_method_type: Option<String>,
+    reference: Option<String>,
     failure_code: Option<String>,
     failure_message: Option<String>,
     raw_provider_payload: serde_json::Value,
@@ -41,6 +44,7 @@ impl TryFrom<PaymentTxRow> for PaymentTransaction {
             tenant_id: r.tenant_id,
             invoice_id: r.invoice_id,
             gateway_provider: GatewayProvider::from_str(&r.gateway_provider)?,
+            payment_source: PaymentSource::from_str(&r.payment_source)?,
             external_payment_id: r.external_payment_id,
             external_preference_id: r.external_preference_id,
             checkout_url: r.checkout_url,
@@ -49,6 +53,7 @@ impl TryFrom<PaymentTxRow> for PaymentTransaction {
             currency: r.currency,
             minor_unit_decimals: r.minor_unit_decimals,
             payment_method_type: r.payment_method_type,
+            reference: r.reference,
             failure_code: r.failure_code,
             failure_message: r.failure_message,
             raw_provider_payload: r.raw_provider_payload,
@@ -103,7 +108,7 @@ impl SqlxPaymentRepository {
     }
 }
 
-const TX_COLS: &str = "id, tenant_id, invoice_id, gateway_provider, external_payment_id, external_preference_id, checkout_url, status, amount, currency, minor_unit_decimals, payment_method_type, failure_code, failure_message, raw_provider_payload, processed_at, created_at, updated_at";
+const TX_COLS: &str = "id, tenant_id, invoice_id, gateway_provider, payment_source, external_payment_id, external_preference_id, checkout_url, status, amount, currency, minor_unit_decimals, payment_method_type, reference, failure_code, failure_message, raw_provider_payload, processed_at, created_at, updated_at";
 
 #[async_trait]
 impl PaymentRepository for SqlxPaymentRepository {
@@ -115,18 +120,19 @@ impl PaymentRepository for SqlxPaymentRepository {
         let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
         let row = sqlx::query_as::<_, PaymentTxRow>(&format!(
             "INSERT INTO payment_transactions (
-                id, tenant_id, invoice_id, gateway_provider, external_payment_id,
+                id, tenant_id, invoice_id, gateway_provider, payment_source, external_payment_id,
                 external_preference_id, checkout_url, status, amount, currency,
-                minor_unit_decimals, payment_method_type, failure_code, failure_message,
+                minor_unit_decimals, payment_method_type, reference, failure_code, failure_message,
                 raw_provider_payload, processed_at, created_at, updated_at
             )
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
             RETURNING {TX_COLS}"
         ))
         .bind(tx_model.id)
         .bind(tenant_id)
         .bind(tx_model.invoice_id)
         .bind(tx_model.gateway_provider.as_str())
+        .bind(tx_model.payment_source.as_str())
         .bind(&tx_model.external_payment_id)
         .bind(&tx_model.external_preference_id)
         .bind(&tx_model.checkout_url)
@@ -135,6 +141,7 @@ impl PaymentRepository for SqlxPaymentRepository {
         .bind(&tx_model.currency)
         .bind(tx_model.minor_unit_decimals)
         .bind(&tx_model.payment_method_type)
+        .bind(&tx_model.reference)
         .bind(&tx_model.failure_code)
         .bind(&tx_model.failure_message)
         .bind(&tx_model.raw_provider_payload)
@@ -326,6 +333,76 @@ impl PaymentRepository for SqlxPaymentRepository {
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| AppError::DatabaseError(format!("Failed to sum refunds: {e}")))?;
+
+        tx.commit()
+            .await
+            .map_err(|e| AppError::DatabaseError(format!("Commit failed: {e}")))?;
+
+        Ok(total)
+    }
+
+    async fn list_transactions_for_invoice(
+        &self,
+        tenant_id: Uuid,
+        invoice_id: Uuid,
+    ) -> Result<Vec<PaymentTransaction>, AppError> {
+        let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
+        let rows = sqlx::query_as::<_, PaymentTxRow>(&format!(
+            "SELECT {TX_COLS} FROM payment_transactions WHERE invoice_id = $1 ORDER BY created_at ASC"
+        ))
+        .bind(invoice_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| {
+            AppError::DatabaseError(format!("Failed to list payment transactions for invoice: {e}"))
+        })?;
+
+        tx.commit()
+            .await
+            .map_err(|e| AppError::DatabaseError(format!("Commit failed: {e}")))?;
+
+        rows.into_iter().map(TryInto::try_into).collect()
+    }
+
+    async fn sum_approved_refunds_for_invoice(
+        &self,
+        tenant_id: Uuid,
+        invoice_id: Uuid,
+    ) -> Result<i64, AppError> {
+        let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
+        let total: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(pr.amount), 0)::BIGINT
+             FROM payment_refunds pr
+             JOIN payment_transactions pt ON pt.id = pr.payment_transaction_id
+             WHERE pt.invoice_id = $1 AND pr.status = 'APPROVED'",
+        )
+        .bind(invoice_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| AppError::DatabaseError(format!("Failed to sum invoice refunds: {e}")))?;
+
+        tx.commit()
+            .await
+            .map_err(|e| AppError::DatabaseError(format!("Commit failed: {e}")))?;
+
+        Ok(total)
+    }
+
+    async fn sum_approved_payments_for_invoice(
+        &self,
+        tenant_id: Uuid,
+        invoice_id: Uuid,
+    ) -> Result<i64, AppError> {
+        let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
+        let total: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(amount), 0)::BIGINT
+             FROM payment_transactions
+             WHERE invoice_id = $1 AND status = 'APPROVED'",
+        )
+        .bind(invoice_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| AppError::DatabaseError(format!("Failed to sum approved payments: {e}")))?;
 
         tx.commit()
             .await
