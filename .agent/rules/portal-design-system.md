@@ -2,7 +2,7 @@
 
 ## 1. Identidad Visual Kropy y Tokens
 - Toda la paleta, tipografía, radios, sombras y escalas z-index viven en `portal/web/src/styles/tokens.css` (Light en `:root`, Dark en `html.dark`) y los estilos globales/utilidades en `portal/web/src/styles/ui.css`.
-- **Cero estilos inline (`style={{...}}`):** usa o crea clases semánticas en `ui.css` (única excepción técnica: `zIndex` dinámico del stack de modales en `ModalProvider.tsx`).
+- **Cero estilos inline (`style={{...}}`):** usa o crea clases semánticas en `ui.css` (únicas excepciones geométricas/técnicas permitidas: `zIndex` dinámico del stack de modales en `ModalProvider.tsx` y coordenadas de línea de tiempo continuas en `BookingsCalendar.tsx`).
 - Evita clases indefinidas o duplicadas; reutiliza utilidades estándar (`.stack-*`, `.row`, `.row-sm`, `.row-xs`, `.row-between`, `.row-wrap`, `.row-end`, `.input-action-row`, `.form-grid-2`, `.visually-hidden`, `.min-w-0`).
 
 ## 2. Reutilización Obligatoria de Primitivas (`portal/web/src/ui/`)

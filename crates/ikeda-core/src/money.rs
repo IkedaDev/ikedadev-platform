@@ -107,7 +107,7 @@ impl CurrencyCode {
             _ => 1.0,
         };
         let scaled = (major_amount * scale).round();
-        if scaled > (i64::MAX as f64) {
+        if scaled >= (i64::MAX as f64) {
             return Err(AppError::BadRequest(
                 "Gateway monetary amount exceeds i64 capacity".to_string(),
             ));

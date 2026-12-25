@@ -196,18 +196,57 @@ impl BulkImportCatalogItemsUseCase {
 
         let mut result = BulkImportResult::default();
 
+        // Preload existing tenant items matching any SKU in this batch (eliminates N+1).
+        let mut unique_skus = HashSet::new();
+        let mut unique_bundle_comp_ids = HashSet::new();
+        for item in &cmd.items {
+            if let Some(sku) = normalize_optional_str(item.sku.clone()) {
+                unique_skus.insert(sku);
+            }
+            if let Some(ref comps) = item.items {
+                for comp in comps {
+                    unique_bundle_comp_ids.insert(comp.item_id);
+                }
+            }
+        }
+
+        let sku_list: Vec<String> = unique_skus.into_iter().collect();
+        let preloaded_by_sku = if sku_list.is_empty() {
+            Vec::new()
+        } else {
+            self.item_repo
+                .find_by_skus_batch(tenant_id, &sku_list)
+                .await?
+        };
+
+        // Preload all referenced bundle component IDs in a single query (eliminates N+1).
+        let comp_id_list: Vec<Uuid> = unique_bundle_comp_ids.into_iter().collect();
+        let existing_comp_ids: HashSet<Uuid> = if comp_id_list.is_empty() {
+            HashSet::new()
+        } else {
+            self.item_repo
+                .find_by_ids_batch(tenant_id, &comp_id_list)
+                .await?
+                .into_iter()
+                .map(|i| i.id)
+                .collect()
+        };
+
+        let mut state = BatchItemState::from_preloaded(preloaded_by_sku);
+
         for (idx, input) in cmd.items.into_iter().enumerate() {
             let row = input.row_number.unwrap_or(idx + 1);
-            match self
-                .process_row(
-                    tenant_id,
-                    cmd.duplicate_mode,
-                    input,
-                    &cat_by_id,
-                    &cat_by_name_or_slug,
-                )
-                .await
-            {
+            match stage_item_row(
+                tenant_id,
+                cmd.duplicate_mode,
+                row,
+                input,
+                &cat_by_id,
+                &cat_by_name_or_slug,
+                &existing_comp_ids,
+                self.allow_http_urls,
+                &mut state,
+            ) {
                 Ok(RowOutcome::Created) => result.created += 1,
                 Ok(RowOutcome::Updated) => result.updated += 1,
                 Ok(RowOutcome::Skipped) => result.skipped += 1,
@@ -222,170 +261,295 @@ impl BulkImportCatalogItemsUseCase {
             }
         }
 
-        Ok(result)
-    }
+        // Persist coalesced creates in batch, falling back per-item only on DB conflict/error.
+        if !state.create_order.is_empty() {
+            let to_create: Vec<CatalogItem> = state
+                .create_order
+                .iter()
+                .filter_map(|id| state.items_by_id.get(id).cloned())
+                .collect();
 
-    async fn process_row(
-        &self,
-        tenant_id: Uuid,
-        duplicate_mode: DuplicateMode,
-        input: BulkCatalogItemInput,
-        cat_by_id: &HashMap<Uuid, &Category>,
-        cat_by_name_or_slug: &HashMap<String, Uuid>,
-    ) -> Result<RowOutcome, (Option<String>, String)> {
-        let name = input.name.trim().to_string();
-        if name.is_empty() {
-            return Err((
-                Some("name".to_string()),
-                "Catalog item 'name' cannot be empty".to_string(),
-            ));
-        }
-        if name.chars().count() > 255 {
-            return Err((
-                Some("name".to_string()),
-                "Catalog item 'name' cannot exceed 255 characters".to_string(),
-            ));
-        }
-
-        let details = build_item_details(&input)?;
-
-        let sku = normalize_optional_str(input.sku);
-        if let Some(ref s) = sku {
-            if s.chars().count() > 100 {
-                return Err((
-                    Some("sku".to_string()),
-                    "Catalog item 'sku' cannot exceed 100 characters".to_string(),
-                ));
-            }
-        }
-
-        let category_id = resolve_category(
-            input.category_id,
-            input.category_name.as_deref(),
-            cat_by_id,
-            cat_by_name_or_slug,
-        )?;
-
-        // Key-based deduplication strictly within `tenant_id` by `sku`.
-        // Rows without `sku` NEVER match existing items and always create a new record.
-        let existing = match sku.as_deref() {
-            Some(s) => self
+            if self
                 .item_repo
-                .find_by_sku(tenant_id, s)
+                .create_batch(tenant_id, &to_create)
                 .await
-                .map_err(|err| (Some("sku".to_string()), err.client_message()))?,
-            None => None,
-        };
-
-        // Verify bundle component IDs belong to the same tenant when present.
-        if let ItemDetails::Bundle { ref items } = details {
-            if !items.is_empty() {
-                let comp_ids: Vec<Uuid> = items.iter().map(|c| c.item_id).collect();
-                let found = self
-                    .item_repo
-                    .find_by_ids_batch(tenant_id, &comp_ids)
-                    .await
-                    .map_err(|err| (Some("items".to_string()), err.client_message()))?;
-                let found_ids: HashSet<Uuid> = found.iter().map(|i| i.id).collect();
-                for req_id in comp_ids {
-                    if !found_ids.contains(&req_id) {
-                        return Err((
-                            Some("items".to_string()),
-                            format!("Bundle component item '{req_id}' not found in tenant"),
-                        ));
+                .is_err()
+            {
+                for item in &to_create {
+                    if let Err(err) = self.item_repo.create(tenant_id, item).await {
+                        rollback_item_rows(
+                            &mut result,
+                            state.rows_by_item.get(&item.id),
+                            err.client_message(),
+                        );
                     }
                 }
             }
         }
 
-        if let Some(mut existing_item) = existing {
-            if duplicate_mode == DuplicateMode::Skip {
-                return Ok(RowOutcome::Skipped);
-            }
+        // Persist coalesced updates in batch, falling back per-item only on DB conflict/error.
+        if !state.update_order.is_empty() {
+            let to_update: Vec<CatalogItem> = state
+                .update_order
+                .iter()
+                .filter_map(|id| state.items_by_id.get(id).cloned())
+                .collect();
 
-            existing_item.name = name;
-            if category_id.is_some() {
-                existing_item.category_id = category_id;
-            }
-            if let Some(desc) = normalize_optional_str(input.description) {
-                existing_item.description = Some(desc);
-            }
-            if let Some(raw_img) = normalize_optional_str(input.image_url) {
-                let valid = validate_image_url(&raw_img, "image_url", self.allow_http_urls)
-                    .map_err(|err| (Some("image_url".to_string()), err.client_message()))?;
-                existing_item.image_url = Some(valid);
-            }
-            if let Some(gallery) = input.gallery_urls {
-                let valid = validate_gallery_urls(&gallery, self.allow_http_urls)
-                    .map_err(|err| (Some("gallery_urls".to_string()), err.client_message()))?;
-                existing_item.gallery_urls = valid;
-            }
-
-            existing_item.base_price = input.base_price;
-            if let Some(curr) = input.currency {
-                existing_item.currency = curr.trim().to_uppercase();
-            }
-            if let Some(tax_bps) = input.tax_rate_bps {
-                existing_item.tax_rate_bps = tax_bps;
-            }
-            if let Some(tax_inc) = input.tax_included {
-                existing_item.tax_included = tax_inc;
-            }
-            existing_item.details = details;
-            if let Some(active) = input.is_active {
-                existing_item.is_active = active;
-            }
-            if let Some(meta) = input.metadata {
-                existing_item.metadata = meta;
-            }
-
-            existing_item
-                .validate_with_options(self.allow_http_urls)
-                .map_err(map_validation_error)?;
-
-            self.item_repo
-                .update(tenant_id, &existing_item)
+            if self
+                .item_repo
+                .update_batch(tenant_id, &to_update)
                 .await
-                .map_err(|err| (None, err.client_message()))?;
-
-            return Ok(RowOutcome::Updated);
+                .is_err()
+            {
+                for item in &to_update {
+                    if let Err(err) = self.item_repo.update(tenant_id, item).await {
+                        rollback_item_rows(
+                            &mut result,
+                            state.rows_by_item.get(&item.id),
+                            err.client_message(),
+                        );
+                    }
+                }
+            }
         }
 
-        let item = CatalogItem::new_with_options(
-            NewCatalogItemParams {
-                tenant_id,
-                category_id,
-                sku,
-                name,
-                description: normalize_optional_str(input.description),
-                image_url: normalize_optional_str(input.image_url),
-                gallery_urls: input.gallery_urls.unwrap_or_default(),
-                base_price: input.base_price,
-                currency: input.currency.unwrap_or_else(|| "CLP".to_string()),
-                tax_rate_bps: input.tax_rate_bps.unwrap_or(0),
-                tax_included: input.tax_included.unwrap_or(true),
-                details,
-                is_active: input.is_active.unwrap_or(true),
-                metadata: input.metadata.unwrap_or_else(|| serde_json::json!({})),
-                option_schema: Vec::new(),
-            },
-            self.allow_http_urls,
-        )
-        .map_err(map_validation_error)?;
+        result.errors.sort_by_key(|e| e.row);
 
-        self.item_repo
-            .create(tenant_id, &item)
-            .await
-            .map_err(|err| (None, err.client_message()))?;
-
-        Ok(RowOutcome::Created)
+        Ok(result)
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RowOutcome {
     Created,
     Updated,
     Skipped,
+}
+
+struct BatchItemState {
+    items_by_id: HashMap<Uuid, CatalogItem>,
+    sku_to_id: HashMap<String, Uuid>,
+    pending_create_ids: HashSet<Uuid>,
+    create_order: Vec<Uuid>,
+    pending_update_ids: HashSet<Uuid>,
+    update_order: Vec<Uuid>,
+    rows_by_item: HashMap<Uuid, Vec<(usize, RowOutcome)>>,
+}
+
+impl BatchItemState {
+    fn from_preloaded(by_sku: Vec<CatalogItem>) -> Self {
+        let mut state = Self {
+            items_by_id: HashMap::new(),
+            sku_to_id: HashMap::new(),
+            pending_create_ids: HashSet::new(),
+            create_order: Vec::new(),
+            pending_update_ids: HashSet::new(),
+            update_order: Vec::new(),
+            rows_by_item: HashMap::new(),
+        };
+        for item in by_sku {
+            state.index_item(item);
+        }
+        state
+    }
+
+    fn index_item(&mut self, item: CatalogItem) {
+        if let Some(ref sku) = item.sku {
+            self.sku_to_id.insert(sku.clone(), item.id);
+        }
+        self.items_by_id.insert(item.id, item);
+    }
+
+    fn record_row(&mut self, item_id: Uuid, row: usize, outcome: RowOutcome) {
+        self.rows_by_item
+            .entry(item_id)
+            .or_default()
+            .push((row, outcome));
+    }
+}
+
+fn rollback_item_rows(
+    result: &mut BulkImportResult,
+    affected_rows: Option<&Vec<(usize, RowOutcome)>>,
+    message: String,
+) {
+    if let Some(rows) = affected_rows {
+        for &(row, outcome) in rows {
+            match outcome {
+                RowOutcome::Created => result.created = result.created.saturating_sub(1),
+                RowOutcome::Updated => result.updated = result.updated.saturating_sub(1),
+                RowOutcome::Skipped => result.skipped = result.skipped.saturating_sub(1),
+            }
+            result.failed += 1;
+            result.errors.push(BulkRowError {
+                row,
+                field: None,
+                message: message.clone(),
+            });
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stage_item_row(
+    tenant_id: Uuid,
+    duplicate_mode: DuplicateMode,
+    row: usize,
+    input: BulkCatalogItemInput,
+    cat_by_id: &HashMap<Uuid, &Category>,
+    cat_by_name_or_slug: &HashMap<String, Uuid>,
+    existing_comp_ids: &HashSet<Uuid>,
+    allow_http_urls: bool,
+    state: &mut BatchItemState,
+) -> Result<RowOutcome, (Option<String>, String)> {
+    let name = input.name.trim().to_string();
+    if name.is_empty() {
+        return Err((
+            Some("name".to_string()),
+            "Catalog item 'name' cannot be empty".to_string(),
+        ));
+    }
+    if name.chars().count() > 255 {
+        return Err((
+            Some("name".to_string()),
+            "Catalog item 'name' cannot exceed 255 characters".to_string(),
+        ));
+    }
+
+    let details = build_item_details(&input)?;
+
+    let sku = normalize_optional_str(input.sku);
+    if let Some(ref s) = sku {
+        if s.chars().count() > 100 {
+            return Err((
+                Some("sku".to_string()),
+                "Catalog item 'sku' cannot exceed 100 characters".to_string(),
+            ));
+        }
+    }
+
+    let category_id = resolve_category(
+        input.category_id,
+        input.category_name.as_deref(),
+        cat_by_id,
+        cat_by_name_or_slug,
+    )?;
+
+    // Key-based deduplication strictly within `tenant_id` by `sku` using preloaded + intra-batch state.
+    // Rows without `sku` NEVER match existing items and always create a new record.
+    let existing_id = sku.as_deref().and_then(|s| state.sku_to_id.get(s).copied());
+
+    // Verify bundle component IDs belong to the same tenant using the preloaded set.
+    if let ItemDetails::Bundle { ref items } = details {
+        for comp in items {
+            if !existing_comp_ids.contains(&comp.item_id) {
+                return Err((
+                    Some("items".to_string()),
+                    format!(
+                        "Bundle component item '{}' not found in tenant",
+                        comp.item_id
+                    ),
+                ));
+            }
+        }
+    }
+
+    if let Some(item_id) = existing_id {
+        if duplicate_mode == DuplicateMode::Skip {
+            return Ok(RowOutcome::Skipped);
+        }
+
+        let mut existing_item = match state.items_by_id.get(&item_id).cloned() {
+            Some(i) => i,
+            None => {
+                return Err((
+                    None,
+                    "Internal batch state error: indexed catalog item missing".to_string(),
+                ));
+            }
+        };
+
+        existing_item.name = name;
+        if category_id.is_some() {
+            existing_item.category_id = category_id;
+        }
+        if let Some(desc) = normalize_optional_str(input.description) {
+            existing_item.description = Some(desc);
+        }
+        if let Some(raw_img) = normalize_optional_str(input.image_url) {
+            let valid = validate_image_url(&raw_img, "image_url", allow_http_urls)
+                .map_err(|err| (Some("image_url".to_string()), err.client_message()))?;
+            existing_item.image_url = Some(valid);
+        }
+        if let Some(gallery) = input.gallery_urls {
+            let valid = validate_gallery_urls(&gallery, allow_http_urls)
+                .map_err(|err| (Some("gallery_urls".to_string()), err.client_message()))?;
+            existing_item.gallery_urls = valid;
+        }
+
+        existing_item.base_price = input.base_price;
+        if let Some(curr) = input.currency {
+            existing_item.currency = curr.trim().to_uppercase();
+        }
+        if let Some(tax_bps) = input.tax_rate_bps {
+            existing_item.tax_rate_bps = tax_bps;
+        }
+        if let Some(tax_inc) = input.tax_included {
+            existing_item.tax_included = tax_inc;
+        }
+        existing_item.details = details;
+        if let Some(active) = input.is_active {
+            existing_item.is_active = active;
+        }
+        if let Some(meta) = input.metadata {
+            existing_item.metadata = meta;
+        }
+
+        existing_item
+            .validate_with_options(allow_http_urls)
+            .map_err(map_validation_error)?;
+
+        state.items_by_id.insert(item_id, existing_item);
+
+        // Coalesce intra-batch create+upsert: never enqueue the same `id` in both create & update.
+        if !state.pending_create_ids.contains(&item_id) && state.pending_update_ids.insert(item_id)
+        {
+            state.update_order.push(item_id);
+        }
+        state.record_row(item_id, row, RowOutcome::Updated);
+
+        return Ok(RowOutcome::Updated);
+    }
+
+    let item = CatalogItem::new_with_options(
+        NewCatalogItemParams {
+            tenant_id,
+            category_id,
+            sku,
+            name,
+            description: normalize_optional_str(input.description),
+            image_url: normalize_optional_str(input.image_url),
+            gallery_urls: input.gallery_urls.unwrap_or_default(),
+            base_price: input.base_price,
+            currency: input.currency.unwrap_or_else(|| "CLP".to_string()),
+            tax_rate_bps: input.tax_rate_bps.unwrap_or(0),
+            tax_included: input.tax_included.unwrap_or(true),
+            details,
+            is_active: input.is_active.unwrap_or(true),
+            metadata: input.metadata.unwrap_or_else(|| serde_json::json!({})),
+            option_schema: Vec::new(),
+        },
+        allow_http_urls,
+    )
+    .map_err(map_validation_error)?;
+
+    let item_id = item.id;
+    state.index_item(item);
+    state.pending_create_ids.insert(item_id);
+    state.create_order.push(item_id);
+    state.record_row(item_id, row, RowOutcome::Created);
+
+    Ok(RowOutcome::Created)
 }
 
 fn resolve_category(

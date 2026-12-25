@@ -85,15 +85,30 @@ impl CategoryRepository for MockCategoryRepo {
     }
 }
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
 #[derive(Default)]
 struct MockItemRepo {
     items: Mutex<Vec<CatalogItem>>,
     variants: Mutex<Vec<CatalogItemVariant>>,
+    fail_create_batch: AtomicBool,
+    fail_create_sku: Mutex<Option<String>>,
+    create_batch_calls: AtomicUsize,
+    update_batch_calls: AtomicUsize,
+    find_by_sku_calls: AtomicUsize,
+    find_by_ids_batch_calls: AtomicUsize,
 }
 
 #[async_trait]
 impl CatalogItemRepository for MockItemRepo {
     async fn create(&self, _tenant_id: Uuid, item: &CatalogItem) -> Result<CatalogItem, AppError> {
+        if let Some(ref fail_sku) = *self.fail_create_sku.lock().unwrap() {
+            if item.sku.as_deref() == Some(fail_sku.as_str()) {
+                return Err(AppError::Conflict(
+                    "Simulated concurrent duplicate SKU".to_string(),
+                ));
+            }
+        }
         self.items.lock().unwrap().push(item.clone());
         Ok(item.clone())
     }
@@ -124,6 +139,7 @@ impl CatalogItemRepository for MockItemRepo {
         tenant_id: Uuid,
         sku: &str,
     ) -> Result<Option<CatalogItem>, AppError> {
+        self.find_by_sku_calls.fetch_add(1, Ordering::SeqCst);
         Ok(self
             .items
             .lock()
@@ -133,11 +149,39 @@ impl CatalogItemRepository for MockItemRepo {
             .cloned())
     }
 
+    async fn find_by_skus_batch(
+        &self,
+        tenant_id: Uuid,
+        skus: &[String],
+    ) -> Result<Vec<CatalogItem>, AppError> {
+        if skus.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .items
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|i| {
+                i.tenant_id == tenant_id
+                    && !i.is_deleted()
+                    && i.sku
+                        .as_deref()
+                        .is_some_and(|s| skus.iter().any(|cand| cand == s))
+            })
+            .cloned()
+            .collect())
+    }
+
     async fn find_by_ids_batch(
         &self,
         tenant_id: Uuid,
         ids: &[Uuid],
     ) -> Result<Vec<CatalogItem>, AppError> {
+        self.find_by_ids_batch_calls.fetch_add(1, Ordering::SeqCst);
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
         Ok(self
             .items
             .lock()
@@ -146,6 +190,55 @@ impl CatalogItemRepository for MockItemRepo {
             .filter(|i| i.tenant_id == tenant_id && !i.is_deleted() && ids.contains(&i.id))
             .cloned()
             .collect())
+    }
+
+    async fn create_batch(
+        &self,
+        tenant_id: Uuid,
+        items: &[CatalogItem],
+    ) -> Result<Vec<CatalogItem>, AppError> {
+        self.create_batch_calls.fetch_add(1, Ordering::SeqCst);
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        if self.fail_create_batch.load(Ordering::SeqCst) {
+            return Err(AppError::Conflict(
+                "Simulated batch catalog insert conflict".into(),
+            ));
+        }
+        let mut lock = self.items.lock().unwrap();
+        let mut created = Vec::with_capacity(items.len());
+        for item in items {
+            assert_eq!(item.tenant_id, tenant_id);
+            lock.push(item.clone());
+            created.push(item.clone());
+        }
+        Ok(created)
+    }
+
+    async fn update_batch(
+        &self,
+        tenant_id: Uuid,
+        items: &[CatalogItem],
+    ) -> Result<Vec<CatalogItem>, AppError> {
+        self.update_batch_calls.fetch_add(1, Ordering::SeqCst);
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut lock = self.items.lock().unwrap();
+        let mut updated = Vec::with_capacity(items.len());
+        for item in items {
+            if let Some(pos) = lock
+                .iter()
+                .position(|i| i.tenant_id == tenant_id && i.id == item.id && !i.is_deleted())
+            {
+                lock[pos] = item.clone();
+                updated.push(item.clone());
+            } else {
+                return Err(AppError::NotFound("Item not found".into()));
+            }
+        }
+        Ok(updated)
     }
 
     async fn search_by_criteria(
@@ -1028,4 +1121,215 @@ async fn test_option_schema_variant_attributes_image_url_and_double_option_patch
     assert_eq!(cleared.price_override, None);
     assert_eq!(cleared.duration_override, None);
     assert_eq!(cleared.image_url, None);
+}
+
+#[tokio::test]
+async fn test_bulk_import_items_intra_batch_duplicates_bundle_preload_and_fallback() {
+    let cat_repo = Arc::new(MockCategoryRepo::default());
+    let item_repo = Arc::new(MockItemRepo::default());
+    let bulk_uc = BulkImportCatalogItemsUseCase::new(cat_repo.clone(), item_repo.clone());
+    let tenant = Uuid::new_v4();
+
+    // Seed two existing component items for bundle validation
+    let create_item = CreateCatalogItemUseCase::new(cat_repo, item_repo.clone());
+    let comp1 = create_item
+        .execute(
+            tenant,
+            CreateCatalogItemCommand {
+                category_id: None,
+                sku: Some("COMP-1".to_string()),
+                name: "Componente 1".to_string(),
+                description: None,
+                image_url: None,
+                gallery_urls: vec![],
+                base_price: 5_000,
+                currency: Some("CLP".to_string()),
+                tax_rate_bps: None,
+                tax_included: None,
+                details: ItemDetails::Product {
+                    unit_of_measure: Some("UNIT".to_string()),
+                    track_inventory: false,
+                },
+                is_active: Some(true),
+                metadata: None,
+                option_schema: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    let comp2 = create_item
+        .execute(
+            tenant,
+            CreateCatalogItemCommand {
+                category_id: None,
+                sku: Some("COMP-2".to_string()),
+                name: "Componente 2".to_string(),
+                description: None,
+                image_url: None,
+                gallery_urls: vec![],
+                base_price: 8_000,
+                currency: Some("CLP".to_string()),
+                tax_rate_bps: None,
+                tax_included: None,
+                details: ItemDetails::Product {
+                    unit_of_measure: Some("UNIT".to_string()),
+                    track_inventory: false,
+                },
+                is_active: Some(true),
+                metadata: None,
+                option_schema: vec![],
+            },
+        )
+        .await
+        .unwrap();
+
+    // Reset counters after seeding
+    item_repo.find_by_sku_calls.store(0, Ordering::SeqCst);
+    item_repo.find_by_ids_batch_calls.store(0, Ordering::SeqCst);
+
+    // 1. Intra-batch SKIP + 2 bundles validated in a SINGLE find_by_ids_batch call
+    let missing_comp = Uuid::new_v4();
+    let skip_res = bulk_uc
+        .execute(
+            tenant,
+            BulkImportCatalogItemsCommand {
+                duplicate_mode: DuplicateMode::Skip,
+                items: vec![
+                    BulkCatalogItemInput {
+                        row_number: Some(1),
+                        item_type: "PRODUCT".to_string(),
+                        name: "Prod Uno".to_string(),
+                        sku: Some("DUP-SKU".to_string()),
+                        base_price: 10_000,
+                        ..Default::default()
+                    },
+                    BulkCatalogItemInput {
+                        row_number: Some(2),
+                        item_type: "PRODUCT".to_string(),
+                        name: "Prod Duplicado".to_string(),
+                        sku: Some("DUP-SKU".to_string()),
+                        base_price: 12_000,
+                        ..Default::default()
+                    },
+                    BulkCatalogItemInput {
+                        row_number: Some(3),
+                        item_type: "BUNDLE".to_string(),
+                        name: "Pack Valido".to_string(),
+                        sku: Some("PACK-OK".to_string()),
+                        base_price: 11_000,
+                        items: Some(vec![
+                            BundleComponent {
+                                item_id: comp1.id,
+                                quantity: 1,
+                            },
+                            BundleComponent {
+                                item_id: comp2.id,
+                                quantity: 1,
+                            },
+                        ]),
+                        ..Default::default()
+                    },
+                    BulkCatalogItemInput {
+                        row_number: Some(4),
+                        item_type: "BUNDLE".to_string(),
+                        name: "Pack Invalido".to_string(),
+                        sku: Some("PACK-BAD".to_string()),
+                        base_price: 11_000,
+                        items: Some(vec![BundleComponent {
+                            item_id: missing_comp,
+                            quantity: 1,
+                        }]),
+                        ..Default::default()
+                    },
+                ],
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(skip_res.created, 2);
+    assert_eq!(skip_res.skipped, 1);
+    assert_eq!(skip_res.failed, 1);
+    assert_eq!(skip_res.errors[0].row, 4);
+    assert_eq!(item_repo.find_by_sku_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(item_repo.find_by_ids_batch_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(item_repo.create_batch_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(item_repo.update_batch_calls.load(Ordering::SeqCst), 0);
+
+    // 2. Intra-batch create + UPSERT coalescing (never sent to both create_batch & update_batch)
+    let upsert_res = bulk_uc
+        .execute(
+            tenant,
+            BulkImportCatalogItemsCommand {
+                duplicate_mode: DuplicateMode::Upsert,
+                items: vec![
+                    BulkCatalogItemInput {
+                        row_number: Some(10),
+                        item_type: "PRODUCT".to_string(),
+                        name: "Coalesce Inicial".to_string(),
+                        sku: Some("COAL-1".to_string()),
+                        base_price: 1_000,
+                        ..Default::default()
+                    },
+                    BulkCatalogItemInput {
+                        row_number: Some(11),
+                        item_type: "PRODUCT".to_string(),
+                        name: "Coalesce Final".to_string(),
+                        sku: Some("COAL-1".to_string()),
+                        base_price: 2_500,
+                        ..Default::default()
+                    },
+                ],
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(upsert_res.created, 1);
+    assert_eq!(upsert_res.updated, 1);
+    assert_eq!(upsert_res.failed, 0);
+    assert_eq!(item_repo.create_batch_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(item_repo.update_batch_calls.load(Ordering::SeqCst), 0);
+
+    let coalesced = item_repo
+        .find_by_sku(tenant, "COAL-1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(coalesced.name, "Coalesce Final");
+    assert_eq!(coalesced.base_price, 2_500);
+
+    // 3. Fallback per-item when create_batch fails
+    item_repo.fail_create_batch.store(true, Ordering::SeqCst);
+    *item_repo.fail_create_sku.lock().unwrap() = Some("FAIL-SKU".to_string());
+    let fallback_res = bulk_uc
+        .execute(
+            tenant,
+            BulkImportCatalogItemsCommand {
+                duplicate_mode: DuplicateMode::Skip,
+                items: vec![
+                    BulkCatalogItemInput {
+                        row_number: Some(20),
+                        item_type: "PRODUCT".to_string(),
+                        name: "OK Fallback".to_string(),
+                        sku: Some("OK-SKU".to_string()),
+                        base_price: 3_000,
+                        ..Default::default()
+                    },
+                    BulkCatalogItemInput {
+                        row_number: Some(21),
+                        item_type: "PRODUCT".to_string(),
+                        name: "Conflict Fallback".to_string(),
+                        sku: Some("FAIL-SKU".to_string()),
+                        base_price: 3_000,
+                        ..Default::default()
+                    },
+                ],
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(fallback_res.created, 1);
+    assert_eq!(fallback_res.failed, 1);
+    assert_eq!(fallback_res.errors.len(), 1);
+    assert_eq!(fallback_res.errors[0].row, 21);
 }

@@ -2,12 +2,12 @@ name: ikedadev-platform
 
 services:
   # ============================================================================
-  # 1. PostgreSQL Database (Multi-DB Auto-Init for all 10 Rust APIs)
+  # 1. PostgreSQL Database (Multi-DB Auto-Init for all 11 Rust APIs)
   #    Always starts as base infrastructure:
   #      docker compose up -d                         -> postgres only
-  #      docker compose --profile apis up -d          -> postgres + 10 Rust APIs
+  #      docker compose --profile apis up -d          -> postgres + 11 Rust APIs
   #      docker compose --profile observability up -d -> postgres + loki + promtail + grafana
-  #      docker compose --profile full up -d          -> postgres + 10 Rust APIs
+  #      docker compose --profile full up -d          -> postgres + 11 Rust APIs
   # ============================================================================
   postgres:
     image: postgres:17-alpine
@@ -16,7 +16,7 @@ services:
     environment:
       POSTGRES_DB: events_db
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres_password
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-postgres_password}"
       IKEDA_APP_USER: "${IKEDA_APP_USER:-ikeda_app}"
       IKEDA_APP_PASSWORD: "${IKEDA_APP_PASSWORD:-ikeda_app_password}"
       LOCAL_DEV_API_KEY: "${LOCAL_DEV_API_KEY:-ik_live_dev_tenant_portal_local_2026}"
@@ -312,6 +312,7 @@ services:
       JWKS_URI: "${JWKS_URI:-http://identity-api:8082/.well-known/jwks.json}"
       JWT_ISSUER: "${JWT_ISSUER:-ikeda-identity}"
       ALLOW_INSECURE_HTTP_URLS: "${ALLOW_INSECURE_HTTP_URLS:-true}"
+      BILLING_ENCRYPTION_KEY: "${BILLING_ENCRYPTION_KEY:-dev-billing-encryption-key-change-me}"
       BILLING_PUBLIC_WEBHOOK_BASE_URL: "${BILLING_PUBLIC_WEBHOOK_BASE_URL:-}"
       BILLING_OUTBOUND_WEBHOOK_URL: "${BILLING_OUTBOUND_WEBHOOK_URL:-}"
       BILLING_OUTBOUND_WEBHOOK_SECRET: "${BILLING_OUTBOUND_WEBHOOK_SECRET:-}"
@@ -383,13 +384,18 @@ services:
       IDENTITY_DATABASE_URL: "postgres://${IKEDA_APP_USER:-ikeda_app}:${IKEDA_APP_PASSWORD:-ikeda_app_password}@postgres:5432/identity_db?sslmode=disable"
       JWKS_URI: "${JWKS_URI:-http://identity-api:8082/.well-known/jwks.json}"
       JWT_ISSUER: "${JWT_ISSUER:-ikeda-identity}"
+      QSTASH_TOKEN: "${QSTASH_TOKEN:-}"
+      QSTASH_CURRENT_SIGNING_KEY: "${QSTASH_CURRENT_SIGNING_KEY:-}"
+      QSTASH_NEXT_SIGNING_KEY: "${QSTASH_NEXT_SIGNING_KEY:-}"
+      QSTASH_BASE_URL: "${QSTASH_BASE_URL:-https://qstash.upstash.io/v2/publish}"
+      PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:-}"
       LOG_FORMAT: "${LOG_FORMAT:-json}"
       RUST_LOG: "info,offers_api=debug,tower_http=info"
     ports:
       - "127.0.0.1:8090:8090"
 
   # ============================================================================
-  # 12. Local Observability Stack (Loki + Promtail + Grafana)
+  # 13. Local Observability Stack (Loki + Promtail + Grafana)
   #    Start with: docker compose --profile observability up -d
   # ============================================================================
   loki:

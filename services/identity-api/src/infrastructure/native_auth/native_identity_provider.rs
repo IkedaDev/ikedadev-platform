@@ -1,8 +1,7 @@
 use super::argon2_hasher::{MAX_PASSWORD_LEN, MIN_PASSWORD_LEN};
 use crate::domain::models::{
     AuthError, AuthTokenResponse, AuthUserInfo, ClientMeta, IssuedPasswordResetToken, LoginOutcome,
-    PasswordResetRequestResponse, RateLimitDecision, RefreshTokenRecord, TenantFeatures,
-    TenantSelectionOption,
+    PasswordResetRequestResponse, RateLimitDecision, RefreshTokenRecord, TenantSelectionOption,
 };
 use crate::domain::repositories::{
     ConsumePasswordResetOutcome, CredentialRepository, NoopPasswordResetTokenRepository,
@@ -83,23 +82,18 @@ impl NativeIdentityProvider {
         &self,
         tenant_id: Uuid,
     ) -> Result<(Vec<String>, String, Vec<String>), AppError> {
-        let tenant = self.tenant_repo.find_by_id(tenant_id).await?;
-        Ok(match tenant {
-            Some(t) => {
-                let features = t.enabled_feature_keys();
-                let reasons = if t.status.eq_ignore_ascii_case("ACTIVE") {
-                    Vec::new()
-                } else {
-                    t.suspension_reasons
-                };
-                (features, t.status, reasons)
-            }
-            None => (
-                TenantFeatures::enabled_keys_from_config(&serde_json::json!({})),
-                "ACTIVE".to_string(),
-                Vec::new(),
-            ),
-        })
+        let tenant = self
+            .tenant_repo
+            .find_by_id(tenant_id)
+            .await?
+            .ok_or_else(|| AppError::Unauthorized("Tenant not found or inactive".to_string()))?;
+        let features = tenant.enabled_feature_keys();
+        let reasons = if tenant.status.eq_ignore_ascii_case("ACTIVE") {
+            Vec::new()
+        } else {
+            tenant.suspension_reasons
+        };
+        Ok((features, tenant.status, reasons))
     }
 }
 

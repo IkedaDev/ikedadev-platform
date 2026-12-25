@@ -44,14 +44,14 @@ impl IdempotencyRepository for SqlxIdempotencyRepository {
         Ok(id)
     }
 
-    async fn record(
+    async fn try_reserve(
         &self,
         tenant_id: Uuid,
         idempotency_key: &str,
         delivery_id: Uuid,
-    ) -> Result<(), AppError> {
+    ) -> Result<bool, AppError> {
         let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
-        sqlx::query(
+        let res = sqlx::query(
             r#"
             INSERT INTO notification_idempotency_keys (tenant_id, idempotency_key, delivery_id)
             VALUES ($1, $2, $3)
@@ -63,7 +63,34 @@ impl IdempotencyRepository for SqlxIdempotencyRepository {
         .bind(delivery_id)
         .execute(&mut *tx)
         .await
-        .map_err(|e| AppError::DatabaseError(format!("Failed to record idempotency key: {e}")))?;
+        .map_err(|e| AppError::DatabaseError(format!("Failed to reserve idempotency key: {e}")))?;
+
+        tx.commit()
+            .await
+            .map_err(|e| AppError::DatabaseError(format!("Failed to commit transaction: {e}")))?;
+
+        Ok(res.rows_affected() == 1)
+    }
+
+    async fn release(
+        &self,
+        tenant_id: Uuid,
+        idempotency_key: &str,
+        delivery_id: Uuid,
+    ) -> Result<(), AppError> {
+        let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
+        sqlx::query(
+            r#"
+            DELETE FROM notification_idempotency_keys
+            WHERE tenant_id = $1 AND idempotency_key = $2 AND delivery_id = $3
+            "#,
+        )
+        .bind(tenant_id)
+        .bind(idempotency_key)
+        .bind(delivery_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| AppError::DatabaseError(format!("Failed to release idempotency key: {e}")))?;
 
         tx.commit()
             .await

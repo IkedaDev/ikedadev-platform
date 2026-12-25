@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { BffApiError, bffClient } from '../api/bffClient';
+import { sanitizeExternalHref } from '../utils/url';
 import type {
   AuthUser,
   BillingInterval,
@@ -324,7 +325,7 @@ export function MyPlanView({ user }: MyPlanViewProps) {
         if (inv.status !== 'OPEN') {
           return <span className="text-xs text-muted">—</span>;
         }
-        const url = safeCheckoutUrl(inv.metadata);
+        const url = sanitizeExternalHref(safeCheckoutUrl(inv.metadata));
         if (!url) {
           return <span className="text-xs text-muted">Sin enlace directo</span>;
         }
@@ -585,15 +586,17 @@ export function MyPlanView({ user }: MyPlanViewProps) {
                     >
                       {copiedRecurringUrl ? 'Copiado' : 'Copiar'}
                     </Button>
-                    <a
-                      href={recurringResult.checkout_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="btn btn-primary btn-sm"
-                    >
-                      <ExternalLink size={14} />
-                      <span>Autorizar débito</span>
-                    </a>
+                    {sanitizeExternalHref(recurringResult.checkout_url) && (
+                      <a
+                        href={sanitizeExternalHref(recurringResult.checkout_url) ?? undefined}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="btn btn-primary btn-sm"
+                      >
+                        <ExternalLink size={14} />
+                        <span>Autorizar débito</span>
+                      </a>
+                    )}
                   </div>
                 </div>
               )}
@@ -620,15 +623,19 @@ export function MyPlanView({ user }: MyPlanViewProps) {
                     >
                       {copiedUrl ? 'Copiado' : 'Copiar'}
                     </Button>
-                    <a
-                      href={checkoutResult.transaction.checkout_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="btn btn-primary btn-sm"
-                    >
-                      <ExternalLink size={14} />
-                      <span>Ir a pagar</span>
-                    </a>
+                    {sanitizeExternalHref(checkoutResult.transaction.checkout_url) && (
+                      <a
+                        href={
+                          sanitizeExternalHref(checkoutResult.transaction.checkout_url) ?? undefined
+                        }
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="btn btn-primary btn-sm"
+                      >
+                        <ExternalLink size={14} />
+                        <span>Ir a pagar</span>
+                      </a>
+                    )}
                   </div>
                 </div>
               )}

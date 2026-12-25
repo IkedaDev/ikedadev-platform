@@ -373,6 +373,59 @@ impl RefreshTokenRepository for InMemAuthStore {
     }
 }
 
+#[async_trait]
+impl TenantRepository for InMemAuthStore {
+    async fn create(&self, tenant: &Tenant) -> Result<Tenant, AppError> {
+        self.add_tenant(tenant.id, &tenant.slug, &tenant.name);
+        Ok(tenant.clone())
+    }
+    async fn find_by_id(&self, id: Uuid) -> Result<Option<Tenant>, AppError> {
+        Ok(self.tenants.lock().unwrap().get(&id).map(|(slug, name)| {
+            let mut t = Tenant::new(slug.clone(), name.clone(), json!({}));
+            t.id = id;
+            t
+        }))
+    }
+    async fn find_by_slug(&self, slug: &str) -> Result<Option<Tenant>, AppError> {
+        Ok(self
+            .tenants
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, (s, _))| s == slug)
+            .map(|(id, (s, name))| {
+                let mut t = Tenant::new(s.clone(), name.clone(), json!({}));
+                t.id = *id;
+                t
+            }))
+    }
+    async fn list(
+        &self,
+        _filter: &identity_api::domain::repositories::TenantListFilter,
+    ) -> Result<(Vec<Tenant>, u64), AppError> {
+        let items: Vec<Tenant> = self
+            .tenants
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, (slug, name))| {
+                let mut t = Tenant::new(slug.clone(), name.clone(), json!({}));
+                t.id = *id;
+                t
+            })
+            .collect();
+        let len = items.len() as u64;
+        Ok((items, len))
+    }
+    async fn update(&self, tenant: &Tenant) -> Result<Tenant, AppError> {
+        self.add_tenant(tenant.id, &tenant.slug, &tenant.name);
+        Ok(tenant.clone())
+    }
+    async fn soft_delete(&self, id: Uuid) -> Result<bool, AppError> {
+        Ok(self.tenants.lock().unwrap().remove(&id).is_some())
+    }
+}
+
 fn build_test_app(
     store: Arc<InMemAuthStore>,
     key_ring: RsaKeyRing,
@@ -381,12 +434,11 @@ fn build_test_app(
     let hasher = Arc::new(Argon2PasswordHasher::with_params(8 * 1024, 1, 1).unwrap());
     let jwk_set = key_ring.jwk_set();
     let issuer = Arc::new(Rs256TokenIssuer::new(key_ring, JwtIssuerConfig::default()));
-    let tenant_repo = Arc::new(InMemTenantRepo::default());
     let idp = Arc::new(NativeIdentityProvider::new(
         store.clone(),
         store.clone(),
         store.clone(),
-        tenant_repo.clone(),
+        store.clone(),
         hasher.clone(),
         issuer,
         Arc::new(InMemoryAuthRateLimiter::new(rate_cfg)),
@@ -396,7 +448,7 @@ fn build_test_app(
             .unwrap(),
     );
     let state = AppState::new(
-        tenant_repo,
+        store.clone(),
         store,
         Arc::new(InMemApiKeyRepo),
         idp,

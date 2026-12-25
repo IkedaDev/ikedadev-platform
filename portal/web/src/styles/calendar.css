@@ -93,35 +93,12 @@
    Bookings Calendar (Google Calendar Style — Month / Week / Day)
    ========================================================================== */
 
-.bcal-filters-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
-.bcal-search-box {
-  flex: 1 1 240px;
-  max-width: 340px;
-}
-
 .bcal-shell {
   background-color: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-card);
   box-shadow: var(--shadow-card);
   overflow: visible;
-}
-
-.bcal-toolbar {
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--color-border);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px;
 }
 
 .bcal-nav-group {
@@ -184,12 +161,6 @@
 
 .bcal-legend-dot.is-cancelled {
   background-color: var(--color-danger);
-}
-
-.bcal-legend-hint {
-  margin-left: auto;
-  font-size: 12px;
-  color: var(--color-text-muted);
 }
 
 .bcal-loading {
@@ -420,10 +391,6 @@
   display: grid;
   grid-template-columns: 64px repeat(7, minmax(128px, 1fr));
   min-width: 960px;
-}
-
-.bcal-week-row-contents {
-  display: contents;
 }
 
 .bcal-time-corner {
@@ -727,26 +694,6 @@
 }
 
 /* Day View */
-.bcal-day-view {
-  display: flex;
-  flex-direction: column;
-}
-
-.bcal-day-row {
-  display: grid;
-  grid-template-columns: 72px minmax(0, 1fr);
-  border-bottom: 1px solid var(--color-border);
-  min-height: 62px;
-}
-
-.bcal-day-row:last-child {
-  border-bottom: none;
-}
-
-.bcal-day-row.is-current-slot {
-  box-shadow: inset 0 2px 0 var(--color-primary);
-}
-
 .bcal-day-hour {
   height: 64px;
   box-sizing: border-box;
@@ -814,17 +761,6 @@
   opacity: 1;
 }
 
-.bcal-day-events-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 8px;
-}
-
-.bcal-event-card-detailed {
-  padding: 10px 12px;
-  gap: 6px;
-}
-
 .bcal-event-card-footer {
   display: flex;
   align-items: center;
@@ -840,55 +776,18 @@
 }
 
 @media (max-width: 768px) {
-  .bcal-toolbar {
-    padding: 12px 14px;
-  }
-
   .bcal-legend {
     padding: 8px 14px;
     gap: 10px;
   }
 
-  .bcal-legend-hint {
-    margin-left: 0;
-    width: 100%;
-  }
-
-  .bcal-search-box {
-    max-width: none;
-    width: 100%;
-  }
-
-  .bcal-day-row,
   .bcal-day-timeline {
     grid-template-columns: 56px minmax(0, 1fr);
-  }
-
-  .bcal-day-events-grid {
-    grid-template-columns: 1fr;
   }
 }
 
 
 /* Unified Calendar Controls & Favorite Button */
-.bcal-controls-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.2fr) minmax(170px, 0.7fr) minmax(0, 1.1fr);
-  gap: 12px;
-  align-items: end;
-}
-
-.bcal-calendar-picker {
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
-}
-
-.bcal-calendar-picker .field {
-  flex: 1;
-  min-width: 0;
-}
-
 .btn.bcal-fav-btn {
   height: 42px;
   width: 42px;
@@ -905,13 +804,6 @@
   color: var(--color-warning);
   border-color: color-mix(in srgb, var(--color-warning) 45%, transparent);
   background-color: var(--color-warning-soft);
-}
-
-.bcal-toolbar-right {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
 }
 
 .bcal-legend-dot.is-available {
@@ -1010,19 +902,7 @@
   color: var(--color-text-muted);
 }
 
-@media (max-width: 900px) {
-  .bcal-controls-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
-
 /* Working Hours Editor & Free Calendar Events */
-.btn.bcal-hours-btn {
-  height: 42px;
-  flex-shrink: 0;
-}
-
 .bcal-legend-dot.is-calendar-event {
   background-color: var(--color-text-muted);
 }
@@ -1040,8 +920,7 @@
   color: var(--color-text);
 }
 
-.bcal-time-cell.is-non-working,
-.bcal-day-row.is-non-working .bcal-day-slot {
+.bcal-time-cell.is-non-working {
   background-image: repeating-linear-gradient(
     -45deg,
     transparent,
@@ -1113,10 +992,6 @@
 @media (max-width: 640px) {
   .wh-intervals {
     padding-left: 0;
-  }
-
-  .bcal-calendar-picker {
-    flex-wrap: wrap;
   }
 }
 

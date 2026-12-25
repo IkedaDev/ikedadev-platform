@@ -28,6 +28,7 @@ WORKDIR /app
 
 ENV PORT=8083 \
     HOST=0.0.0.0 \
+    APP_ENV=production \
     RUST_LOG=info,sqlx=warn,tower_http=info
 
 COPY --from=builder /app/target/release/catalog-api /app/catalog-api

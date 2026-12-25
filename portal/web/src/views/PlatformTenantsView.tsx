@@ -10,7 +10,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BffApiError, bffClient } from '../api/bffClient';
 import { isPlatformAdminRoles } from '../auth/permissions';
 import { PaymentGatewaysPanel } from '../components/billing/PaymentGatewaysPanel';
@@ -290,11 +290,9 @@ export function PlatformTenantsView({
             Boolean(user.tenant_id) && t.id.toLowerCase() === user.tenant_id?.toLowerCase();
           return (
             <div className="platform-tenant-cell">
-              <span
-                className="platform-swatch"
-                style={{ '--swatch-color': branding.primaryColor } as CSSProperties}
-                aria-hidden="true"
-              />
+              <svg className="platform-swatch" viewBox="0 0 12 12" aria-hidden="true">
+                <circle cx="6" cy="6" r="6" fill={branding.primaryColor} />
+              </svg>
               <div className="min-w-0">
                 <div className="row-xs row-wrap">
                   <button

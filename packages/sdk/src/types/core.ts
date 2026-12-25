@@ -13,6 +13,7 @@ export type IkedaServiceName =
   | 'bookings'
   | 'media'
   | 'billing'
+  | 'notifications'
   | 'telemetry'
   | 'offers';
 
@@ -28,6 +29,7 @@ export const MONOLITH_SERVICE_PREFIXES: Readonly<Record<IkedaServiceName, string
   bookings: '/bookings',
   media: '/media',
   billing: '/billing',
+  notifications: '/notifications',
   telemetry: '/telemetry',
   offers: '/offers',
 };
@@ -37,6 +39,7 @@ export const MONOLITH_SERVICE_PREFIXES: Readonly<Record<IkedaServiceName, string
  */
 export interface ApiResponse<T> {
   success: boolean;
+  code?: string;
   message?: string;
   data?: T;
   timestamp: string;

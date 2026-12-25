@@ -54,16 +54,23 @@ pub struct PlatformWebhookUseCases {
     allow_insecure_http: bool,
     global_outbound_url: Option<String>,
     global_outbound_secret: Option<String>,
+    dev_http_client: reqwest::Client,
 }
 
 impl PlatformWebhookUseCases {
     #[must_use]
     pub fn new(repo: Arc<dyn PlatformBillingWebhookRepository>, allow_insecure_http: bool) -> Self {
+        let dev_http_client = reqwest::Client::builder()
+            .timeout(DEFAULT_WEBHOOK_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             repo,
             allow_insecure_http,
             global_outbound_url: None,
             global_outbound_secret: None,
+            dev_http_client,
         }
     }
 
@@ -75,11 +82,20 @@ impl PlatformWebhookUseCases {
     }
 
     fn is_allowed_dev_http(&self, raw_url: &str) -> bool {
-        self.allow_insecure_http
-            && (raw_url.starts_with("http://127.0.0.1")
-                || raw_url.starts_with("http://localhost")
-                || raw_url.starts_with("http://portal-bff")
-                || raw_url.starts_with("http://host.docker.internal"))
+        if !self.allow_insecure_http {
+            return false;
+        }
+        let Ok(parsed) = url::Url::parse(raw_url) else {
+            return false;
+        };
+        if parsed.scheme() != "http" || !parsed.username().is_empty() || parsed.password().is_some()
+        {
+            return false;
+        }
+        matches!(
+            parsed.host_str().map(|h| h.to_ascii_lowercase()).as_deref(),
+            Some("127.0.0.1" | "localhost" | "portal-bff" | "host.docker.internal")
+        )
     }
 
     fn validate_url(&self, raw_url: &str) -> Result<String, AppError> {
@@ -109,21 +125,8 @@ impl PlatformWebhookUseCases {
                 }
             };
             let timestamp = Utc::now().timestamp();
-            let client = match reqwest::Client::builder()
-                .timeout(DEFAULT_WEBHOOK_TIMEOUT)
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-            {
-                Ok(c) => c,
-                Err(err) => {
-                    return WebhookDeliveryResult {
-                        status_code: 0,
-                        ok: false,
-                        error: Some(err.to_string()),
-                    };
-                }
-            };
-            let mut req = client
+            let mut req = self
+                .dev_http_client
                 .post(target_url)
                 .header("User-Agent", "ikeda-platform-billing-hooks/1.0")
                 .header("Content-Type", "application/json")

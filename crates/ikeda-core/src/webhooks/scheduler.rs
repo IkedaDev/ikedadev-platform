@@ -47,13 +47,28 @@ pub trait WebhookDelayScheduler: Send + Sync {
 }
 
 /// Configuration for [`QStashWebhookScheduler`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct QStashWebhookSchedulerConfig {
     pub base_url: String,
     pub token: String,
     pub current_signing_key: String,
     pub next_signing_key: Option<String>,
     pub callback_url: String,
+}
+
+impl std::fmt::Debug for QStashWebhookSchedulerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QStashWebhookSchedulerConfig")
+            .field("base_url", &self.base_url)
+            .field("token", &"[REDACTED]")
+            .field("current_signing_key", &"[REDACTED]")
+            .field(
+                "next_signing_key",
+                &self.next_signing_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("callback_url", &self.callback_url)
+            .finish()
+    }
 }
 
 /// Upstash QStash implementation of [`WebhookDelayScheduler`].

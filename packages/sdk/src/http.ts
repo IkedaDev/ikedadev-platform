@@ -221,16 +221,22 @@ function computeBackoffMs(attempt: number, baseDelayMs: number, maxDelayMs: numb
   return Math.round(jitter);
 }
 
-async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+async function sleep(ms: number, signal?: AbortSignal, requestId?: string): Promise<void> {
   if (ms <= 0) return;
   await new Promise<void>((resolve, reject) => {
+    const makeAbortError = (): IkedaNetworkError =>
+      new IkedaNetworkError('Request was aborted by caller', {
+        requestId,
+        cause: signal?.reason,
+      });
+
     if (signal?.aborted) {
-      reject(signal.reason ?? new Error('Aborted'));
+      reject(makeAbortError());
       return;
     }
     const onAbort = (): void => {
       clearTimeout(timer);
-      reject(signal?.reason ?? new Error('Aborted'));
+      reject(makeAbortError());
     };
     const timer = setTimeout(() => {
       signal?.removeEventListener('abort', onAbort);
@@ -246,11 +252,26 @@ function createCombinedSignal(
 ): { signal: AbortSignal; isTimeoutError: (err: unknown) => boolean } {
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
 
-  const signal = callerSignal
-    ? typeof AbortSignal.any === 'function'
-      ? AbortSignal.any([callerSignal, timeoutSignal])
-      : timeoutSignal
-    : timeoutSignal;
+  let signal: AbortSignal;
+  if (!callerSignal) {
+    signal = timeoutSignal;
+  } else if (typeof AbortSignal.any === 'function') {
+    signal = AbortSignal.any([callerSignal, timeoutSignal]);
+  } else {
+    const fallback = new AbortController();
+    const forward = (src: AbortSignal): void => {
+      if (!fallback.signal.aborted) fallback.abort(src.reason);
+    };
+    if (callerSignal.aborted) {
+      forward(callerSignal);
+    } else if (timeoutSignal.aborted) {
+      forward(timeoutSignal);
+    } else {
+      callerSignal.addEventListener('abort', () => forward(callerSignal), { once: true });
+      timeoutSignal.addEventListener('abort', () => forward(timeoutSignal), { once: true });
+    }
+    signal = fallback.signal;
+  }
 
   return {
     signal,
@@ -528,7 +549,11 @@ export class HttpClient {
       } catch (err) {
         if (isTimeoutError(err)) {
           if (attempt < maxRetries) {
-            await sleep(computeBackoffMs(attempt, baseDelayMs, maxDelayMs), params.options?.signal);
+            await sleep(
+              computeBackoffMs(attempt, baseDelayMs, maxDelayMs),
+              params.options?.signal,
+              params.options?.requestId,
+            );
             attempt += 1;
             continue;
           }
@@ -547,7 +572,11 @@ export class HttpClient {
         }
 
         if (attempt < maxRetries) {
-          await sleep(computeBackoffMs(attempt, baseDelayMs, maxDelayMs), params.options?.signal);
+          await sleep(
+            computeBackoffMs(attempt, baseDelayMs, maxDelayMs),
+            params.options?.signal,
+            params.options?.requestId,
+          );
           attempt += 1;
           continue;
         }
@@ -568,7 +597,7 @@ export class HttpClient {
           retryAfter.delayMs !== undefined
             ? Math.min(retryAfter.delayMs, maxDelayMs)
             : computeBackoffMs(attempt, baseDelayMs, maxDelayMs);
-        await sleep(delayMs, params.options?.signal);
+        await sleep(delayMs, params.options?.signal, params.options?.requestId);
         attempt += 1;
         continue;
       }

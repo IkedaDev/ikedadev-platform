@@ -558,12 +558,33 @@ async fn test_catalog_bulk_http_rbac_feature_guard_and_limit() {
         async fn find_by_sku(&self, _t: Uuid, _s: &str) -> Result<Option<CatalogItem>, AppError> {
             Ok(None)
         }
+        async fn find_by_skus_batch(
+            &self,
+            _t: Uuid,
+            _skus: &[String],
+        ) -> Result<Vec<CatalogItem>, AppError> {
+            Ok(vec![])
+        }
         async fn find_by_ids_batch(
             &self,
             _t: Uuid,
             _ids: &[Uuid],
         ) -> Result<Vec<CatalogItem>, AppError> {
             Ok(vec![])
+        }
+        async fn create_batch(
+            &self,
+            _t: Uuid,
+            items: &[CatalogItem],
+        ) -> Result<Vec<CatalogItem>, AppError> {
+            Ok(items.to_vec())
+        }
+        async fn update_batch(
+            &self,
+            _t: Uuid,
+            items: &[CatalogItem],
+        ) -> Result<Vec<CatalogItem>, AppError> {
+            Ok(items.to_vec())
         }
         async fn search_by_criteria(
             &self,
@@ -1674,4 +1695,102 @@ async fn test_catalog_sliding_debounce_postgres_rls_max_wait_threshold_and_anti_
         .await
         .unwrap();
     assert_eq!(after_manual.flushed_count, 0);
+}
+
+#[tokio::test]
+async fn test_catalog_repository_batch_methods_rls_isolation_and_empty_slices() {
+    use catalog_api::domain::models::{CatalogItem, NewCatalogItemParams};
+    use catalog_api::domain::repositories::CatalogItemRepository;
+
+    let db_url = std::env::var("CATALOG_DATABASE_URL").unwrap_or_else(|_| {
+        "postgres://ikeda_app:ikeda_app_password@localhost:5432/catalog_db?sslmode=disable"
+            .to_string()
+    });
+
+    let pool = match sqlx::PgPool::connect(&db_url).await {
+        Ok(p) => p,
+        Err(_) => {
+            eprintln!("PostgreSQL catalog_db not reachable at {db_url}. Skipping live DB test.");
+            return;
+        }
+    };
+
+    let repo = SqlxCatalogItemRepository::new(pool);
+    let tenant_a = Uuid::new_v4();
+    let tenant_b = Uuid::new_v4();
+
+    // Empty-slice short-circuits must succeed without querying DB
+    assert!(repo
+        .find_by_skus_batch(tenant_a, &[])
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(repo
+        .find_by_ids_batch(tenant_a, &[])
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(repo.create_batch(tenant_a, &[]).await.unwrap().is_empty());
+    assert!(repo.update_batch(tenant_a, &[]).await.unwrap().is_empty());
+
+    let shared_sku = format!("BATCH-RLS-{}", Uuid::new_v4().simple());
+    let mut item_a = CatalogItem::new(NewCatalogItemParams {
+        tenant_id: tenant_a,
+        category_id: None,
+        sku: Some(shared_sku.clone()),
+        name: "Batch Item A".to_string(),
+        description: None,
+        image_url: None,
+        gallery_urls: vec![],
+        base_price: 9_990,
+        currency: "CLP".to_string(),
+        tax_rate_bps: 1900,
+        tax_included: true,
+        details: ItemDetails::Product {
+            unit_of_measure: Some("UNIT".to_string()),
+            track_inventory: false,
+        },
+        is_active: true,
+        metadata: serde_json::json!({ "origin": "batch" }),
+        option_schema: vec![],
+    })
+    .unwrap();
+
+    let created = repo
+        .create_batch(tenant_a, std::slice::from_ref(&item_a))
+        .await
+        .unwrap();
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0].id, item_a.id);
+
+    // Tenant A finds by SKU batch; Tenant B sees nothing under RLS
+    let found_a = repo
+        .find_by_skus_batch(tenant_a, std::slice::from_ref(&shared_sku))
+        .await
+        .unwrap();
+    assert_eq!(found_a.len(), 1);
+    let found_b = repo
+        .find_by_skus_batch(tenant_b, std::slice::from_ref(&shared_sku))
+        .await
+        .unwrap();
+    assert!(found_b.is_empty());
+
+    // Tenant B attempting update_batch on Tenant A's item updates 0 rows under RLS
+    item_a.name = "Hijacked By B".to_string();
+    let updated_by_b = repo
+        .update_batch(tenant_b, std::slice::from_ref(&item_a))
+        .await
+        .unwrap();
+    assert!(updated_by_b.is_empty());
+
+    // Tenant A updating its own item via update_batch succeeds
+    item_a.name = "Updated By A".to_string();
+    item_a.base_price = 12_990;
+    let updated_by_a = repo
+        .update_batch(tenant_a, std::slice::from_ref(&item_a))
+        .await
+        .unwrap();
+    assert_eq!(updated_by_a.len(), 1);
+    assert_eq!(updated_by_a[0].name, "Updated By A");
+    assert_eq!(updated_by_a[0].base_price, 12_990);
 }

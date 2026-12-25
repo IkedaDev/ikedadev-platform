@@ -18,11 +18,11 @@
 | `media-api` | `8087` | `/media` | `lite` (`media`) | `256 KiB` (PUT local: `max_file + 64 KiB`) |
 | `billing-api` | `8088` | `/billing` | `lite` (`billing`) | `512 KiB` |
 | `notifications-api` | `8089` | `/notifications` | `lite` (`notifications`) | `256 KiB` |
-| `offers-api` | `8090` | `/offers` | `full` (`offers`) | `256 KiB` |
+| `offers-api` | `8090` | `/offers` | `lite` (`offers`) | `256 KiB` |
 
-- **Monolito (`ikeda-monolith`):** `default = ["lite"]` (8 módulos incluyendo `billing`, sin `telemetry`); `full = ["lite", "telemetry"]` (todos los 9 módulos). Expone `GET /health` (`ApiResponse<{status,service,version,modules}>`) y `GET /ready` (`200|503`, `{success, data: {status:"ready"|"degraded", service, modules, databases}}`).
+- **Monolito (`ikeda-monolith`):** `default = ["lite"]` (10 módulos incluyendo `billing`, `notifications` y `offers`, sin `telemetry`); `full = ["lite", "telemetry"]` (todos los 11 módulos). Expone `GET /health` (`ApiResponse<{status,service,version,modules}>`) y `GET /ready` (`200|503`, `{success, data: {status:"ready"|"degraded", service, modules, databases}}`).
 - **Rutas públicas por servicio:** `GET /health` (`ApiResponse<{status,service,version}>`), `GET /openapi.json`, `GET /swagger-ui`. En monolito se prefijan (ej. `/crm/v1/clients`).
-- **Enforcement global de módulos comerciales (`403 MODULE_DISABLED`):** Todos los endpoints protegidos `/v1/*` de los 8 servicios de dominio (`crm`, `catalog`, `events`, `bookings`, `media`, `billing`, `telemetry`, y `content` dividido en `blog` / `site_sections` / `gallery`) verifican mediante `ikeda-core` (`require_feature_layer`) que el módulo comercial esté activo en `tenants.config.features` (tanto para JWT como para `X-Api-Key`). Si el módulo está desactivado, devuelven `403 Forbidden` con `{ "success": false, "code": "MODULE_DISABLED", "message": "..." }`.
+- **Enforcement global de módulos comerciales (`403 MODULE_DISABLED`):** Todos los endpoints protegidos `/v1/*` de los 10 servicios de dominio (`crm`, `catalog`, `events`, `bookings`, `media`, `billing`, `notifications`, `offers`, `telemetry`, y `content` dividido en `blog` / `site_sections` / `gallery`) verifican mediante `ikeda-core` (`require_feature_layer`) que el módulo comercial esté activo en `tenants.config.features` (tanto para JWT como para `X-Api-Key`). Si el módulo está desactivado, devuelven `403 Forbidden` con `{ "success": false, "code": "MODULE_DISABLED", "message": "..." }`.
   - **Guía para consumidores SSG/SSR (Astro, Next.js, BFFs externos):** Ante `403` con `code: "MODULE_DISABLED"`, el consumidor **debe omitir silenciosamente la sección/módulo del sitio** (en lugar de abortar el build), de modo que el Deploy Hook disparado al desactivar un módulo reconstruya el sitio limpiamente sin esa funcionalidad.
 
 ---
@@ -57,7 +57,7 @@
   - `429`: header `Retry-After: <secs>`, `data: { retry_after_secs }`.
 
 ### 2.3 Catálogo Completo de Scopes (`GET /v1/api-keys/scopes`)
-El catálogo oficial en `services/identity-api/src/domain/scopes.rs` define **29 scopes granulares** (más 3 legacy de compatibilidad). Wildcard `*` y roles `platform:admin`/`tenant:admin` están **prohibidos** en API Keys (`403`).
+El catálogo oficial en `services/identity-api/src/domain/scopes.rs` define **40 scopes granulares** (más 3 legacy de compatibilidad). Wildcard `*` y roles `platform:admin`/`tenant:admin` están **prohibidos** en API Keys (`403`).
 
 | API | Feature | Scope | Permiso Efectivo |
 | :--- | :--- | :--- | :--- |
@@ -67,6 +67,9 @@ El catálogo oficial en `services/identity-api/src/domain/scopes.rs` define **29
 | `content` | `sections` | `content:sections:read` | Leer secciones (`DRAFT` y `PUBLISHED`) de Mi Sitio Web. |
 | `content` | `sections` | `content:sections:write` | Editar solo `content` de secciones en estado `DRAFT`. |
 | `content` | `sections` | `content:sections:publish` | Crear secciones, editar estructura no bloqueada, publicar/despublicar, eliminar. |
+| `content` | `gallery` | `content:gallery:read` | Leer galerías e ítems de galería (`DRAFT` y `PUBLISHED`). |
+| `content` | `gallery` | `content:gallery:write` | Crear/editar galerías en borrador (`DRAFT`) y gestionar sus ítems. |
+| `content` | `gallery` | `content:gallery:publish` | Publicar/despublicar galerías, editar galerías publicadas y eliminar. |
 | `content` | `webhooks` | `content:webhooks:read` | Listar deploy hooks SSG (`publish_webhooks`). |
 | `content` | `webhooks` | `content:webhooks:write` | Crear, editar, probar y eliminar deploy hooks SSG. |
 | `media` | `general` | `media:read` | Listar/buscar archivos multimedia y consultar cuota. |
@@ -94,6 +97,8 @@ El catálogo oficial en `services/identity-api/src/domain/scopes.rs` define **29
 | `offers` | `general` | `offers:read` | Consultar promociones activas, buscar ofertas, evaluar descuentos y ver historial de canjes. |
 | `offers` | `general` | `offers:redeem` | Canjear promociones/cupones con idempotencia y revertir canjes en caso de cancelación. |
 | `offers` | `general` | `offers:write` | Crear, editar y eliminar promociones, cupones y horarios Happy Hour del negocio. |
+| `offers` | `webhooks` | `offers:webhooks:read` | Listar deploy hooks SSG de ofertas (`offers_webhooks`). |
+| `offers` | `webhooks` | `offers:webhooks:write` | Crear, editar, probar, publicar cambios pendientes y eliminar deploy hooks de ofertas. |
 | `identity` | `general` | `identity:read` | Leer usuarios, API Keys y catálogo de scopes del tenant. |
 | `identity` | `general` | `identity:write` | Crear/revocar API Keys y crear/eliminar usuarios del tenant (sin escalar admin). |
 
@@ -156,7 +161,7 @@ Solo **3 endpoints** implementan `ETag` (SHA-256 truncado a 24 hex entre comilla
 
 ---
 
-## 4. Referencia de Endpoints (Los 9 Servicios)
+## 4. Referencia de Endpoints (Los 11 Servicios)
 
 ### 4.1 `identity-api` (`:8082` | `/identity`)
 > **Nota:** Para metadatos completos del tenant se consulta `GET /v1/tenants/{id}` (permitido si `ctx.tenant_id == id` o `platform:admin`). Para chequeo sanitizado de disponibilidad del sitio en builds SSG (incluso cuando el tenant está `SUSPENDED`), usar `GET /v1/tenants/me/status` con `X-Api-Key`.

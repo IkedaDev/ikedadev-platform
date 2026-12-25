@@ -10,8 +10,8 @@ Esta guía documenta cómo compilar, ejecutar y entregar versiones personalizada
 
 | Feature / Perfil | Módulos incluidos | Prefijos HTTP | Bases PostgreSQL requeridas |
 | :--- | :--- | :--- | :--- |
-| **`lite`** *(default)* | `identity`, `crm`, `events`, `catalog`, `bookings`, `content`, `media`, `billing` | `/identity`, `/crm`, `/events`, `/catalog`, `/bookings`, `/content`, `/media`, `/billing` | `identity_db`, `crm_db`, `events_db`, `catalog_db`, `bookings_db`, `content_db`, `media_db`, `billing_db` |
-| **`full`** | `lite` + `telemetry` | Todos los anteriores + `/telemetry` | Las 8 de `lite` + `telemetry_db` |
+| **`lite`** *(default)* | `identity`, `crm`, `events`, `catalog`, `bookings`, `content`, `media`, `billing`, `notifications`, `offers` (**10 módulos**) | `/identity`, `/crm`, `/events`, `/catalog`, `/bookings`, `/content`, `/media`, `/billing`, `/notifications`, `/offers` | `identity_db`, `crm_db`, `events_db`, `catalog_db`, `bookings_db`, `content_db`, `media_db`, `billing_db`, `notifications_db`, `offers_db` |
+| **`full`** | `lite` + `telemetry` (**11 módulos**) | Todos los anteriores + `/telemetry` | Las 10 de `lite` + `telemetry_db` |
 | **`identity`** *(obligatorio para Auth Nativo)* | Tenants, API Keys, Usuarios, Auth Nativo RS256/JWKS | `/identity` | `identity_db` |
 | **`crm`** | Clientes y búsqueda `Criteria` | `/crm` | `crm_db` |
 | **`events`** | Calendarios, recurrencias y disponibilidad | `/events` | `events_db` |
@@ -19,7 +19,9 @@ Esta guía documenta cómo compilar, ejecutar y entregar versiones personalizada
 | **`bookings`** | Reservas con snapshots e idempotencia *(para flujo completo en BFF requiere `events` + `catalog` + `crm`)* | `/bookings` | `bookings_db` |
 | **`content`** | Headless CMS (artículos TipTap, revisiones, taxonomías, webhooks SSG) | `/content` | `content_db` |
 | **`media`** | Biblioteca de medios transversal (R2 / local dev HMAC) | `/media` | `media_db` |
-| **`billing`** | Facturación multi-moneda, suscripciones de clientes y SaaS, Mercado Pago | `/billing` | `billing_db` |
+| **`billing`** | Facturación multi-moneda, suscripciones de clientes y SaaS, Mercado Pago (AES-256-GCM) | `/billing` | `billing_db` |
+| **`notifications`** | Notificaciones agnósticas (Email: Resend, Postmark, SMTP), plantillas e idempotencia (AES-256-GCM) | `/notifications` | `notifications_db` |
+| **`offers`** | Promociones, cupones, horarios Happy Hour, evaluación de descuentos, canjes y Deploy Hooks | `/offers` | `offers_db` |
 | **`telemetry`** *(opcional)* | Eventos `TRACKING`/`AUDIT`, timeline y métricas | `/telemetry` | `telemetry_db` |
 
 > **Regla de oro:** Incluye siempre `identity` en cualquier build monolito que use Auth Nativo. Si un módulo no se compila, su prefijo responde `404 Not Found`.
@@ -47,10 +49,10 @@ Esta guía documenta cómo compilar, ejecutar y entregar versiones personalizada
 
 ### Linux / macOS / Git Bash
 ```bash
-# 1. Perfil Lite por defecto (8 módulos incluyendo billing; sin telemetry)
+# 1. Perfil Lite por defecto (10 módulos incluyendo billing, notifications y offers; sin telemetry)
 docker compose -f docker-compose.lite.yml up -d --build
 
-# 2. Perfil Full (9 módulos incluyendo telemetry)
+# 2. Perfil Full (11 módulos incluyendo telemetry)
 docker compose -f docker-compose.lite.yml down -v
 IKEDA_FEATURES="full" docker compose -f docker-compose.lite.yml up -d --build
 
@@ -128,7 +130,7 @@ openssl rsa -in client-jwt-private.pem -pubout -out client-jwt-public.pem
 - `APP_ENV=production` y `JWT_DEV_EPHEMERAL_KEY=false` (el binario abortará al arrancar si falta la llave privada RSA).
 - `CORS_ORIGIN` y `WEB_APP_URL` apuntando estrictamente al dominio HTTPS del cliente (jamás `*`).
 - `BFF_PUBLIC_URL=https://api.<cliente>.com` (activa automáticamente `Secure` en la cookie `HttpOnly`).
-- Contraseñas fuertes para `POSTGRES_PASSWORD`, `IKEDA_APP_PASSWORD`, `PREVIEW_TOKEN_SECRET` y `PLATFORM_ADMIN_API_KEY`.
+- Contraseñas fuertes para `POSTGRES_PASSWORD`, `IKEDA_APP_PASSWORD`, `PREVIEW_TOKEN_SECRET`, `BILLING_ENCRYPTION_KEY`, `NOTIFICATIONS_ENCRYPTION_KEY` y `PLATFORM_ADMIN_API_KEY`.
 - Si el cliente incluye `media`: configurar credenciales reales de Cloudflare R2 (`R2_ACCOUNT_ID`, `R2_BUCKET_NAME`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_PUBLIC_BASE_URL`) y mantener `ALLOW_LOCAL_MEDIA_STORAGE=false`.
 - Ejecutar PostgreSQL con rol `ikeda_app` (`NOBYPASSRLS`) y backups automatizados de sus bases lógicas.
 

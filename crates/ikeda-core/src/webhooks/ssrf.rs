@@ -152,6 +152,69 @@ pub fn validate_webhook_events(
     Ok(normalized)
 }
 
+/// Resolves a hostname (or IP literal) via DNS and rejects any private, loopback, link-local,
+/// metadata, or otherwise non-public IP address.
+///
+/// Useful for validating outbound TCP targets (e.g. SMTP hosts) against SSRF.
+pub async fn validate_host_dns_not_blocked(
+    host: &str,
+    port: u16,
+) -> Result<Vec<SocketAddr>, AppError> {
+    let trimmed = host.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::BadRequest("Host cannot be empty".to_string()));
+    }
+
+    let host_lower = trimmed.trim_end_matches('.').to_ascii_lowercase();
+    if host_lower == "localhost"
+        || host_lower.ends_with(".localhost")
+        || host_lower.ends_with(".local")
+        || host_lower.ends_with(".internal")
+        || host_lower == "metadata.google.internal"
+        || host_lower == "metadata"
+    {
+        return Err(AppError::BadRequest(format!(
+            "SSRF protection blocked disallowed host: '{trimmed}'"
+        )));
+    }
+
+    let unbracketed = host_lower
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(&host_lower);
+
+    if let Ok(ip) = unbracketed.parse::<IpAddr>() {
+        if is_blocked_ip(ip) {
+            return Err(AppError::BadRequest(format!(
+                "SSRF protection blocked non-public IP address: '{ip}'"
+            )));
+        }
+        return Ok(vec![SocketAddr::new(ip, port)]);
+    }
+
+    let resolved: Vec<SocketAddr> = tokio::net::lookup_host((unbracketed, port))
+        .await
+        .map_err(|e| AppError::BadRequest(format!("Failed to resolve host '{trimmed}': {e}")))?
+        .collect();
+
+    if resolved.is_empty() {
+        return Err(AppError::BadRequest(format!(
+            "Host '{trimmed}' did not resolve to any IP address"
+        )));
+    }
+
+    for addr in &resolved {
+        if is_blocked_ip(addr.ip()) {
+            return Err(AppError::BadRequest(format!(
+                "SSRF protection blocked resolved non-public IP '{}' for host '{trimmed}'",
+                addr.ip()
+            )));
+        }
+    }
+
+    Ok(resolved)
+}
+
 /// Resolves DNS for a validated webhook URL, rejects any non-public IP address,
 /// and returns a redirect-disabled `reqwest::Client` pinned to the verified IP
 /// to prevent both DNS-based SSRF and DNS rebinding.
@@ -166,35 +229,21 @@ pub async fn build_ssrf_safe_client(
         .ok_or_else(|| AppError::BadRequest("target_url must include a host".to_string()))?;
     let port = parsed.port_or_known_default().unwrap_or(443);
 
-    let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|e| AppError::BadRequest(format!("Failed to resolve webhook host '{host}': {e}")))?
-        .collect();
-
-    if resolved.is_empty() {
-        return Err(AppError::BadRequest(format!(
-            "Webhook host '{host}' did not resolve to any IP address"
-        )));
-    }
-
-    for addr in &resolved {
-        if is_blocked_ip(addr.ip()) {
-            return Err(AppError::BadRequest(format!(
-                "SSRF protection blocked resolved non-public IP '{}' for host '{host}'",
-                addr.ip()
-            )));
-        }
-    }
-
+    let resolved = validate_host_dns_not_blocked(host, port).await?;
     let pinned = resolved[0];
-    reqwest::Client::builder()
+
+    let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(timeout)
-        .resolve(host, pinned)
-        .build()
-        .map_err(|e| {
-            AppError::InternalServerError(format!("Failed to build webhook HTTP client: {e}"))
-        })
+        .timeout(timeout);
+
+    // Pin DNS resolution for domain hosts; IP literals connect directly without `.resolve()`.
+    if matches!(parsed.host(), Some(url::Host::Domain(_))) {
+        builder = builder.resolve(host, pinned);
+    }
+
+    builder.build().map_err(|e| {
+        AppError::InternalServerError(format!("Failed to build webhook HTTP client: {e}"))
+    })
 }
 
 #[cfg(test)]

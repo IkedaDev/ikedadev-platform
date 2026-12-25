@@ -16,7 +16,8 @@ pub use pagination::{Pagination, DEFAULT_LIMIT, DEFAULT_PAGE, MAX_LIMIT, MAX_OFF
 
 #[cfg(feature = "sqlx")]
 pub use sqlx_builder::{
-    append_filter_group, append_order_by, resolve_metadata_field, ColumnKind, ResolvedField,
+    append_filter_group, append_filter_group_with_custom, append_order_by, escape_like_pattern,
+    resolve_metadata_field, value_as_string, ColumnKind, CustomConditionOutcome, ResolvedField,
     MAX_FILTER_DEPTH, MAX_IN_VALUES, MAX_METADATA_KEY_LEN, MAX_ORDER_BY_FIELDS,
     MAX_TOTAL_CONDITIONS,
 };

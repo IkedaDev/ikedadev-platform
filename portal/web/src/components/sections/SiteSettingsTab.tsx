@@ -600,7 +600,7 @@ export function SiteSettingsTab({
       {settings.template_id && (
         <div className="row-between row-wrap gap-xs">
           <span className="text-xs text-muted">
-            Plantilla activa: <strong className="text-primary">{settings.template_id}</strong> ·
+            Plantilla activa: <strong>{settings.template_id}</strong> ·
             Esquema v{settings.schema_version}
           </span>
         </div>

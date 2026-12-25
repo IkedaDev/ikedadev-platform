@@ -238,17 +238,32 @@ impl IdempotencyRepository for InMemoryIdempotencyRepo {
             .copied())
     }
 
-    async fn record(
+    async fn try_reserve(
+        &self,
+        tenant_id: Uuid,
+        idempotency_key: &str,
+        delivery_id: Uuid,
+    ) -> Result<bool, AppError> {
+        let mut guard = self.keys.lock().unwrap();
+        let k = (tenant_id, idempotency_key.to_string());
+        if guard.contains_key(&k) {
+            return Ok(false);
+        }
+        guard.insert(k, delivery_id);
+        Ok(true)
+    }
+
+    async fn release(
         &self,
         tenant_id: Uuid,
         idempotency_key: &str,
         delivery_id: Uuid,
     ) -> Result<(), AppError> {
-        self.keys
-            .lock()
-            .unwrap()
-            .entry((tenant_id, idempotency_key.to_string()))
-            .or_insert(delivery_id);
+        let mut guard = self.keys.lock().unwrap();
+        let k = (tenant_id, idempotency_key.to_string());
+        if guard.get(&k).copied() == Some(delivery_id) {
+            guard.remove(&k);
+        }
         Ok(())
     }
 }
@@ -452,4 +467,130 @@ async fn rejects_insecure_smtp_by_default() {
 
     let res = app.oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn rejects_tenant_supplied_api_base_url_for_ssrf_protection() {
+    let (app, _, _) = build_test_app(false);
+
+    let req = Request::builder()
+        .method("PUT")
+        .uri("/v1/email/config")
+        .header("X-Api-Key", "key_tenant_with_feature")
+        .header("Content-Type", "application/json")
+        .body(Body::from(
+            json!({
+                "provider": "RESEND",
+                "from_email": "hola@negocio.cl",
+                "api_key": "re_live_12345",
+                "api_base_url": "http://169.254.169.254/latest/meta-data"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn rejects_private_and_loopback_smtp_hosts_for_ssrf_protection() {
+    let (app, _, _) = build_test_app(false);
+
+    for blocked_host in [
+        "127.0.0.1",
+        "localhost",
+        "169.254.169.254",
+        "10.0.0.5",
+        "::1",
+    ] {
+        let req = Request::builder()
+            .method("PUT")
+            .uri("/v1/email/config")
+            .header("X-Api-Key", "key_tenant_with_feature")
+            .header("Content-Type", "application/json")
+            .body(Body::from(
+                json!({
+                    "provider": "SMTP",
+                    "from_email": "hola@negocio.cl",
+                    "smtp_host": blocked_host,
+                    "smtp_port": 587,
+                    "smtp_tls_mode": "STARTTLS"
+                })
+                .to_string(),
+            ))
+            .unwrap();
+
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(
+            res.status(),
+            StatusCode::BAD_REQUEST,
+            "Expected SSRF rejection for smtp_host={blocked_host}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn rejects_crlf_header_injection_and_comma_in_email() {
+    let (app, _, _) = build_test_app(false);
+
+    // Save valid Resend config first
+    let put_req = Request::builder()
+        .method("PUT")
+        .uri("/v1/email/config")
+        .header("X-Api-Key", "key_tenant_with_feature")
+        .header("Content-Type", "application/json")
+        .body(Body::from(
+            json!({
+                "provider": "RESEND",
+                "from_email": "hola@negocio.cl",
+                "api_key": "re_live_12345"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(put_req).await.unwrap().status(),
+        StatusCode::OK
+    );
+
+    // Reject CRLF in subject
+    let bad_subject = Request::builder()
+        .method("POST")
+        .uri("/v1/email/send")
+        .header("X-Api-Key", "key_tenant_with_feature")
+        .header("Content-Type", "application/json")
+        .body(Body::from(
+            json!({
+                "to": ["cliente@example.com"],
+                "subject": "Hola\r\nBcc: attacker@evil.com",
+                "text": "body"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(bad_subject).await.unwrap().status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    // Reject comma-injected recipient
+    let bad_email = Request::builder()
+        .method("POST")
+        .uri("/v1/email/send")
+        .header("X-Api-Key", "key_tenant_with_feature")
+        .header("Content-Type", "application/json")
+        .body(Body::from(
+            json!({
+                "to": ["victim@example.com,attacker@evil.com"],
+                "subject": "Hola",
+                "text": "body"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(bad_email).await.unwrap().status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
 }

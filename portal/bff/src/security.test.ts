@@ -8,6 +8,8 @@ import {
   clearAllSessionsForTest,
   createSession,
   deleteSession,
+  forceRefreshSession,
+  forceRefreshSessionById,
   getSessionCount,
   getValidSession,
   refreshSessionTokens,
@@ -31,14 +33,14 @@ import { authRoutes } from './routes/auth.js';
 import { billingRoutes } from './routes/billing.js';
 import { bookingsRoutes } from './routes/bookings.js';
 import { calendarsRoutes } from './routes/calendars.js';
-import { itemsRoutes } from './routes/catalog.js';
+import { itemsRoutes } from './routes/catalog/index.js';
 import { clientsRoutes } from './routes/clients.js';
-import { contentRoutes } from './routes/content.js';
+import { contentRoutes } from './routes/content/index.js';
 import { identityRoutes } from './routes/identity.js';
 import { createInternalBillingWebhookRoutes } from './routes/internalBillingWebhook.js';
 import { mediaRoutes } from './routes/media.js';
 import { myPlanRoutes, platformBillingRoutes } from './routes/platformBilling.js';
-import { platformTenantsRoutes } from './routes/platformTenants.js';
+import { platformTenantsRoutes } from './routes/platformTenants/index.js';
 import {
   createPublishHooksRoutes,
   normalizeWebhookTargetUrl,
@@ -47,7 +49,7 @@ import {
 } from './routes/publishHooks.js';
 import { enforceReadOnlyViewAs, requireAuth } from './middleware/auth.js';
 import { notificationsRoutes } from './routes/notifications.js';
-import { createOffersRoutes } from './routes/offers.js';
+import { createOffersRoutes } from './routes/offers/index.js';
 import {
   resetSubscriptionNotificationHook,
   setSubscriptionNotificationHook,
@@ -5896,5 +5898,262 @@ describe('[BFF-PUBLISH-HUB] Unified Publish Hooks Aggregator (/api/publish-hooks
     assert.equal(flushRes.status, 200);
     // Only content had pending_changes_count > 0; catalog & offers must NOT trigger empty builds
     assert.deepEqual(actions, ['content:flush']);
+  });
+});
+
+describe('[PASADA-2] BFF RBAC Alignment, UUID Validation, and Disabled Bookings Contract', () => {
+  it('denies crm:read, catalog:read, and content:webhooks:read to a user with only content:blog:read', async () => {
+    const perms = await import('./auth/permissions.js');
+    const blogOnly = ['content:blog:read'];
+    assert.equal(perms.canReadCrm(blogOnly), false);
+    assert.equal(perms.canReadCatalog(blogOnly), false);
+    assert.equal(perms.canReadContentWebhooks(blogOnly), false);
+    assert.equal(perms.canReadContentWebhooks(['content:read']), false);
+    assert.equal(perms.canReadContentWebhooks(['content:webhooks:read']), true);
+    assert.equal(perms.canReadCrm(['crm:read']), true);
+    assert.equal(perms.canReadCatalog(['catalog:read']), true);
+  });
+
+  it('rejects non-UUID :id with 422 on PATCH and DELETE /api/notifications/templates/:id', async () => {
+    const { notificationsRoutes } = await import('./routes/notifications.js');
+    const app = new Hono();
+    app.use('/api/notifications/*', async (c, next) => {
+      c.set('tenantId' as never, TENANT_A_ID as never);
+      c.set('actorId' as never, TENANT_A_ID as never);
+      c.set('requestId' as never, 'req-notif-uuid' as never);
+      c.set('roles' as never, ['tenant:admin'] as never);
+      c.set('features' as never, ['notifications'] as never);
+      c.set('authorization' as never, 'Bearer jwt' as never);
+      await next();
+    });
+    app.route('/api/notifications', notificationsRoutes);
+
+    const patchRes = await app.request('/api/notifications/templates/not-a-uuid', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Updated' }),
+    });
+    assert.equal(patchRes.status, 422);
+
+    const delRes = await app.request('/api/notifications/templates/not-a-uuid', {
+      method: 'DELETE',
+    });
+    assert.equal(delRes.status, 422);
+  });
+
+  it('returns { summary, upcoming: [], recent: [] } object shape on GET /api/clients/:id/bookings when bookings feature is disabled', async () => {
+    const app = new Hono();
+    app.use('/api/clients/*', async (c, next) => {
+      c.set('tenantId' as never, TENANT_A_ID as never);
+      c.set('actorId' as never, TENANT_A_ID as never);
+      c.set('requestId' as never, 'req-client-bookings' as never);
+      c.set('roles' as never, ['tenant:admin'] as never);
+      c.set('features' as never, ['crm'] as never);
+      c.set('authorization' as never, 'Bearer jwt' as never);
+      await next();
+    });
+    app.route('/api/clients', clientsRoutes);
+
+    const res = await app.request(`/api/clients/${TENANT_A_ID}/bookings`);
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as {
+      success: boolean;
+      data: { summary: { total: number }; upcoming: unknown[]; recent: unknown[] };
+    };
+    assert.equal(body.success, true);
+    assert.equal(body.data.summary.total, 0);
+    assert.deepEqual(body.data.upcoming, []);
+    assert.deepEqual(body.data.recent, []);
+  });
+
+  it('validates image URLs safely via shared isSafeImageUrl helper', async () => {
+    const { isSafeImageUrl } = await import('./utils/validation.js');
+    assert.equal(isSafeImageUrl('https://cdn.kropy.cl/img.webp'), true);
+    assert.equal(isSafeImageUrl('javascript:alert(1)'), false);
+    assert.equal(isSafeImageUrl('//evil.com/img.png'), false);
+    assert.equal(isSafeImageUrl('https://cdn.kropy.cl/a\nb.png'), false);
+  });
+});
+
+describe('sessionStore — forceRefreshSession & forceRefreshSessionById deduplication', () => {
+  const originalRefresh = authClient.refresh;
+
+  afterEach(() => {
+    authClient.refresh = originalRefresh;
+    clearAllSessionsForTest();
+  });
+
+  function makeJwt(payload: Record<string, unknown>): string {
+    const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+    const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+    return `${header}.${body}.sig`;
+  }
+
+  it('deduplicates concurrent forceRefreshSession and forceRefreshSessionById into a single upstream refresh', async () => {
+    const initialToken = makeJwt({
+      sub: 'user-dedup-1',
+      tenant_id: TENANT_A_ID,
+      roles: ['tenant:admin'],
+      features: ['crm'],
+      tenant_status: 'ACTIVE',
+      suspension_reasons: [],
+    });
+    const refreshedToken = makeJwt({
+      sub: 'user-dedup-1',
+      tenant_id: TENANT_A_ID,
+      roles: ['tenant:admin'],
+      features: ['crm', 'offers'],
+      tenant_status: 'SUSPENDED',
+      suspension_reasons: ['BILLING'],
+    });
+
+    const session = await createSession({
+      access_token: initialToken,
+      refresh_token: 'refresh-old-1',
+      token_type: 'Bearer',
+      expires_in: 300,
+      refresh_expires_in: 3600,
+      user: {
+        id: 'user-dedup-1',
+        tenant_id: TENANT_A_ID,
+        tenant_status: 'ACTIVE',
+        suspension_reasons: [],
+        email: 'admin1@demo.cl',
+        full_name: 'Admin 1',
+        roles: ['tenant:admin'],
+        features: ['crm'],
+      },
+    });
+
+    let calls = 0;
+    let releaseRefresh!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+
+    authClient.refresh = async () => {
+      calls += 1;
+      await gate;
+      return {
+        access_token: refreshedToken,
+        refresh_token: 'refresh-new-1',
+        token_type: 'Bearer',
+        expires_in: 300,
+        refresh_expires_in: 3600,
+        user: {
+          id: 'user-dedup-1',
+          tenant_id: TENANT_A_ID,
+          tenant_status: 'SUSPENDED',
+          suspension_reasons: ['BILLING'],
+          email: 'admin1@demo.cl',
+          full_name: 'Admin 1',
+          roles: ['tenant:admin'],
+          features: ['crm', 'offers'],
+        },
+      };
+    };
+
+    const pBestEffort = forceRefreshSessionById(session.id);
+    const pStrict = forceRefreshSession(session.id);
+    releaseRefresh();
+
+    const [rBestEffort, rStrict] = await Promise.all([pBestEffort, pStrict]);
+    assert.equal(calls, 1);
+    assert.ok(rBestEffort);
+    assert.ok(rStrict);
+    assert.equal(rBestEffort.accessToken, refreshedToken);
+    assert.equal(rStrict.accessToken, refreshedToken);
+    assert.deepEqual(rStrict.user.features, ['crm', 'offers']);
+    assert.equal(rStrict.user.tenant_status, 'SUSPENDED');
+    assert.deepEqual(rStrict.user.suspension_reasons, ['BILLING']);
+  });
+
+  it('isolates swallowErrors outside inflightRefreshes so forceRefreshSession still rejects while forceRefreshSessionById returns null', async () => {
+    const initialToken = makeJwt({
+      sub: 'user-dedup-2',
+      tenant_id: TENANT_A_ID,
+      roles: ['tenant:admin'],
+      features: ['crm'],
+    });
+    const session = await createSession({
+      access_token: initialToken,
+      refresh_token: 'refresh-old-2',
+      token_type: 'Bearer',
+      expires_in: 300,
+      refresh_expires_in: 3600,
+      user: {
+        id: 'user-dedup-2',
+        tenant_id: TENANT_A_ID,
+        email: 'admin2@demo.cl',
+        full_name: 'Admin 2',
+        roles: ['tenant:admin'],
+        features: ['crm'],
+      },
+    });
+
+    let calls = 0;
+    let releaseRefresh!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+
+    authClient.refresh = async () => {
+      calls += 1;
+      await gate;
+      throw new Error('upstream identity-api unreachable');
+    };
+
+    // Start best-effort FIRST, then strict concurrently on the exact same sessionId
+    const pBestEffort = forceRefreshSessionById(session.id);
+    const pStrict = forceRefreshSession(session.id);
+    releaseRefresh();
+
+    const [bestEffortResult, strictOutcome] = await Promise.all([
+      pBestEffort,
+      pStrict.then(
+        (val) => ({ ok: true as const, val }),
+        (err: unknown) => ({ ok: false as const, err }),
+      ),
+    ]);
+
+    assert.equal(calls, 1);
+    assert.equal(bestEffortResult, null);
+    assert.equal(strictOutcome.ok, false);
+    assert.match(String(strictOutcome.err), /upstream identity-api unreachable/);
+  });
+
+  it('deletes expired session and skips upstream refresh for both forceRefreshSession and forceRefreshSessionById', async () => {
+    const token = makeJwt({
+      sub: 'user-dedup-3',
+      tenant_id: TENANT_A_ID,
+      roles: ['tenant:admin'],
+    });
+    const session = await createSession({
+      access_token: token,
+      refresh_token: 'refresh-old-3',
+      token_type: 'Bearer',
+      expires_in: 300,
+      refresh_expires_in: 3600,
+      user: {
+        id: 'user-dedup-3',
+        tenant_id: TENANT_A_ID,
+        email: 'admin3@demo.cl',
+        full_name: 'Admin 3',
+        roles: ['tenant:admin'],
+      },
+    });
+    // Force session expiration in memory
+    session.sessionExpiresAt = Date.now() - 1000;
+
+    let calls = 0;
+    authClient.refresh = async () => {
+      calls += 1;
+      return null;
+    };
+
+    const res = await forceRefreshSessionById(session.id);
+    assert.equal(res, null);
+    assert.equal(calls, 0);
+    assert.equal(getSessionCount(), 0);
   });
 });

@@ -6,7 +6,7 @@
   - `application/`: casos de uso, comandos/DTOs y reglas RBAC (`rbac.rs`).
   - `infrastructure/`: implementaciones PostgreSQL/SQLx, storage (R2/local), `NativeIdentityProvider`, QStash.
   - `presentation/`: handlers Axum, extractores, rutas OpenAPI (`utoipa` + Swagger UI en `/swagger-ui`).
-- **Microservicios 100% agnósticos:** Prohibido realizar llamadas HTTP entre los 9 microservicios Rust y prohibido agregar dependencias entre crates de `services/*-api` en `Cargo.toml`. Toda orquestación multi-dominio pertenece a `portal/bff`.
+- **Microservicios 100% agnósticos:** Prohibido realizar llamadas HTTP entre los 11 microservicios Rust y prohibido agregar dependencias entre crates de `services/*-api` en `Cargo.toml`. Toda orquestación multi-dominio pertenece a `portal/bff`.
 
 ## 2. Reutilización Obligatoria de `crates/ikeda-core`
 - Usa siempre las primitivas de `ikeda-core` en lugar de reimplementarlas:

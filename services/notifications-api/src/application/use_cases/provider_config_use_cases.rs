@@ -2,9 +2,9 @@ use crate::application::rbac::{
     require_notifications_config_write, require_notifications_read, require_platform_admin,
 };
 use crate::domain::models::{
-    build_credentials_hint, is_valid_email, EmailProviderConfig, EmailProviderConfigPublicView,
-    EmailProviderPublicSettings, EmailProviderSecrets, EmailProviderType, NotificationChannel,
-    NotificationScope, ResolvedEmailProvider, SmtpTlsMode,
+    build_credentials_hint, has_header_injection, is_valid_email, EmailProviderConfig,
+    EmailProviderConfigPublicView, EmailProviderPublicSettings, EmailProviderSecrets,
+    EmailProviderType, NotificationChannel, NotificationScope, ResolvedEmailProvider, SmtpTlsMode,
 };
 use crate::domain::ports::{EmailProviderConfigRepository, SecretCipher};
 use chrono::Utc;
@@ -166,6 +166,21 @@ pub async fn upsert_email_provider_config(
                 [],
             ));
         }
+        if has_header_injection(name) {
+            return Err(AppError::validation(
+                "from_name cannot contain CR, LF, or NUL control characters".to_string(),
+                [],
+            ));
+        }
+    }
+
+    // Anti-SSRF: tenants must never override upstream provider API base URLs
+    if clean_opt(cmd.api_base_url).is_some() {
+        return Err(AppError::validation(
+            "api_base_url cannot be configured per tenant; it is controlled by server environment"
+                .to_string(),
+            [],
+        ));
     }
 
     let existing = repo.find_by_scope(ctx.tenant_id, scope).await?;
@@ -174,20 +189,22 @@ pub async fn upsert_email_provider_config(
         .is_some_and(|e| e.provider == cmd.provider);
 
     let config_public = match cmd.provider {
-        EmailProviderType::Resend => EmailProviderPublicSettings {
-            api_base_url: clean_opt(cmd.api_base_url),
-            ..Default::default()
-        },
+        EmailProviderType::Resend => EmailProviderPublicSettings::default(),
         EmailProviderType::Postmark => EmailProviderPublicSettings {
             postmark_message_stream: clean_opt(cmd.postmark_message_stream)
                 .or_else(|| Some("outbound".to_string())),
-            api_base_url: clean_opt(cmd.api_base_url),
             ..Default::default()
         },
         EmailProviderType::Smtp => {
             let smtp_host = clean_opt(cmd.smtp_host).ok_or_else(|| {
                 AppError::validation("smtp_host is required for SMTP provider", [])
             })?;
+            if has_header_injection(&smtp_host) {
+                return Err(AppError::validation(
+                    "smtp_host contains invalid control characters".to_string(),
+                    [],
+                ));
+            }
             let smtp_tls_mode = cmd.smtp_tls_mode.unwrap_or(SmtpTlsMode::Starttls);
             if smtp_tls_mode == SmtpTlsMode::None && !allow_insecure_smtp {
                 return Err(AppError::validation(
@@ -200,6 +217,9 @@ pub async fn upsert_email_provider_config(
                 SmtpTlsMode::Tls => 465,
                 SmtpTlsMode::None => 1025,
             });
+            if !allow_insecure_smtp {
+                ikeda_core::webhooks::validate_host_dns_not_blocked(&smtp_host, smtp_port).await?;
+            }
             EmailProviderPublicSettings {
                 smtp_host: Some(smtp_host),
                 smtp_port: Some(smtp_port),

@@ -357,8 +357,28 @@ async fn test_crm_bulk_http_rbac_feature_guard_and_limit() {
         async fn find_by_email(&self, _t: Uuid, _e: &str) -> Result<Option<Client>, AppError> {
             Ok(None)
         }
+        async fn find_by_emails_batch(
+            &self,
+            _t: Uuid,
+            _e: &[String],
+        ) -> Result<Vec<Client>, AppError> {
+            Ok(vec![])
+        }
         async fn find_by_tax_id(&self, _t: Uuid, _tx: &str) -> Result<Option<Client>, AppError> {
             Ok(None)
+        }
+        async fn find_by_tax_ids_batch(
+            &self,
+            _t: Uuid,
+            _tx: &[String],
+        ) -> Result<Vec<Client>, AppError> {
+            Ok(vec![])
+        }
+        async fn create_batch(&self, _t: Uuid, c: &[Client]) -> Result<Vec<Client>, AppError> {
+            Ok(c.to_vec())
+        }
+        async fn update_batch(&self, _t: Uuid, c: &[Client]) -> Result<Vec<Client>, AppError> {
+            Ok(c.to_vec())
         }
         async fn update(&self, _t: Uuid, c: &Client) -> Result<Client, AppError> {
             Ok(c.clone())
@@ -667,4 +687,106 @@ async fn test_crm_bulk_rls_isolation_on_postgres() {
     // Must create a NEW record in Tenant A (not update Tenant B!)
     assert_eq!(body_a["data"]["created"], 1);
     assert_eq!(body_a["data"]["updated"], 0);
+}
+
+#[tokio::test]
+async fn test_crm_repository_batch_methods_rls_isolation_and_empty_slices() {
+    use crm_api::domain::models::{Client, NewClientParams};
+    use crm_api::domain::repositories::ClientRepository;
+
+    let db_url = std::env::var("CRM_DATABASE_URL").unwrap_or_else(|_| {
+        "postgres://ikeda_app:ikeda_app_password@localhost:5432/crm_db?sslmode=disable".to_string()
+    });
+
+    let pool = match sqlx::PgPool::connect(&db_url).await {
+        Ok(p) => p,
+        Err(_) => {
+            eprintln!("PostgreSQL crm_db not reachable at {db_url}. Skipping live DB test.");
+            return;
+        }
+    };
+
+    let repo = SqlxClientRepository::new(pool);
+    let tenant_a = Uuid::new_v4();
+    let tenant_b = Uuid::new_v4();
+
+    // Empty-slice short-circuits must succeed without querying DB
+    assert!(repo
+        .find_by_emails_batch(tenant_a, &[])
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(repo
+        .find_by_tax_ids_batch(tenant_a, &[])
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(repo.create_batch(tenant_a, &[]).await.unwrap().is_empty());
+    assert!(repo.update_batch(tenant_a, &[]).await.unwrap().is_empty());
+
+    let shared_email = format!("batch-rls-{}@example.com", Uuid::new_v4().simple());
+    let shared_tax = format!("BR-{}", &Uuid::new_v4().simple().to_string()[..8]);
+
+    let mut client_a = Client::new(NewClientParams {
+        tenant_id: tenant_a,
+        full_name: "Batch Tenant A".to_string(),
+        email: Some(shared_email.clone()),
+        phone: None,
+        tax_id: Some(shared_tax.clone()),
+        address: None,
+        notes: None,
+        external_user_id: None,
+        is_active: true,
+        tags: vec!["VIP".to_string()],
+        metadata: serde_json::json!({ "origin": "batch" }),
+    });
+
+    let created = repo
+        .create_batch(tenant_a, std::slice::from_ref(&client_a))
+        .await
+        .unwrap();
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0].id, client_a.id);
+
+    // Tenant A finds it via both batch loaders; Tenant B sees nothing under RLS
+    let found_a_email = repo
+        .find_by_emails_batch(tenant_a, std::slice::from_ref(&shared_email))
+        .await
+        .unwrap();
+    assert_eq!(found_a_email.len(), 1);
+    let found_b_email = repo
+        .find_by_emails_batch(tenant_b, std::slice::from_ref(&shared_email))
+        .await
+        .unwrap();
+    assert!(found_b_email.is_empty());
+
+    let found_a_tax = repo
+        .find_by_tax_ids_batch(tenant_a, std::slice::from_ref(&shared_tax))
+        .await
+        .unwrap();
+    assert_eq!(found_a_tax.len(), 1);
+    let found_b_tax = repo
+        .find_by_tax_ids_batch(tenant_b, std::slice::from_ref(&shared_tax))
+        .await
+        .unwrap();
+    assert!(found_b_tax.is_empty());
+
+    // Tenant B attempting update_batch on Tenant A's client must update 0 rows under RLS
+    client_a.full_name = "Hijacked By B".to_string();
+    let updated_by_b = repo
+        .update_batch(tenant_b, std::slice::from_ref(&client_a))
+        .await
+        .unwrap();
+    assert!(updated_by_b.is_empty());
+
+    // Tenant A updating its own client via update_batch succeeds
+    client_a.full_name = "Updated By A".to_string();
+    client_a.tags = vec!["VIP".to_string(), "Batch".to_string()];
+    let updated_by_a = repo
+        .update_batch(tenant_a, std::slice::from_ref(&client_a))
+        .await
+        .unwrap();
+    assert_eq!(updated_by_a.len(), 1);
+    assert_eq!(updated_by_a[0].full_name, "Updated By A");
+    assert_eq!(updated_by_a[0].tags, vec!["VIP", "Batch"]);
 }

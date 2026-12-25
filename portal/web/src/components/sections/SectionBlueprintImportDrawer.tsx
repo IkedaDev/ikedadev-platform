@@ -376,7 +376,7 @@ export function SectionBlueprintImportDrawer({
       />
 
       {parsedResult && !parsedResult.ok && (
-        <div className="alert-banner alert-warning" role="alert">
+        <div className="alert-banner alert-banner-warning" role="alert">
           <AlertTriangle size={16} aria-hidden="true" />
           <span className="text-sm">{parsedResult.error}</span>
         </div>
@@ -494,7 +494,7 @@ export function SectionBlueprintImportDrawer({
               disabled={importing}
             />
             {overwriteExistingContent && (
-              <div className="alert-banner alert-warning" role="alert">
+              <div className="alert-banner alert-banner-warning" role="alert">
                 <AlertTriangle size={16} aria-hidden="true" />
                 <span className="text-sm">
                   Atención: esta opción reemplazará el contenido actual de las secciones existentes

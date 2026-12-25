@@ -16,8 +16,6 @@ struct QStashPublishResponse {
 struct UpstashSignatureClaims {
     iss: String,
     body: String,
-    #[allow(dead_code)]
-    exp: Option<i64>,
 }
 
 /// Verifies an `Upstash-Signature` JWT against a single signing key and the raw HTTP body.

@@ -96,7 +96,6 @@ pub async fn enforce_feature_middleware(
     Ok(next.run(req).await)
 }
 
-/// Returns an Axum middleware layer enforcing that commercial module `feature` is active
 type BoxFeatureFuture =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<Response, AppError>> + Send>>;
 

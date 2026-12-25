@@ -1,19 +1,13 @@
 name: Workspace CI
 
-# Temporalmente desactivado en push/PR para ahorrar cuota de GitHub Actions.
-# Ejecutar manualmente desde la pestaña Actions o localmente con `/validate`.
+# Quality gate en Pull Requests hacia `main` y ejecución manual (`workflow_dispatch`).
 on:
   workflow_dispatch:
-  # pull_request:
-  #   branches: [main, develop]
-  #   paths-ignore:
-  #     - "packages/sdk/**"
-  #     - "examples/**"
-  # push:
-  #   branches: [main, develop]
-  #   paths-ignore:
-  #     - "packages/sdk/**"
-  #     - "examples/**"
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - "packages/sdk/**"
+      - "examples/**"
 
 permissions:
   contents: read

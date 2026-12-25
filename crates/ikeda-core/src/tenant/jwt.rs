@@ -1,9 +1,5 @@
 use crate::error::AppError;
-use jsonwebtoken::{
-    decode, decode_header,
-    jwk::{Jwk, JwkSet},
-    Algorithm, DecodingKey, Validation,
-};
+use jsonwebtoken::{decode, decode_header, jwk::JwkSet, Algorithm, DecodingKey, Validation};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -100,10 +96,50 @@ impl JwksConfig {
     }
 }
 
-#[derive(Debug, Clone)]
 struct CachedJwkSet {
-    jwks: JwkSet,
+    keys: Vec<(Option<String>, Arc<DecodingKey>)>,
     fetched_at: Instant,
+}
+
+impl CachedJwkSet {
+    fn from_jwk_set(jwks: &JwkSet) -> Self {
+        let mut keys = Vec::with_capacity(jwks.keys.len());
+        for jwk in &jwks.keys {
+            match DecodingKey::from_jwk(jwk) {
+                Ok(decoding_key) => {
+                    keys.push((jwk.common.key_id.clone(), Arc::new(decoding_key)));
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        kid = ?jwk.common.key_id,
+                        error = %e,
+                        "Skipping invalid JWK while building decoding key cache"
+                    );
+                }
+            }
+        }
+        Self {
+            keys,
+            fetched_at: Instant::now(),
+        }
+    }
+
+    fn find(&self, kid: Option<&str>) -> Option<Arc<DecodingKey>> {
+        match kid {
+            Some(target_kid) => self
+                .keys
+                .iter()
+                .find(|(k, _)| k.as_deref() == Some(target_kid))
+                .map(|(_, dk)| Arc::clone(dk)),
+            None => {
+                if self.keys.len() == 1 {
+                    self.keys.first().map(|(_, dk)| Arc::clone(dk))
+                } else {
+                    None
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -151,23 +187,20 @@ impl JwksJwtValidator {
     /// or in-process monolith sharing).
     pub fn with_static_jwks(config: JwksConfig, jwks: JwkSet) -> Result<Self, AppError> {
         let validator = Self::new(config)?;
-        let cached = CachedJwkSet {
-            jwks,
-            fetched_at: Instant::now(),
-        };
+        let cached = CachedJwkSet::from_jwk_set(&jwks);
         Ok(Self {
             cache: Arc::new(RwLock::new(Some(cached))),
             ..validator
         })
     }
 
-    async fn resolve_jwk(&self, kid: Option<&str>) -> Result<Jwk, AppError> {
+    async fn resolve_decoding_key(&self, kid: Option<&str>) -> Result<Arc<DecodingKey>, AppError> {
         // 0. Static/in-process JWKS mode: when no remote JWKS URI is configured,
         // the pre-populated JwkSet never expires and never triggers HTTP refreshes.
         if self.config.jwks_uri.trim().is_empty() {
             let guard = self.cache.read().await;
             if let Some(cached) = guard.as_ref() {
-                return find_jwk(&cached.jwks, kid).cloned().ok_or_else(|| {
+                return cached.find(kid).ok_or_else(|| {
                     AppError::Unauthorized(
                         "Unable to find matching JWK for token 'kid'".to_string(),
                     )
@@ -184,8 +217,8 @@ impl JwksJwtValidator {
             if let Some(cached) = guard.as_ref() {
                 let elapsed = cached.fetched_at.elapsed();
                 if elapsed < self.config.cache_ttl {
-                    if let Some(jwk) = find_jwk(&cached.jwks, kid) {
-                        return Ok(jwk.clone());
+                    if let Some(key) = cached.find(kid) {
+                        return Ok(key);
                     }
                     // Cooldown guard: do not hammer upstream JWKS endpoint on unknown `kid` floods
                     if elapsed < self.config.refresh_cooldown {
@@ -201,13 +234,13 @@ impl JwksJwtValidator {
         let _refresh_guard = self.refresh_lock.lock().await;
 
         // Re-check cache after acquiring lock (another request may have just refreshed it)
-        let stale_fallback: Option<Jwk> = {
+        let stale_fallback: Option<Arc<DecodingKey>> = {
             let guard = self.cache.read().await;
             if let Some(cached) = guard.as_ref() {
                 let elapsed = cached.fetched_at.elapsed();
                 if elapsed < self.config.cache_ttl {
-                    if let Some(jwk) = find_jwk(&cached.jwks, kid) {
-                        return Ok(jwk.clone());
+                    if let Some(key) = cached.find(kid) {
+                        return Ok(key);
                     }
                     if elapsed < self.config.refresh_cooldown {
                         return Err(AppError::Unauthorized(
@@ -215,33 +248,37 @@ impl JwksJwtValidator {
                         ));
                     }
                 }
-                find_jwk(&cached.jwks, kid).cloned()
+                cached.find(kid)
             } else {
                 None
             }
         };
 
         // 3. Refresh from JWKS URI; fall back to stale cached key on transient upstream failure
-        let jwks = match self.refresh_jwks().await {
-            Ok(jwks) => jwks,
+        match self.refresh_jwks().await {
+            Ok(()) => {}
             Err(err) => {
-                if let Some(jwk) = stale_fallback {
+                if let Some(key) = stale_fallback {
                     tracing::warn!(
                         jwks_uri = %self.config.jwks_uri,
                         "JWKS refresh failed; falling back to stale cached key"
                     );
-                    return Ok(jwk);
+                    return Ok(key);
                 }
                 return Err(err);
             }
-        };
+        }
 
-        find_jwk(&jwks, kid).cloned().ok_or_else(|| {
-            AppError::Unauthorized("Unable to find matching JWK for token 'kid'".to_string())
-        })
+        let guard = self.cache.read().await;
+        guard
+            .as_ref()
+            .and_then(|cached| cached.find(kid))
+            .ok_or_else(|| {
+                AppError::Unauthorized("Unable to find matching JWK for token 'kid'".to_string())
+            })
     }
 
-    async fn refresh_jwks(&self) -> Result<JwkSet, AppError> {
+    async fn refresh_jwks(&self) -> Result<(), AppError> {
         if self.config.jwks_uri.trim().is_empty() {
             return Err(AppError::Unauthorized(
                 "Unable to find matching JWK and no JWKS URI is configured".to_string(),
@@ -274,26 +311,11 @@ impl JwksJwtValidator {
             AppError::Unauthorized("Invalid JWKS response from identity provider".to_string())
         })?;
 
+        let cached = CachedJwkSet::from_jwk_set(&jwks);
         let mut guard = self.cache.write().await;
-        *guard = Some(CachedJwkSet {
-            jwks: jwks.clone(),
-            fetched_at: Instant::now(),
-        });
+        *guard = Some(cached);
 
-        Ok(jwks)
-    }
-}
-
-fn find_jwk<'a>(jwks: &'a JwkSet, kid: Option<&str>) -> Option<&'a Jwk> {
-    match kid {
-        Some(target_kid) => jwks.find(target_kid),
-        None => {
-            if jwks.keys.len() == 1 {
-                jwks.keys.first()
-            } else {
-                None
-            }
-        }
+        Ok(())
     }
 }
 
@@ -310,12 +332,7 @@ impl JwtValidator for JwksJwtValidator {
             )));
         }
 
-        let jwk = self.resolve_jwk(header.kid.as_deref()).await?;
-
-        let decoding_key = DecodingKey::from_jwk(&jwk).map_err(|e| {
-            tracing::error!(error = %e, "Failed to construct RS256 DecodingKey from JWK");
-            AppError::Unauthorized("Invalid signing key material".to_string())
-        })?;
+        let decoding_key = self.resolve_decoding_key(header.kid.as_deref()).await?;
 
         let mut validation = Validation::new(Algorithm::RS256);
         validation.validate_exp = true;

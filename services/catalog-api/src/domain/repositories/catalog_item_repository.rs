@@ -25,10 +25,28 @@ pub trait CatalogItemRepository: Send + Sync {
         sku: &str,
     ) -> Result<Option<CatalogItem>, AppError>;
 
+    async fn find_by_skus_batch(
+        &self,
+        tenant_id: Uuid,
+        skus: &[String],
+    ) -> Result<Vec<CatalogItem>, AppError>;
+
     async fn find_by_ids_batch(
         &self,
         tenant_id: Uuid,
         ids: &[Uuid],
+    ) -> Result<Vec<CatalogItem>, AppError>;
+
+    async fn create_batch(
+        &self,
+        tenant_id: Uuid,
+        items: &[CatalogItem],
+    ) -> Result<Vec<CatalogItem>, AppError>;
+
+    async fn update_batch(
+        &self,
+        tenant_id: Uuid,
+        items: &[CatalogItem],
     ) -> Result<Vec<CatalogItem>, AppError>;
 
     async fn search_by_criteria(

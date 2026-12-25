@@ -464,8 +464,11 @@ clientsRoutes.get('/:id/bookings', async (c) => {
   if (!hasFeature(ctx.features, 'bookings')) {
     return c.json({
       success: true,
-      data: [],
-      summary: { total: 0, upcoming: 0, completed: 0, no_show: 0, cancelled: 0 },
+      data: {
+        summary: { total: 0, upcoming: 0, completed: 0, no_show: 0, cancelled: 0 },
+        upcoming: [],
+        recent: [],
+      },
     });
   }
 

@@ -123,7 +123,7 @@ export function OffersView({ user, health }: OffersViewProps) {
         setLoading(false);
       }
     },
-    [page, typeFilter, activeFilter, search, toast],
+    [typeFilter, activeFilter, search, toast],
   );
 
   useEffect(() => {
@@ -131,7 +131,7 @@ export function OffersView({ user, health }: OffersViewProps) {
       void loadOffers(1);
     }, 200);
     return () => clearTimeout(timer);
-  }, [typeFilter, activeFilter, search, loadOffers]);
+  }, [loadOffers]);
 
   const openCreateOrEditDrawer = (existing?: Offer) => {
     formDirtyRef.current = false;

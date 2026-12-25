@@ -4,6 +4,7 @@ import {
   canWriteBookings,
   canWriteEvents,
   forbiddenResponse,
+  hasFeature,
   isTenantAdmin,
 } from '../auth/permissions.js';
 import { bookingsClient } from '../clients/bookingsClient.js';
@@ -24,11 +25,7 @@ import type {
   FilterRule,
 } from '../types/platform.js';
 
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function isValidUuid(value: string): boolean {
-  return UUID_REGEX.test(value);
-}
+import { isValidUuid } from '../utils/validation.js';
 
 async function releaseEventSlotWithRetry(
   eventId: string,
@@ -118,18 +115,21 @@ async function enrichBookings(
   if (bookings.length === 0) return [];
 
   const uniqueClientIds = Array.from(new Set(bookings.map((b) => b.client_id)));
+  const crmEnabled = hasFeature(ctx?.features, 'crm');
+  const eventsEnabled = hasFeature(ctx?.features, 'events');
+
   const [clientsList, calendars] = await Promise.all([
-    Promise.all(
-      uniqueClientIds.map((id) =>
-        crmClient.getClient(id, ctx).catch((): Client | null => null),
-      ),
-    ),
-    eventsClient.listCalendars(ctx).catch((): Calendar[] => []),
+    crmEnabled && uniqueClientIds.length > 0
+      ? crmClient.findByIds(uniqueClientIds, ctx).catch((): Client[] => [])
+      : Promise.resolve([] as Client[]),
+    eventsEnabled
+      ? eventsClient.listCalendars(ctx).catch((): Calendar[] => [])
+      : Promise.resolve([] as Calendar[]),
   ]);
 
   const clientMap = new Map<string, Client>();
   for (const c of clientsList) {
-    if (c) clientMap.set(c.id, c);
+    clientMap.set(c.id, c);
   }
   const calendarMap = new Map<string, Calendar>(calendars.map((cal) => [cal.id, cal]));
 

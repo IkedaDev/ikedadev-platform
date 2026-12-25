@@ -73,6 +73,16 @@ export function sanitizeImageUrl(raw?: string | null): string | null {
 }
 
 /**
+ * Validates and sanitizes an external link URL (e.g. payment gateway checkout URL or media asset URL)
+ * before rendering in `<a href={...}>`.
+ * Allows `https:` always, and `http:` only in local dev or on localhost/127.0.0.1.
+ * Rejects `javascript:`, `data:`, `vbscript:`, protocol-relative `//...`, and control characters.
+ */
+export function sanitizeExternalHref(raw?: string | null): string | null {
+  return sanitizeImageUrl(raw);
+}
+
+/**
  * Validates that a redirect URL (e.g. post-logout IdP URL) uses an explicit
  * `https:` or `http:` scheme before assigning `window.location.href`.
  */

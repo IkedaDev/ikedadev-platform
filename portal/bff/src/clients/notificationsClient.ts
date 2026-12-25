@@ -12,13 +12,20 @@ export function getNotificationsBaseUrl(): string | undefined {
   return config.NOTIFICATIONS_API_URL ?? config.EMAIL_API_URL;
 }
 
+let cachedClient: ServiceHttpClient | null = null;
+let cachedBaseUrl: string | undefined;
+
 function getHttpClient(): ServiceHttpClient | null {
   const baseUrl = getNotificationsBaseUrl();
   if (!baseUrl) return null;
-  return new ServiceHttpClient({
-    serviceName: 'notifications-api',
-    baseUrl,
-  });
+  if (!cachedClient || cachedBaseUrl !== baseUrl) {
+    cachedBaseUrl = baseUrl;
+    cachedClient = new ServiceHttpClient({
+      serviceName: 'notifications-api',
+      baseUrl,
+    });
+  }
+  return cachedClient;
 }
 
 function requireClient(): ServiceHttpClient {
@@ -138,14 +145,6 @@ export const notificationsClient = {
       'POST',
       '/v1/deliveries/search',
       { body: criteria, ctx },
-    );
-  },
-
-  getDelivery(id: string, ctx?: RequestContext): Promise<EmailDelivery> {
-    return requireClient().requestData<EmailDelivery>(
-      'GET',
-      `/v1/deliveries/${encodeURIComponent(id)}`,
-      { ctx },
     );
   },
 

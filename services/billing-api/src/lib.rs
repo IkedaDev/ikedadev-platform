@@ -12,6 +12,7 @@ pub mod presentation;
 use application::use_cases::payment_use_cases::OutboundWebhookConfig;
 use axum::Router;
 use domain::ports::PaymentGatewayRegistry;
+use ikeda_core::crypto::AesGcmSecretCipher;
 use ikeda_core::error::AppError;
 use ikeda_core::{RouterOptions, SharedAuth};
 use infrastructure::{
@@ -33,11 +34,15 @@ pub async fn run_migrations(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateE
     MIGRATOR.run(pool).await
 }
 
+#[cfg(feature = "dev-auth")]
+const DEV_FALLBACK_ENCRYPTION_KEY: &str = "ikeda-dev-billing-encryption-key-change-in-prod";
+
 /// Runtime configuration for `billing-api` (usable standalone or in `ikeda-monolith`).
 #[derive(Debug, Clone)]
 pub struct Config {
     pub database_url: String,
     pub db_max_connections: u32,
+    pub encryption_key: Option<String>,
     pub mercadopago_api_base_url: Option<String>,
     pub public_webhook_base_url: Option<String>,
     pub outbound_webhook_url: Option<String>,
@@ -59,6 +64,10 @@ impl Config {
             .and_then(|v| v.parse().ok())
             .filter(|&v| v > 0)
             .unwrap_or(10);
+        let encryption_key = std::env::var("BILLING_ENCRYPTION_KEY")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         let mercadopago_api_base_url = std::env::var("MERCADOPAGO_API_BASE_URL")
             .ok()
             .filter(|s| !s.trim().is_empty());
@@ -84,6 +93,7 @@ impl Config {
         Self {
             database_url,
             db_max_connections,
+            encryption_key,
             mercadopago_api_base_url,
             public_webhook_base_url,
             outbound_webhook_url,
@@ -91,6 +101,33 @@ impl Config {
             allow_insecure_http_urls,
             platform_collector_tenant_id,
         }
+    }
+}
+
+fn resolve_encryption_key(cfg: &Config) -> Result<&str, AppError> {
+    if let Some(key) = cfg
+        .encryption_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(key);
+    }
+
+    #[cfg(feature = "dev-auth")]
+    {
+        tracing::warn!(
+            "BILLING_ENCRYPTION_KEY is not set; using dev-auth fallback key (disabled in production builds)"
+        );
+        return Ok(DEV_FALLBACK_ENCRYPTION_KEY);
+    }
+
+    #[cfg(not(feature = "dev-auth"))]
+    {
+        Err(AppError::InternalServerError(
+            "BILLING_ENCRYPTION_KEY is mandatory and must be configured (min 16 characters)"
+                .to_string(),
+        ))
     }
 }
 
@@ -107,6 +144,12 @@ pub fn build_with_pool(
     auth: SharedAuth,
     opts: RouterOptions,
 ) -> Result<Module, AppError> {
+    let effective_key = resolve_encryption_key(cfg)?;
+    let cipher = Arc::new(AesGcmSecretCipher::from_passphrase(
+        effective_key,
+        "BILLING_ENCRYPTION_KEY",
+    )?);
+
     let mut gateways = PaymentGatewayRegistry::new();
     gateways.register(Arc::new(MercadoPagoGateway::new(
         cfg.mercadopago_api_base_url.clone(),
@@ -124,6 +167,7 @@ pub fn build_with_pool(
         Arc::new(SqlxWebhookEventRepository::new(pool.clone())),
         Arc::new(SqlxIdempotencyRepository::new(pool.clone())),
         gateways,
+        cipher,
         auth.api_key_validator,
         cfg.mercadopago_api_base_url.clone(),
         cfg.public_webhook_base_url.clone(),

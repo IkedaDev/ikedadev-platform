@@ -25,6 +25,11 @@ jobs:
       - name: Checkout Source Code
         uses: actions/checkout@v4
 
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
@@ -32,11 +37,11 @@ jobs:
 
       - name: Build Local @ikedadev/sdk
         working-directory: packages/sdk
-        run: npm ci && npm run build
+        run: pnpm install --frozen-lockfile && pnpm build
 
       - name: Install Demo Site Dependencies
         working-directory: examples/demo-site
-        run: npm install
+        run: npm ci
 
       - name: Astro Strict Type Check
         working-directory: examples/demo-site

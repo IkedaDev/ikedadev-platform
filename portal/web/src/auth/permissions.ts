@@ -181,7 +181,11 @@ export function can(user: AuthUser | null | undefined, permission: Permission): 
       return admin;
 
     case 'crm:read':
+      return admin || hasAny(set, ['crm:write', 'crm:read', 'tenant:member', 'staff']);
+
     case 'catalog:read':
+      return admin || hasAny(set, ['catalog:write', 'catalog:read', 'tenant:member', 'staff']);
+
     case 'events:read':
     case 'bookings:read':
       return true;

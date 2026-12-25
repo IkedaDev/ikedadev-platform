@@ -2,6 +2,7 @@ use crate::domain::models::{
     EmailProviderType, EmailSendResult, OutboundEmailMessage, ResolvedEmailProvider,
 };
 use crate::domain::ports::EmailProviderPort;
+use crate::infrastructure::providers::{format_from, truncate_error_for_log};
 use async_trait::async_trait;
 use ikeda_core::error::AppError;
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,7 @@ impl ResendEmailProvider {
     pub fn new(base_url_override: Option<String>) -> Result<Self, AppError> {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(12))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| {
                 AppError::InternalServerError(format!("Failed to build Resend HTTP client: {e}"))
@@ -59,13 +61,6 @@ struct ResendSendResponse {
     id: Option<String>,
 }
 
-fn format_from(email: &str, name: Option<&str>) -> String {
-    match name.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(display) => format!("{display} <{email}>"),
-        None => email.to_string(),
-    }
-}
-
 #[async_trait]
 impl EmailProviderPort for ResendEmailProvider {
     fn provider_type(&self) -> EmailProviderType {
@@ -85,16 +80,7 @@ impl EmailProviderPort for ResendEmailProvider {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| AppError::validation("Resend API key is not configured", []))?;
 
-        let base_url = provider_cfg
-            .config_public
-            .api_base_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&self.default_base_url)
-            .trim_end_matches('/');
-
-        let url = format!("{base_url}/emails");
+        let url = format!("{}/emails", self.default_base_url);
         let payload = ResendSendRequest {
             from: format_from(&message.from_email, message.from_name.as_deref()),
             to: &message.to,
@@ -124,10 +110,15 @@ impl EmailProviderPort for ResendEmailProvider {
         let status = resp.status();
         let body_text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
+            tracing::warn!(
+                status = status.as_u16(),
+                provider = "resend",
+                detail = %truncate_error_for_log(&body_text, 300),
+                "Resend rejected outbound email"
+            );
             return Err(AppError::InternalServerError(format!(
-                "Resend rejected email (HTTP {}): {}",
-                status.as_u16(),
-                truncate_error(&body_text)
+                "Resend rejected email (HTTP {})",
+                status.as_u16()
             )));
         }
 
@@ -136,14 +127,5 @@ impl EmailProviderPort for ResendEmailProvider {
         Ok(EmailSendResult {
             provider_message_id: parsed.id,
         })
-    }
-}
-
-fn truncate_error(s: &str) -> String {
-    let trimmed = s.trim();
-    if trimmed.len() <= 300 {
-        trimmed.to_string()
-    } else {
-        format!("{}...", &trimmed[..300])
     }
 }

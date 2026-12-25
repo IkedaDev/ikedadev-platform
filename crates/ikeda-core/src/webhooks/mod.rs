@@ -20,7 +20,8 @@ pub use scheduler::{
     QStashWebhookSchedulerConfig, WebhookDelayScheduler,
 };
 pub use ssrf::{
-    build_ssrf_safe_client, is_blocked_ip, validate_webhook_events, validate_webhook_target_url,
+    build_ssrf_safe_client, is_blocked_ip, validate_host_dns_not_blocked, validate_webhook_events,
+    validate_webhook_target_url,
 };
 pub use types::{
     validate_cooldown_seconds, WebhookDeliveryResult, WebhookFlushItemResult, WebhookFlushPayload,

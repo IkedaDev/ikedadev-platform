@@ -71,6 +71,15 @@ export function ContentView({ user }: ContentViewProps) {
 
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
 
+  const [debouncedSearch, setDebouncedSearch] = useState(searchQuery);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchQuery);
+    }, 220);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
   const loadArticles = useCallback(async () => {
     setArticlesLoading(true);
     try {
@@ -78,7 +87,7 @@ export function ContentView({ user }: ContentViewProps) {
         page,
         limit: 15,
         status: statusFilter,
-        q: searchQuery.trim() || undefined,
+        q: debouncedSearch.trim() || undefined,
       });
       setArticles(res.data);
       setTotalPages(Math.max(1, res.pagination.total_pages));
@@ -88,7 +97,7 @@ export function ContentView({ user }: ContentViewProps) {
     } finally {
       setArticlesLoading(false);
     }
-  }, [page, statusFilter, searchQuery]);
+  }, [page, statusFilter, debouncedSearch]);
 
   const loadTaxonomy = useCallback(async () => {
     try {

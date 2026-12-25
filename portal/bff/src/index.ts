@@ -23,9 +23,9 @@ import { authRoutes } from './routes/auth.js';
 import { billingRoutes, platformBillingGatewaysRoutes } from './routes/billing.js';
 import { bookingsRoutes } from './routes/bookings.js';
 import { calendarsRoutes } from './routes/calendars.js';
-import { catalogWebhooksRoutes, categoriesRoutes, itemsRoutes } from './routes/catalog.js';
+import { catalogWebhooksRoutes, categoriesRoutes, itemsRoutes } from './routes/catalog/index.js';
 import { clientsRoutes } from './routes/clients.js';
-import { contentRoutes } from './routes/content.js';
+import { contentRoutes } from './routes/content/index.js';
 import { dashboardRoutes } from './routes/dashboard.js';
 import { eventsRoutes } from './routes/events.js';
 import { gatewayWebhooksRoutes } from './routes/gatewayWebhooks.js';
@@ -34,9 +34,9 @@ import { internalBillingWebhookRoutes } from './routes/internalBillingWebhook.js
 import { internalCronRoutes } from './routes/internalCron.js';
 import { mediaRoutes } from './routes/media.js';
 import { notificationsRoutes, platformNotificationsRoutes } from './routes/notifications.js';
-import { offersRoutes } from './routes/offers.js';
+import { offersRoutes } from './routes/offers/index.js';
 import { myPlanRoutes, platformBillingRoutes } from './routes/platformBilling.js';
-import { platformTenantsRoutes } from './routes/platformTenants.js';
+import { platformTenantsRoutes } from './routes/platformTenants/index.js';
 import { publishHooksRoutes } from './routes/publishHooks.js';
 import { qstashWebhooksRoutes } from './routes/qstashWebhooks.js';
 import { publicBrandingRoutes, settingsRoutes } from './routes/settings.js';
@@ -260,6 +260,7 @@ serve(
     console.log(`   CONTENT_API_URL:   ${config.CONTENT_API_URL}`);
     console.log(`   MEDIA_API_URL:     ${config.MEDIA_API_URL}`);
     console.log(`   BILLING_API_URL:       ${config.BILLING_API_URL}`);
+    console.log(`   OFFERS_API_URL:        ${config.OFFERS_API_URL}`);
     console.log(
       `   NOTIFICATIONS_API_URL: ${config.NOTIFICATIONS_API_URL ?? config.EMAIL_API_URL ?? '(disabled / no-op)'}`,
     );

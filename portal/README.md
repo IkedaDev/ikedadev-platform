@@ -1,6 +1,6 @@
 # IkedaDev SaaS Portal (`portal/bff` + `portal/web`)
 
-Portal administrativo multi-tenant promovido como aplicación de primera clase dentro de `ikedadev-platform`. Integra de punta a punta los **9 microservicios en Rust** (`events-api`, `crm-api`, `identity-api`, `catalog-api`, `bookings-api`, `telemetry-api`, `content-api`, `media-api` y `billing-api`) — o su versión **Monolito Modular Lite (`ikeda-monolith`)** — con **Auth Nativo** (Argon2id + RS256 JWKS + Refresh Tokens con rotación en `identity-api`), **Design System Kropy** con personalización dinámica por tenant (`tenants.config`), editor visual **TipTap** para Blog/CMS, Biblioteca de Medios transversal (`media-api`), facturación multi-moneda (`billing-api`), trazabilidad `X-Request-Id` y telemetría/auditoría en tiempo real.
+Portal administrativo multi-tenant promovido como aplicación de primera clase dentro de `ikedadev-platform`. Integra de punta a punta los **11 microservicios en Rust** (`events-api`, `crm-api`, `identity-api`, `catalog-api`, `bookings-api`, `telemetry-api`, `content-api`, `media-api`, `billing-api`, `notifications-api` y `offers-api`) — o su versión **Monolito Modular Lite (`ikeda-monolith`)** — con **Auth Nativo** (Argon2id + RS256 JWKS + Refresh Tokens con rotación en `identity-api`), **Design System Kropy** con personalización dinámica por tenant (`tenants.config`), editor visual **TipTap** para Blog/CMS, Biblioteca de Medios transversal (`media-api`), facturación multi-moneda (`billing-api`), trazabilidad `X-Request-Id` y telemetría/auditoría en tiempo real.
 
 ---
 
@@ -24,8 +24,10 @@ Portal BFF (portal/bff — Hono + Zod + Node 22 :4000)
         ├──► bookings-api  (:8084)  Reservas multi-servicio (snapshots + estados + idempotencia)
         ├──► telemetry-api (:8085)  Eventos append-only (`TRACKING` / `AUDIT`), timeline y métricas (RLS)
         ├──► content-api   (:8086)  Headless CMS (Blog TipTap + Secciones Dinámicas `site_sections` + Galería `gallery`, SSR+SSG, Deploy Hooks, RLS)
-        ├──► media-api     (:8087)  Biblioteca de Medios transversal (Cloudflare R2/BYOS, cuotas, RLS)
-        └──► billing-api   (:8088)  Cobros multi-moneda, planes, suscripciones, plataforma SaaS y webhooks firmados de suspensión (RLS)
+        ├──► media-api         (:8087)  Biblioteca de Medios transversal (Cloudflare R2/BYOS, cuotas, RLS)
+        ├──► billing-api       (:8088)  Cobros multi-moneda, planes, suscripciones, plataforma SaaS y webhooks firmados de suspensión (RLS)
+        ├──► notifications-api (:8089)  Notificaciones por correo (Resend/Postmark/SMTP), plantillas, idempotencia y secretos AES-256-GCM (RLS)
+        └──► offers-api        (:8090)  Promociones, cupones, horarios Happy Hour, evaluación de descuentos, canjes y Deploy Hooks (RLS)
 ```
 
 ---
@@ -45,7 +47,7 @@ Cada tenant almacena su configuración en la columna JSONB `tenants.config` de `
 
 - **Branding:** `displayName`, `logoUrl`, `primaryColor` (`#RRGGBB`), `accentColor`, `themeMode` (`light` | `dark` | `system`).
 - **Regionalización:** `currency` (`CLP`, `USD`, `EUR`, `MXN`, `ARS`, `COP`, `PEN`), `timezone` y `language` (`es`, `en`).
-- **Feature Toggles de Módulos Comerciales (`features`):** `crm`, `catalog`, `events`, `bookings`, `billing`, `telemetry`, `blog`, `site_sections`, `gallery` (opt-in, default `false`), `media` (editables únicamente por `platform:admin`, con fallback retrocompatible desde el flag legacy `content` solo para `blog`/`site_sections`). Bajo el patrón **1 API técnica : N módulos comerciales**, **Blog** (`features.blog`), **Mi Sitio Web** (`features.site_sections`) y **Galería** (`features.gallery`) operan como módulos independientes sobre `content-api` (con acceso compartido al panel de **Deploy Hooks** filtrado por eventos activos). Desactivar un módulo oculta su navegación en `portal/web`, bloquea el acceso en el BFF (`requireFeature` → `403 MODULE_DISABLED`) y en Rust (`ctx.require_feature` → `403 MODULE_DISABLED`) sin borrar datos en DB. Al guardar cambios de `features` desde `PATCH /api/settings`, el BFF refresca inmediatamente el JWT de la sesión activa.
+- **Feature Toggles de Módulos Comerciales (`features`):** `crm`, `catalog`, `events`, `bookings`, `billing`, `notifications`, `offers`, `telemetry`, `blog`, `site_sections`, `gallery` (opt-in, default `false`), `media` (editables únicamente por `platform:admin`, con fallback retrocompatible desde el flag legacy `content` solo para `blog`/`site_sections`). Bajo el patrón **1 API técnica : N módulos comerciales**, **Blog** (`features.blog`), **Mi Sitio Web** (`features.site_sections`) y **Galería** (`features.gallery`) operan como módulos independientes sobre `content-api` (con acceso compartido al panel de **Deploy Hooks** filtrado por eventos activos). Desactivar un módulo oculta su navegación en `portal/web`, bloquea el acceso en el BFF (`requireFeature` → `403 MODULE_DISABLED`) y en Rust (`ctx.require_feature` → `403 MODULE_DISABLED`) sin borrar datos en DB. Al guardar cambios de `features` desde `PATCH /api/settings`, el BFF refresca inmediatamente el JWT de la sesión activa.
 
 ### Endpoints de Configuración y Branding en `portal/bff`
 
@@ -64,8 +66,8 @@ Cada tenant almacena su configuración en la columna JSONB `tenants.config` de `
 - **Rutas exclusivas de plataforma (`platform:admin` only — `403 Forbidden` para `tenant:admin` y `staff`):**
   - `GET/POST /api/platform/tenants/:id/subscription` y `PATCH /api/platform/tenants/:id/subscription/:subId`: gestión de suscripción SaaS del negocio (`TRIALING`, `ACTIVE`, `PAST_DUE`, `SUSPENDED`, `CANCELED`) y ventana de gracia.
   - `GET/POST /api/platform/tenants/:id/billing-webhooks`, `PATCH/DELETE .../billing-webhooks/:webhookId`, `POST .../billing-webhooks/:webhookId/test`: webhooks firmados con HMAC-SHA256 (`X-Ikeda-Signature`, `X-Ikeda-Timestamp`, `X-Ikeda-Event`) completamente separados de los Deploy Hooks de contenido/catálogo para pausar o reactivar la web del tenant de forma no destructiva (`site_action: "suspend" | "warn" | "activate"`).
-- **Puerta abierta hacia futura `email-api` (`portal/bff/src/notifications/subscriptionNotifications.ts`):**
-  - El puerto `SubscriptionNotificationHook` recibe de forma asíncrona y **no bloqueante** eventos de `expiring_soon`, `PAST_DUE`, `SUSPENDED`, `EXPIRED`, `CANCELED` y `reactivated`. Cuando `EMAIL_API_URL` no está configurada, opera como *no-op* seguro; al existir `email-api`, basta enchufar su adaptador sin modificar rutas ni acoplar `billing-api`.
+- **Integración de notificaciones vía `notifications-api` (`portal/bff/src/notifications/subscriptionNotifications.ts`):**
+  - El puerto `SubscriptionNotificationHook` recibe de forma asíncrona y **no bloqueante** eventos de `expiring_soon`, `PAST_DUE`, `SUSPENDED`, `EXPIRED`, `CANCELED` y `reactivated`, enviándolos a través de `notifications-api` (`NOTIFICATIONS_API_URL`) con idempotencia sin acoplar `billing-api`.
 
 ---
 
@@ -86,9 +88,9 @@ La autenticación es 100% nativa en `services/identity-api` (sin Keycloak):
 
 ### Nota sobre `PLATFORM_ADMIN_API_KEY` (Opcional)
 
-El BFF **no utiliza ninguna `TENANT_API_KEY` estática** para tráfico de negocio: todas las llamadas a los 9 microservicios reenvían estrictamente el JWT RS256 del usuario autenticado (`Authorization: Bearer <access_token>`).
+El BFF **no utiliza ninguna `TENANT_API_KEY` estática** para tráfico de negocio: todas las llamadas a los 11 microservicios reenvían estrictamente el JWT RS256 del usuario autenticado (`Authorization: Bearer <access_token>`).
 
-La variable de entorno opcional **`PLATFORM_ADMIN_API_KEY`** se utiliza **exclusivamente** en `portal/bff/src/routes/settings.ts` (lectura/actualización de `tenants.config` en `identity-api` y resolución pública de `GET /api/branding/:slug`), en caso de que un usuario `tenant:admin` no posea el rol `platform:admin` en su JWT. El BFF impone siempre el `tenantId` extraído de la sesión autenticada, por lo que ningún tenant puede leer o modificar la configuración de otro.
+La variable de entorno opcional **`PLATFORM_ADMIN_API_KEY`** se utiliza únicamente para flujos internos autorizados de plataforma (por ejemplo, cron de recordatorios `/internal/cron/notify-expiring` y resolución controlada de branding/webhooks) y jamás se expone en tráfico de usuario estándar. El BFF impone siempre el `tenantId` extraído de la sesión autenticada, por lo que ningún tenant puede leer o modificar la configuración de otro.
 
 ---
 
@@ -107,7 +109,7 @@ Todas las vistas del portal (`DashboardView`, `ClientsView`, `CatalogView`, `Boo
 
 ## Observabilidad, Auditoría y Telemetría
 
-- **Correlación `X-Request-Id` de extremo a extremo:** El BFF reutiliza el `X-Request-Id` entrante o genera un UUID nuevo, lo reenvía en todas las llamadas hacia los 9 microservicios Rust y lo devuelve en la respuesta HTTP para correlacionar trazas en logs y eventos.
+- **Correlación `X-Request-Id` de extremo a extremo:** El BFF reutiliza el `X-Request-Id` entrante o genera un UUID nuevo, lo reenvía en todas las llamadas hacia los 11 microservicios Rust y lo devuelve en la respuesta HTTP para correlacionar trazas en logs y eventos.
 - **Auditoría asíncrona (`AUDIT` fire-and-forget):** Al crear o actualizar clientes (`client.created`, `client.updated`), ítems del catálogo (`catalog.created`, `catalog.updated`), reservas (`booking.created`, `booking.updated`, `booking.cancelled`) o ajustes del negocio, el BFF registra eventos `AUDIT` en `telemetry-api` (`TELEMETRY_API_URL`) de forma asíncrona sin bloquear la operación principal.
 - **Endpoints BFF `/api/telemetry/*`:**
   - `POST /api/telemetry/track`: recibe lotes de eventos `TRACKING` desde el frontend y los envía a `POST /v1/events/batch`.
@@ -128,7 +130,7 @@ Desde la raíz del monorepo (`ikedadev-platform/`):
 # Opción A — Modo Lite (Monolito Modular < 1 GB RAM: Postgres 17 + ikeda-monolith + portal-bff)
 docker compose -f docker-compose.lite.yml up -d --build
 
-# Opción B — Stack Microservicios completo: PostgreSQL 17 + 9 microservicios Rust
+# Opción B — Stack Microservicios completo: PostgreSQL 17 + 11 microservicios Rust
 docker compose --profile full up -d --build
 
 # Opcional: sumar observabilidad local (Loki :3100 + Promtail + Grafana :3000)
@@ -137,7 +139,7 @@ docker compose --profile full --profile observability up -d --build
 
 Verifica los endpoints:
 - JWKS Nativo (Microservicios): `http://localhost:8082/.well-known/jwks.json` (o `http://localhost:8080/identity/.well-known/jwks.json` en modo Lite)
-- Microservicios Rust: `http://localhost:8080/health` .. `8088/health` (o `http://localhost:8080/ready` en modo Lite)
+- Microservicios Rust: `http://localhost:8080/health` .. `8090/health` (o `http://localhost:8080/ready` en modo Lite)
 
 ### 2. Configurar e instalar `portal/bff` y `portal/web`
 
@@ -212,4 +214,4 @@ cd portal/web && npx tsc --noEmit && npm run build
   - **Build output directory:** `dist`
   - **Environment variable:** `VITE_BFF_URL` apuntando al dominio público del BFF (ej. `https://platform-bff.ikedadev.com`).
 
-Consulta [`docs/hosting-k3s-argocd.md`](../docs/hosting-k3s-argocd.md) para la guía operativa completa de infraestructura K3s + ArgoCD, variables de entorno y `CronJob` de facturación SaaS.
+Consulta [`docs/hosting-k3s-argocd.md`](../docs/hosting-k3s-argocd.md) para la guía operativa completa de infraestructura K3s + ArgoCD, variables de entorno y el workflow de cron de facturación SaaS (`.github/workflows/platform-billing-cron.yml`).

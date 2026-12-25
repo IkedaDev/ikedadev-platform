@@ -144,7 +144,17 @@ pub trait IdempotencyRepository: Send + Sync {
         idempotency_key: &str,
     ) -> Result<Option<Uuid>, AppError>;
 
-    async fn record(
+    /// Atomically reserves `(tenant_id, idempotency_key)` for `delivery_id` before sending.
+    /// Returns `Ok(true)` if reserved by this caller, or `Ok(false)` if already claimed.
+    async fn try_reserve(
+        &self,
+        tenant_id: Uuid,
+        idempotency_key: &str,
+        delivery_id: Uuid,
+    ) -> Result<bool, AppError>;
+
+    /// Releases a previously reserved key if outbound delivery failed before acceptance.
+    async fn release(
         &self,
         tenant_id: Uuid,
         idempotency_key: &str,
