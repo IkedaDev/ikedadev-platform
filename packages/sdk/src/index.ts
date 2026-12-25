@@ -47,6 +47,7 @@ export { EventsModule } from './modules/events.js';
 export { CrmModule } from './modules/crm.js';
 export { BookingsModule } from './modules/bookings.js';
 export { MediaModule } from './modules/media.js';
+export { NotificationsModule } from './modules/notifications.js';
 export { OffersModule } from './modules/offers.js';
 export { BillingModule } from './modules/billing.js';
 
@@ -227,6 +228,7 @@ export type {
 } from './types/customer-auth.js';
 
 export type {
+  BillingInterval,
   BillingSummary,
   CreateCheckoutPayload,
   CreateInvoicePayload,
@@ -242,4 +244,16 @@ export type {
   PaymentTransaction,
   PaymentTransactionStatus,
   RefundStatus,
+  Subscription,
+  SubscriptionPlan,
+  SubscriptionStatus,
 } from './types/billing.js';
+
+export type {
+  DeliveryStatus,
+  EmailDelivery,
+  EmailProviderType,
+  NotificationChannel,
+  NotificationScope,
+  SendEmailPayload,
+} from './types/notifications.js';

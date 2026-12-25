@@ -7,6 +7,8 @@ import type {
   GetBillingSummaryParams,
   Invoice,
   PaymentTransaction,
+  Subscription,
+  SubscriptionPlan,
 } from '../types/billing.js';
 import type { Criteria, PaginatedResult, RequestOptions } from '../types/core.js';
 
@@ -133,5 +135,51 @@ export class BillingModule {
       options,
     });
     return res.data;
+  }
+
+  /**
+   * Lists recurring subscription plans configured by the tenant (`GET /v1/plans`).
+   */
+  public async listPlans(options?: RequestOptions): Promise<SubscriptionPlan[]> {
+    const res = await this.http.requestData<SubscriptionPlan[]>({
+      service: 'billing',
+      method: 'GET',
+      path: '/v1/plans',
+      options,
+    });
+    return res.data;
+  }
+
+  /**
+   * Retrieves a single customer subscription by UUID (`GET /v1/subscriptions/{id}`).
+   */
+  public async getSubscription(
+    subscriptionId: string,
+    options?: RequestOptions,
+  ): Promise<Subscription> {
+    const id = assertUuid(subscriptionId, 'subscriptionId');
+    const res = await this.http.requestData<Subscription>({
+      service: 'billing',
+      method: 'GET',
+      path: `/v1/subscriptions/${id}`,
+      options,
+    });
+    return res.data;
+  }
+
+  /**
+   * Searches customer subscriptions using dynamic `Criteria` (`POST /v1/subscriptions/search`).
+   */
+  public async searchSubscriptions(
+    input?: Criteria | CriteriaBuilder,
+    options?: RequestOptions,
+  ): Promise<PaginatedResult<Subscription>> {
+    return this.http.requestPaginated<Subscription>({
+      service: 'billing',
+      method: 'POST',
+      path: '/v1/subscriptions/search',
+      body: resolveCriteria(input),
+      options,
+    });
   }
 }

@@ -163,3 +163,64 @@ export interface GetBillingSummaryParams {
   /** Calendar month in `YYYY-MM` format (defaults to current UTC month on server). */
   period?: string;
 }
+
+export type BillingInterval = 'DAY' | 'WEEK' | 'MONTH' | 'YEAR';
+
+export type SubscriptionStatus =
+  | 'TRIALING'
+  | 'ACTIVE'
+  | 'PAST_DUE'
+  | 'PAUSED'
+  | 'CANCELED'
+  | 'EXPIRED';
+
+export interface SubscriptionPlan {
+  id: string;
+  tenant_id: string;
+  catalog_item_id: string | null;
+  code: string;
+  name: string;
+  description: string | null;
+  billing_interval: BillingInterval;
+  interval_count: number;
+  trial_days: number;
+  grace_period_days: number;
+  amount: number;
+  currency: string;
+  minor_unit_decimals: number;
+  tax_rate_bps: number;
+  tax_included: boolean;
+  is_active: boolean;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+export interface Subscription {
+  id: string;
+  tenant_id: string;
+  subscription_code: string;
+  plan_id: string;
+  client_id: string;
+  gateway_provider: GatewayProvider;
+  external_subscription_id: string | null;
+  status: SubscriptionStatus;
+  amount_snapshot: number;
+  discount_amount_snapshot: number;
+  currency: string;
+  minor_unit_decimals: number;
+  tax_rate_bps: number;
+  tax_included: boolean;
+  applied_offer_id: string | null;
+  current_period_start: string;
+  current_period_end: string;
+  grace_period_ends_at: string | null;
+  cancel_at_period_end: boolean;
+  canceled_at: string | null;
+  paused_at: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}

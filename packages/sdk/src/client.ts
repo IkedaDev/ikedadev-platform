@@ -15,6 +15,7 @@ import { CustomerAuthModule } from './modules/customer-auth.js';
 import { EventsModule } from './modules/events.js';
 import { IdentityModule } from './modules/identity.js';
 import { MediaModule } from './modules/media.js';
+import { NotificationsModule } from './modules/notifications.js';
 import { OffersModule } from './modules/offers.js';
 import type { GetSiteStatusOptions, SiteStatusResult } from './types/identity.js';
 
@@ -36,6 +37,7 @@ export class IkedaClient {
   public readonly crm: CrmModule;
   public readonly bookings: BookingsModule;
   public readonly media: MediaModule;
+  public readonly notifications: NotificationsModule;
   public readonly offers: OffersModule;
   public readonly billing: BillingModule;
 
@@ -49,6 +51,7 @@ export class IkedaClient {
     this.crm = new CrmModule(this.http);
     this.bookings = new BookingsModule(this.http);
     this.media = new MediaModule(this.http);
+    this.notifications = new NotificationsModule(this.http);
     this.offers = new OffersModule(this.http);
     this.billing = new BillingModule(this.http);
   }
