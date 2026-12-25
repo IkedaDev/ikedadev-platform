@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
 import { Hono } from 'hono';
-import { itemsRoutes } from './routes/catalog.js';
+import { itemsRoutes } from './routes/catalog/index.js';
 import { clientsRoutes } from './routes/clients.js';
 import { telemetryClient } from './clients/telemetryClient.js';
 

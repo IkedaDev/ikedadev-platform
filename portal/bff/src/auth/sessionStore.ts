@@ -181,8 +181,23 @@ export async function createSession(
   return session;
 }
 
-export async function forceRefreshSession(
+function runDeduplicatedSessionRefresh(session: BffSession): Promise<BffSession | null> {
+  const existing = inflightRefreshes.get(session.id);
+  if (existing) {
+    return existing;
+  }
+  const promise = refreshSessionTokens(session).finally(() => {
+    if (inflightRefreshes.get(session.id) === promise) {
+      inflightRefreshes.delete(session.id);
+    }
+  });
+  inflightRefreshes.set(session.id, promise);
+  return promise;
+}
+
+async function forceRefreshSessionCore(
   sessionId: string | undefined,
+  options: { swallowErrors: boolean },
 ): Promise<BffSession | null> {
   if (!sessionId) return null;
   const session = await activeStore.get(sessionId);
@@ -191,15 +206,26 @@ export async function forceRefreshSession(
     await activeStore.delete(sessionId);
     return null;
   }
-  const existing = inflightRefreshes.get(session.id);
-  if (existing) {
-    return existing;
+  if (!session.refreshToken) {
+    await activeStore.delete(sessionId);
+    return null;
   }
-  const promise = refreshSessionTokens(session).finally(() => {
-    inflightRefreshes.delete(session.id);
-  });
-  inflightRefreshes.set(session.id, promise);
-  return promise;
+
+  const inflight = runDeduplicatedSessionRefresh(session);
+  if (!options.swallowErrors) {
+    return inflight;
+  }
+  try {
+    return await inflight;
+  } catch {
+    return null;
+  }
+}
+
+export async function forceRefreshSession(
+  sessionId: string | undefined,
+): Promise<BffSession | null> {
+  return forceRefreshSessionCore(sessionId, { swallowErrors: false });
 }
 
 export async function refreshSessionTokens(session: BffSession): Promise<BffSession | null> {
@@ -311,17 +337,7 @@ export async function getValidSession(sessionId: string | undefined): Promise<Bf
 
   // Refresh proactively if access token expires in less than 30 seconds (deduplicated per session)
   if (now >= session.expiresAt - 30_000) {
-    const existingRefresh = inflightRefreshes.get(sessionId);
-    if (existingRefresh) {
-      return existingRefresh;
-    }
-    const refreshPromise = refreshSessionTokens(session).finally(() => {
-      if (inflightRefreshes.get(sessionId) === refreshPromise) {
-        inflightRefreshes.delete(sessionId);
-      }
-    });
-    inflightRefreshes.set(sessionId, refreshPromise);
-    return refreshPromise;
+    return runDeduplicatedSessionRefresh(session);
   }
 
   return session;
@@ -460,21 +476,5 @@ export async function clearSessionViewAs(
 export async function forceRefreshSessionById(
   sessionId: string | undefined,
 ): Promise<BffSession | null> {
-  if (!sessionId) return null;
-  const session = await activeStore.get(sessionId);
-  if (!session || !session.refreshToken) return null;
-
-  let inflight = inflightRefreshes.get(sessionId);
-  if (!inflight) {
-    inflight = refreshSessionTokens(session).finally(() => {
-      inflightRefreshes.delete(sessionId);
-    });
-    inflightRefreshes.set(sessionId, inflight);
-  }
-
-  try {
-    return await inflight;
-  } catch {
-    return null;
-  }
+  return forceRefreshSessionCore(sessionId, { swallowErrors: true });
 }
