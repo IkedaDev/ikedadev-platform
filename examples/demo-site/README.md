@@ -1,95 +1,74 @@
-# Kōan Studio — Sitio Showcase (`examples/demo-site`)
+# Kōan Studio — Sitio Showcase Oficial (`examples/demo-site`)
 
-Sitio web de referencia construido con **Astro 5 (SSG + SSR en Cloudflare Pages)** y **`@ikedadev/sdk`** que demuestra todas las capacidades de `ikedadev-platform` para el negocio ficticio híbrido **Kōan Studio — Bienestar, Terapias & Tienda Botánica** (`slug: demo-showcase`).
+Sitio web de referencia construido con **Astro 5 (SSG + SSR en Cloudflare Pages)** y **100% `@ikedadev/sdk`** (cero `fetch()` directos a microservicios de la plataforma) para el negocio híbrido **Kōan Studio — Bienestar, Terapias & Tienda Botánica** (`slug: demo-showcase`).
 
 ## Capacidades demostradas
 
-- **Landing editable (SSG):** consume `site_sections` (`hero`, `about`, `highlights`, `cta`, `contact`) de `content-api` con `ETag`/`304`.
-- **Blog + Vista Previa de Borrador:** `/blog`, `/blog/[slug]` (SSG con SEO y `content_html` sanitizado) y `/preview?token=...` (SSR con `Cache-Control: no-store` y `noindex, nofollow`).
-- **Galería Fotográfica (`/galeria`):** consume `GET /v1/galleries?status=PUBLISHED&include_items=true` con degradación elegante ante `403 MODULE_DISABLED`.
-- **Catálogo Híbrido (`/servicios`, `/productos`, `/productos/[id]`):** Servicios agendables, Productos con variantes y Pack/Bundle en CLP.
-- **Agenda y Reservas en Vivo (`/reservar`):**
-  - `GET /api/schedule?from=...&to=...&duration=...` (SSR, **cero PII**, validación Zod máx. 14 días).
-  - `POST /api/bookings` (SSR, validación Zod + honeypot anti-bot + `Idempotency-Key`, crea/reutiliza cliente en `crm-api`, bloque en `events-api` y reserva en `bookings-api`).
-- **Suspensión Automática (`Layout.astro` + `404.astro`):** consulta `getAstroSiteStatus()` en build/SSR y muestra pantalla limpia de sitio fuera de servicio (`noindex, nofollow`) sin romper el build (`getStaticPaths()` devuelve `[]`).
+- **Diseño & SEO dinámicos (`site_settings`):** consume `client.content.getSiteSettings()` sanitizando colores hex, `theme_preset` por allowlist y URLs `https://`.
+- **Landing editable (`site_sections`) + Blog + Galería + Catálogo Híbrido:** `content-api`, `catalog-api` y `media-api` con `ETag`/`304` y degradación elegante ante `403 MODULE_DISABLED`.
+- **Ofertas y Cupones (`offers-api`):** promociones públicas activas en portada + cupón aplicable en vivo en `/reservar` vía `POST /api/offers/quote`.
+- **Agenda y Reservas en Vivo (`events-api` + `bookings-api` + `crm-api`):**
+  - `GET /api/schedule` (cero PII, validación Zod máx. 14 días).
+  - `POST /api/bookings` (honeypot + `Idempotency-Key`; si el visitante inició sesión B2C, prellena sus datos y vincula automáticamente su `crm_client_id` verificado).
+- **Acceso de Clientes B2C Dinámico (`customer_auth`):**
+  - `/login`, `/register` y `/auth/callback/[provider]` conducidos 100% por `ikeda.customerAuth.getPublicConfig(slug)`.
+  - Contraseña, autorregistro condicional, código OTP en 2 pasos (enviado vía `ikeda.notifications.sendEmail` con fallback seguro solo en consola del servidor en dev local), recuperación de contraseña, verificación de correo y Login Social extensible (**Google**, **Facebook**).
+  - Sesiones exclusivamente en cookies `HttpOnly; SameSite=Lax` con auto-refresh y resguardo Anti-Account Takeover al vincular `crm_client_id`.
+- **Portal "Mi Cuenta" (`/mi-cuenta` y `/mi-cuenta/comprobante/[id]`):**
+  - **Perfil:** edición de nombre (`updateMe`), métodos vinculados, cierre de sesión (`logout`) y eliminación de cuenta con confirmación.
+  - **Mis Reservas:** filtradas server-side por `crm_client_id` verificado, con enlace directo a su factura.
+  - **Mis Membresías:** suscripciones activas vía `ikeda.billing.searchSubscriptions`.
+  - **Mis Facturas y Pagos:** resumen multi-moneda (sin mezclar divisas), barra de progreso en `PARTIALLY_PAID`, historial de abonos (`listInvoicePayments`), acción *"Pagar saldo"* (`https://` + `checkout_amount === amount_due` o checkout `GATEWAY`, jamás `MANUAL`) y **Comprobante imprimible** (`window.print()` + `@media print`) con desglose Neto / IVA / Total y pie legal.
 
 ---
 
-## 1. Sembrar el Tenant Demo (`demo-showcase`)
+## Levantar en 2 Comandos (Auto-Seed en Docker Compose)
 
-### Opción A — Automático con Docker Compose (Local Dev)
-Al levantar un volumen limpio de `docker-compose.yml` o `docker-compose.lite.yml`, PostgreSQL ejecuta automáticamente `scripts/seed-demo-tenant.sh` (`02_seed_demo_tenant.sh`), igual que `seed-anami-masoterapia.sh`.
-
-Si ya tienes el contenedor corriendo y quieres aplicarlo manualmente sin borrar datos:
+### 1. Levantar el backend + auto-seed completo
+Al iniciar `docker-compose.lite.yml`, el servicio one-shot `demo-seed` espera a `ikeda-monolith`, siembra todos los módulos de `demo-showcase` de forma idempotente y sincroniza automáticamente `examples/demo-site/.env` (reutilizando `IKEDA_API_KEY` si ya es válida):
 
 ```bash
-docker exec -i ikedadev-lite-postgres sh < scripts/seed-demo-tenant.sh
+docker compose -f docker-compose.lite.yml up -d --build
 ```
 
-Credenciales locales generadas por `seed-demo-tenant.sh`:
-- **Portal Web (`demo-showcase`):** `admin@koanstudio.cl` / `Admin123!`
-- **Variables para `examples/demo-site/.env`:**
-  - `IKEDA_API_URL=http://localhost:8080`
-  - `IKEDA_API_KEY=ik_dev_koan_demo_site_local_2026`
-  - `IKEDA_TENANT_ID=a1b2c3d4-0001-4000-8000-000000000001`
-  - `IKEDA_CALENDAR_ID=a1b2c3d4-0002-4000-8000-000000000001`
+*(En modo microservicios completo: `docker compose --profile apis up -d --build`.)*
 
-### Opción B — Vía API HTTP (QA / Neon / Entornos Remotos)
-Con `ikeda-monolith` corriendo y las migraciones aplicadas (incluyendo `20261217000001_create_galleries.sql`), ejecuta el script HTTP idempotente desde la raíz del monorepo:
-
+### 2. Abrir `examples/demo-site`
 ```bash
-IKEDA_API_URL=http://localhost:8080 \
-PLATFORM_ADMIN_API_KEY=<TU_PLATFORM_ADMIN_API_KEY> \
-npx tsx scripts/seed-demo-tenant.ts
-```
-
-Al finalizar, el script imprimirá las variables listas para pegar en `examples/demo-site/.env` y una URL temporal `/preview?token=...` para probar el artículo borrador.
-
----
-
-## 2. Levantar el Sitio Localmente
-
-```bash
-cd packages/sdk && npm run build
-cd ../../examples/demo-site
-cp .env.example .env
-# (Opcional) Pega IKEDA_API_URL, IKEDA_API_KEY, IKEDA_TENANT_ID e IKEDA_CALENDAR_ID en .env
+cd examples/demo-site
 npm install
 npm run dev
 ```
 
-> **Modo fallback local:** Si dejas `IKEDA_API_KEY` vacía en local, el sitio compila y renderiza con datos tipados de demostración para desarrollo rápido.
+Abre **http://localhost:4321**.
 
 ---
 
-## 3. Validación y Build de Producción
+## Credenciales y Datos Demo Sembrados
 
-```bash
-cd examples/demo-site
-npm run check   # astro check (TypeScript estricto)
-npm test        # vitest (URLs, formato CLP, agenda cero-PII, estado suspendido)
-npm run build   # SSG + Cloudflare Pages worker
-```
-
----
-
-## 4. Despliegue en Cloudflare Pages
-
-1. Conecta el repositorio en Cloudflare Pages con **Root directory:** `examples/demo-site` y **Build command:** `npm run build` (**Output:** `dist`).
-2. Configura las variables de entorno **solo en servidor/build** (jamás `PUBLIC_*`):
-   - `IKEDA_API_URL`
-   - `IKEDA_API_KEY`
-   - `IKEDA_TENANT_ID`
-   - `IKEDA_CALENDAR_ID`
-3. Crea un **Deploy Hook** en Cloudflare Pages y regístralo en:
-   - `content-api` (`/v1/webhooks`) para reconstruir al publicar artículos, secciones o galerías.
-   - `identity-api` (`tenant_webhooks`, modo `DEBOUNCED >= 70s`, eventos `tenant.status.updated` y `tenant.features.updated`) para activar/desactivar la pantalla de suspensión automáticamente.
+- **Cliente B2C Demo (`/login` → `/mi-cuenta`):**
+  - Correo: `cliente@koanstudio.demo`
+  - Contraseña: `KoanCliente2026!`
+  - Incluye: 1 reserva agendada, 1 membresía mensual activa y 3 facturas (`PAID`, `PARTIALLY_PAID` con abono inicial y `OPEN` vinculada a la reserva).
+- **Cupón Demo (`/reservar`):** `BIENVENIDA10` (10% OFF).
+- **Admin Portal Web (`portal/web` → `demo-showcase`):** `admin@koanstudio.cl` / `Admin123!`.
 
 ---
 
-## 5. Checklist de Pruebas End-to-End
+## Configurar Login Social (Google / Facebook)
 
-1. **Edición de secciones:** Entra a `portal/web` → **Mi Sitio Web** → edita `hero` o `about` → publica y dispara el Deploy Hook (o recarga en dev).
-2. **Vista previa de borrador:** Abre la URL `/preview?token=...` generada por el seed (o desde **Blog** en `portal/web`) y verifica `Cache-Control: no-store`.
-3. **Reserva real:** Entra a `/reservar`, elige un servicio, selecciona un bloque libre y envía el formulario; verifica el código de reserva y que el bloque aparezca ocupado al recargar (y en `portal/web` → **Agenda y Reservas**).
-4. **Suspensión automática:** Suspende `demo-showcase` desde **Negocios** (`platform:admin`); al reconstruir el sitio, `Layout.astro` y `404.astro` mostrarán la pantalla de suspensión con `noindex, nofollow`.
+1. Ingresa a `portal/web` como `admin@koanstudio.cl` y abre **Acceso Clientes**.
+2. En **Orígenes de redirección permitidos**, verifica que esté incluido `http://localhost:4321` (o tu dominio productivo).
+3. Activa **Google** y/o **Facebook** ingresando su `Client ID` y `Client Secret` (se cifran AES-256-GCM en `identity-api`).
+4. Configura en Google Cloud Console / Meta Developers el callback:
+   - `http://localhost:4321/auth/callback/google`
+   - `http://localhost:4321/auth/callback/facebook`
+5. Al recargar `/login`, los botones sociales aparecerán automáticamente sin desplegar código nuevo.
+
+---
+
+## Seguridad Zero-Leak
+
+- `IKEDA_API_KEY` y `IKEDA_API_URL` permanecen estrictamente server-side (nunca con prefijo `PUBLIC_`).
+- Los tokens de sesión B2C se almacenan únicamente en cookies `HttpOnly; SameSite=Lax` (`Secure` fuera de dev local).
+- Todo acceso a reservas, membresías, facturas y comprobantes verifica server-side el `crm_client_id` del cliente autenticado (Anti-IDOR).

@@ -1,0 +1,520 @@
+---
+export const prerender = false;
+
+import type { SubscriptionPlan } from '@ikedadev/sdk';
+import Layout from '../layouts/Layout.astro';
+import {
+  computeInvoiceBreakdown,
+  formatMoney,
+  getBookingStatusMeta,
+  getInvoiceStatusMeta,
+  getPaymentSourceLabel,
+  getPaymentStatusLabel,
+  getSubscriptionStatusMeta,
+  summarizeCustomerInvoices,
+} from '../lib/billing';
+import {
+  getOAuthProviderLabel,
+  resolveCustomerSession,
+} from '../lib/customer-session';
+import {
+  getIkedaClient,
+  listCustomerBookings,
+  listCustomerInvoicesWithPayments,
+  listCustomerSubscriptions,
+} from '../lib/ikeda';
+
+Astro.response.headers.set('Cache-Control', 'no-store');
+
+const client = getIkedaClient();
+const session = await resolveCustomerSession(Astro.cookies, Astro.url, client);
+if (!session) {
+  return Astro.redirect('/login', 302);
+}
+
+const { customer } = session;
+const crmClientId = customer.crm_client_id;
+
+const [bookings, subscriptionsResult, invoicesWithPayments] = crmClientId
+  ? await Promise.all([
+      listCustomerBookings(crmClientId),
+      listCustomerSubscriptions(crmClientId),
+      listCustomerInvoicesWithPayments(crmClientId),
+    ])
+  : [[], { subscriptions: [], plansById: {} as Record<string, SubscriptionPlan> }, []];
+
+const invoices = invoicesWithPayments.map((entry) => entry.invoice);
+const invoiceByBookingId = new Map<string, string>();
+for (const inv of invoices) {
+  if (inv.booking_id) {
+    invoiceByBookingId.set(inv.booking_id, inv.id);
+  }
+}
+
+const currencySummary = summarizeCustomerInvoices(invoices);
+const paymentParam = Astro.url.searchParams.get('payment');
+
+function formatDate(iso: string | null): string {
+  if (!iso) return '—';
+  try {
+    return new Intl.DateTimeFormat('es-CL', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+      timeZone: 'America/Santiago',
+    }).format(new Date(iso));
+  } catch {
+    return iso;
+  }
+}
+---
+
+<Layout title="Mi Cuenta | Kōan Studio" activePath="/mi-cuenta" noindex={true}>
+  <section class="section">
+    <div class="container form-stack" style="gap: 28px;">
+      <div class="row-between">
+        <div>
+          <span class="eyebrow">Portal del Cliente</span>
+          <h1 class="h1" style="margin-bottom: 4px;">
+            Hola, {customer.full_name || customer.email}
+          </h1>
+          <p class="card-desc">{customer.email}</p>
+        </div>
+        <div class="row-gap">
+          <a class="btn btn-primary" href="/reservar">Nueva reserva</a>
+          <button type="button" id="logout-btn" class="btn btn-secondary">Cerrar sesión</button>
+        </div>
+      </div>
+
+      {paymentParam === 'success' && (
+        <div class="alert alert-success">
+          ¡Gracias! Recibimos tu pago en línea. El estado de tu factura se actualizará en breve.
+        </div>
+      )}
+      {paymentParam === 'pending' && (
+        <div class="alert">
+          Tu pago se encuentra pendiente de confirmación por la pasarela.
+        </div>
+      )}
+      {paymentParam === 'failure' && (
+        <div class="alert alert-error">
+          El pago no fue completado. Puedes intentarlo nuevamente desde la sección Mis Facturas.
+        </div>
+      )}
+
+      {!crmClientId && (
+        <div class="alert">
+          Tu cuenta aún no está vinculada a un historial previo de cliente. Si ya tenías reservas con este correo, verifica tu dirección para enlazar tu historial de forma segura.
+        </div>
+      )}
+
+      {/* Anchor navigation */}
+      <nav class="tab-bar" aria-label="Secciones de Mi Cuenta">
+        <a class="tab-btn is-active" href="#facturas">Mis Facturas y Pagos ({invoices.length})</a>
+        <a class="tab-btn" href="#reservas">Mis Reservas ({bookings.length})</a>
+        <a class="tab-btn" href="#membresias">Mis Membresías ({subscriptionsResult.subscriptions.length})</a>
+        <a class="tab-btn" href="#perfil">Perfil y Seguridad</a>
+      </nav>
+
+      {/* 1. MIS FACTURAS Y PAGOS */}
+      <section id="facturas" class="form-stack" style="gap: 18px;">
+        <div>
+          <span class="eyebrow">Facturación y Abonos</span>
+          <h2 class="h2">Mis Facturas y Pagos</h2>
+        </div>
+
+        {currencySummary.length > 0 && (
+          <div class="grid-3">
+            {currencySummary.map((row) => (
+              <div class="card">
+                <div class="card-body">
+                  <span class="eyebrow">Resumen {row.currency}</span>
+                  <div class="kpi-row">
+                    <span>Total pagado</span>
+                    <strong>{formatMoney(row.totalPaid, row.currency, row.minorUnitDecimals)}</strong>
+                  </div>
+                  <div class="kpi-row">
+                    <span>Saldo pendiente</span>
+                    <strong style="color: var(--danger);">
+                      {formatMoney(row.totalPending, row.currency, row.minorUnitDecimals)}
+                    </strong>
+                  </div>
+                  <p class="card-desc">
+                    {row.openCount} abiertas · {row.partiallyPaidCount} parciales · {row.paidCount} pagadas
+                  </p>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div id="checkout-feedback" role="status"></div>
+
+        {invoicesWithPayments.length === 0 ? (
+          <div class="card">
+            <div class="card-body">
+              <p class="card-desc">Aún no tienes facturas emitidas asociadas a tu cuenta.</p>
+            </div>
+          </div>
+        ) : (
+          <div class="form-stack" style="gap: 16px;">
+            {invoicesWithPayments.map(({ invoice, payments }) => {
+              const bd = computeInvoiceBreakdown(invoice);
+              const badge = getInvoiceStatusMeta(invoice.status);
+              const canPay =
+                (invoice.status === 'OPEN' || invoice.status === 'PARTIALLY_PAID') && bd.amountDue > 0;
+              return (
+                <article class="card" id={`invoice-${invoice.id}`}>
+                  <div class="card-body form-stack">
+                    <div class="row-between">
+                      <div>
+                        <span class="sku-meta">{invoice.invoice_number}</span>
+                        <h3 class="card-title" style="margin-top: 2px;">
+                          {invoice.items[0]?.description_snapshot || 'Factura de servicios'}
+                          {invoice.items.length > 1 ? ` (+${invoice.items.length - 1} más)` : ''}
+                        </h3>
+                        <p class="card-desc">
+                          Emitida: {formatDate(invoice.created_at)}
+                          {invoice.due_at ? ` · Vence: ${formatDate(invoice.due_at)}` : ''}
+                        </p>
+                      </div>
+                      <div style="text-align: right;">
+                        <span class={`badge ${badge.tone}`}>{badge.label}</span>
+                        <div class="price" style="margin-top: 6px;">
+                          {formatMoney(bd.grossTotal, invoice.currency, invoice.minor_unit_decimals)}
+                        </div>
+                      </div>
+                    </div>
+
+                    {(invoice.status === 'PARTIALLY_PAID' || (bd.amountPaid > 0 && bd.amountDue > 0)) && (
+                      <div class="progress-block">
+                        <div class="row-between" style="font-size: 0.86rem;">
+                          <span>
+                            Abonado:{' '}
+                            <strong>
+                              {formatMoney(bd.amountPaid, invoice.currency, invoice.minor_unit_decimals)}
+                            </strong>{' '}
+                            ({bd.progressPercent}%)
+                          </span>
+                          <span>
+                            Saldo pendiente:{' '}
+                            <strong style="color: var(--danger);">
+                              {formatMoney(bd.amountDue, invoice.currency, invoice.minor_unit_decimals)}
+                            </strong>
+                          </span>
+                        </div>
+                        <div class="progress-track" role="progressbar" aria-valuenow={bd.progressPercent} aria-valuemin="0" aria-valuemax="100">
+                          <div class="progress-fill" style={`width: ${bd.progressPercent}%;`}></div>
+                        </div>
+                      </div>
+                    )}
+
+                    <div class="row-between" style="font-size: 0.88rem; color: var(--text-muted);">
+                      <span>
+                        Neto: {formatMoney(bd.netTotal, invoice.currency, invoice.minor_unit_decimals)} ·{' '}
+                        IVA: {formatMoney(bd.taxTotal, invoice.currency, invoice.minor_unit_decimals)} ({bd.taxRateSummary})
+                      </span>
+                      <div class="row-gap">
+                        {canPay && (
+                          <button
+                            type="button"
+                            class="btn btn-primary pay-invoice-btn"
+                            data-invoice-id={invoice.id}
+                          >
+                            Pagar saldo ({formatMoney(bd.amountDue, invoice.currency, invoice.minor_unit_decimals)})
+                          </button>
+                        )}
+                        <a
+                          class="btn btn-secondary"
+                          href={`/mi-cuenta/comprobante/${encodeURIComponent(invoice.id)}`}
+                          target="_blank"
+                          rel="noopener"
+                        >
+                          Comprobante imprimible
+                        </a>
+                      </div>
+                    </div>
+
+                    {payments.length > 0 && (
+                      <details class="payments-details">
+                        <summary>Historial de abonos y pagos ({payments.length})</summary>
+                        <div class="table-wrap">
+                          <table class="data-table">
+                            <thead>
+                              <tr>
+                                <th>Fecha</th>
+                                <th>Origen / Método</th>
+                                <th>Referencia</th>
+                                <th>Estado</th>
+                                <th style="text-align: right;">Monto</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {payments.map((tx) => (
+                                <tr>
+                                  <td>{formatDate(tx.processed_at || tx.created_at)}</td>
+                                  <td>
+                                    {getPaymentSourceLabel(tx.payment_source)}
+                                    {tx.payment_method_type ? ` (${tx.payment_method_type})` : ''}
+                                  </td>
+                                  <td class="sku-meta">{tx.reference || tx.external_payment_id || '—'}</td>
+                                  <td>{getPaymentStatusLabel(tx.status)}</td>
+                                  <td style="text-align: right; font-weight: 600;">
+                                    {formatMoney(tx.amount, tx.currency, tx.minor_unit_decimals)}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </details>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* 2. MIS RESERVAS */}
+      <section id="reservas" class="form-stack" style="gap: 16px;">
+        <div>
+          <span class="eyebrow">Agenda Personal</span>
+          <h2 class="h2">Mis Reservas</h2>
+        </div>
+        {bookings.length === 0 ? (
+          <div class="card">
+            <div class="card-body row-between">
+              <p class="card-desc">Aún no tienes reservas registradas en tu cuenta.</p>
+              <a class="btn btn-primary" href="/reservar">Agendar mi primera sesión</a>
+            </div>
+          </div>
+        ) : (
+          <div class="grid-2" style="align-items: stretch;">
+            {bookings.map((bk) => {
+              const badge = getBookingStatusMeta(bk.status);
+              const linkedInvoiceId = invoiceByBookingId.get(bk.id);
+              return (
+                <article class="card">
+                  <div class="card-body form-stack">
+                    <div class="row-between">
+                      <span class="sku-meta">{bk.booking_code}</span>
+                      <span class={`badge ${badge.tone}`}>{badge.label}</span>
+                    </div>
+                    <h3 class="card-title">
+                      {bk.items[0]?.name_snapshot || 'Sesión agendada'}
+                    </h3>
+                    <p class="card-desc">
+                      Fecha: <strong>{formatDate(bk.starts_at)}</strong>
+                    </p>
+                    <div class="row-between">
+                      <span class="price">{formatMoney(bk.total_price, bk.currency, 0)}</span>
+                      {linkedInvoiceId && (
+                        <a class="btn btn-secondary" href={`#invoice-${linkedInvoiceId}`}>
+                          Ver factura asociada
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* 3. MIS MEMBRESÍAS */}
+      <section id="membresias" class="form-stack" style="gap: 16px;">
+        <div>
+          <span class="eyebrow">Planes Recurrentes</span>
+          <h2 class="h2">Mis Membresías</h2>
+        </div>
+        {subscriptionsResult.subscriptions.length === 0 ? (
+          <div class="card">
+            <div class="card-body">
+              <p class="card-desc">No tienes membresías o suscripciones activas actualmente.</p>
+            </div>
+          </div>
+        ) : (
+          <div class="grid-2" style="align-items: stretch;">
+            {subscriptionsResult.subscriptions.map((sub) => {
+              const plan = subscriptionsResult.plansById[sub.plan_id];
+              const badge = getSubscriptionStatusMeta(sub.status);
+              return (
+                <article class="card">
+                  <div class="card-body form-stack">
+                    <div class="row-between">
+                      <span class="sku-meta">{sub.subscription_code}</span>
+                      <span class={`badge ${badge.tone}`}>{badge.label}</span>
+                    </div>
+                    <h3 class="card-title">{plan?.name || 'Membresía Kōan'}</h3>
+                    {plan?.description && <p class="card-desc">{plan.description}</p>}
+                    <div class="row-between">
+                      <span class="price">
+                        {formatMoney(sub.amount_snapshot, sub.currency, sub.minor_unit_decimals)}
+                      </span>
+                      <span class="card-desc">
+                        Vigente hasta: <strong>{formatDate(sub.current_period_end)}</strong>
+                      </span>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* 4. PERFIL Y SEGURIDAD */}
+      <section id="perfil" class="form-stack" style="gap: 16px;">
+        <div>
+          <span class="eyebrow">Datos Personales</span>
+          <h2 class="h2">Perfil y Seguridad</h2>
+        </div>
+        <div class="grid-2" style="align-items: start;">
+          <form id="profile-form" class="card">
+            <div class="card-body form-stack">
+              <h3 class="card-title">Editar perfil</h3>
+              <div class="field">
+                <label for="profile-name">Nombre completo</label>
+                <input
+                  id="profile-name"
+                  name="fullName"
+                  type="text"
+                  required
+                  minlength="2"
+                  maxlength="120"
+                  value={customer.full_name || ''}
+                />
+              </div>
+              <div class="field">
+                <label>Correo electrónico</label>
+                <input type="email" value={customer.email} disabled />
+              </div>
+              <div id="profile-feedback" role="status"></div>
+              <button type="submit" class="btn btn-primary">Guardar cambios</button>
+            </div>
+          </form>
+
+          <div class="card">
+            <div class="card-body form-stack">
+              <h3 class="card-title">Métodos de acceso vinculados</h3>
+              <div class="row-gap">
+                {customer.has_password && <span class="pill">Contraseña</span>}
+                {customer.identities.map((id) => (
+                  <span class="pill">{getOAuthProviderLabel(id.provider)}</span>
+                ))}
+                {!customer.has_password && customer.identities.length === 0 && (
+                  <span class="pill">Código OTP por correo</span>
+                )}
+              </div>
+              <p class="card-desc">
+                Estado del correo:{' '}
+                <strong>{customer.email_verified_at ? 'Verificado' : 'Pendiente de verificación'}</strong>
+              </p>
+
+              <hr style="border: 0; border-top: 1px solid var(--border); width: 100%;" />
+
+              <h3 class="card-title" style="color: var(--danger);">Zona de peligro</h3>
+              <p class="card-desc">
+                Eliminar tu cuenta revocará tus sesiones activas y desactivará tu acceso al portal.
+              </p>
+              <form id="delete-account-form" class="form-stack">
+                <div class="field">
+                  <label for="delete-confirm">Escribe ELIMINAR para confirmar</label>
+                  <input id="delete-confirm" name="confirm" type="text" placeholder="ELIMINAR" required />
+                </div>
+                <div id="delete-feedback" role="status"></div>
+                <button type="submit" class="btn btn-danger">Eliminar mi cuenta</button>
+              </form>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </section>
+
+  <script>
+    function showAlert(target: HTMLElement | null, text: string, isError: boolean) {
+      if (!target) return;
+      target.innerHTML = '';
+      const div = document.createElement('div');
+      div.className = `alert ${isError ? 'alert-error' : 'alert-success'}`;
+      div.textContent = text;
+      target.appendChild(div);
+    }
+
+    // Logout
+    document.getElementById('logout-btn')?.addEventListener('click', async () => {
+      await fetch('/api/customer-auth/logout', { method: 'POST' });
+      window.location.href = '/login';
+    });
+
+    // Update profile
+    const profileForm = document.getElementById('profile-form') as HTMLFormElement | null;
+    const profileFeedback = document.getElementById('profile-feedback');
+    profileForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(profileForm);
+      const res = await fetch('/api/account/profile', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fullName: String(fd.get('fullName') || '').trim() }),
+      });
+      const json = await res.json();
+      showAlert(
+        profileFeedback,
+        res.ok && json.success ? 'Perfil actualizado correctamente.' : json.message || 'No se pudo actualizar.',
+        !res.ok || !json.success,
+      );
+    });
+
+    // Delete account
+    const deleteForm = document.getElementById('delete-account-form') as HTMLFormElement | null;
+    const deleteFeedback = document.getElementById('delete-feedback');
+    deleteForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(deleteForm);
+      const res = await fetch('/api/account/profile', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirm: String(fd.get('confirm') || '').trim() }),
+      });
+      const json = await res.json();
+      if (res.ok && json.success) {
+        window.location.href = '/login';
+        return;
+      }
+      showAlert(deleteFeedback, json.message || 'No se pudo eliminar la cuenta.', true);
+    });
+
+    // Pay invoice balance
+    const checkoutFeedback = document.getElementById('checkout-feedback');
+    document.querySelectorAll<HTMLButtonElement>('.pay-invoice-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const invoiceId = btn.dataset.invoiceId;
+        if (!invoiceId) return;
+        btn.disabled = true;
+        try {
+          const res = await fetch(`/api/account/invoices/${encodeURIComponent(invoiceId)}/checkout`, {
+            method: 'POST',
+          });
+          const json = await res.json();
+          if (!res.ok || !json.success || !json.data?.checkoutUrl) {
+            showAlert(
+              checkoutFeedback,
+              json.message || 'No se pudo iniciar el pago en línea.',
+              true,
+            );
+            return;
+          }
+          window.open(json.data.checkoutUrl, '_blank', 'noopener,noreferrer');
+        } catch {
+          showAlert(checkoutFeedback, 'Error de conexión al iniciar el pago.', true);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+  </script>
+</Layout>

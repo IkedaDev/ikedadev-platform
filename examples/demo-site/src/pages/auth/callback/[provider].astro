@@ -1,0 +1,61 @@
+---
+export const prerender = false;
+
+import {
+  ensureCrmClientLinked,
+  isAllowedOAuthProvider,
+  mapCustomerAuthError,
+  setCustomerAuthCookies,
+} from '../../../lib/customer-session';
+import { getIkedaClient, getTenantSlug } from '../../../lib/ikeda';
+
+Astro.response.headers.set('Cache-Control', 'no-store');
+
+const rawProvider = (Astro.params.provider || '').trim().toLowerCase();
+if (!isAllowedOAuthProvider(rawProvider)) {
+  return Astro.redirect('/login?auth_error=OAUTH_PROVIDER_UNSUPPORTED', 302);
+}
+
+const providerError = Astro.url.searchParams.get('error');
+const code = (Astro.url.searchParams.get('code') || '').trim();
+const state = (Astro.url.searchParams.get('state') || '').trim();
+
+if (providerError || !code || !state) {
+  return Astro.redirect('/login?auth_error=OAUTH_INVALID_STATE', 302);
+}
+
+const client = getIkedaClient();
+if (!client) {
+  return Astro.redirect('/login?auth_error=DEMO_NO_BACKEND', 302);
+}
+
+try {
+  const tokens = await client.customerAuth.oauthExchange(getTenantSlug(), rawProvider, {
+    code,
+    state,
+  });
+
+  setCustomerAuthCookies(Astro.cookies, Astro.url, tokens);
+
+  const hasVerifiedProviderEmail = tokens.customer.identities.some(
+    (id) => id.provider.toLowerCase() === rawProvider && id.email_verified,
+  );
+
+  await ensureCrmClientLinked(
+    client,
+    {
+      accessToken: tokens.access_token,
+      refreshToken: tokens.refresh_token,
+      customer: tokens.customer,
+    },
+    Astro.cookies,
+    Astro.url,
+    { trustedVerifiedEmail: hasVerifiedProviderEmail },
+  );
+
+  return Astro.redirect('/mi-cuenta', 302);
+} catch (err) {
+  const mapped = mapCustomerAuthError(err);
+  return Astro.redirect(`/login?auth_error=${encodeURIComponent(mapped.code)}`, 302);
+}
+---

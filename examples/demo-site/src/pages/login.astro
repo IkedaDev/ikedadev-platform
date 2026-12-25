@@ -1,0 +1,448 @@
+---
+export const prerender = false;
+
+import Layout from '../layouts/Layout.astro';
+import {
+  getOAuthProviderLabel,
+  resolveCustomerSession,
+} from '../lib/customer-session';
+import {
+  getCustomerAuthPublicConfig,
+  getIkedaClient,
+  hasLiveCredentials,
+} from '../lib/ikeda';
+
+Astro.response.headers.set('Cache-Control', 'no-store');
+
+const client = getIkedaClient();
+const existingSession = await resolveCustomerSession(Astro.cookies, Astro.url, client);
+if (existingSession) {
+  return Astro.redirect('/mi-cuenta', 302);
+}
+
+const { enabled, config } = await getCustomerAuthPublicConfig();
+const liveBackend = hasLiveCredentials();
+const activeProviders = (config?.oauth_providers ?? []).filter((p) => p.is_enabled);
+const authErrorCode = (Astro.url.searchParams.get('auth_error') || '').trim().toUpperCase();
+
+const AUTH_ERROR_MESSAGES: Record<string, string> = {
+  ACCOUNT_LINK_REQUIRED:
+    'Ya existe una cuenta registrada con este correo. Inicia sesión con tu contraseña o código OTP para continuar.',
+  SELF_REGISTRATION_DISABLED:
+    'El autorregistro está deshabilitado por este negocio. Contacta al equipo para crear tu acceso.',
+  OAUTH_EMAIL_REQUIRED:
+    'El proveedor social no compartió un correo verificado. Intenta ingresar con otro método.',
+  OAUTH_PROVIDER_UNSUPPORTED: 'Proveedor de acceso social no soportado.',
+  OAUTH_INVALID_STATE: 'La solicitud de inicio de sesión expiró o es inválida. Inténtalo nuevamente.',
+  OAUTH_INVALID_REDIRECT: 'No se pudo iniciar el acceso social de forma segura.',
+  DEMO_NO_BACKEND: 'Conecta IKEDA_API_KEY en .env para probar el inicio de sesión contra la plataforma.',
+};
+
+const initialErrorMessage = authErrorCode
+  ? (AUTH_ERROR_MESSAGES[authErrorCode] ?? 'No se pudo completar el inicio de sesión. Intenta nuevamente.')
+  : '';
+---
+
+<Layout title="Iniciar sesión | Kōan Studio" activePath="/login" noindex={true}>
+  <section class="section">
+    <div class="container auth-shell">
+      {!enabled || !config ? (
+        <div class="card">
+          <div class="card-body form-stack">
+            <span class="eyebrow">Acceso de Clientes</span>
+            <h1 class="h2">Portal de clientes no disponible</h1>
+            <p class="card-desc">
+              El acceso de clientes no está habilitado actualmente para este negocio. Puedes seguir explorando el catálogo y agendando tus sesiones normalmente.
+            </p>
+            <div class="row-gap">
+              <a class="btn btn-primary" href="/reservar">Reservar sesión</a>
+              <a class="btn btn-secondary" href="/">Volver al inicio</a>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div class="card">
+          <div class="card-body form-stack">
+            <span class="eyebrow">Acceso de Clientes · {config.tenant_name}</span>
+            <h1 class="h2">Ingresa a tu cuenta</h1>
+            <p class="card-desc">
+              Consulta tus reservas, membresías activas, historial de abonos y comprobantes de pago.
+            </p>
+
+            {!liveBackend && (
+              <div class="alert">
+                Modo vista previa local sin <code>IKEDA_API_KEY</code>. Ejecuta el stack con Docker Compose para probar el inicio de sesión en vivo.
+              </div>
+            )}
+
+            {initialErrorMessage && (
+              <div class="alert alert-error" role="alert">
+                {initialErrorMessage}
+              </div>
+            )}
+
+            {activeProviders.length > 0 && (
+              <div class="form-stack">
+                <div class="oauth-grid">
+                  {activeProviders.map((prov) => (
+                    <a
+                      class="btn btn-secondary oauth-btn"
+                      href={`/api/customer-auth/oauth/${encodeURIComponent(prov.provider)}/start`}
+                    >
+                      Continuar con {getOAuthProviderLabel(prov.provider)}
+                    </a>
+                  ))}
+                </div>
+                {(config.password_enabled || config.otp_enabled) && (
+                  <div class="divider-label"><span>o ingresa con tu correo</span></div>
+                )}
+              </div>
+            )}
+
+            {config.password_enabled && config.otp_enabled && (
+              <div class="tab-bar" role="tablist" aria-label="Métodos de acceso">
+                <button type="button" class="tab-btn is-active" data-tab="password" role="tab" aria-selected="true">
+                  Contraseña
+                </button>
+                <button type="button" class="tab-btn" data-tab="otp" role="tab" aria-selected="false">
+                  Código por correo (OTP)
+                </button>
+              </div>
+            )}
+
+            {config.password_enabled && (
+              <div id="panel-password" class="form-stack">
+                <form id="password-login-form" class="form-stack">
+                  <div class="field">
+                    <label for="login-email">Correo electrónico</label>
+                    <input
+                      id="login-email"
+                      name="email"
+                      type="email"
+                      required
+                      autocomplete="email"
+                      placeholder="cliente@koanstudio.demo"
+                    />
+                  </div>
+                  <div class="field">
+                    <label for="login-password">Contraseña</label>
+                    <input
+                      id="login-password"
+                      name="password"
+                      type="password"
+                      required
+                      minlength="8"
+                      maxlength="128"
+                      autocomplete="current-password"
+                      placeholder="••••••••"
+                    />
+                  </div>
+                  <div id="login-feedback" role="status"></div>
+                  <button type="submit" id="login-submit" class="btn btn-primary">
+                    Ingresar
+                  </button>
+                </form>
+
+                <div class="row-between auth-links">
+                  <button type="button" class="link-btn" id="toggle-forgot">
+                    ¿Olvidaste tu contraseña?
+                  </button>
+                  <button type="button" class="link-btn" id="toggle-verify">
+                    Verificar correo
+                  </button>
+                </div>
+
+                {/* Password recovery 2-step collapsible */}
+                <div id="forgot-box" class="sub-panel" hidden>
+                  <h2 class="card-title">Recuperar contraseña</h2>
+                  <form id="forgot-request-form" class="form-stack">
+                    <div class="field">
+                      <label for="forgot-email">Tu correo registrado</label>
+                      <input id="forgot-email" name="email" type="email" required placeholder="tu@correo.cl" />
+                    </div>
+                    <button type="submit" class="btn btn-secondary">Enviar código de recuperación</button>
+                  </form>
+                  <form id="forgot-reset-form" class="form-stack" style="margin-top: 12px;">
+                    <div class="field">
+                      <label for="reset-token">Código recibido</label>
+                      <input id="reset-token" name="token" type="text" required placeholder="Ej. 6 dígitos o token" />
+                    </div>
+                    <div class="field">
+                      <label for="reset-password">Nueva contraseña (mín. 8 caracteres)</label>
+                      <input id="reset-password" name="newPassword" type="password" required minlength="8" maxlength="128" />
+                    </div>
+                    <button type="submit" class="btn btn-primary">Actualizar contraseña</button>
+                  </form>
+                  <div id="forgot-feedback" role="status"></div>
+                </div>
+
+                {/* Email verification collapsible */}
+                <div id="verify-box" class="sub-panel" hidden>
+                  <h2 class="card-title">Verificar correo electrónico</h2>
+                  <form id="verify-request-form" class="form-stack">
+                    <div class="field">
+                      <label for="verify-email">Tu correo electrónico</label>
+                      <input id="verify-email" name="email" type="email" required placeholder="tu@correo.cl" />
+                    </div>
+                    <button type="submit" class="btn btn-secondary">Reenviar código de verificación</button>
+                  </form>
+                  <form id="verify-confirm-form" class="form-stack" style="margin-top: 12px;">
+                    <div class="field">
+                      <label for="verify-token">Código de verificación</label>
+                      <input id="verify-token" name="token" type="text" required placeholder="Código recibido" />
+                    </div>
+                    <button type="submit" class="btn btn-primary">Confirmar verificación</button>
+                  </form>
+                  <div id="verify-feedback" role="status"></div>
+                </div>
+              </div>
+            )}
+
+            {config.otp_enabled && (
+              <div id="panel-otp" class="form-stack" hidden={config.password_enabled}>
+                <form id="otp-request-form" class="form-stack">
+                  <div class="field">
+                    <label for="otp-email">Correo electrónico</label>
+                    <input
+                      id="otp-email"
+                      name="email"
+                      type="email"
+                      required
+                      autocomplete="email"
+                      placeholder="cliente@koanstudio.demo"
+                    />
+                  </div>
+                  <button type="submit" id="otp-request-btn" class="btn btn-secondary">
+                    Enviar código de acceso
+                  </button>
+                </form>
+
+                <form id="otp-verify-form" class="form-stack" hidden>
+                  <div class="field">
+                    <label for="otp-code">Código de un solo uso</label>
+                    <input
+                      id="otp-code"
+                      name="code"
+                      type="text"
+                      inputmode="numeric"
+                      required
+                      autocomplete="one-time-code"
+                      placeholder="Ej. 123456"
+                    />
+                  </div>
+                  <button type="submit" id="otp-verify-btn" class="btn btn-primary">
+                    Verificar e ingresar
+                  </button>
+                </form>
+
+                <div id="otp-feedback" role="status"></div>
+              </div>
+            )}
+
+            {config.allow_self_registration && config.password_enabled && (
+              <p class="card-desc" style="text-align: center; margin-top: 8px;">
+                ¿Aún no tienes cuenta?{' '}
+                <a href="/register" style="color: var(--primary); font-weight: 600;">
+                  Crear cuenta
+                </a>
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  </section>
+
+  <script>
+    const tabButtons = document.querySelectorAll<HTMLButtonElement>('.tab-btn');
+    const panelPassword = document.getElementById('panel-password');
+    const panelOtp = document.getElementById('panel-otp');
+
+    tabButtons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = btn.dataset.tab;
+        tabButtons.forEach((b) => {
+          const active = b.dataset.tab === target;
+          b.classList.toggle('is-active', active);
+          b.setAttribute('aria-selected', String(active));
+        });
+        if (panelPassword) panelPassword.hidden = target !== 'password';
+        if (panelOtp) panelOtp.hidden = target !== 'otp';
+      });
+    });
+
+    function showFeedback(el: HTMLElement | null, message: string, isError: boolean) {
+      if (!el) return;
+      el.innerHTML = '';
+      const box = document.createElement('div');
+      box.className = `alert ${isError ? 'alert-error' : 'alert-success'}`;
+      box.textContent = message;
+      el.appendChild(box);
+    }
+
+    // 1. Password Login
+    const loginForm = document.getElementById('password-login-form') as HTMLFormElement | null;
+    const loginFeedback = document.getElementById('login-feedback');
+    const loginSubmit = document.getElementById('login-submit') as HTMLButtonElement | null;
+    const verifyBox = document.getElementById('verify-box');
+    const forgotBox = document.getElementById('forgot-box');
+
+    document.getElementById('toggle-forgot')?.addEventListener('click', () => {
+      if (forgotBox) forgotBox.hidden = !forgotBox.hidden;
+      if (verifyBox) verifyBox.hidden = true;
+    });
+
+    document.getElementById('toggle-verify')?.addEventListener('click', () => {
+      if (verifyBox) verifyBox.hidden = !verifyBox.hidden;
+      if (forgotBox) forgotBox.hidden = true;
+    });
+
+    loginForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!loginSubmit) return;
+      loginSubmit.disabled = true;
+      const fd = new FormData(loginForm);
+      const email = String(fd.get('email') || '').trim();
+      const password = String(fd.get('password') || '');
+
+      try {
+        const res = await fetch('/api/customer-auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password }),
+        });
+        const json = await res.json();
+        if (!res.ok || !json.success) {
+          showFeedback(loginFeedback, json.message || 'No se pudo iniciar sesión.', true);
+          if (json.code === 'EMAIL_NOT_VERIFIED' && verifyBox) {
+            verifyBox.hidden = false;
+            const verifyEmailInput = document.getElementById('verify-email') as HTMLInputElement | null;
+            if (verifyEmailInput) verifyEmailInput.value = email;
+          }
+          return;
+        }
+        window.location.href = '/mi-cuenta';
+      } catch {
+        showFeedback(loginFeedback, 'Error de conexión al iniciar sesión.', true);
+      } finally {
+        loginSubmit.disabled = false;
+      }
+    });
+
+    // 2. OTP 2-step flow
+    const otpRequestForm = document.getElementById('otp-request-form') as HTMLFormElement | null;
+    const otpVerifyForm = document.getElementById('otp-verify-form') as HTMLFormElement | null;
+    const otpFeedback = document.getElementById('otp-feedback');
+    let lastOtpEmail = '';
+
+    otpRequestForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(otpRequestForm);
+      lastOtpEmail = String(fd.get('email') || '').trim();
+      try {
+        const res = await fetch('/api/customer-auth/otp/request', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: lastOtpEmail }),
+        });
+        const json = await res.json();
+        if (!res.ok || !json.success) {
+          showFeedback(otpFeedback, json.message || 'No se pudo enviar el código.', true);
+          return;
+        }
+        showFeedback(otpFeedback, json.message, false);
+        if (otpVerifyForm) otpVerifyForm.hidden = false;
+      } catch {
+        showFeedback(otpFeedback, 'Error de conexión al solicitar código.', true);
+      }
+    });
+
+    otpVerifyForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(otpVerifyForm);
+      const code = String(fd.get('code') || '').trim();
+      try {
+        const res = await fetch('/api/customer-auth/otp/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: lastOtpEmail, code }),
+        });
+        const json = await res.json();
+        if (!res.ok || !json.success) {
+          showFeedback(otpFeedback, json.message || 'Código inválido.', true);
+          return;
+        }
+        window.location.href = '/mi-cuenta';
+      } catch {
+        showFeedback(otpFeedback, 'Error de conexión al verificar el código.', true);
+      }
+    });
+
+    // 3. Password recovery
+    const forgotReqForm = document.getElementById('forgot-request-form') as HTMLFormElement | null;
+    const forgotResetForm = document.getElementById('forgot-reset-form') as HTMLFormElement | null;
+    const forgotFeedback = document.getElementById('forgot-feedback');
+
+    forgotReqForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const email = String(new FormData(forgotReqForm).get('email') || '').trim();
+      const res = await fetch('/api/customer-auth/password/forgot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      });
+      const json = await res.json();
+      showFeedback(forgotFeedback, json.message || 'Solicitud procesada.', !res.ok || !json.success);
+    });
+
+    forgotResetForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const emailInput = document.getElementById('forgot-email') as HTMLInputElement | null;
+      const fd = new FormData(forgotResetForm);
+      const res = await fetch('/api/customer-auth/password/reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: (emailInput?.value || '').trim(),
+          token: String(fd.get('token') || '').trim(),
+          newPassword: String(fd.get('newPassword') || ''),
+        }),
+      });
+      const json = await res.json();
+      showFeedback(forgotFeedback, json.message || 'Operación completada.', !res.ok || !json.success);
+    });
+
+    // 4. Email verification
+    const verifyReqForm = document.getElementById('verify-request-form') as HTMLFormElement | null;
+    const verifyConfirmForm = document.getElementById('verify-confirm-form') as HTMLFormElement | null;
+    const verifyFeedback = document.getElementById('verify-feedback');
+
+    verifyReqForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const email = String(new FormData(verifyReqForm).get('email') || '').trim();
+      const res = await fetch('/api/customer-auth/email/verify-request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      });
+      const json = await res.json();
+      showFeedback(verifyFeedback, json.message || 'Solicitud procesada.', !res.ok || !json.success);
+    });
+
+    verifyConfirmForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const emailInput = document.getElementById('verify-email') as HTMLInputElement | null;
+      const fd = new FormData(verifyConfirmForm);
+      const res = await fetch('/api/customer-auth/email/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: (emailInput?.value || '').trim(),
+          token: String(fd.get('token') || '').trim(),
+        }),
+      });
+      const json = await res.json();
+      showFeedback(verifyFeedback, json.message || 'Correo verificado.', !res.ok || !json.success);
+    });
+  </script>
+</Layout>

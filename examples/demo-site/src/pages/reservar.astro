@@ -1,11 +1,25 @@
 ---
+export const prerender = false;
+
 import Layout from '../layouts/Layout.astro';
-import { getCatalogItems, getSiteAvailabilityStatus } from '../lib/ikeda';
+import { resolveCustomerSession } from '../lib/customer-session';
+import { getCatalogItems, getIkedaClient, getSiteAvailabilityStatus } from '../lib/ikeda';
 import { formatClp } from '../lib/url';
 
+Astro.response.headers.set('Cache-Control', 'no-store');
+
 const siteStatus = await getSiteAvailabilityStatus();
-const items = siteStatus.suspended ? [] : await getCatalogItems();
+const client = getIkedaClient();
+const [items, session] = siteStatus.suspended
+  ? [[], null]
+  : await Promise.all([
+      getCatalogItems(),
+      resolveCustomerSession(Astro.cookies, Astro.url, client),
+    ]);
+
 const services = items.filter((i) => i.item_type === 'SERVICE');
+const prefillName = session?.customer.full_name || '';
+const prefillEmail = session?.customer.email || '';
 ---
 
 <Layout title="Reservar hora | Kōan Studio" activePath="/reservar">
@@ -17,6 +31,13 @@ const services = items.filter((i) => i.item_type === 'SERVICE');
         Consulta horarios disponibles sin exponer datos de otros clientes y confirma tu reserva al instante.
       </p>
 
+      {session && (
+        <div class="alert alert-success" style="margin-bottom: 20px;">
+          Reservando con tu cuenta <strong>{session.customer.email}</strong>. Tu nueva reserva aparecerá automáticamente en{' '}
+          <a href="/mi-cuenta#reservas" style="text-decoration: underline; font-weight: 700;">Mis Reservas</a>.
+        </div>
+      )}
+
       <div class="grid-2" style="align-items: start;">
         <div class="form-stack">
           <div class="field">
@@ -26,6 +47,8 @@ const services = items.filter((i) => i.item_type === 'SERVICE');
                 <option
                   value={srv.id}
                   data-duration={srv.item_type === 'SERVICE' ? srv.duration_minutes : 60}
+                  data-price={srv.base_price}
+                  data-currency={srv.currency}
                 >
                   {srv.name} ({srv.item_type === 'SERVICE' ? `${srv.duration_minutes} min` : '60 min'} · {formatClp(srv.base_price, srv.currency)})
                 </option>
@@ -55,17 +78,51 @@ const services = items.filter((i) => i.item_type === 'SERVICE');
 
             <div class="field">
               <label for="full_name">Nombre completo</label>
-              <input id="full_name" name="full_name" type="text" required maxlength="120" placeholder="Ej. Camila Rojas" />
+              <input
+                id="full_name"
+                name="full_name"
+                type="text"
+                required
+                maxlength="120"
+                value={prefillName}
+                placeholder="Ej. Camila Rojas"
+              />
             </div>
 
             <div class="field">
               <label for="email">Correo electrónico</label>
-              <input id="email" name="email" type="email" required maxlength="180" placeholder="camila@correo.cl" />
+              <input
+                id="email"
+                name="email"
+                type="email"
+                required
+                maxlength="180"
+                value={prefillEmail}
+                placeholder="camila@correo.cl"
+              />
             </div>
 
             <div class="field">
               <label for="phone">Teléfono / WhatsApp</label>
               <input id="phone" name="phone" type="tel" required maxlength="40" placeholder="+56 9 1234 5678" />
+            </div>
+
+            <div class="field">
+              <label for="coupon_code">Código de cupón (opcional)</label>
+              <div class="row-gap">
+                <input
+                  id="coupon_code"
+                  name="coupon_code"
+                  type="text"
+                  maxlength="64"
+                  placeholder="Ej. BIENVENIDA10"
+                  style="flex: 1; text-transform: uppercase;"
+                />
+                <button type="button" id="apply-coupon-btn" class="btn btn-secondary">
+                  Aplicar cupón
+                </button>
+              </div>
+              <div id="coupon-feedback" style="margin-top: 8px;" role="status"></div>
             </div>
 
             <div class="field">
@@ -98,6 +155,9 @@ const services = items.filter((i) => i.item_type === 'SERVICE');
     const feedbackEl = document.getElementById('booking-feedback');
     const submitBtn = document.getElementById('submit-booking') as HTMLButtonElement | null;
     const form = document.getElementById('booking-form') as HTMLFormElement | null;
+    const couponInput = document.getElementById('coupon_code') as HTMLInputElement | null;
+    const applyCouponBtn = document.getElementById('apply-coupon-btn') as HTMLButtonElement | null;
+    const couponFeedback = document.getElementById('coupon-feedback');
 
     let selectedSlot: { date: string; start: string; end: string } | null = null;
 
@@ -112,6 +172,45 @@ const services = items.filter((i) => i.item_type === 'SERVICE');
       d.setDate(d.getDate() + offsetDays);
       return d.toISOString().slice(0, 10);
     }
+
+    function formatClpClient(amount: number, currency = 'CLP'): string {
+      return `$${new Intl.NumberFormat('es-CL', { maximumFractionDigits: 0 }).format(Math.round(amount))} ${currency}`;
+    }
+
+    async function quoteCoupon() {
+      if (!serviceSelect || !couponFeedback) return;
+      const code = (couponInput?.value || '').trim().toUpperCase();
+      couponFeedback.innerHTML = '';
+      if (!code) return;
+
+      try {
+        const res = await fetch('/api/offers/quote', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            serviceId: serviceSelect.value,
+            couponCode: code,
+            date: selectedSlot?.date,
+            start: selectedSlot?.start,
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok || !json.success) {
+          couponFeedback.innerHTML = `<div class="alert alert-error">${json.message || 'No se pudo validar el cupón.'}</div>`;
+          return;
+        }
+        const quote = json.data;
+        if (quote.discount_total > 0) {
+          couponFeedback.innerHTML = `<div class="alert alert-success">Descuento aplicado: <strong>-${formatClpClient(quote.discount_total, quote.currency)}</strong> · Total estimado: <strong>${formatClpClient(quote.final_total, quote.currency)}</strong></div>`;
+        } else {
+          couponFeedback.innerHTML = `<div class="alert alert-error">El cupón "${code}" no aplica o no se encuentra vigente (${quote.coupon_status}).</div>`;
+        }
+      } catch {
+        couponFeedback.innerHTML = '<div class="alert alert-error">Error al consultar el cupón.</div>';
+      }
+    }
+
+    applyCouponBtn?.addEventListener('click', () => void quoteCoupon());
 
     async function loadSchedule() {
       if (!scheduleContainer || !serviceSelect) return;
@@ -177,7 +276,10 @@ const services = items.filter((i) => i.item_type === 'SERVICE');
       }
     }
 
-    serviceSelect?.addEventListener('change', () => void loadSchedule());
+    serviceSelect?.addEventListener('change', () => {
+      void loadSchedule();
+      if (couponInput?.value.trim()) void quoteCoupon();
+    });
     reloadBtn?.addEventListener('click', () => void loadSchedule());
 
     form?.addEventListener('submit', async (e) => {
@@ -198,6 +300,7 @@ const services = items.filter((i) => i.item_type === 'SERVICE');
         email: String(formData.get('email') || ''),
         phone: String(formData.get('phone') || ''),
         notes: String(formData.get('notes') || ''),
+        couponCode: String(formData.get('coupon_code') || '').trim() || undefined,
         website: String(formData.get('website') || ''),
       };
 
@@ -218,8 +321,11 @@ const services = items.filter((i) => i.item_type === 'SERVICE');
           throw new Error(json.message || 'No se pudo completar la reserva.');
         }
 
-        feedbackEl.innerHTML = `<div class="alert alert-success">¡Reserva confirmada! Código: <strong>${json.data.bookingCode}</strong>${json.data.simulated ? ' (modo demo local)' : ''}</div>`;
-        form.reset();
+        const discountNote =
+          json.data.discountApplied > 0
+            ? ` (descuento estimado: -${formatClpClient(json.data.discountApplied)})`
+            : '';
+        feedbackEl.innerHTML = `<div class="alert alert-success">¡Reserva confirmada! Código: <strong>${json.data.bookingCode}</strong>${discountNote}${json.data.simulated ? ' (modo demo local)' : ''}</div>`;
         await loadSchedule();
       } catch (err) {
         feedbackEl.innerHTML = `<div class="alert alert-error">${err instanceof Error ? err.message : 'Error inesperado.'}</div>`;

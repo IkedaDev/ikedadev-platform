@@ -3,7 +3,8 @@ export const prerender = false;
 import { IkedaApiError } from '@ikedadev/sdk';
 import type { APIRoute } from 'astro';
 import { z } from 'zod';
-import { createServerBooking } from '../../lib/ikeda';
+import { resolveCustomerSession } from '../../lib/customer-session';
+import { createServerBooking, getIkedaClient } from '../../lib/ikeda';
 
 const bookingSchema = z.object({
   serviceId: z.string().uuid('Servicio inválido'),
@@ -14,10 +15,11 @@ const bookingSchema = z.object({
   email: z.string().trim().email('Correo electrónico inválido').max(180),
   phone: z.string().trim().min(6, 'Teléfono inválido').max(40),
   notes: z.string().trim().max(500).optional(),
+  couponCode: z.string().trim().max(64).optional(),
   website: z.string().optional(),
 });
 
-export const POST: APIRoute = async ({ request }) => {
+export const POST: APIRoute = async ({ request, cookies, url }) => {
   const raw = await request.json().catch(() => null);
   const parsed = bookingSchema.safeParse(raw);
 
@@ -47,6 +49,9 @@ export const POST: APIRoute = async ({ request }) => {
   const idempotencyKey = `${parsed.data.serviceId}:${parsed.data.date}:${parsed.data.start}:${parsed.data.email.toLowerCase()}`;
 
   try {
+    const client = getIkedaClient();
+    const session = await resolveCustomerSession(cookies, url, client);
+
     const result = await createServerBooking({
       serviceId: parsed.data.serviceId,
       startsAtIso,
@@ -55,6 +60,8 @@ export const POST: APIRoute = async ({ request }) => {
       email: parsed.data.email,
       phone: parsed.data.phone,
       notes: parsed.data.notes,
+      couponCode: parsed.data.couponCode,
+      verifiedCrmClientId: session?.customer.crm_client_id ?? null,
       idempotencyKey,
     });
 

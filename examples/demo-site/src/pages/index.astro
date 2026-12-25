@@ -2,6 +2,7 @@
 import type { SiteSection } from '@ikedadev/sdk';
 import Layout from '../layouts/Layout.astro';
 import {
+  getActiveOffers,
   getBlogPosts,
   getCatalogItems,
   getPublishedGalleries,
@@ -14,13 +15,20 @@ import { formatClp, sanitizeImageUrl } from '../lib/url';
 const siteStatus = await getSiteAvailabilityStatus();
 const allowHttp = isAllowHttpUrls();
 
-const [sections, items, posts, galleryResult] = siteStatus.suspended
-  ? [{} as Record<string, SiteSection>, [], [], { galleries: [], moduleDisabled: false }]
+const [sections, items, posts, galleryResult, offersResult] = siteStatus.suspended
+  ? [
+      {} as Record<string, SiteSection>,
+      [],
+      [],
+      { galleries: [], moduleDisabled: false },
+      { offers: [], moduleDisabled: false },
+    ]
   : await Promise.all([
       getPublishedSections(),
       getCatalogItems(),
       getBlogPosts(),
       getPublishedGalleries(),
+      getActiveOffers(),
     ]);
 
 const hero = (sections.hero?.content ?? {}) as Record<string, string>;
@@ -97,6 +105,38 @@ const galleryPhotos = galleryResult.galleries.flatMap((g) => g.items ?? []).slic
               <div class="card-body">
                 <h3 class="card-title">{h.title}</h3>
                 <p class="card-desc">{h.description}</p>
+              </div>
+            </article>
+          ))}
+        </div>
+      </div>
+    </section>
+  )}
+
+  {!offersResult.moduleDisabled && offersResult.offers.length > 0 && (
+    <section class="section">
+      <div class="container">
+        <div class="row-between">
+          <div>
+            <span class="eyebrow">Promociones Vigentes</span>
+            <h2 class="h2">Beneficios activos esta semana</h2>
+          </div>
+          <a class="btn btn-primary" href="/reservar">Usar al reservar</a>
+        </div>
+        <div class="grid-2" style="align-items: stretch;">
+          {offersResult.offers.slice(0, 2).map((offer) => (
+            <article class="card">
+              <div class="card-body">
+                <div class="row-between">
+                  <span class="pill">
+                    {offer.discount_type === 'PERCENTAGE_BPS'
+                      ? `${Math.round(offer.discount_value / 100)}% OFF`
+                      : `-${formatClp(offer.discount_value, offer.currency)}`}
+                  </span>
+                  {offer.conditions?.schedule && <span class="pill">Horario especial</span>}
+                </div>
+                <h3 class="card-title">{offer.name}</h3>
+                {offer.description && <p class="card-desc">{offer.description}</p>}
               </div>
             </article>
           ))}

@@ -1,0 +1,126 @@
+---
+export const prerender = false;
+
+import Layout from '../layouts/Layout.astro';
+import { resolveCustomerSession } from '../lib/customer-session';
+import { getCustomerAuthPublicConfig, getIkedaClient } from '../lib/ikeda';
+
+Astro.response.headers.set('Cache-Control', 'no-store');
+
+const client = getIkedaClient();
+const existingSession = await resolveCustomerSession(Astro.cookies, Astro.url, client);
+if (existingSession) {
+  return Astro.redirect('/mi-cuenta', 302);
+}
+
+const { enabled, config } = await getCustomerAuthPublicConfig();
+const canRegister = Boolean(enabled && config && config.allow_self_registration && config.password_enabled);
+---
+
+<Layout title="Crear cuenta | Kōan Studio" activePath="/register" noindex={true}>
+  <section class="section">
+    <div class="container auth-shell">
+      {!canRegister ? (
+        <div class="card">
+          <div class="card-body form-stack">
+            <span class="eyebrow">Registro de Clientes</span>
+            <h1 class="h2">El registro público no está habilitado</h1>
+            <p class="card-desc">
+              {enabled
+                ? 'Este negocio no permite el autorregistro con contraseña en este momento. Revisa las opciones disponibles en la pantalla de acceso.'
+                : 'El portal de clientes no está habilitado actualmente.'}
+            </p>
+            <div class="row-gap">
+              {enabled && <a class="btn btn-primary" href="/login">Ir a iniciar sesión</a>}
+              <a class="btn btn-secondary" href="/">Volver al inicio</a>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div class="card">
+          <div class="card-body form-stack">
+            <span class="eyebrow">Registro · {config?.tenant_name}</span>
+            <h1 class="h2">Crea tu cuenta de cliente</h1>
+            <p class="card-desc">
+              Gestiona tus reservas, membresías y comprobantes de pago en un solo lugar.
+            </p>
+
+            <form id="register-form" class="form-stack">
+              <div class="field">
+                <label for="reg-name">Nombre completo</label>
+                <input id="reg-name" name="fullName" type="text" required minlength="2" maxlength="120" placeholder="Ej. Camila Rojas" />
+              </div>
+              <div class="field">
+                <label for="reg-email">Correo electrónico</label>
+                <input id="reg-email" name="email" type="email" required maxlength="180" autocomplete="email" placeholder="camila@correo.cl" />
+              </div>
+              <div class="field">
+                <label for="reg-password">Contraseña (mínimo 8 caracteres)</label>
+                <input id="reg-password" name="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password" placeholder="••••••••" />
+              </div>
+              <div id="register-feedback" role="status"></div>
+              <button type="submit" id="register-submit" class="btn btn-primary">
+                Crear cuenta
+              </button>
+            </form>
+
+            <p class="card-desc" style="text-align: center;">
+              ¿Ya tienes una cuenta?{' '}
+              <a href="/login" style="color: var(--primary); font-weight: 600;">
+                Iniciar sesión
+              </a>
+            </p>
+          </div>
+        </div>
+      )}
+    </div>
+  </section>
+
+  <script>
+    const form = document.getElementById('register-form') as HTMLFormElement | null;
+    const submitBtn = document.getElementById('register-submit') as HTMLButtonElement | null;
+    const feedback = document.getElementById('register-feedback');
+
+    function setMsg(message: string, isError: boolean) {
+      if (!feedback) return;
+      feedback.innerHTML = '';
+      const box = document.createElement('div');
+      box.className = `alert ${isError ? 'alert-error' : 'alert-success'}`;
+      box.textContent = message;
+      feedback.appendChild(box);
+    }
+
+    form?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!submitBtn) return;
+      submitBtn.disabled = true;
+      const fd = new FormData(form);
+      try {
+        const res = await fetch('/api/customer-auth/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fullName: String(fd.get('fullName') || '').trim(),
+            email: String(fd.get('email') || '').trim(),
+            password: String(fd.get('password') || ''),
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok || !json.success) {
+          setMsg(json.message || 'No se pudo crear tu cuenta.', true);
+          return;
+        }
+        if (json.data?.requiresEmailVerification) {
+          setMsg(json.data.message || 'Revisa tu correo para verificar tu cuenta.', false);
+          form.reset();
+          return;
+        }
+        window.location.href = '/mi-cuenta';
+      } catch {
+        setMsg('Error de conexión al crear tu cuenta.', true);
+      } finally {
+        submitBtn.disabled = false;
+      }
+    });
+  </script>
+</Layout>

@@ -2,9 +2,12 @@ import type {
   Article,
   CatalogCategory,
   CatalogItem,
+  CustomerAuthPublicConfig,
   Gallery,
+  PublicActiveOffer,
   PublicCalendarSchedule,
   SiteSection,
+  SiteSettings,
 } from '@ikedadev/sdk';
 
 const DEMO_TENANT_ID = '00000000-0000-4000-8000-000000000001';
@@ -812,3 +815,63 @@ export function buildFallbackSchedule(from: string): PublicCalendarSchedule {
     available_slots: [],
   };
 }
+
+export const FALLBACK_SITE_SETTINGS: SiteSettings = {
+  tenant_id: DEMO_TENANT_ID,
+  template_id: 'koan-wellness-v1',
+  schema_version: 1,
+  settings_schema: [],
+  values: {
+    site_name: 'Kōan Studio',
+    tagline: 'Bienestar, Terapias & Tienda Botánica',
+    theme_preset: 'botanical',
+    primary_color: '#2d6a4f',
+    accent_color: '#1b4332',
+    seo_title: 'Kōan Studio — Bienestar, Terapias & Tienda Botánica',
+    seo_description:
+      'Terapias corporales personalizadas, aromaterapia clínica y cosmética botánica artesanal en Santiago.',
+  },
+  updated_by: null,
+  created_at: NOW_ISO,
+  updated_at: NOW_ISO,
+};
+
+export const FALLBACK_ACTIVE_OFFERS: PublicActiveOffer[] = [
+  {
+    id: '60000000-0000-4000-8000-000000000001',
+    name: 'Mañanas de Calma — 15% OFF en terapias',
+    description:
+      'Descuento automático de lunes a viernes entre 09:30 y 12:30 en terapias corporales.',
+    discount_type: 'PERCENTAGE_BPS',
+    discount_value: 1500,
+    max_discount_amount: 12000,
+    currency: 'CLP',
+    starts_at: NOW_ISO,
+    ends_at: null,
+    min_subtotal_amount: 0,
+    conditions_version: 1,
+    conditions: {
+      schedule: {
+        timezone: 'America/Santiago',
+        windows: [{ days: [1, 2, 3, 4, 5], start: '09:30', end: '12:30' }],
+      },
+    },
+    priority: 10,
+    is_stackable: true,
+    targets: [{ id: '61000000-0000-4000-8000-000000000001', scope_type: 'ALL', target_id: null }],
+    updated_at: NOW_ISO,
+  },
+];
+
+export const FALLBACK_CUSTOMER_AUTH_CONFIG: CustomerAuthPublicConfig = {
+  tenant_slug: 'demo-showcase',
+  tenant_name: 'Kōan Studio',
+  allow_self_registration: true,
+  password_enabled: true,
+  otp_enabled: true,
+  require_email_verification: false,
+  oauth_providers: [
+    { provider: 'google', is_enabled: false },
+    { provider: 'facebook', is_enabled: false },
+  ],
+};
