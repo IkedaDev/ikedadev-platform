@@ -167,6 +167,40 @@ impl ClientRepository for SqlxClientRepository {
         Ok(row.map(Into::into))
     }
 
+    async fn find_by_emails_batch(
+        &self,
+        tenant_id: Uuid,
+        emails: &[String],
+    ) -> Result<Vec<Client>, AppError> {
+        if emails.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
+
+        let rows = sqlx::query_as::<_, ClientRow>(
+            r#"
+            SELECT id, tenant_id, full_name, email, phone, tax_id, address, notes,
+                   external_user_id, is_active, tags, metadata, created_at, updated_at, deleted_at
+            FROM clients
+            WHERE tenant_id = $1 AND deleted_at IS NULL AND email = ANY($2)
+            "#,
+        )
+        .bind(tenant_id)
+        .bind(emails)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| {
+            AppError::DatabaseError(format!("Failed to batch-load clients by email: {e}"))
+        })?;
+
+        tx.commit()
+            .await
+            .map_err(|e| AppError::DatabaseError(format!("Transaction commit failed: {e}")))?;
+
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
     async fn find_by_tax_id(
         &self,
         tenant_id: Uuid,
@@ -193,6 +227,166 @@ impl ClientRepository for SqlxClientRepository {
             .map_err(|e| AppError::DatabaseError(format!("Transaction commit failed: {e}")))?;
 
         Ok(row.map(Into::into))
+    }
+
+    async fn find_by_tax_ids_batch(
+        &self,
+        tenant_id: Uuid,
+        tax_ids: &[String],
+    ) -> Result<Vec<Client>, AppError> {
+        if tax_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
+
+        let rows = sqlx::query_as::<_, ClientRow>(
+            r#"
+            SELECT id, tenant_id, full_name, email, phone, tax_id, address, notes,
+                   external_user_id, is_active, tags, metadata, created_at, updated_at, deleted_at
+            FROM clients
+            WHERE tenant_id = $1 AND deleted_at IS NULL AND tax_id = ANY($2)
+            "#,
+        )
+        .bind(tenant_id)
+        .bind(tax_ids)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| {
+            AppError::DatabaseError(format!("Failed to batch-load clients by tax_id: {e}"))
+        })?;
+
+        tx.commit()
+            .await
+            .map_err(|e| AppError::DatabaseError(format!("Transaction commit failed: {e}")))?;
+
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
+    async fn create_batch(
+        &self,
+        tenant_id: Uuid,
+        clients: &[Client],
+    ) -> Result<Vec<Client>, AppError> {
+        if clients.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
+
+        let mut qb: QueryBuilder<'_, Postgres> = QueryBuilder::new(
+            "INSERT INTO clients (\
+                id, tenant_id, full_name, email, phone, tax_id, address, notes, \
+                external_user_id, is_active, tags, metadata, created_at, updated_at, deleted_at\
+            ) ",
+        );
+        qb.push_values(clients, |mut b, client| {
+            b.push_bind(client.id)
+                .push_bind(tenant_id)
+                .push_bind(&client.full_name)
+                .push_bind(&client.email)
+                .push_bind(&client.phone)
+                .push_bind(&client.tax_id)
+                .push_bind(&client.address)
+                .push_bind(&client.notes)
+                .push_bind(client.external_user_id)
+                .push_bind(client.is_active)
+                .push_bind(&client.tags)
+                .push_bind(&client.metadata)
+                .push_bind(client.created_at)
+                .push_bind(client.updated_at)
+                .push_bind(client.deleted_at);
+        });
+        qb.push(
+            " RETURNING id, tenant_id, full_name, email, phone, tax_id, address, notes, \
+                        external_user_id, is_active, tags, metadata, created_at, updated_at, deleted_at",
+        );
+
+        let rows = qb
+            .build_query_as::<ClientRow>()
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| map_write_error("Failed to batch-insert clients", e))?;
+
+        tx.commit().await.map_err(|e| {
+            AppError::DatabaseError(format!("Failed to commit batch client insert: {e}"))
+        })?;
+
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
+    async fn update_batch(
+        &self,
+        tenant_id: Uuid,
+        clients: &[Client],
+    ) -> Result<Vec<Client>, AppError> {
+        if clients.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
+
+        let mut qb: QueryBuilder<'_, Postgres> = QueryBuilder::new(
+            "UPDATE clients AS c SET \
+                full_name = v.full_name, \
+                email = v.email, \
+                phone = v.phone, \
+                tax_id = v.tax_id, \
+                address = v.address, \
+                notes = v.notes, \
+                external_user_id = v.external_user_id, \
+                is_active = v.is_active, \
+                tags = v.tags, \
+                metadata = v.metadata, \
+                updated_at = NOW() \
+             FROM (",
+        );
+        qb.push_values(clients, |mut b, client| {
+            b.push_bind(client.id)
+                .push_unseparated("::uuid")
+                .push_bind(&client.full_name)
+                .push_unseparated("::text")
+                .push_bind(&client.email)
+                .push_unseparated("::text")
+                .push_bind(&client.phone)
+                .push_unseparated("::text")
+                .push_bind(&client.tax_id)
+                .push_unseparated("::text")
+                .push_bind(&client.address)
+                .push_unseparated("::text")
+                .push_bind(&client.notes)
+                .push_unseparated("::text")
+                .push_bind(client.external_user_id)
+                .push_unseparated("::uuid")
+                .push_bind(client.is_active)
+                .push_unseparated("::boolean")
+                .push_bind(&client.tags)
+                .push_unseparated("::text[]")
+                .push_bind(&client.metadata)
+                .push_unseparated("::jsonb");
+        });
+        qb.push(
+            ") AS v(id, full_name, email, phone, tax_id, address, notes, external_user_id, is_active, tags, metadata) \
+             WHERE c.id = v.id AND c.tenant_id = ",
+        );
+        qb.push_bind(tenant_id);
+        qb.push(
+            " AND c.deleted_at IS NULL \
+             RETURNING c.id, c.tenant_id, c.full_name, c.email, c.phone, c.tax_id, c.address, c.notes, \
+                       c.external_user_id, c.is_active, c.tags, c.metadata, c.created_at, c.updated_at, c.deleted_at",
+        );
+
+        let rows = qb
+            .build_query_as::<ClientRow>()
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| map_write_error("Failed to batch-update clients", e))?;
+
+        tx.commit().await.map_err(|e| {
+            AppError::DatabaseError(format!("Failed to commit batch client update: {e}"))
+        })?;
+
+        Ok(rows.into_iter().map(Into::into).collect())
     }
 
     async fn update(&self, tenant_id: Uuid, client: &Client) -> Result<Client, AppError> {

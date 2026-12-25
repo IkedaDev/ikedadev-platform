@@ -4,17 +4,31 @@ use crate::domain::repositories::{ClientRepository, ClientSearchPage};
 use async_trait::async_trait;
 use ikeda_core::criteria::{Criteria, Pagination};
 use ikeda_core::error::AppError;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 #[derive(Default)]
 pub struct MockClientRepository {
     pub clients: Mutex<Vec<Client>>,
+    pub fail_create_batch: AtomicBool,
+    pub fail_update_batch: AtomicBool,
+    pub fail_create_email: Mutex<Option<String>>,
+    pub create_batch_calls: AtomicUsize,
+    pub update_batch_calls: AtomicUsize,
+    pub find_by_email_calls: AtomicUsize,
 }
 
 #[async_trait]
 impl ClientRepository for MockClientRepository {
     async fn create(&self, _tenant_id: Uuid, client: &Client) -> Result<Client, AppError> {
+        if let Some(ref fail_email) = *self.fail_create_email.lock().unwrap() {
+            if client.email.as_deref() == Some(fail_email.as_str()) {
+                return Err(AppError::Conflict(
+                    "Simulated concurrent duplicate email".to_string(),
+                ));
+            }
+        }
         self.clients.lock().unwrap().push(client.clone());
         Ok(client.clone())
     }
@@ -32,6 +46,7 @@ impl ClientRepository for MockClientRepository {
         tenant_id: Uuid,
         email: &str,
     ) -> Result<Option<Client>, AppError> {
+        self.find_by_email_calls.fetch_add(1, Ordering::SeqCst);
         let lock = self.clients.lock().unwrap();
         Ok(lock
             .iter()
@@ -39,6 +54,28 @@ impl ClientRepository for MockClientRepository {
                 c.tenant_id == tenant_id && !c.is_deleted() && c.email.as_deref() == Some(email)
             })
             .cloned())
+    }
+
+    async fn find_by_emails_batch(
+        &self,
+        tenant_id: Uuid,
+        emails: &[String],
+    ) -> Result<Vec<Client>, AppError> {
+        if emails.is_empty() {
+            return Ok(Vec::new());
+        }
+        let lock = self.clients.lock().unwrap();
+        Ok(lock
+            .iter()
+            .filter(|c| {
+                c.tenant_id == tenant_id
+                    && !c.is_deleted()
+                    && c.email
+                        .as_deref()
+                        .is_some_and(|e| emails.iter().any(|cand| cand == e))
+            })
+            .cloned()
+            .collect())
     }
 
     async fn find_by_tax_id(
@@ -53,6 +90,78 @@ impl ClientRepository for MockClientRepository {
                 c.tenant_id == tenant_id && !c.is_deleted() && c.tax_id.as_deref() == Some(tax_id)
             })
             .cloned())
+    }
+
+    async fn find_by_tax_ids_batch(
+        &self,
+        tenant_id: Uuid,
+        tax_ids: &[String],
+    ) -> Result<Vec<Client>, AppError> {
+        if tax_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let lock = self.clients.lock().unwrap();
+        Ok(lock
+            .iter()
+            .filter(|c| {
+                c.tenant_id == tenant_id
+                    && !c.is_deleted()
+                    && c.tax_id
+                        .as_deref()
+                        .is_some_and(|t| tax_ids.iter().any(|cand| cand == t))
+            })
+            .cloned()
+            .collect())
+    }
+
+    async fn create_batch(
+        &self,
+        tenant_id: Uuid,
+        clients: &[Client],
+    ) -> Result<Vec<Client>, AppError> {
+        self.create_batch_calls.fetch_add(1, Ordering::SeqCst);
+        if clients.is_empty() {
+            return Ok(Vec::new());
+        }
+        if self.fail_create_batch.load(Ordering::SeqCst) {
+            return Err(AppError::Conflict("Simulated batch insert conflict".into()));
+        }
+        let mut lock = self.clients.lock().unwrap();
+        let mut created = Vec::with_capacity(clients.len());
+        for c in clients {
+            assert_eq!(c.tenant_id, tenant_id);
+            lock.push(c.clone());
+            created.push(c.clone());
+        }
+        Ok(created)
+    }
+
+    async fn update_batch(
+        &self,
+        tenant_id: Uuid,
+        clients: &[Client],
+    ) -> Result<Vec<Client>, AppError> {
+        self.update_batch_calls.fetch_add(1, Ordering::SeqCst);
+        if clients.is_empty() {
+            return Ok(Vec::new());
+        }
+        if self.fail_update_batch.load(Ordering::SeqCst) {
+            return Err(AppError::Conflict("Simulated batch update conflict".into()));
+        }
+        let mut lock = self.clients.lock().unwrap();
+        let mut updated = Vec::with_capacity(clients.len());
+        for client in clients {
+            if let Some(pos) = lock
+                .iter()
+                .position(|c| c.tenant_id == tenant_id && c.id == client.id && !c.is_deleted())
+            {
+                lock[pos] = client.clone();
+                updated.push(client.clone());
+            } else {
+                return Err(AppError::NotFound("Client not found".into()));
+            }
+        }
+        Ok(updated)
     }
 
     async fn update(&self, tenant_id: Uuid, client: &Client) -> Result<Client, AppError> {
@@ -1154,4 +1263,118 @@ async fn test_bulk_import_clients_tenant_isolation_upsert_metadata_merge_and_no_
         .await
         .unwrap_err();
     assert!(matches!(err, AppError::UnprocessableEntity { .. }));
+}
+
+#[tokio::test]
+async fn test_bulk_import_clients_intra_batch_duplicates_coalescing_and_fallback() {
+    let repo = Arc::new(MockClientRepository::default());
+    let bulk_uc = BulkImportClientsUseCase::new(repo.clone());
+    let tenant = Uuid::new_v4();
+
+    // 1. Intra-batch duplicate in SKIP mode: row 1 creates, row 2 skips, zero N+1 single-row lookups.
+    let skip_res = bulk_uc
+        .execute(
+            tenant,
+            BulkImportClientsCommand {
+                duplicate_mode: DuplicateMode::Skip,
+                items: vec![
+                    BulkClientInput {
+                        row_number: Some(1),
+                        full_name: "Ana Uno".to_string(),
+                        email: Some("ana@batch.cl".to_string()),
+                        ..Default::default()
+                    },
+                    BulkClientInput {
+                        row_number: Some(2),
+                        full_name: "Ana Duplicada".to_string(),
+                        email: Some("ANA@BATCH.CL".to_string()),
+                        ..Default::default()
+                    },
+                ],
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(skip_res.created, 1);
+    assert_eq!(skip_res.skipped, 1);
+    assert_eq!(skip_res.updated, 0);
+    assert_eq!(skip_res.failed, 0);
+    assert_eq!(repo.find_by_email_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(repo.create_batch_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(repo.update_batch_calls.load(Ordering::SeqCst), 0);
+
+    // 2. Intra-batch create + UPSERT coalescing: row 1 creates, row 2 updates same client in-memory.
+    // Must only call create_batch (never update_batch for the newly created id) and preserve exact counters.
+    let upsert_res = bulk_uc
+        .execute(
+            tenant,
+            BulkImportClientsCommand {
+                duplicate_mode: DuplicateMode::Upsert,
+                items: vec![
+                    BulkClientInput {
+                        row_number: Some(10),
+                        full_name: "Beto Inicial".to_string(),
+                        email: Some("beto@batch.cl".to_string()),
+                        metadata: Some(serde_json::json!({ "k1": "v1" })),
+                        ..Default::default()
+                    },
+                    BulkClientInput {
+                        row_number: Some(11),
+                        full_name: "Beto Final".to_string(),
+                        email: Some("beto@batch.cl".to_string()),
+                        tax_id: Some("77.777.777-7".to_string()),
+                        metadata: Some(serde_json::json!({ "k2": "v2" })),
+                        ..Default::default()
+                    },
+                ],
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(upsert_res.created, 1);
+    assert_eq!(upsert_res.updated, 1);
+    assert_eq!(upsert_res.failed, 0);
+    assert_eq!(repo.create_batch_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(repo.update_batch_calls.load(Ordering::SeqCst), 0);
+
+    let beto = repo
+        .find_by_email(tenant, "beto@batch.cl")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(beto.full_name, "Beto Final");
+    assert_eq!(beto.tax_id.as_deref(), Some("77.777.777-7"));
+    assert_eq!(beto.metadata["k1"], "v1");
+    assert_eq!(beto.metadata["k2"], "v2");
+
+    // 3. Fallback per-row when create_batch fails: valid rows still succeed, only failing row reported.
+    repo.fail_create_batch.store(true, Ordering::SeqCst);
+    *repo.fail_create_email.lock().unwrap() = Some("bad@batch.cl".to_string());
+    let fallback_res = bulk_uc
+        .execute(
+            tenant,
+            BulkImportClientsCommand {
+                duplicate_mode: DuplicateMode::Skip,
+                items: vec![
+                    BulkClientInput {
+                        row_number: Some(20),
+                        full_name: "Valido".to_string(),
+                        email: Some("ok@batch.cl".to_string()),
+                        ..Default::default()
+                    },
+                    BulkClientInput {
+                        row_number: Some(21),
+                        full_name: "Conflicto Concurrente".to_string(),
+                        email: Some("bad@batch.cl".to_string()),
+                        ..Default::default()
+                    },
+                ],
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(fallback_res.created, 1);
+    assert_eq!(fallback_res.failed, 1);
+    assert_eq!(fallback_res.errors.len(), 1);
+    assert_eq!(fallback_res.errors[0].row, 21);
 }

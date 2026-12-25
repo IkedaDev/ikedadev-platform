@@ -64,12 +64,33 @@ impl CatalogItemRepository for DummyItemRepo {
     ) -> Result<Option<CatalogItem>, AppError> {
         Ok(None)
     }
+    async fn find_by_skus_batch(
+        &self,
+        _tenant_id: Uuid,
+        _skus: &[String],
+    ) -> Result<Vec<CatalogItem>, AppError> {
+        Ok(Vec::new())
+    }
     async fn find_by_ids_batch(
         &self,
         _tenant_id: Uuid,
         _ids: &[Uuid],
     ) -> Result<Vec<CatalogItem>, AppError> {
         Ok(Vec::new())
+    }
+    async fn create_batch(
+        &self,
+        _tenant_id: Uuid,
+        items: &[CatalogItem],
+    ) -> Result<Vec<CatalogItem>, AppError> {
+        Ok(items.to_vec())
+    }
+    async fn update_batch(
+        &self,
+        _tenant_id: Uuid,
+        items: &[CatalogItem],
+    ) -> Result<Vec<CatalogItem>, AppError> {
+        Ok(items.to_vec())
     }
     async fn search_by_criteria(
         &self,

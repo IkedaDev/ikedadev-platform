@@ -6,7 +6,7 @@ use crate::domain::repositories::{ClientRepository, ClientTagRepository, CustomF
 use ikeda_core::error::{AppError, ValidationErrorDetail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -179,19 +179,52 @@ impl BulkImportClientsUseCase {
 
         let mut result = BulkImportResult::default();
 
+        // Preload existing tenant clients matching any email or tax_id in this batch (eliminates N+1).
+        let mut unique_emails = HashSet::new();
+        let mut unique_tax_ids = HashSet::new();
+        for item in &cmd.items {
+            if let Some(email) =
+                normalize_optional_str(item.email.clone()).map(|s| s.to_lowercase())
+            {
+                unique_emails.insert(email);
+            }
+            if let Some(tax_id) = normalize_optional_str(item.tax_id.clone()) {
+                unique_tax_ids.insert(tax_id);
+            }
+        }
+
+        let email_list: Vec<String> = unique_emails.into_iter().collect();
+        let tax_id_list: Vec<String> = unique_tax_ids.into_iter().collect();
+
+        let preloaded_by_email = if email_list.is_empty() {
+            Vec::new()
+        } else {
+            self.client_repo
+                .find_by_emails_batch(tenant_id, &email_list)
+                .await?
+        };
+        let preloaded_by_tax = if tax_id_list.is_empty() {
+            Vec::new()
+        } else {
+            self.client_repo
+                .find_by_tax_ids_batch(tenant_id, &tax_id_list)
+                .await?
+        };
+
+        let mut state = BatchClientState::from_preloaded(preloaded_by_email, preloaded_by_tax);
+
         for (idx, input) in cmd.items.into_iter().enumerate() {
             let row = input.row_number.unwrap_or(idx + 1);
-            match self
-                .process_row(
-                    tenant_id,
-                    cmd.duplicate_mode,
-                    input,
-                    &custom_field_defs,
-                    &custom_field_map,
-                    tag_catalog.as_deref(),
-                )
-                .await
-            {
+            match stage_client_row(
+                tenant_id,
+                cmd.duplicate_mode,
+                row,
+                input,
+                &custom_field_defs,
+                &custom_field_map,
+                tag_catalog.as_deref(),
+                &mut state,
+            ) {
                 Ok(RowOutcome::Created) => result.created += 1,
                 Ok(RowOutcome::Updated) => result.updated += 1,
                 Ok(RowOutcome::Skipped) => result.skipped += 1,
@@ -206,197 +239,353 @@ impl BulkImportClientsUseCase {
             }
         }
 
+        // Persist coalesced creates in batch, falling back per-client only on DB conflict/error.
+        if !state.create_order.is_empty() {
+            let to_create: Vec<Client> = state
+                .create_order
+                .iter()
+                .filter_map(|id| state.clients_by_id.get(id).cloned())
+                .collect();
+
+            if self
+                .client_repo
+                .create_batch(tenant_id, &to_create)
+                .await
+                .is_err()
+            {
+                for client in &to_create {
+                    if let Err(err) = self.client_repo.create(tenant_id, client).await {
+                        rollback_client_rows(
+                            &mut result,
+                            state.rows_by_client.get(&client.id),
+                            err.client_message(),
+                        );
+                    }
+                }
+            }
+        }
+
+        // Persist coalesced updates in batch, falling back per-client only on DB conflict/error.
+        if !state.update_order.is_empty() {
+            let to_update: Vec<Client> = state
+                .update_order
+                .iter()
+                .filter_map(|id| state.clients_by_id.get(id).cloned())
+                .collect();
+
+            if self
+                .client_repo
+                .update_batch(tenant_id, &to_update)
+                .await
+                .is_err()
+            {
+                for client in &to_update {
+                    if let Err(err) = self.client_repo.update(tenant_id, client).await {
+                        rollback_client_rows(
+                            &mut result,
+                            state.rows_by_client.get(&client.id),
+                            err.client_message(),
+                        );
+                    }
+                }
+            }
+        }
+
+        result.errors.sort_by_key(|e| e.row);
+
         Ok(result)
-    }
-
-    async fn process_row(
-        &self,
-        tenant_id: Uuid,
-        duplicate_mode: DuplicateMode,
-        input: BulkClientInput,
-        custom_field_defs: &[ClientCustomField],
-        custom_field_map: &HashMap<&str, &ClientCustomField>,
-        tag_catalog: Option<&[crate::domain::models::ClientTag]>,
-    ) -> Result<RowOutcome, (Option<String>, String)> {
-        let full_name = input.full_name.trim().to_string();
-        if full_name.is_empty() {
-            return Err((
-                Some("full_name".to_string()),
-                "Client 'full_name' cannot be empty".to_string(),
-            ));
-        }
-        if full_name.chars().count() > 255 {
-            return Err((
-                Some("full_name".to_string()),
-                "Client 'full_name' cannot exceed 255 characters".to_string(),
-            ));
-        }
-
-        let email = normalize_optional_str(input.email).map(|s| s.to_lowercase());
-        if let Some(ref e) = email {
-            if e.chars().count() > 255 || !is_plausible_email(e) {
-                return Err((
-                    Some("email".to_string()),
-                    format!("Invalid email address '{e}'"),
-                ));
-            }
-        }
-
-        let tax_id = normalize_optional_str(input.tax_id);
-        if let Some(ref t) = tax_id {
-            if t.chars().count() > 50 {
-                return Err((
-                    Some("tax_id".to_string()),
-                    "Client 'tax_id' cannot exceed 50 characters".to_string(),
-                ));
-            }
-        }
-
-        let phone = normalize_optional_str(input.phone);
-        if let Some(ref p) = phone {
-            if p.chars().count() > 50 {
-                return Err((
-                    Some("phone".to_string()),
-                    "Client 'phone' cannot exceed 50 characters".to_string(),
-                ));
-            }
-        }
-
-        let address = normalize_optional_str(input.address);
-        let notes = normalize_optional_str(input.notes);
-
-        let incoming_meta = build_and_validate_incoming_metadata(
-            input.metadata,
-            input.custom_fields,
-            custom_field_map,
-        )?;
-
-        // Key-based deduplication strictly within `tenant_id`.
-        // Rows without `email` and without `tax_id` NEVER match existing records.
-        let existing_by_email = match email.as_deref() {
-            Some(e) => self
-                .client_repo
-                .find_by_email(tenant_id, e)
-                .await
-                .map_err(|err| (Some("email".to_string()), err.client_message()))?,
-            None => None,
-        };
-        let existing_by_tax_id = match tax_id.as_deref() {
-            Some(t) => self
-                .client_repo
-                .find_by_tax_id(tenant_id, t)
-                .await
-                .map_err(|err| (Some("tax_id".to_string()), err.client_message()))?,
-            None => None,
-        };
-
-        let existing = match (existing_by_email, existing_by_tax_id) {
-            (Some(by_email), Some(by_tax)) if by_email.id != by_tax.id => {
-                return Err((
-                    Some("email".to_string()),
-                    "Row 'email' and 'tax_id' match two different existing clients in this tenant"
-                        .to_string(),
-                ));
-            }
-            (Some(by_email), _) => Some(by_email),
-            (None, Some(by_tax)) => Some(by_tax),
-            (None, None) => None,
-        };
-
-        if let Some(mut existing_client) = existing {
-            if duplicate_mode == DuplicateMode::Skip {
-                return Ok(RowOutcome::Skipped);
-            }
-
-            existing_client.full_name = full_name;
-            if let Some(e) = email {
-                existing_client.email = Some(e);
-            }
-            if let Some(t) = tax_id {
-                existing_client.tax_id = Some(t);
-            }
-            if let Some(p) = phone {
-                existing_client.phone = Some(p);
-            }
-            if let Some(a) = address {
-                existing_client.address = Some(a);
-            }
-            if let Some(n) = notes {
-                existing_client.notes = Some(n);
-            }
-            if let Some(active) = input.is_active {
-                existing_client.is_active = active;
-            }
-
-            if let Some(raw_tags) = input.tags {
-                existing_client.tags =
-                    resolve_tags(raw_tags, tag_catalog, &existing_client.tags)
-                        .map_err(|err| (Some("tags".to_string()), err.client_message()))?;
-            }
-
-            // Preserve historical metadata keys on UPSERT by merging incoming keys on top.
-            let mut merged_map = match existing_client.metadata {
-                Value::Object(map) => map,
-                _ => Map::new(),
-            };
-            for (k, v) in incoming_meta {
-                merged_map.insert(k, v);
-            }
-            let merged_meta = Value::Object(merged_map);
-
-            if !custom_field_defs.is_empty() {
-                validate_required_custom_fields(custom_field_defs, &merged_meta)
-                    .map_err(|err| (Some("custom_fields".to_string()), err.client_message()))?;
-            }
-            existing_client.metadata = merged_meta;
-
-            self.client_repo
-                .update(tenant_id, &existing_client)
-                .await
-                .map_err(|err| (None, err.client_message()))?;
-
-            return Ok(RowOutcome::Updated);
-        }
-
-        let metadata = Value::Object(incoming_meta);
-        if !custom_field_defs.is_empty() {
-            validate_required_custom_fields(custom_field_defs, &metadata)
-                .map_err(|err| (Some("custom_fields".to_string()), err.client_message()))?;
-        }
-
-        let tags = match input.tags {
-            Some(raw_tags) => resolve_tags(raw_tags, tag_catalog, &[])
-                .map_err(|err| (Some("tags".to_string()), err.client_message()))?,
-            None => Vec::new(),
-        };
-
-        let client = Client::new(NewClientParams {
-            tenant_id,
-            full_name,
-            email,
-            phone,
-            tax_id,
-            address,
-            notes,
-            external_user_id: None,
-            is_active: input.is_active.unwrap_or(true),
-            tags,
-            metadata,
-        });
-
-        self.client_repo
-            .create(tenant_id, &client)
-            .await
-            .map_err(|err| (None, err.client_message()))?;
-
-        Ok(RowOutcome::Created)
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RowOutcome {
     Created,
     Updated,
     Skipped,
+}
+
+struct BatchClientState {
+    clients_by_id: HashMap<Uuid, Client>,
+    email_to_id: HashMap<String, Uuid>,
+    tax_id_to_id: HashMap<String, Uuid>,
+    pending_create_ids: HashSet<Uuid>,
+    create_order: Vec<Uuid>,
+    pending_update_ids: HashSet<Uuid>,
+    update_order: Vec<Uuid>,
+    rows_by_client: HashMap<Uuid, Vec<(usize, RowOutcome)>>,
+}
+
+impl BatchClientState {
+    fn from_preloaded(by_email: Vec<Client>, by_tax: Vec<Client>) -> Self {
+        let mut state = Self {
+            clients_by_id: HashMap::new(),
+            email_to_id: HashMap::new(),
+            tax_id_to_id: HashMap::new(),
+            pending_create_ids: HashSet::new(),
+            create_order: Vec::new(),
+            pending_update_ids: HashSet::new(),
+            update_order: Vec::new(),
+            rows_by_client: HashMap::new(),
+        };
+        for client in by_email.into_iter().chain(by_tax) {
+            state.index_client(client);
+        }
+        state
+    }
+
+    fn index_client(&mut self, client: Client) {
+        if let Some(ref email) = client.email {
+            self.email_to_id.insert(email.clone(), client.id);
+        }
+        if let Some(ref tax_id) = client.tax_id {
+            self.tax_id_to_id.insert(tax_id.clone(), client.id);
+        }
+        self.clients_by_id.insert(client.id, client);
+    }
+
+    fn record_row(&mut self, client_id: Uuid, row: usize, outcome: RowOutcome) {
+        self.rows_by_client
+            .entry(client_id)
+            .or_default()
+            .push((row, outcome));
+    }
+}
+
+fn rollback_client_rows(
+    result: &mut BulkImportResult,
+    affected_rows: Option<&Vec<(usize, RowOutcome)>>,
+    message: String,
+) {
+    if let Some(rows) = affected_rows {
+        for &(row, outcome) in rows {
+            match outcome {
+                RowOutcome::Created => result.created = result.created.saturating_sub(1),
+                RowOutcome::Updated => result.updated = result.updated.saturating_sub(1),
+                RowOutcome::Skipped => result.skipped = result.skipped.saturating_sub(1),
+            }
+            result.failed += 1;
+            result.errors.push(BulkRowError {
+                row,
+                field: None,
+                message: message.clone(),
+            });
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stage_client_row(
+    tenant_id: Uuid,
+    duplicate_mode: DuplicateMode,
+    row: usize,
+    input: BulkClientInput,
+    custom_field_defs: &[ClientCustomField],
+    custom_field_map: &HashMap<&str, &ClientCustomField>,
+    tag_catalog: Option<&[crate::domain::models::ClientTag]>,
+    state: &mut BatchClientState,
+) -> Result<RowOutcome, (Option<String>, String)> {
+    let full_name = input.full_name.trim().to_string();
+    if full_name.is_empty() {
+        return Err((
+            Some("full_name".to_string()),
+            "Client 'full_name' cannot be empty".to_string(),
+        ));
+    }
+    if full_name.chars().count() > 255 {
+        return Err((
+            Some("full_name".to_string()),
+            "Client 'full_name' cannot exceed 255 characters".to_string(),
+        ));
+    }
+
+    let email = normalize_optional_str(input.email).map(|s| s.to_lowercase());
+    if let Some(ref e) = email {
+        if e.chars().count() > 255 || !is_plausible_email(e) {
+            return Err((
+                Some("email".to_string()),
+                format!("Invalid email address '{e}'"),
+            ));
+        }
+    }
+
+    let tax_id = normalize_optional_str(input.tax_id);
+    if let Some(ref t) = tax_id {
+        if t.chars().count() > 50 {
+            return Err((
+                Some("tax_id".to_string()),
+                "Client 'tax_id' cannot exceed 50 characters".to_string(),
+            ));
+        }
+    }
+
+    let phone = normalize_optional_str(input.phone);
+    if let Some(ref p) = phone {
+        if p.chars().count() > 50 {
+            return Err((
+                Some("phone".to_string()),
+                "Client 'phone' cannot exceed 50 characters".to_string(),
+            ));
+        }
+    }
+
+    let address = normalize_optional_str(input.address);
+    let notes = normalize_optional_str(input.notes);
+
+    let incoming_meta = build_and_validate_incoming_metadata(
+        input.metadata,
+        input.custom_fields,
+        custom_field_map,
+    )?;
+
+    // Key-based deduplication strictly within `tenant_id` using preloaded + intra-batch state.
+    // Rows without `email` and without `tax_id` NEVER match existing records.
+    let existing_by_email = email
+        .as_deref()
+        .and_then(|e| state.email_to_id.get(e).copied());
+    let existing_by_tax_id = tax_id
+        .as_deref()
+        .and_then(|t| state.tax_id_to_id.get(t).copied());
+
+    let existing_id = match (existing_by_email, existing_by_tax_id) {
+        (Some(by_email), Some(by_tax)) if by_email != by_tax => {
+            return Err((
+                Some("email".to_string()),
+                "Row 'email' and 'tax_id' match two different existing clients in this tenant"
+                    .to_string(),
+            ));
+        }
+        (Some(by_email), _) => Some(by_email),
+        (None, Some(by_tax)) => Some(by_tax),
+        (None, None) => None,
+    };
+
+    if let Some(client_id) = existing_id {
+        if duplicate_mode == DuplicateMode::Skip {
+            return Ok(RowOutcome::Skipped);
+        }
+
+        let mut existing_client = match state.clients_by_id.get(&client_id).cloned() {
+            Some(c) => c,
+            None => {
+                return Err((
+                    None,
+                    "Internal batch state error: indexed client missing".to_string(),
+                ));
+            }
+        };
+
+        let old_email = existing_client.email.clone();
+        let old_tax_id = existing_client.tax_id.clone();
+
+        existing_client.full_name = full_name;
+        if let Some(e) = email {
+            existing_client.email = Some(e);
+        }
+        if let Some(t) = tax_id {
+            existing_client.tax_id = Some(t);
+        }
+        if let Some(p) = phone {
+            existing_client.phone = Some(p);
+        }
+        if let Some(a) = address {
+            existing_client.address = Some(a);
+        }
+        if let Some(n) = notes {
+            existing_client.notes = Some(n);
+        }
+        if let Some(active) = input.is_active {
+            existing_client.is_active = active;
+        }
+
+        if let Some(raw_tags) = input.tags {
+            existing_client.tags = resolve_tags(raw_tags, tag_catalog, &existing_client.tags)
+                .map_err(|err| (Some("tags".to_string()), err.client_message()))?;
+        }
+
+        // Preserve historical metadata keys on UPSERT by merging incoming keys on top.
+        let mut merged_map = match existing_client.metadata {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        };
+        for (k, v) in incoming_meta {
+            merged_map.insert(k, v);
+        }
+        let merged_meta = Value::Object(merged_map);
+
+        if !custom_field_defs.is_empty() {
+            validate_required_custom_fields(custom_field_defs, &merged_meta)
+                .map_err(|err| (Some("custom_fields".to_string()), err.client_message()))?;
+        }
+        existing_client.metadata = merged_meta;
+
+        // Refresh in-memory key indexes if email or tax_id changed.
+        if old_email != existing_client.email {
+            if let Some(ref old_e) = old_email {
+                if state.email_to_id.get(old_e) == Some(&client_id) {
+                    state.email_to_id.remove(old_e);
+                }
+            }
+            if let Some(ref new_e) = existing_client.email {
+                state.email_to_id.insert(new_e.clone(), client_id);
+            }
+        }
+        if old_tax_id != existing_client.tax_id {
+            if let Some(ref old_t) = old_tax_id {
+                if state.tax_id_to_id.get(old_t) == Some(&client_id) {
+                    state.tax_id_to_id.remove(old_t);
+                }
+            }
+            if let Some(ref new_t) = existing_client.tax_id {
+                state.tax_id_to_id.insert(new_t.clone(), client_id);
+            }
+        }
+
+        state.clients_by_id.insert(client_id, existing_client);
+
+        // Coalesce intra-batch create+upsert: never enqueue the same `id` in both create & update.
+        if !state.pending_create_ids.contains(&client_id)
+            && state.pending_update_ids.insert(client_id)
+        {
+            state.update_order.push(client_id);
+        }
+        state.record_row(client_id, row, RowOutcome::Updated);
+
+        return Ok(RowOutcome::Updated);
+    }
+
+    let metadata = Value::Object(incoming_meta);
+    if !custom_field_defs.is_empty() {
+        validate_required_custom_fields(custom_field_defs, &metadata)
+            .map_err(|err| (Some("custom_fields".to_string()), err.client_message()))?;
+    }
+
+    let tags = match input.tags {
+        Some(raw_tags) => resolve_tags(raw_tags, tag_catalog, &[])
+            .map_err(|err| (Some("tags".to_string()), err.client_message()))?,
+        None => Vec::new(),
+    };
+
+    let client = Client::new(NewClientParams {
+        tenant_id,
+        full_name,
+        email,
+        phone,
+        tax_id,
+        address,
+        notes,
+        external_user_id: None,
+        is_active: input.is_active.unwrap_or(true),
+        tags,
+        metadata,
+    });
+
+    let client_id = client.id;
+    state.index_client(client);
+    state.pending_create_ids.insert(client_id);
+    state.create_order.push(client_id);
+    state.record_row(client_id, row, RowOutcome::Created);
+
+    Ok(RowOutcome::Created)
 }
 
 fn is_plausible_email(email: &str) -> bool {
