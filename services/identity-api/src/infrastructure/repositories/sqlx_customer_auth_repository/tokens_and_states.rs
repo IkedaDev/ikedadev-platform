@@ -359,10 +359,14 @@ impl SqlxCustomerAuthRepository {
         }
 
         if constant_time_eq_bytes(stored_hash.as_bytes(), code_hash.as_bytes()) {
-            sqlx::query(
+            let consumed = sqlx::query(
                 "UPDATE customer_auth_tokens
                  SET consumed_at = NOW()
-                 WHERE tenant_id = $1 AND id = $2 AND consumed_at IS NULL",
+                 WHERE tenant_id = $1
+                   AND id = $2
+                   AND consumed_at IS NULL
+                   AND expires_at > NOW()
+                   AND attempts < max_attempts",
             )
             .bind(tenant_id)
             .bind(token_id)
@@ -371,6 +375,29 @@ impl SqlxCustomerAuthRepository {
             .map_err(|e| {
                 AppError::DatabaseError(format!("Failed to consume customer auth token: {e}"))
             })?;
+
+            if consumed.rows_affected() == 0 {
+                tx.commit().await.ok();
+                return Ok(VerifyCustomerAuthTokenOutcome::InvalidOrExpired);
+            }
+
+            if purpose == CustomerAuthTokenPurpose::VerifyEmail {
+                sqlx::query(
+                    "UPDATE customer_accounts
+                     SET email_verified_at = COALESCE(email_verified_at, NOW()),
+                         updated_at = NOW()
+                     WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
+                )
+                .bind(tenant_id)
+                .bind(account_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| {
+                    AppError::DatabaseError(format!(
+                        "Failed to stamp email_verified_at atomically: {e}"
+                    ))
+                })?;
+            }
 
             tx.commit().await.map_err(|e| {
                 AppError::DatabaseError(format!("Failed to commit token consumption tx: {e}"))
@@ -381,13 +408,16 @@ impl SqlxCustomerAuthRepository {
             });
         }
 
-        // Mismatch: atomically increment attempts and lock token if max_attempts reached
+        // Mismatch: atomically increment attempts and lock token if max_attempts reached.
+        // MUST commit before returning so failed attempts are never rolled back on Drop.
         let new_attempts = attempts.saturating_add(1);
         sqlx::query(
             "UPDATE customer_auth_tokens
              SET attempts = attempts + 1,
                  consumed_at = CASE WHEN attempts + 1 >= max_attempts THEN NOW() ELSE NULL END
-             WHERE tenant_id = $1 AND id = $2",
+             WHERE tenant_id = $1
+               AND id = $2
+               AND consumed_at IS NULL",
         )
         .bind(tenant_id)
         .bind(token_id)

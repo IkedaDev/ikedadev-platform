@@ -1,4 +1,7 @@
+import { IkedaValidationError } from '../errors.js';
 import { assertUuid, encodePathSegment, type HttpClient } from '../http.js';
+
+const NUMERIC_CODE_6_RE = /^\d{6}$/;
 import type { PaginatedResult, RequestOptions } from '../types/core.js';
 import type {
   AdminListCustomerAccountsParams,
@@ -129,11 +132,21 @@ export class CustomerAuthModule {
     options?: RequestOptions,
   ): Promise<void> {
     const slug = encodePathSegment(tenantSlug, 'tenantSlug');
+    const email = payload.email.trim();
+    if (!email) {
+      throw new IkedaValidationError('email must be a non-empty string', { field: 'email' });
+    }
+    const code = payload.code.trim();
+    if (!NUMERIC_CODE_6_RE.test(code)) {
+      throw new IkedaValidationError('code must be an exact 6-digit numeric string', {
+        field: 'code',
+      });
+    }
     await this.http.requestVoid({
       service: 'identity',
       method: 'POST',
       path: `/v1/customer-auth/${slug}/email/verify`,
-      body: payload,
+      body: { email, code },
       skipAuth: true,
       options,
     });

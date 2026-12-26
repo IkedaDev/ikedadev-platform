@@ -142,7 +142,7 @@ export interface CustomerPasswordResetPayload {
 
 export interface CustomerEmailVerifyPayload {
   email: string;
-  token: string;
+  code: string;
 }
 
 export interface CustomerOAuthStartPayload {

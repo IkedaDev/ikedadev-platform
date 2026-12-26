@@ -79,8 +79,9 @@ export const POST: APIRoute = async ({ request, cookies, url }) => {
           success: true,
           data: {
             requiresEmailVerification: true,
+            email: normalizedEmail,
             message:
-              'Cuenta creada. Revisa tu correo para verificar tu dirección antes de iniciar sesión.',
+              'Cuenta creada. Ingresa el código de 6 dígitos que enviamos a tu correo (vigente por 15 minutos).',
           },
         },
         201,

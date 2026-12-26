@@ -220,4 +220,79 @@ describe('CustomerAuthModule (SSR ergonomics & header isolation)', () => {
       expect(headers.has('authorization')).toBe(false);
     }
   });
+
+  it('requests 6-digit email verification with X-Api-Key and verifies with { email, code } without auth headers', async () => {
+    const accountId = '11111111-1111-4111-8111-111111111111';
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          success: true,
+          data: {
+            issued: true,
+            delivery: {
+              customer_account_id: accountId,
+              email: 'alice@example.com',
+              full_name: 'Alice',
+              code: '482913',
+              purpose: 'VERIFY_EMAIL',
+              expires_at: '2026-12-25T00:15:00Z',
+            },
+          },
+          timestamp: '2026-12-25T00:00:00Z',
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          success: true,
+          message: 'Email verified successfully',
+          timestamp: '2026-12-25T00:01:00Z',
+        }),
+      );
+
+    const ikeda = createIkedaClient({
+      routing: { mode: 'monolith', baseUrl },
+      auth: { type: 'apiKey', apiKey: 'ik_live_ssr_tenant_key' },
+      fetch: fetchMock,
+    });
+
+    const reqRes = await ikeda.customerAuth.requestEmailVerification(
+      'demo-shop',
+      'alice@example.com',
+    );
+    expect(reqRes.issued).toBe(true);
+    expect(reqRes.delivery?.code).toBe('482913');
+    expect(reqRes.delivery?.purpose).toBe('VERIFY_EMAIL');
+
+    await ikeda.customerAuth.verifyEmail('demo-shop', {
+      email: ' alice@example.com ',
+      code: ' 482913 ',
+    });
+
+    const [reqUrl, reqInit] = fetchMock.mock.calls[0]!;
+    expect(reqUrl).toBe(`${baseUrl}/identity/v1/customer-auth/demo-shop/email/verification/request`);
+    expect(new Headers(reqInit?.headers).get('x-api-key')).toBe('ik_live_ssr_tenant_key');
+
+    const [verUrl, verInit] = fetchMock.mock.calls[1]!;
+    expect(verUrl).toBe(`${baseUrl}/identity/v1/customer-auth/demo-shop/email/verify`);
+    expect(JSON.parse(String(verInit?.body))).toEqual({
+      email: 'alice@example.com',
+      code: '482913',
+    });
+    const verHeaders = new Headers(verInit?.headers);
+    expect(verHeaders.has('x-api-key')).toBe(false);
+    expect(verHeaders.has('authorization')).toBe(false);
+
+    // Rejects invalid email or non-6-digit codes client-side without invoking fetch
+    await expect(
+      ikeda.customerAuth.verifyEmail('demo-shop', { email: '   ', code: '482913' }),
+    ).rejects.toBeInstanceOf(IkedaValidationError);
+    await expect(
+      ikeda.customerAuth.verifyEmail('demo-shop', { email: 'alice@example.com', code: '12345' }),
+    ).rejects.toBeInstanceOf(IkedaValidationError);
+    await expect(
+      ikeda.customerAuth.verifyEmail('demo-shop', { email: 'alice@example.com', code: 'abcdef' }),
+    ).rejects.toBeInstanceOf(IkedaValidationError);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
 });

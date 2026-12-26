@@ -980,7 +980,7 @@ async fn test_email_verification_gate_and_single_use_consumption() {
         Err(CustomerAuthError::App(AppError::Forbidden(_)))
     ));
 
-    // Request verification with valid API Key -> returns token for BFF email delivery
+    // Request verification with valid API Key -> returns 6-digit code (15m TTL) for BFF email delivery
     let issued = svc
         .request_email_verification(
             &admin_ctx,
@@ -993,33 +993,58 @@ async fn test_email_verification_gate_and_single_use_consumption() {
         .await
         .unwrap();
     assert!(issued.issued);
-    let token = issued.delivery.unwrap().code;
+    let delivery = issued.delivery.unwrap();
+    let code = delivery.code;
+    assert!(
+        is_valid_numeric_code_6(&code),
+        "expected 6-digit code, got {code}"
+    );
+    let ttl_secs = (delivery.expires_at - Utc::now()).num_seconds();
+    assert!(
+        (850..=905).contains(&ttl_secs),
+        "expected ~15m (900s) TTL, got {ttl_secs}s"
+    );
 
-    // Verify email consumes token atomically
+    // Verify email consumes 6-digit code atomically
     svc.verify_email(
         "verified-shop",
         CustomerEmailVerifyCommand {
             email: "alice@example.com".into(),
-            token: token.clone(),
+            code: code.clone(),
         },
         &meta,
     )
     .await
     .unwrap();
 
-    // Replay of the same token fails with 401
+    // Replay of the same code fails with 401
     assert!(matches!(
         svc.verify_email(
             "verified-shop",
             CustomerEmailVerifyCommand {
                 email: "alice@example.com".into(),
-                token,
+                code,
             },
             &meta,
         )
         .await,
         Err(CustomerAuthError::App(AppError::Unauthorized(_)))
     ));
+
+    // Requesting verification again for an already-verified account returns issued: false
+    let already_verified = svc
+        .request_email_verification(
+            &admin_ctx,
+            "verified-shop",
+            CustomerEmailVerificationRequestCommand {
+                email: "alice@example.com".into(),
+            },
+            &meta,
+        )
+        .await
+        .unwrap();
+    assert!(!already_verified.issued);
+    assert!(already_verified.delivery.is_none());
 
     // Now login succeeds!
     let tokens = svc
@@ -1408,5 +1433,331 @@ async fn test_oauth_redirect_allowlist_anti_ato_and_self_registration_disabled()
             code: "SELF_REGISTRATION_DISABLED",
             ..
         }
+    ));
+}
+
+#[tokio::test]
+async fn test_verify_email_6_digit_attempts_lockout_expiration_invalidation_and_cross_account_isolation(
+) {
+    let repo = Arc::new(MockCustomerAuthRepo::new());
+    let (svc, _validator) =
+        build_test_service(repo.clone(), OAuthProviderRegistry::default(), false);
+    let tenant_id = Uuid::new_v4();
+    repo.seed_tenant(tenant_id, "verify-sec", true);
+    let admin_ctx = api_key_ctx(tenant_id, &["customer_auth:write"], true);
+    let meta = ClientMeta {
+        ip_address: Some("10.10.0.1".into()),
+        user_agent: Some("security-test".into()),
+    };
+
+    // 1. Register two distinct accounts (User A and User B)
+    for email in ["alice@example.com", "bob@example.com", "carol@example.com"] {
+        svc.register(
+            "verify-sec",
+            CustomerRegisterCommand {
+                email: email.into(),
+                password: "Password123!".into(),
+                full_name: Some("Test User".into()),
+                metadata: None,
+            },
+            &meta,
+        )
+        .await
+        .unwrap();
+    }
+
+    // 2. Cross-account isolation: code issued for Alice MUST be rejected for Bob
+    let alice_code = svc
+        .request_email_verification(
+            &admin_ctx,
+            "verify-sec",
+            CustomerEmailVerificationRequestCommand {
+                email: "alice@example.com".into(),
+            },
+            &meta,
+        )
+        .await
+        .unwrap()
+        .delivery
+        .unwrap()
+        .code;
+    assert!(is_valid_numeric_code_6(&alice_code));
+
+    assert!(matches!(
+        svc.verify_email(
+            "verify-sec",
+            CustomerEmailVerifyCommand {
+                email: "bob@example.com".into(),
+                code: alice_code.clone(),
+            },
+            &meta,
+        )
+        .await,
+        Err(CustomerAuthError::App(AppError::Unauthorized(_)))
+    ));
+
+    // Bob remains unverified; Alice can still verify with her own code
+    let bob_acc = repo
+        .find_account_by_email(tenant_id, "bob@example.com")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(bob_acc.email_verified_at.is_none());
+
+    svc.verify_email(
+        "verify-sec",
+        CustomerEmailVerifyCommand {
+            email: "alice@example.com".into(),
+            code: alice_code,
+        },
+        &meta,
+    )
+    .await
+    .unwrap();
+    let alice_acc = repo
+        .find_account_by_email(tenant_id, "alice@example.com")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(alice_acc.email_verified_at.is_some());
+
+    // 3. Re-sending invalidates prior code atomically
+    let bob_code_1 = svc
+        .request_email_verification(
+            &admin_ctx,
+            "verify-sec",
+            CustomerEmailVerificationRequestCommand {
+                email: "bob@example.com".into(),
+            },
+            &meta,
+        )
+        .await
+        .unwrap()
+        .delivery
+        .unwrap()
+        .code;
+    let bob_code_2 = svc
+        .request_email_verification(
+            &admin_ctx,
+            "verify-sec",
+            CustomerEmailVerificationRequestCommand {
+                email: "bob@example.com".into(),
+            },
+            &meta,
+        )
+        .await
+        .unwrap()
+        .delivery
+        .unwrap()
+        .code;
+
+    // Reject non-6-digit formats cleanly with 401
+    for bad_fmt in ["", "12345", "1234567", "abcdef", "123 456"] {
+        assert!(matches!(
+            svc.verify_email(
+                "verify-sec",
+                CustomerEmailVerifyCommand {
+                    email: "carol@example.com".into(),
+                    code: bad_fmt.into(),
+                },
+                &ClientMeta {
+                    ip_address: Some("10.10.0.99".into()),
+                    user_agent: None,
+                },
+            )
+            .await,
+            Err(CustomerAuthError::App(AppError::Unauthorized(_)))
+        ));
+    }
+
+    if bob_code_1 != bob_code_2 {
+        assert!(matches!(
+            svc.verify_email(
+                "verify-sec",
+                CustomerEmailVerifyCommand {
+                    email: "bob@example.com".into(),
+                    code: bob_code_1,
+                },
+                &meta,
+            )
+            .await,
+            Err(CustomerAuthError::App(AppError::Unauthorized(_)))
+        ));
+    }
+
+    // 4. Expiration after 15 minutes -> rejected with 401
+    {
+        let mut db = repo.db.lock().unwrap();
+        for t in &mut db.auth_tokens {
+            if t.account_id == bob_acc.id
+                && t.purpose == CustomerAuthTokenPurpose::VerifyEmail
+                && t.consumed_at.is_none()
+            {
+                t.expires_at = Utc::now() - chrono::Duration::seconds(1);
+            }
+        }
+    }
+    assert!(matches!(
+        svc.verify_email(
+            "verify-sec",
+            CustomerEmailVerifyCommand {
+                email: "bob@example.com".into(),
+                code: bob_code_2,
+            },
+            &meta,
+        )
+        .await,
+        Err(CustomerAuthError::App(AppError::Unauthorized(_)))
+    ));
+
+    // 5. Attempts increment & lockout on 5th failed attempt (even with correct code afterwards)
+    let fresh_meta = ClientMeta {
+        ip_address: Some("10.10.0.2".into()),
+        user_agent: None,
+    };
+    svc.register(
+        "verify-sec",
+        CustomerRegisterCommand {
+            email: "dave@example.com".into(),
+            password: "Password123!".into(),
+            full_name: Some("Dave".into()),
+            metadata: None,
+        },
+        &fresh_meta,
+    )
+    .await
+    .unwrap();
+    let dave_acc = repo
+        .find_account_by_email(tenant_id, "dave@example.com")
+        .await
+        .unwrap()
+        .unwrap();
+    let dave_code = svc
+        .request_email_verification(
+            &admin_ctx,
+            "verify-sec",
+            CustomerEmailVerificationRequestCommand {
+                email: "dave@example.com".into(),
+            },
+            &fresh_meta,
+        )
+        .await
+        .unwrap()
+        .delivery
+        .unwrap()
+        .code;
+    let dave_wrong = if dave_code == "111111" {
+        "222222"
+    } else {
+        "111111"
+    };
+
+    for attempt in 1..=5 {
+        let res = svc
+            .verify_email(
+                "verify-sec",
+                CustomerEmailVerifyCommand {
+                    email: "dave@example.com".into(),
+                    code: dave_wrong.into(),
+                },
+                &fresh_meta,
+            )
+            .await;
+        assert!(
+            matches!(res, Err(CustomerAuthError::App(AppError::Unauthorized(_)))),
+            "attempt {attempt} should return neutral 401"
+        );
+    }
+
+    // Verify stored token has attempts == 5 and consumed_at IS SOME (locked)
+    {
+        let db = repo.db.lock().unwrap();
+        let tok = db
+            .auth_tokens
+            .iter()
+            .rev()
+            .find(|t| {
+                t.account_id == dave_acc.id && t.purpose == CustomerAuthTokenPurpose::VerifyEmail
+            })
+            .unwrap();
+        assert_eq!(tok.attempts, 5);
+        assert!(tok.consumed_at.is_some());
+    }
+
+    // 6th attempt triggers uniform 429 RateLimited even with the real code
+    assert!(matches!(
+        svc.verify_email(
+            "verify-sec",
+            CustomerEmailVerifyCommand {
+                email: "dave@example.com".into(),
+                code: dave_code.clone(),
+            },
+            &fresh_meta,
+        )
+        .await,
+        Err(CustomerAuthError::RateLimited { .. })
+    ));
+
+    // Anti-enumeration: non-existent email gets the exact same 401 for 5 attempts and 429 on 6th
+    let ghost_meta = ClientMeta {
+        ip_address: Some("10.10.0.3".into()),
+        user_agent: None,
+    };
+    for _ in 0..5 {
+        assert!(matches!(
+            svc.verify_email(
+                "verify-sec",
+                CustomerEmailVerifyCommand {
+                    email: "ghost@example.com".into(),
+                    code: "123456".into(),
+                },
+                &ghost_meta,
+            )
+            .await,
+            Err(CustomerAuthError::App(AppError::Unauthorized(_)))
+        ));
+    }
+    assert!(matches!(
+        svc.verify_email(
+            "verify-sec",
+            CustomerEmailVerifyCommand {
+                email: "ghost@example.com".into(),
+                code: "123456".into(),
+            },
+            &ghost_meta,
+        )
+        .await,
+        Err(CustomerAuthError::RateLimited { .. })
+    ));
+
+    // 6. Rate limiting on email/verification/request per (tenant, email)
+    let spam_meta = ClientMeta {
+        ip_address: Some("10.10.0.4".into()),
+        user_agent: None,
+    };
+    for _ in 0..5 {
+        let _ = svc
+            .request_email_verification(
+                &admin_ctx,
+                "verify-sec",
+                CustomerEmailVerificationRequestCommand {
+                    email: "carol@example.com".into(),
+                },
+                &spam_meta,
+            )
+            .await
+            .unwrap();
+    }
+    assert!(matches!(
+        svc.request_email_verification(
+            &admin_ctx,
+            "verify-sec",
+            CustomerEmailVerificationRequestCommand {
+                email: "carol@example.com".into(),
+            },
+            &spam_meta,
+        )
+        .await,
+        Err(CustomerAuthError::RateLimited { .. })
     ));
 }

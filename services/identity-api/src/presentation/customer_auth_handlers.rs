@@ -352,7 +352,7 @@ pub async fn reset_customer_password(
     }
 }
 
-/// Server-to-server (`X-Api-Key` only) endpoint to issue a single-use `VERIFY_EMAIL` token.
+/// Server-to-server (`X-Api-Key` only) endpoint to issue a single-use 6-digit `VERIFY_EMAIL` code (15-minute TTL).
 #[utoipa::path(
     post,
     path = "/v1/customer-auth/{tenant_slug}/email/verification/request",
@@ -360,9 +360,10 @@ pub async fn reset_customer_password(
     params(("tenant_slug" = String, Path, description = "Active tenant slug")),
     request_body = CustomerEmailVerificationRequestCommand,
     responses(
-        (status = 200, description = "Verification token delivery payload for server-side dispatch", body = ApiResponse<CustomerAuthCodeRequestResponse>),
+        (status = 200, description = "6-digit verification code delivery payload for server-side dispatch", body = ApiResponse<CustomerAuthCodeRequestResponse>),
         (status = 401, description = "Unauthorized (missing X-Api-Key)", body = ApiResponse<serde_json::Value>),
-        (status = 403, description = "Forbidden or MODULE_DISABLED", body = ApiResponse<serde_json::Value>)
+        (status = 403, description = "Forbidden or MODULE_DISABLED", body = ApiResponse<serde_json::Value>),
+        (status = 429, description = "Rate limit exceeded", body = ApiResponse<serde_json::Value>)
     )
 )]
 pub async fn request_customer_email_verification(
@@ -391,7 +392,7 @@ pub async fn request_customer_email_verification(
     }
 }
 
-/// Consumes a single-use `VERIFY_EMAIL` token and marks the customer's email as verified.
+/// Consumes a single-use 6-digit `VERIFY_EMAIL` code (scoped by account email) and marks the customer's email as verified.
 #[utoipa::path(
     post,
     path = "/v1/customer-auth/{tenant_slug}/email/verify",
@@ -400,7 +401,8 @@ pub async fn request_customer_email_verification(
     request_body = CustomerEmailVerifyCommand,
     responses(
         (status = 200, description = "Email verified successfully", body = ApiResponse<serde_json::Value>),
-        (status = 401, description = "Invalid or expired verification token", body = ApiResponse<serde_json::Value>)
+        (status = 401, description = "Invalid or expired verification code", body = ApiResponse<serde_json::Value>),
+        (status = 429, description = "Rate limit exceeded", body = ApiResponse<serde_json::Value>)
     )
 )]
 pub async fn verify_customer_email(

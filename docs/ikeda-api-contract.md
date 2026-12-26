@@ -205,8 +205,8 @@ Solo **3 endpoints** implementan `ETag` (SHA-256 truncado a 24 hex entre comilla
 | `POST /v1/customer-auth/{tenant_slug}/otp/verify` | Pública (`features.customer_auth`) | `{ email, code }` | `200` `Api<CustomerAuthTokenResponse>` (`429` al exceder `max_attempts`) |
 | `POST /v1/customer-auth/{tenant_slug}/password/forgot` | Server-to-server `X-Api-Key` (`customer_auth:write`) | `{ email }` | `200` `Api<CustomerAuthCodeRequestResponse>` |
 | `POST /v1/customer-auth/{tenant_slug}/password/reset` | Pública (`features.customer_auth`) | `{ email, token, new_password (8..128) }` | `200` `Api<()>` |
-| `POST /v1/customer-auth/{tenant_slug}/email/verification/request` | Server-to-server `X-Api-Key` (`customer_auth:write`) | `{ email }` | `200` `Api<CustomerAuthCodeRequestResponse>` |
-| `POST /v1/customer-auth/{tenant_slug}/email/verify` | Pública (`features.customer_auth`) | `{ email, token }` | `200` `Api<()>` |
+| `POST /v1/customer-auth/{tenant_slug}/email/verification/request` | Server-to-server `X-Api-Key` (`customer_auth:write`) | `{ email }` (emite código numérico de 6 dígitos, TTL 15 min, invalida código previo, rate limit por tenant+email) | `200` `Api<CustomerAuthCodeRequestResponse>` (`429` rate limit) |
+| `POST /v1/customer-auth/{tenant_slug}/email/verify` | Pública (`features.customer_auth`) | `{ email, code }` (`code` exacto `/^\d{6}$/`, acotado por cuenta, `max_attempts = 5`) | `200` `Api<()>` (`401` genérico anti-enumeración, `429` rate limit) |
 | `POST /v1/customer-auth/{tenant_slug}/oauth/{provider}/start` | Pública (`features.customer_auth`) | `{ redirect_uri }` (validado contra `allowed_redirect_origins`) | `200` `Api<CustomerOAuthStartResponse>` |
 | `POST /v1/customer-auth/{tenant_slug}/oauth/{provider}/exchange` | Pública (`features.customer_auth`) | `{ code, state }` (PKCE + estado atómico de 1 uso) | `200` `Api<CustomerAuthTokenResponse>` (`409 ACCOUNT_LINK_REQUIRED`, `403 SELF_REGISTRATION_DISABLED`, `422 OAUTH_EMAIL_REQUIRED`) |
 | `POST /v1/customer-auth/refresh` | Pública (`features.customer_auth`) | `{ refresh_token }` (rotación + revocación de familia ante reuso) | `200` `Api<CustomerAuthTokenResponse>` |

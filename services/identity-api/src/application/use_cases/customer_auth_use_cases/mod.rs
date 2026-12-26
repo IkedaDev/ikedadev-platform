@@ -34,7 +34,7 @@ use chrono::{Duration, Utc};
 use ikeda_core::crypto::AesGcmSecretCipher;
 use ikeda_core::error::{AppError, ValidationErrorDetail};
 use ikeda_core::tenant::resolve_enabled_features_from_json;
-use rand::RngCore;
+use rand::{Rng, RngCore};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -226,11 +226,16 @@ pub(crate) fn generate_opaque_token(num_bytes: usize) -> String {
     URL_SAFE_NO_PAD.encode(buf)
 }
 
-pub(crate) fn generate_numeric_otp_6() -> String {
-    let mut buf = [0u8; 4];
-    rand::rngs::OsRng.fill_bytes(&mut buf);
-    let n = u32::from_be_bytes(buf) % 1_000_000;
+/// Generates a cryptographically secure, unbiased 6-digit numeric code (`000000`..=`999999`)
+/// using `OsRng` uniform range sampling (zero modulo bias). Shared by `LOGIN_OTP` and `VERIFY_EMAIL`.
+pub(crate) fn generate_numeric_code_6() -> String {
+    let n: u32 = rand::rngs::OsRng.gen_range(0..1_000_000);
     format!("{n:06}")
+}
+
+/// Validates that a verification/OTP code consists of exactly 6 ASCII digits (`/^\d{6}$/`).
+pub(crate) fn is_valid_numeric_code_6(code: &str) -> bool {
+    code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit())
 }
 
 pub(crate) fn compute_pkce_s256_challenge(code_verifier: &str) -> String {

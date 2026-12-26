@@ -12,8 +12,8 @@ pub const FEATURE_CUSTOMER_AUTH: &str = "customer_auth";
 pub const OAUTH_STATE_TTL_SECS: i64 = 600;
 /// Default OTP code TTL (10 minutes).
 pub const OTP_CODE_TTL_SECS: i64 = 600;
-/// Default email verification token TTL (24 hours).
-pub const EMAIL_VERIFICATION_TTL_SECS: i64 = 24 * 60 * 60;
+/// Default email verification 6-digit code TTL (15 minutes).
+pub const EMAIL_VERIFICATION_TTL_SECS: i64 = 15 * 60;
 /// Default password reset token TTL (30 minutes).
 pub const PASSWORD_RESET_TTL_SECS: i64 = 30 * 60;
 /// Default max verification attempts per OTP/reset/verify token.

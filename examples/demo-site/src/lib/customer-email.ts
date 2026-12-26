@@ -34,9 +34,9 @@ function buildDeliveryCopy(
       };
     case 'VERIFY_EMAIL':
       return {
-        subject: `Verifica tu correo en ${brandName}`,
-        text: `${greeting}\n\nUsa el siguiente código para verificar tu correo electrónico: ${delivery.code}`,
-        html: `<p>${safeGreeting}</p><p>Usa el siguiente código para verificar tu correo electrónico en <strong>${safeBrand}</strong>:</p><p style="font-size:22px;font-weight:700;letter-spacing:3px;">${safeCode}</p>`,
+        subject: `Tu código de verificación para ${brandName}`,
+        text: `${greeting}\n\nTu código de verificación de 6 dígitos para ${brandName} es: ${delivery.code}\n\nEste código tiene una vigencia de 15 minutos y es de un solo uso. Si no creaste esta cuenta, puedes ignorar este mensaje.`,
+        html: `<p>${safeGreeting}</p><p>Ingresa el siguiente código de 6 dígitos para verificar tu correo electrónico en <strong>${safeBrand}</strong>:</p><p style="font-size:28px;font-weight:700;letter-spacing:6px;font-family:monospace;padding:12px 16px;background:#f4f4f5;border-radius:8px;display:inline-block;margin:8px 0;">${safeCode}</p><p>Este código tiene una vigencia de <strong>15 minutos</strong> y es de un solo uso. Si no solicitaste esta verificación, puedes ignorar este mensaje.</p>`,
       };
     case 'RESET_PASSWORD':
       return {

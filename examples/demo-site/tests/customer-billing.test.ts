@@ -285,4 +285,53 @@ describe('Customer Auth, Anti-Account Takeover, Billing & Site Settings', () => 
       'https://api.ikeda.dev/notifications/v1/email/send',
     );
   });
+
+  it('dispatches VERIFY_EMAIL 6-digit code via SDK with 15-minute notice and HTML escaping', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: { id: '66666666-6666-4666-8666-666666666666', status: 'SENT' },
+          timestamp: '2026-12-25T12:00:00Z',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    const client = createIkedaClient({
+      routing: { mode: 'monolith', baseUrl: 'https://api.ikeda.dev' },
+      auth: { type: 'apiKey', apiKey: 'ik_live_test' },
+      fetch: fetchMock,
+    });
+
+    const res = await dispatchCustomerAuthEmail(
+      client,
+      {
+        customer_account_id: '55555555-5555-4555-8555-555555555555',
+        email: 'cliente@koanstudio.demo',
+        full_name: '<script>alert(1)</script>',
+        code: '482913',
+        purpose: 'VERIFY_EMAIL',
+        expires_at: '2026-12-25T12:15:00Z',
+      },
+      'Kōan <Studio>',
+    );
+
+    expect(res.deliveredViaEmail).toBe(true);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(String(url)).toBe('https://api.ikeda.dev/notifications/v1/email/send');
+    const body = JSON.parse(String(init?.body)) as {
+      to: string[];
+      subject: string;
+      text: string;
+      html: string;
+    };
+    expect(body.to).toEqual(['cliente@koanstudio.demo']);
+    expect(body.text).toContain('482913');
+    expect(body.text).toContain('15 minutos');
+    expect(body.html).toContain('482913');
+    expect(body.html).toContain('15 minutos');
+    expect(body.html).not.toContain('<script>');
+    expect(body.html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(body.html).toContain('Kōan &lt;Studio&gt;');
+  });
 });

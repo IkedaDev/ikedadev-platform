@@ -179,19 +179,43 @@ const initialErrorMessage = authErrorCode
                 {/* Email verification collapsible */}
                 <div id="verify-box" class="sub-panel" hidden>
                   <h2 class="card-title">Verificar correo electrónico</h2>
-                  <form id="verify-request-form" class="form-stack">
+                  <p class="card-desc">
+                    Ingresa el código de 6 dígitos enviado a tu correo (vigencia: 15 minutos).
+                  </p>
+                  <form id="verify-confirm-form" class="form-stack">
                     <div class="field">
                       <label for="verify-email">Tu correo electrónico</label>
-                      <input id="verify-email" name="email" type="email" required placeholder="tu@correo.cl" />
+                      <input
+                        id="verify-email"
+                        name="email"
+                        type="email"
+                        required
+                        autocomplete="email"
+                        placeholder="tu@correo.cl"
+                      />
                     </div>
-                    <button type="submit" class="btn btn-secondary">Reenviar código de verificación</button>
-                  </form>
-                  <form id="verify-confirm-form" class="form-stack" style="margin-top: 12px;">
                     <div class="field">
-                      <label for="verify-token">Código de verificación</label>
-                      <input id="verify-token" name="token" type="text" required placeholder="Código recibido" />
+                      <label for="verify-code">Código de 6 dígitos</label>
+                      <input
+                        id="verify-code"
+                        name="code"
+                        type="text"
+                        inputmode="numeric"
+                        pattern="[0-9]{6}"
+                        maxlength="6"
+                        required
+                        autocomplete="one-time-code"
+                        placeholder="Ej. 482913"
+                      />
                     </div>
-                    <button type="submit" class="btn btn-primary">Confirmar verificación</button>
+                    <div class="row-gap">
+                      <button type="submit" id="verify-confirm-btn" class="btn btn-primary">
+                        Confirmar verificación
+                      </button>
+                      <button type="button" id="verify-resend-btn" class="btn btn-secondary">
+                        Reenviar código
+                      </button>
+                    </div>
                   </form>
                   <div id="verify-feedback" role="status"></div>
                 </div>
@@ -317,7 +341,9 @@ const initialErrorMessage = authErrorCode
           if (json.code === 'EMAIL_NOT_VERIFIED' && verifyBox) {
             verifyBox.hidden = false;
             const verifyEmailInput = document.getElementById('verify-email') as HTMLInputElement | null;
+            const verifyCodeInput = document.getElementById('verify-code') as HTMLInputElement | null;
             if (verifyEmailInput) verifyEmailInput.value = email;
+            verifyCodeInput?.focus();
           }
           return;
         }
@@ -412,37 +438,106 @@ const initialErrorMessage = authErrorCode
       showFeedback(forgotFeedback, json.message || 'Operación completada.', !res.ok || !json.success);
     });
 
-    // 4. Email verification
-    const verifyReqForm = document.getElementById('verify-request-form') as HTMLFormElement | null;
+    // 4. Email verification (6-digit code)
     const verifyConfirmForm = document.getElementById('verify-confirm-form') as HTMLFormElement | null;
+    const verifyEmailInput = document.getElementById('verify-email') as HTMLInputElement | null;
+    const verifyCodeInput = document.getElementById('verify-code') as HTMLInputElement | null;
+    const verifyConfirmBtn = document.getElementById('verify-confirm-btn') as HTMLButtonElement | null;
+    const verifyResendBtn = document.getElementById('verify-resend-btn') as HTMLButtonElement | null;
     const verifyFeedback = document.getElementById('verify-feedback');
 
-    verifyReqForm?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const email = String(new FormData(verifyReqForm).get('email') || '').trim();
-      const res = await fetch('/api/customer-auth/email/verify-request', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email }),
-      });
-      const json = await res.json();
-      showFeedback(verifyFeedback, json.message || 'Solicitud procesada.', !res.ok || !json.success);
+    function normalizeSixDigitInput(input: HTMLInputElement | null) {
+      if (!input) return;
+      input.value = input.value.replace(/\D/g, '').slice(0, 6);
+    }
+
+    verifyCodeInput?.addEventListener('input', () => normalizeSixDigitInput(verifyCodeInput));
+    verifyCodeInput?.addEventListener('paste', (e) => {
+      const pasted = e.clipboardData?.getData('text') || '';
+      if (pasted) {
+        e.preventDefault();
+        verifyCodeInput.value = pasted.replace(/\D/g, '').slice(0, 6);
+      }
+    });
+
+    let resendCooldownTimer: number | undefined;
+    function startResendCooldown(btn: HTMLButtonElement | null, seconds = 30) {
+      if (!btn) return;
+      let remaining = seconds;
+      btn.disabled = true;
+      btn.textContent = `Reenviar (${remaining}s)`;
+      if (resendCooldownTimer) window.clearInterval(resendCooldownTimer);
+      resendCooldownTimer = window.setInterval(() => {
+        remaining -= 1;
+        if (remaining <= 0) {
+          window.clearInterval(resendCooldownTimer);
+          resendCooldownTimer = undefined;
+          btn.disabled = false;
+          btn.textContent = 'Reenviar código';
+        } else {
+          btn.textContent = `Reenviar (${remaining}s)`;
+        }
+      }, 1000);
+    }
+
+    verifyResendBtn?.addEventListener('click', async () => {
+      const email = (verifyEmailInput?.value || '').trim();
+      if (!email) {
+        showFeedback(verifyFeedback, 'Ingresa tu correo electrónico primero.', true);
+        verifyEmailInput?.focus();
+        return;
+      }
+      verifyResendBtn.disabled = true;
+      verifyResendBtn.textContent = 'Enviando...';
+      try {
+        const res = await fetch('/api/customer-auth/email/verify-request', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email }),
+        });
+        const json = await res.json();
+        showFeedback(verifyFeedback, json.message || 'Solicitud procesada.', !res.ok || !json.success);
+        if (res.ok && json.success) {
+          startResendCooldown(verifyResendBtn, 30);
+        } else {
+          verifyResendBtn.disabled = false;
+          verifyResendBtn.textContent = 'Reenviar código';
+        }
+      } catch {
+        showFeedback(verifyFeedback, 'Error de conexión al reenviar el código.', true);
+        verifyResendBtn.disabled = false;
+        verifyResendBtn.textContent = 'Reenviar código';
+      }
     });
 
     verifyConfirmForm?.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const emailInput = document.getElementById('verify-email') as HTMLInputElement | null;
-      const fd = new FormData(verifyConfirmForm);
-      const res = await fetch('/api/customer-auth/email/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: (emailInput?.value || '').trim(),
-          token: String(fd.get('token') || '').trim(),
-        }),
-      });
-      const json = await res.json();
-      showFeedback(verifyFeedback, json.message || 'Correo verificado.', !res.ok || !json.success);
+      if (!verifyConfirmBtn) return;
+      const email = (verifyEmailInput?.value || '').trim();
+      const code = (verifyCodeInput?.value || '').replace(/\D/g, '').slice(0, 6);
+      if (verifyCodeInput) verifyCodeInput.value = code;
+      if (code.length !== 6) {
+        showFeedback(verifyFeedback, 'Ingresa el código numérico de 6 dígitos.', true);
+        verifyCodeInput?.focus();
+        return;
+      }
+      verifyConfirmBtn.disabled = true;
+      try {
+        const res = await fetch('/api/customer-auth/email/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, code }),
+        });
+        const json = await res.json();
+        showFeedback(verifyFeedback, json.message || 'Correo verificado.', !res.ok || !json.success);
+        if (res.ok && json.success && verifyCodeInput) {
+          verifyCodeInput.value = '';
+        }
+      } catch {
+        showFeedback(verifyFeedback, 'Error de conexión al verificar el correo.', true);
+      } finally {
+        verifyConfirmBtn.disabled = false;
+      }
     });
   </script>
 </Layout>

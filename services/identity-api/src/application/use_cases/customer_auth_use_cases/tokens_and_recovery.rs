@@ -1,6 +1,7 @@
 use super::{
-    generate_numeric_otp_6, generate_opaque_token, normalize_and_validate_email, sha256_hex,
-    validate_password_policy, CustomerAuthError, CustomerAuthService,
+    generate_numeric_code_6, generate_opaque_token, is_valid_numeric_code_6,
+    normalize_and_validate_email, sha256_hex, validate_password_policy, CustomerAuthError,
+    CustomerAuthService,
 };
 use crate::domain::models::{
     ClientMeta, CustomerAuthCodeRequestResponse, CustomerAuthTokenPurpose,
@@ -50,7 +51,7 @@ pub struct CustomerEmailVerificationRequestCommand {
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct CustomerEmailVerifyCommand {
     pub email: String,
-    pub token: String,
+    pub code: String,
 }
 
 /// Authorizes server-to-server token issuance (OTP, password forgot, email verification).
@@ -130,7 +131,7 @@ impl CustomerAuthService {
             });
         };
 
-        let raw_code = generate_numeric_otp_6();
+        let raw_code = generate_numeric_code_6();
         let code_hash = sha256_hex(&raw_code);
         let expires_at = Utc::now() + Duration::seconds(OTP_CODE_TTL_SECS);
 
@@ -389,7 +390,7 @@ impl CustomerAuthService {
         }
     }
 
-    /// Issues a single-use `VERIFY_EMAIL` token (server-to-server API Key only).
+    /// Issues a single-use 6-digit `VERIFY_EMAIL` numeric code (15-minute TTL, server-to-server API Key only).
     pub async fn request_email_verification(
         &self,
         ctx: &TenantContext,
@@ -405,6 +406,8 @@ impl CustomerAuthService {
         let email = normalize_and_validate_email(&cmd.email)?;
         let rate_key = format!("cust:email-ver-req:{}:{email}", tenant.tenant_id);
         self.check_rate_limit(meta, &rate_key)?;
+        // Track every request per (tenant, email) to prevent spam and continuous code rotation.
+        self.record_rate_limit_failure(meta, &rate_key);
 
         let Some(account) = self
             .repo
@@ -418,8 +421,8 @@ impl CustomerAuthService {
             });
         };
 
-        let raw_token = generate_opaque_token(32);
-        let code_hash = sha256_hex(&raw_token);
+        let raw_code = generate_numeric_code_6();
+        let code_hash = sha256_hex(&raw_code);
         let expires_at = Utc::now() + Duration::seconds(EMAIL_VERIFICATION_TTL_SECS);
 
         self.repo
@@ -439,14 +442,15 @@ impl CustomerAuthService {
                 customer_account_id: account.id,
                 email: account.email,
                 full_name: account.full_name,
-                code: raw_token,
+                code: raw_code,
                 purpose: CustomerAuthTokenPurpose::VerifyEmail,
                 expires_at,
             }),
         })
     }
 
-    /// Consumes a single-use `VERIFY_EMAIL` token atomically and stamps `email_verified_at`.
+    /// Consumes a single-use 6-digit `VERIFY_EMAIL` code atomically (scoped by account email)
+    /// and stamps `email_verified_at`.
     pub async fn verify_email(
         &self,
         tenant_slug: &str,
@@ -460,13 +464,12 @@ impl CustomerAuthService {
         let rate_key = format!("cust:email-verify:{}:{email}", tenant.tenant_id);
         self.check_rate_limit(meta, &rate_key)?;
 
-        let token = cmd.token.trim();
-        if token.is_empty() {
+        let code = cmd.code.trim();
+        if !is_valid_numeric_code_6(code) {
             self.record_rate_limit_failure(meta, &rate_key);
-            return Err(AppError::Unauthorized(
-                "Invalid or expired verification token".to_string(),
-            )
-            .into());
+            return Err(
+                AppError::Unauthorized("Invalid or expired verification code".to_string()).into(),
+            );
         }
 
         let Some(account) = self
@@ -476,13 +479,12 @@ impl CustomerAuthService {
             .filter(|a| a.is_active && a.deleted_at.is_none())
         else {
             self.record_rate_limit_failure(meta, &rate_key);
-            return Err(AppError::Unauthorized(
-                "Invalid or expired verification token".to_string(),
-            )
-            .into());
+            return Err(
+                AppError::Unauthorized("Invalid or expired verification code".to_string()).into(),
+            );
         };
 
-        let code_hash = sha256_hex(token);
+        let code_hash = sha256_hex(code);
         match self
             .repo
             .verify_and_consume_auth_token(
@@ -494,24 +496,20 @@ impl CustomerAuthService {
             .await?
         {
             VerifyCustomerAuthTokenOutcome::Consumed { .. } => {
+                // Idempotent fallback alongside the atomic SQL update inside verify_and_consume_auth_token.
                 self.repo
                     .mark_email_verified(tenant.tenant_id, account.id)
                     .await?;
                 self.record_rate_limit_success(&rate_key);
                 Ok(())
             }
-            VerifyCustomerAuthTokenOutcome::AttemptsExhausted => {
-                self.record_rate_limit_failure(meta, &rate_key);
-                Err(AppError::TooManyRequests(
-                    "Maximum verification attempts exceeded; request a new verification token"
-                        .to_string(),
-                )
-                .into())
-            }
-            VerifyCustomerAuthTokenOutcome::InvalidOrExpired => {
+            VerifyCustomerAuthTokenOutcome::AttemptsExhausted
+            | VerifyCustomerAuthTokenOutcome::InvalidOrExpired => {
+                // Anti-enumeration: always return the exact same 401 regardless of account existence
+                // or remaining attempts; the rate limiter enforces 429 uniformly across all emails.
                 self.record_rate_limit_failure(meta, &rate_key);
                 Err(
-                    AppError::Unauthorized("Invalid or expired verification token".to_string())
+                    AppError::Unauthorized("Invalid or expired verification code".to_string())
                         .into(),
                 )
             }
