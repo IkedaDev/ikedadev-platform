@@ -143,6 +143,57 @@ pub async fn publish_qstash_delayed<T: Serialize + ?Sized>(
     Ok(res.message_id)
 }
 
+/// Publishes a raw JSON payload via Upstash QStash with retry configuration and
+/// `Upstash-Forward-*` headers (preserving exact bytes for HMAC verification at destination).
+#[allow(clippy::too_many_arguments)]
+pub async fn publish_qstash_with_headers(
+    client: &Client,
+    base_url: &str,
+    token: &str,
+    target_url: &str,
+    retries: u8,
+    retry_delay: Option<&str>,
+    forward_headers: &[(&str, &str)],
+    raw_body: Vec<u8>,
+) -> Result<String, AppError> {
+    let publish_url = format!("{}/{}", base_url.trim_end_matches('/'), target_url);
+
+    let mut req = client
+        .post(&publish_url)
+        .bearer_auth(token)
+        .header("Content-Type", "application/json")
+        .header("Upstash-Retries", retries.to_string());
+
+    if let Some(delay_expr) = retry_delay.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header("Upstash-Retry-Delay", delay_expr);
+    }
+
+    for (name, value) in forward_headers {
+        let header_name = format!("Upstash-Forward-{name}");
+        req = req.header(header_name, *value);
+    }
+
+    let response = req.body(raw_body).send().await.map_err(|e| {
+        AppError::InternalServerError(format!("Failed to publish message via QStash: {e}"))
+    })?;
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response
+            .text()
+            .await
+            .unwrap_or_else(|_| "Unknown QStash error".to_string());
+        return Err(AppError::InternalServerError(format!(
+            "QStash rejected message ({status}): {body}"
+        )));
+    }
+
+    let res: QStashPublishResponse = response.json().await.map_err(|e| {
+        AppError::InternalServerError(format!("Failed to parse QStash response: {e}"))
+    })?;
+    Ok(res.message_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -27,11 +27,14 @@ export type PlatformSubscriptionStatus =
 export type InvoiceStatus =
   | 'DRAFT'
   | 'OPEN'
+  | 'PARTIALLY_PAID'
   | 'PAID'
   | 'VOID'
   | 'UNCOLLECTIBLE'
   | 'REFUNDED'
   | 'PARTIALLY_REFUNDED';
+
+export type PaymentSource = 'GATEWAY' | 'MANUAL' | 'VOUCHER' | 'GIFTCARD' | 'CREDIT';
 
 export type PaymentTransactionStatus =
   | 'PENDING'
@@ -303,6 +306,7 @@ export interface PaymentTransaction {
   tenant_id: string;
   invoice_id: string;
   gateway_provider: GatewayProvider;
+  payment_source?: PaymentSource;
   external_payment_id: string | null;
   external_preference_id: string | null;
   checkout_url: string | null;
@@ -311,12 +315,34 @@ export interface PaymentTransaction {
   currency: string;
   minor_unit_decimals: number;
   payment_method_type: string | null;
+  reference?: string | null;
   failure_code: string | null;
   failure_message: string | null;
   raw_provider_payload: Record<string, unknown>;
   processed_at: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface CurrencyBillingSummary {
+  currency: string;
+  minor_unit_decimals: number;
+  collected_in_period: number;
+  pending_amount: number;
+  overdue_amount: number;
+  open_invoices_count: number;
+  partially_paid_invoices_count: number;
+  paid_invoices_count: number;
+  overdue_invoices_count: number;
+  active_subscriptions_count: number;
+  past_due_subscriptions_count: number;
+}
+
+export interface BillingSummary {
+  period: string;
+  period_start: string;
+  period_end: string;
+  currencies: CurrencyBillingSummary[];
 }
 
 export interface PaymentRefund {

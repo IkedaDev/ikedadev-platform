@@ -88,7 +88,8 @@ pub async fn begin_tenant_tx(
     Ok(tx)
 }
 
-/// Maps common SQLx PostgreSQL constraint violations (`23505` unique, `23503` foreign key)
+/// Maps common SQLx PostgreSQL constraint and data errors (`23505` unique, `23503` foreign key,
+/// `22021` invalid byte sequence/NUL byte, `22001` string data right truncation)
 /// into semantic [`AppError`] variants.
 #[must_use]
 pub fn map_sqlx_error(err: sqlx::Error, context: &str) -> AppError {
@@ -101,6 +102,17 @@ pub fn map_sqlx_error(err: sqlx::Error, context: &str) -> AppError {
                 return AppError::BadRequest(format!(
                     "{context}: referenced resource does not exist"
                 ));
+            }
+            if code == "22021" {
+                return AppError::BadRequest(format!(
+                    "{context}: invalid character encoding or NUL byte"
+                ));
+            }
+            if code == "22001" {
+                return AppError::UnprocessableEntity {
+                    message: format!("{context}: value exceeds maximum allowed length"),
+                    errors: Vec::new(),
+                };
             }
         }
     }

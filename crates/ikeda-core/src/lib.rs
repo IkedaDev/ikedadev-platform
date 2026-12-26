@@ -34,4 +34,4 @@ pub use money::{
 pub use observability::{http_trace_layer, init_tracing, request_id_layer, REQUEST_ID_HEADER};
 pub use response::{ApiResponse, PaginatedApiResponse, PaginationMeta};
 pub use runtime::{shutdown_signal, RouterOptions, SharedAuth};
-pub use tenant::{AuthSource, TenantContext};
+pub use tenant::{ActorType, AuthSource, CustomerContext, TenantContext};

@@ -49,6 +49,8 @@ pub struct Config {
     pub outbound_webhook_secret: Option<String>,
     pub allow_insecure_http_urls: bool,
     pub platform_collector_tenant_id: Option<uuid::Uuid>,
+    pub qstash_token: Option<String>,
+    pub qstash_base_url: String,
 }
 
 impl Config {
@@ -89,6 +91,23 @@ impl Config {
         let platform_collector_tenant_id = std::env::var("PLATFORM_COLLECTOR_TENANT_ID")
             .ok()
             .and_then(|v| uuid::Uuid::parse_str(v.trim()).ok());
+        let qstash_token = std::env::var("QSTASH_TOKEN")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let qstash_base_url = std::env::var("QSTASH_BASE_URL")
+            .or_else(|_| std::env::var("QSTASH_URL"))
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                if s.ends_with("/v2/publish") {
+                    s
+                } else {
+                    format!("{s}/v2/publish")
+                }
+            })
+            .unwrap_or_else(|| "https://qstash.upstash.io/v2/publish".to_string());
 
         Self {
             database_url,
@@ -100,6 +119,8 @@ impl Config {
             outbound_webhook_secret,
             allow_insecure_http_urls,
             platform_collector_tenant_id,
+            qstash_token,
+            qstash_base_url,
         }
     }
 }
@@ -175,6 +196,8 @@ pub fn build_with_pool(
             url: cfg.outbound_webhook_url.clone(),
             secret: cfg.outbound_webhook_secret.clone(),
             allow_insecure_http: cfg.allow_insecure_http_urls,
+            qstash_token: cfg.qstash_token.clone(),
+            qstash_base_url: Some(cfg.qstash_base_url.clone()),
         },
         cfg.platform_collector_tenant_id,
     );

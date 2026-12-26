@@ -69,6 +69,10 @@ impl AppState {
                 .with_global_outbound(
                     outbound_webhook.url.clone(),
                     outbound_webhook.secret.clone(),
+                )
+                .with_qstash(
+                    outbound_webhook.qstash_token.clone(),
+                    outbound_webhook.qstash_base_url.clone(),
                 ),
         );
         let platform_sub_uc = Arc::new(

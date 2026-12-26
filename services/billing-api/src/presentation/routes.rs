@@ -27,11 +27,12 @@ use crate::application::use_cases::{
     },
 };
 use crate::domain::models::{
-    BillingInterval, GatewayEnvironment, GatewayProvider, Invoice, InvoiceItem, InvoiceStatus,
-    PaymentGatewayPublicView, PaymentRefund, PaymentTransaction, PaymentTransactionStatus,
-    PlatformBillingMode, PlatformBillingWebhookPublicView, PlatformBillingWebhookTestResult,
-    PlatformSubscription, PlatformSubscriptionStatus, RefundStatus, Subscription,
-    SubscriptionLifecycleEvent, SubscriptionPlan, SubscriptionStatus,
+    BillingInterval, BillingSummary, CurrencyBillingSummary, GatewayEnvironment, GatewayProvider,
+    Invoice, InvoiceItem, InvoiceStatus, PaymentGatewayPublicView, PaymentRefund, PaymentSource,
+    PaymentTransaction, PaymentTransactionStatus, PlatformBillingMode,
+    PlatformBillingWebhookPublicView, PlatformBillingWebhookTestResult, PlatformSubscription,
+    PlatformSubscriptionStatus, RefundStatus, Subscription, SubscriptionLifecycleEvent,
+    SubscriptionPlan, SubscriptionStatus,
 };
 use crate::domain::services::InvoiceItemInput;
 use axum::{
@@ -94,6 +95,8 @@ use utoipa_swagger_ui::{Config as SwaggerConfig, SwaggerUi};
         invoices::get_invoice,
         invoices::search_invoices,
         invoices::void_invoice,
+        invoices::get_billing_summary,
+        payments::list_invoice_payments,
         payments::checkout_invoice,
         payments::refund_payment,
     ),
@@ -124,12 +127,17 @@ use utoipa_swagger_ui::{Config as SwaggerConfig, SwaggerUi};
             ApiResponse<PlatformBillingWebhookTestResult>,
             ApiResponse<Invoice>,
             PaginatedApiResponse<Invoice>,
+            ApiResponse<BillingSummary>,
             ApiResponse<PaymentTransaction>,
+            ApiResponse<Vec<PaymentTransaction>>,
             ApiResponse<PaymentRefund>,
             ApiResponse<WebhookAckResponse>,
+            BillingSummary,
+            CurrencyBillingSummary,
             GatewayProvider,
             GatewayEnvironment,
             PaymentGatewayPublicView,
+            PaymentSource,
             BillingInterval,
             SubscriptionPlan,
             SubscriptionStatus,
@@ -265,10 +273,15 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
             post(subscriptions::cancel_subscription),
         )
         // Invoices & payments
+        .route("/v1/billing/summary", get(invoices::get_billing_summary))
         .route("/v1/invoices", post(invoices::create_invoice))
         .route("/v1/invoices/search", post(invoices::search_invoices))
         .route("/v1/invoices/{id}", get(invoices::get_invoice))
         .route("/v1/invoices/{id}/void", post(invoices::void_invoice))
+        .route(
+            "/v1/invoices/{id}/payments",
+            get(payments::list_invoice_payments),
+        )
         .route(
             "/v1/invoices/{id}/checkout",
             post(payments::checkout_invoice),

@@ -5,9 +5,11 @@ import { canViewAsTarget, isPlatformAdmin, isTenantAdmin } from '../auth/permiss
 import {
   clearSessionViewAs,
   createSession,
+  CustomerActorForbiddenError,
   deleteSession,
   forceRefreshSession,
   getValidSession,
+  isCustomerActorToken,
   setSessionViewAs,
   switchSessionTenant,
   updateSessionUserFlag,
@@ -19,7 +21,7 @@ import { authClient } from '../clients/authClient.js';
 import { identityClient } from '../clients/identityClient.js';
 import { telemetryClient } from '../clients/telemetryClient.js';
 import { config, parseAllowedOrigins } from '../config.js';
-import { readOnlyViewAsResponse } from '../middleware/auth.js';
+import { customerActorForbiddenResponse, readOnlyViewAsResponse } from '../middleware/auth.js';
 import { dispatchPasswordResetEmail } from '../notifications/passwordResetEmail.js';
 
 const IS_HTTPS = config.BFF_PUBLIC_URL.startsWith('https://');
@@ -223,6 +225,10 @@ authRoutes.post('/login', async (c) => {
     );
   }
 
+  if (isCustomerActorToken(result.data.access_token)) {
+    return customerActorForbiddenResponse(c);
+  }
+
   // Rotate any previous BFF session ID to prevent session fixation
   const previousSessionId = getCookie(c, config.SESSION_COOKIE_NAME);
   if (previousSessionId) {
@@ -260,7 +266,16 @@ authRoutes.post('/refresh', async (c) => {
   }
 
   const sessionId = getCookie(c, config.SESSION_COOKIE_NAME);
-  const refreshed = await forceRefreshSession(sessionId);
+  let refreshed;
+  try {
+    refreshed = await forceRefreshSession(sessionId);
+  } catch (err) {
+    if (err instanceof CustomerActorForbiddenError) {
+      deleteCookie(c, config.SESSION_COOKIE_NAME, { path: '/', secure: IS_HTTPS });
+      return customerActorForbiddenResponse(c);
+    }
+    throw err;
+  }
 
   if (!refreshed) {
     deleteCookie(c, config.SESSION_COOKIE_NAME, { path: '/', secure: IS_HTTPS });
@@ -273,7 +288,16 @@ authRoutes.post('/refresh', async (c) => {
 // GET /auth/me — Returns current authenticated user profile (auto-refreshes token if needed)
 authRoutes.get('/me', async (c) => {
   const sessionId = getCookie(c, config.SESSION_COOKIE_NAME);
-  const session = await getValidSession(sessionId);
+  let session;
+  try {
+    session = await getValidSession(sessionId);
+  } catch (err) {
+    if (err instanceof CustomerActorForbiddenError) {
+      deleteCookie(c, config.SESSION_COOKIE_NAME, { path: '/', secure: IS_HTTPS });
+      return customerActorForbiddenResponse(c);
+    }
+    throw err;
+  }
 
   if (!session) {
     deleteCookie(c, config.SESSION_COOKIE_NAME, { path: '/', secure: IS_HTTPS });

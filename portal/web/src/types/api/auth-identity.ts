@@ -82,6 +82,7 @@ export interface TenantFeatures {
   billing?: boolean;
   notifications?: boolean;
   offers?: boolean;
+  customer_auth?: boolean;
   /** @deprecated Legacy unified flag kept optional for backwards-compatible reads only. */
   content?: boolean;
 }

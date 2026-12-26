@@ -84,12 +84,29 @@ impl CreateClientUseCase {
                 "Client 'full_name' cannot be empty".to_string(),
             ));
         }
+        validate_client_text_field(&full_name, "full_name", Some(255))?;
 
         let email = normalize_optional_str(cmd.email).map(|s| s.to_lowercase());
         let tax_id = normalize_optional_str(cmd.tax_id);
         let phone = normalize_optional_str(cmd.phone);
         let address = normalize_optional_str(cmd.address);
         let notes = normalize_optional_str(cmd.notes);
+
+        if let Some(ref v) = email {
+            validate_client_text_field(v, "email", Some(255))?;
+        }
+        if let Some(ref v) = tax_id {
+            validate_client_text_field(v, "tax_id", Some(100))?;
+        }
+        if let Some(ref v) = phone {
+            validate_client_text_field(v, "phone", Some(50))?;
+        }
+        if let Some(ref v) = address {
+            validate_client_text_field(v, "address", None)?;
+        }
+        if let Some(ref v) = notes {
+            validate_client_text_field(v, "notes", None)?;
+        }
 
         if let Some(ref e) = email {
             if self
@@ -167,6 +184,11 @@ pub(crate) fn normalize_tags(raw: Vec<String>) -> Result<Vec<String>, AppError> 
         if trimmed.is_empty() {
             continue;
         }
+        if trimmed.contains('\0') {
+            return Err(AppError::BadRequest(
+                "Client tag cannot contain NUL characters".to_string(),
+            ));
+        }
         if trimmed.chars().count() > MAX_CLIENT_TAG_LEN {
             return Err(AppError::BadRequest(format!(
                 "Client tag cannot exceed {MAX_CLIENT_TAG_LEN} characters"
@@ -185,6 +207,26 @@ pub(crate) fn normalize_tags(raw: Vec<String>) -> Result<Vec<String>, AppError> 
     Ok(out)
 }
 
+pub(crate) fn validate_client_text_field(
+    value: &str,
+    field: &str,
+    max_chars: Option<usize>,
+) -> Result<(), AppError> {
+    if value.contains('\0') {
+        return Err(AppError::BadRequest(format!(
+            "Client '{field}' cannot contain NUL characters"
+        )));
+    }
+    if let Some(max) = max_chars {
+        if value.chars().count() > max {
+            return Err(AppError::BadRequest(format!(
+                "Client '{field}' cannot exceed {max} characters"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn normalize_optional_str(input: Option<String>) -> Option<String> {
     input.and_then(|s| {
         let trimmed = s.trim();
@@ -194,4 +236,30 @@ pub(crate) fn normalize_optional_str(input: Option<String>) -> Option<String> {
             Some(trimmed.to_string())
         }
     })
+}
+
+#[cfg(test)]
+mod input_validation_tests {
+    use super::validate_client_text_field;
+    use ikeda_core::error::AppError;
+
+    #[test]
+    fn rejects_nul_bytes_and_oversized_varchar_strings_with_400() {
+        // Regression [BUG-06] & [BUG-07]: NUL bytes and >255 chars must return 400 BadRequest, never 500.
+        assert!(matches!(
+            validate_client_text_field("Normal\0Suffix", "full_name", Some(255)),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            validate_client_text_field("Note\0Hidden", "notes", None),
+            Err(AppError::BadRequest(_))
+        ));
+        let huge = "a".repeat(256);
+        assert!(matches!(
+            validate_client_text_field(&huge, "full_name", Some(255)),
+            Err(AppError::BadRequest(_))
+        ));
+        let exact = "á".repeat(255);
+        assert!(validate_client_text_field(&exact, "full_name", Some(255)).is_ok());
+    }
 }

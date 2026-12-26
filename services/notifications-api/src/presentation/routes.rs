@@ -1,16 +1,17 @@
 use super::handlers::{deliveries, emails, health, provider_configs, templates};
 use super::state::AppState;
 use crate::application::use_cases::{
-    CreateEmailTemplateCommand, SendEmailCommand, SendTestEmailCommand, UpdateEmailTemplateCommand,
-    UpsertEmailProviderConfigCommand,
+    PreviewEmailTemplateCommand, SendEmailCommand, SendTestEmailCommand,
+    UpsertEmailProviderConfigCommand, UpsertEmailTemplateCommand,
 };
 use crate::domain::models::{
     DeliveryStatus, EmailDelivery, EmailProviderConfigPublicView, EmailProviderPublicSettings,
-    EmailProviderType, EmailTemplate, NotificationChannel, NotificationScope, SmtpTlsMode,
+    EmailProviderType, EmailTemplate, NotificationChannel, NotificationScope,
+    ResolvedEmailTemplate, SmtpTlsMode, TemplateEditorMode, TemplatePreviewResult,
 };
 use axum::{
     extract::DefaultBodyLimit,
-    routing::{get, patch, post},
+    routing::{get, post, put},
     Json, Router,
 };
 use ikeda_core::prelude::*;
@@ -29,9 +30,9 @@ use utoipa_swagger_ui::{Config as SwaggerConfig, SwaggerUi};
         provider_configs::upsert_platform_email_config,
         provider_configs::delete_platform_email_config,
         templates::list_templates,
-        templates::create_template,
-        templates::update_template,
+        templates::upsert_template,
         templates::delete_template,
+        templates::preview_template,
         emails::send_tenant_email,
         emails::send_tenant_test_email,
         emails::send_platform_email,
@@ -47,7 +48,9 @@ use utoipa_swagger_ui::{Config as SwaggerConfig, SwaggerUi};
             ApiResponse<Option<EmailProviderConfigPublicView>>,
             ApiResponse<EmailProviderConfigPublicView>,
             ApiResponse<EmailTemplate>,
-            ApiResponse<Vec<EmailTemplate>>,
+            ApiResponse<ResolvedEmailTemplate>,
+            ApiResponse<Vec<ResolvedEmailTemplate>>,
+            ApiResponse<TemplatePreviewResult>,
             ApiResponse<EmailDelivery>,
             PaginatedApiResponse<EmailDelivery>,
             NotificationChannel,
@@ -55,13 +58,16 @@ use utoipa_swagger_ui::{Config as SwaggerConfig, SwaggerUi};
             EmailProviderType,
             SmtpTlsMode,
             DeliveryStatus,
+            TemplateEditorMode,
             EmailProviderPublicSettings,
             EmailProviderConfigPublicView,
             EmailTemplate,
+            ResolvedEmailTemplate,
+            TemplatePreviewResult,
             EmailDelivery,
             UpsertEmailProviderConfigCommand,
-            CreateEmailTemplateCommand,
-            UpdateEmailTemplateCommand,
+            UpsertEmailTemplateCommand,
+            PreviewEmailTemplateCommand,
             SendEmailCommand,
             SendTestEmailCommand,
             Criteria,
@@ -114,13 +120,11 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
         )
         .route("/v1/email/send", post(emails::send_tenant_email))
         .route("/v1/email/test", post(emails::send_tenant_test_email))
+        .route("/v1/templates", get(templates::list_templates))
+        .route("/v1/templates/preview", post(templates::preview_template))
         .route(
-            "/v1/templates",
-            get(templates::list_templates).post(templates::create_template),
-        )
-        .route(
-            "/v1/templates/{id}",
-            patch(templates::update_template).delete(templates::delete_template),
+            "/v1/templates/{template_key}",
+            put(templates::upsert_template).delete(templates::delete_template),
         )
         .route(
             "/v1/deliveries/search",

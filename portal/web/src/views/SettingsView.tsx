@@ -92,6 +92,11 @@ const FEATURE_MODULES: Array<{
     description: 'Promociones automáticas, códigos promocionales y horarios Happy Hour.',
   },
   {
+    key: 'customer_auth',
+    label: 'Acceso de Clientes (B2C)',
+    description: 'Registro, inicio de sesión, Login Social (Google/Facebook) y cuentas de clientes.',
+  },
+  {
     key: 'notifications',
     label: 'Correo y Notificaciones',
     description: 'Configuración de proveedor de correo (Resend, Postmark, SMTP) y envío de avisos.',
@@ -251,7 +256,11 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
     if (!canEditModules) return;
     setFeatures((prev) => {
       const currentlyOn =
-        key === 'gallery' || key === 'billing' || key === 'notifications' || key === 'offers'
+        key === 'gallery' ||
+        key === 'billing' ||
+        key === 'notifications' ||
+        key === 'offers' ||
+        key === 'customer_auth'
           ? prev[key] === true
           : prev[key] !== false;
       return {
@@ -277,9 +286,11 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
     }
   };
 
+  const submittingRef = useRef(false);
+
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
-    if (!canEditSettings) return;
+    if (!canEditSettings || submittingRef.current || saving) return;
 
     if (!HEX_REGEX.test(branding.primaryColor) || !HEX_REGEX.test(branding.accentColor)) {
       toast.error('Los colores deben tener un código hexadecimal válido (ej: #059669).');
@@ -293,6 +304,7 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
       return;
     }
 
+    submittingRef.current = true;
     setSaving(true);
     try {
       const updated = await updateSettings({
@@ -321,12 +333,19 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
         toast.error(err instanceof Error ? err.message : 'Error guardando los ajustes.');
       }
     } finally {
+      submittingRef.current = false;
       setSaving(false);
     }
   };
 
   const isFeatureOn = (key: keyof TenantFeatures): boolean => {
-    if (key === 'gallery' || key === 'billing' || key === 'notifications' || key === 'offers') {
+    if (
+      key === 'gallery' ||
+      key === 'billing' ||
+      key === 'notifications' ||
+      key === 'offers' ||
+      key === 'customer_auth'
+    ) {
       return features[key] === true;
     }
     return features[key] !== false;
@@ -596,7 +615,7 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
                 value={locale.currency}
                 onChange={(e) => {
                   setLocale((prev) => ({ ...prev, currency: e.target.value }));
-                  onDirtyChange?.(true);
+                  markDirty(true);
                 }}
                 disabled={!canEditSettings}
               >
@@ -612,7 +631,7 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
                 value={locale.timezone}
                 onChange={(e) => {
                   setLocale((prev) => ({ ...prev, timezone: e.target.value }));
-                  onDirtyChange?.(true);
+                  markDirty(true);
                 }}
                 disabled={!canEditSettings}
               >
@@ -628,7 +647,7 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
                 value="es"
                 onChange={(e) => {
                   setLocale((prev) => ({ ...prev, language: e.target.value }));
-                  onDirtyChange?.(true);
+                  markDirty(true);
                 }}
                 disabled={!canEditSettings}
               >

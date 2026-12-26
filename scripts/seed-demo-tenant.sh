@@ -38,10 +38,16 @@ VALUES (
     '{
       "locale": {"currency": "CLP", "language": "es", "timezone": "America/Santiago"},
       "branding": {"displayName": "Kōan Studio", "logoUrl": "", "primaryColor": "#2d6a4f", "accentColor": "#1b4332", "themeMode": "light"},
-      "features": {"crm": true, "catalog": true, "events": true, "bookings": true, "telemetry": true, "blog": true, "site_sections": true, "gallery": true, "media": true, "billing": true, "notifications": true}
+      "features": {"crm": true, "catalog": true, "events": true, "bookings": true, "telemetry": true, "blog": true, "site_sections": true, "gallery": true, "media": true, "offers": true, "billing": true, "notifications": true, "customer_auth": true}
     }'::jsonb
 )
-ON CONFLICT (id) DO NOTHING;
+ON CONFLICT (id) DO UPDATE
+SET config = jsonb_set(
+    COALESCE(tenants.config, '{}'::jsonb),
+    '{features}',
+    COALESCE(tenants.config->'features', '{}'::jsonb) || '{"offers": true, "billing": true, "notifications": true, "customer_auth": true}'::jsonb,
+    true
+);
 
 SELECT set_config('app.current_tenant', :'koan_tenant_id', true);
 
@@ -78,13 +84,22 @@ VALUES (
       'crm:read',
       'crm:write',
       'bookings:read',
-      'bookings:write'
+      'bookings:write',
+      'offers:read',
+      'billing:read',
+      'billing:write',
+      'notifications:send',
+      'customer_auth:read',
+      'customer_auth:write'
     ],
     true,
     NULL,
     NULL
 )
-ON CONFLICT DO NOTHING;
+ON CONFLICT (id) DO UPDATE
+SET scopes = EXCLUDED.scopes,
+    is_active = true,
+    revoked_at = NULL;
 COMMIT;
 EOSQL
 fi

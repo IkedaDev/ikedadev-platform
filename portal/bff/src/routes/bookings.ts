@@ -1,18 +1,22 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import {
+  canReadBookings,
+  canWriteBilling,
   canWriteBookings,
   canWriteEvents,
   forbiddenResponse,
   hasFeature,
   isTenantAdmin,
+  moduleDisabledResponse,
 } from '../auth/permissions.js';
+import { billingClient } from '../clients/billingClient.js';
 import { bookingsClient } from '../clients/bookingsClient.js';
 import { catalogClient } from '../clients/catalogClient.js';
 import { crmClient } from '../clients/crmClient.js';
 import { eventsClient } from '../clients/eventsClient.js';
 import { UpstreamApiError, type RequestContext } from '../clients/http.js';
-import { telemetryClient } from '../clients/telemetryClient.js';
+import { telemetryClient, type AuditEventInput } from '../clients/telemetryClient.js';
 import { getAuthRequestContext } from '../middleware/auth.js';
 import type {
   BookingItemSnapshotInput,
@@ -21,8 +25,11 @@ import type {
   Calendar,
   CatalogItem,
   Client,
+  Criteria,
   EnrichedBooking,
   FilterRule,
+  Invoice,
+  PaginatedApiResponse,
 } from '../types/platform.js';
 
 import { isValidUuid } from '../utils/validation.js';
@@ -215,6 +222,9 @@ export const bookingsRoutes = new Hono();
 // GET /api/bookings?start=...&end=...&calendarId=...&status=...
 bookingsRoutes.get('/', async (c) => {
   const ctx = getRequestContext(c);
+  if (!canReadBookings(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para consultar reservas.');
+  }
   const now = new Date();
   const defaultStart = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
   const defaultEnd = new Date(now.getTime() + 60 * 24 * 60 * 60 * 1000).toISOString();
@@ -335,7 +345,7 @@ bookingsRoutes.post('/', async (c) => {
       ends_at: endDate.toISOString(),
       timezone: calendar.timezone || 'UTC',
       status: 'CONFIRMED',
-      external_resource_id: client.id,
+      ...(idempotencyKey ? { external_resource_id: `bff-booking:${idempotencyKey}` } : {}),
       metadata: {
         source: 'tenant-portal-bff',
         client_id: client.id,
@@ -580,3 +590,163 @@ bookingsRoutes.delete('/:id', async (c) => {
     meta: { slotReleased },
   });
 });
+
+export interface BookingInvoiceDeps {
+  getBooking?: (id: string, ctx: RequestContext) => Promise<BookingRecord>;
+  searchInvoices?: (criteria: Criteria, ctx: RequestContext) => Promise<PaginatedApiResponse<Invoice>>;
+  createInvoice?: (
+    cmd: Record<string, unknown>,
+    ctx: RequestContext,
+    idempotencyKey?: string,
+  ) => Promise<Invoice>;
+  emitAudit?: (payload: AuditEventInput, ctx: RequestContext) => void;
+}
+
+const ACTIVE_BOOKING_INVOICE_STATUSES = new Set<Invoice['status']>([
+  'OPEN',
+  'PARTIALLY_PAID',
+  'PAID',
+]);
+
+export function createBookingInvoiceHandler(deps?: BookingInvoiceDeps) {
+  const getBooking = deps?.getBooking ?? ((id, ctx) => bookingsClient.getBooking(id, ctx));
+  const searchInvoices =
+    deps?.searchInvoices ?? ((criteria, ctx) => billingClient.searchInvoices(criteria, ctx));
+  const createInvoice =
+    deps?.createInvoice ??
+    ((cmd, ctx, idempotencyKey) => billingClient.createInvoice(cmd, ctx, idempotencyKey));
+  const emitAudit =
+    deps?.emitAudit ??
+    ((payload, ctx) => {
+      telemetryClient.emitAuditEventAsync(payload, ctx);
+    });
+
+  return async (c: Context) => {
+    const ctx = getRequestContext(c);
+
+    if (!hasFeature(ctx.features, 'bookings')) {
+      return moduleDisabledResponse(c, 'bookings');
+    }
+    if (!hasFeature(ctx.features, 'billing')) {
+      return moduleDisabledResponse(c, 'billing');
+    }
+    if (!canWriteBilling(ctx.roles)) {
+      return forbiddenResponse(
+        c,
+        'Se requiere permiso billing:write para emitir cobros desde una reserva.',
+      );
+    }
+
+    const id = c.req.param('id');
+    if (!isValidUuid(id)) {
+      return c.json(
+        { success: false, code: 'VALIDATION_ERROR', message: 'id debe ser un UUID válido' },
+        422,
+      );
+    }
+
+    const booking = await getBooking(id, ctx);
+
+    const existingPage = await searchInvoices(
+      {
+        filter: {
+          and: [
+            { field: 'platform_subscription_id', operator: 'isNull' },
+            { field: 'booking_id', operator: 'eq', value: booking.id },
+          ],
+        },
+        orderBy: [{ field: 'created_at', direction: 'desc' }],
+        pagination: { page: 1, limit: 10 },
+      },
+      ctx,
+    );
+
+    const activeExisting = existingPage.data.find((inv) =>
+      ACTIVE_BOOKING_INVOICE_STATUSES.has(inv.status),
+    );
+    if (activeExisting) {
+      return c.json({
+        success: true,
+        data: activeExisting,
+        meta: { created: false },
+      });
+    }
+
+    if (!Array.isArray(booking.items) || booking.items.length === 0) {
+      return c.json(
+        {
+          success: false,
+          code: 'BOOKING_HAS_NO_ITEMS',
+          message: 'La reserva no contiene ítems facturables.',
+        },
+        422,
+      );
+    }
+
+    const invoiceItems = booking.items.map((item) => ({
+      source_item_id: item.catalog_item_id ?? null,
+      source_variant_id: item.variant_id ?? null,
+      description_snapshot: item.name_snapshot,
+      sku_snapshot: item.sku_snapshot ?? null,
+      quantity: item.quantity,
+      unit_price_snapshot: item.unit_price_snapshot,
+      discount_amount_snapshot: 0,
+      tax_rate_bps: item.tax_rate_bps,
+      tax_included: item.tax_included,
+      metadata: {
+        booking_item_id: item.id,
+      },
+    }));
+
+    const idempotencyKey =
+      c.req.header('idempotency-key')?.trim() || `booking-invoice-${booking.id}`;
+
+    const created = await createInvoice(
+      {
+        client_id: booking.client_id,
+        booking_id: booking.id,
+        currency: booking.currency,
+        status: 'OPEN',
+        notes: `Cobro generado desde reserva ${booking.booking_code}`,
+        metadata: {
+          source: 'booking_direct_invoice',
+          booking_id: booking.id,
+          booking_code: booking.booking_code,
+        },
+        items: invoiceItems,
+      },
+      ctx,
+      idempotencyKey,
+    );
+
+    emitAudit(
+      {
+        event_name: 'billing.invoice.created_from_booking',
+        resource_type: 'invoice',
+        resource_id: created.id,
+        client_id: booking.client_id,
+        properties: {
+          booking_id: booking.id,
+          booking_code: booking.booking_code,
+          invoice_number: created.invoice_number,
+          total_amount: created.total_amount,
+          currency: created.currency,
+        },
+      },
+      ctx,
+    );
+
+    return c.json(
+      {
+        success: true,
+        data: created,
+        meta: { created: true },
+      },
+      201,
+    );
+  };
+}
+
+// POST /api/bookings/:id/invoice
+// Idempotent BFF orchestration (`bookings-api` -> `billing-api`, zero HTTP between Rust services)
+bookingsRoutes.post('/:id/invoice', createBookingInvoiceHandler());

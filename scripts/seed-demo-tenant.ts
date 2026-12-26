@@ -14,12 +14,133 @@
  *   ROTATE_SITE_API_KEY=true   # Forces minting a fresh Site API Key even if one exists
  */
 
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { mkdirSync } from 'node:fs';
+
 const BASE_URL = (process.env.IKEDA_API_URL || 'http://localhost:8080').replace(/\/+$/, '');
+const ROUTING_MODE = (process.env.IKEDA_ROUTING_MODE || 'monolith').trim().toLowerCase();
 const PLATFORM_ADMIN_API_KEY = (process.env.PLATFORM_ADMIN_API_KEY || '').trim();
 const ROTATE_SITE_API_KEY = process.env.ROTATE_SITE_API_KEY === 'true';
+const WRITE_DEMO_ENV_PATH = (process.env.WRITE_DEMO_ENV_PATH || '').trim();
+const DEMO_SITE_PUBLIC_API_URL = (
+  process.env.DEMO_SITE_PUBLIC_API_URL || 'http://localhost:8080'
+).replace(/\/+$/, '');
+const SEED_WAIT_TIMEOUT_SECONDS = Number(process.env.SEED_WAIT_TIMEOUT_SECONDS || '60');
 
 const DEMO_SLUG = 'demo-showcase';
 const DEMO_NAME = 'Kōan Studio';
+const DEMO_CUSTOMER_EMAIL = 'cliente@koanstudio.demo';
+const DEMO_CUSTOMER_PASS = 'KoanCliente2026!';
+const DEMO_COUPON_CODE = 'BIENVENIDA10';
+
+const MICROSERVICE_URLS: Record<string, string> = {
+  identity: (process.env.IDENTITY_API_URL || 'http://identity-api:8082').replace(/\/+$/, ''),
+  content: (process.env.CONTENT_API_URL || 'http://content-api:8086').replace(/\/+$/, ''),
+  catalog: (process.env.CATALOG_API_URL || 'http://catalog-api:8083').replace(/\/+$/, ''),
+  events: (process.env.EVENTS_API_URL || 'http://events-api:8080').replace(/\/+$/, ''),
+  crm: (process.env.CRM_API_URL || 'http://crm-api:8081').replace(/\/+$/, ''),
+  bookings: (process.env.BOOKINGS_API_URL || 'http://bookings-api:8084').replace(/\/+$/, ''),
+  media: (process.env.MEDIA_API_URL || 'http://media-api:8087').replace(/\/+$/, ''),
+  billing: (process.env.BILLING_API_URL || 'http://billing-api:8088').replace(/\/+$/, ''),
+  notifications: (process.env.NOTIFICATIONS_API_URL || 'http://notifications-api:8089').replace(/\/+$/, ''),
+  offers: (process.env.OFFERS_API_URL || 'http://offers-api:8090').replace(/\/+$/, ''),
+};
+
+type SeedService =
+  | 'identity'
+  | 'content'
+  | 'catalog'
+  | 'events'
+  | 'crm'
+  | 'bookings'
+  | 'media'
+  | 'billing'
+  | 'notifications'
+  | 'offers';
+
+function resolveServiceUrl(service: SeedService, path: string): string {
+  if (ROUTING_MODE === 'microservices') {
+    return `${MICROSERVICE_URLS[service]}${path}`;
+  }
+  return `${BASE_URL}/${service}${path}`;
+}
+
+async function waitForApiReady(): Promise<void> {
+  const healthUrl =
+    ROUTING_MODE === 'microservices'
+      ? `${MICROSERVICE_URLS.identity}/health`
+      : `${BASE_URL}/health`;
+  const deadline = Date.now() + Math.max(5, SEED_WAIT_TIMEOUT_SECONDS) * 1000;
+  let attempt = 0;
+
+  while (Date.now() < deadline) {
+    attempt += 1;
+    try {
+      const res = await fetch(healthUrl, { signal: AbortSignal.timeout(3000) });
+      if (res.ok) {
+        if (attempt > 1) {
+          console.log(`  ✓ API disponible tras ${attempt} intentos (${healthUrl})`);
+        }
+        return;
+      }
+    } catch {
+      // Retry until deadline
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  throw new Error(`Timeout esperando disponibilidad de ${healthUrl} tras ${SEED_WAIT_TIMEOUT_SECONDS}s`);
+}
+
+function readExistingEnvKey(envPath: string, key: string): string | null {
+  if (!envPath || !existsSync(envPath)) return null;
+  try {
+    const content = readFileSync(envPath, 'utf8');
+    for (const rawLine of content.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      const idx = line.indexOf('=');
+      if (idx === -1) continue;
+      if (line.slice(0, idx).trim() === key) {
+        const val = line.slice(idx + 1).trim();
+        return val || null;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function writeDemoEnvFile(envPath: string, vars: Record<string, string>): void {
+  const existingLines = existsSync(envPath) ? readFileSync(envPath, 'utf8').split(/\r?\n/) : [];
+  const handled = new Set<string>();
+  const output: string[] = [];
+
+  for (const line of existingLines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#') || !trimmed.includes('=')) {
+      output.push(line);
+      continue;
+    }
+    const key = trimmed.slice(0, trimmed.indexOf('=')).trim();
+    if (key in vars) {
+      output.push(`${key}=${vars[key]}`);
+      handled.add(key);
+    } else {
+      output.push(line);
+    }
+  }
+
+  for (const [k, v] of Object.entries(vars)) {
+    if (!handled.has(k)) {
+      output.push(`${k}=${v}`);
+    }
+  }
+
+  mkdirSync(dirname(envPath), { recursive: true });
+  writeFileSync(envPath, `${output.join('\n').replace(/\n+$/, '')}\n`, 'utf8');
+}
 
 if (!PLATFORM_ADMIN_API_KEY) {
   console.error(
@@ -37,21 +158,23 @@ interface ApiEnvelope<T> {
 }
 
 async function apiRequest<T>(
-  service: 'identity' | 'content' | 'catalog' | 'events' | 'crm' | 'bookings' | 'media',
+  service: SeedService,
   method: string,
   path: string,
   options: {
-    apiKey: string;
+    apiKey?: string;
     body?: unknown;
     idempotencyKey?: string;
     allowStatuses?: number[];
   },
 ): Promise<{ status: number; data: T | undefined; raw: unknown }> {
-  const url = `${BASE_URL}/${service}${path}`;
+  const url = resolveServiceUrl(service, path);
   const headers: Record<string, string> = {
-    'X-Api-Key': options.apiKey,
     Accept: 'application/json',
   };
+  if (options.apiKey) {
+    headers['X-Api-Key'] = options.apiKey;
+  }
   if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
@@ -116,8 +239,10 @@ const DEMO_CONFIG = {
     site_sections: true,
     gallery: true,
     media: true,
+    offers: true,
     billing: true,
     notifications: true,
+    customer_auth: true,
   },
 };
 
@@ -140,6 +265,14 @@ const SEED_SCOPES = [
   'bookings:read',
   'bookings:write',
   'media:read',
+  'offers:read',
+  'offers:write',
+  'billing:read',
+  'billing:write',
+  'notifications:read',
+  'notifications:send',
+  'customer_auth:read',
+  'customer_auth:write',
 ];
 
 const SITE_PUBLIC_SCOPES = [
@@ -154,10 +287,17 @@ const SITE_PUBLIC_SCOPES = [
   'crm:write',
   'bookings:read',
   'bookings:write',
+  'offers:read',
+  'billing:read',
+  'billing:write',
+  'notifications:send',
+  'customer_auth:read',
+  'customer_auth:write',
 ];
 
 async function main() {
-  console.log(`\n🌿 [seed-demo-tenant] Seeding "${DEMO_NAME}" (${DEMO_SLUG}) against ${BASE_URL}...\n`);
+  console.log(`\n🌿 [seed-demo-tenant] Seeding "${DEMO_NAME}" (${DEMO_SLUG}) against ${BASE_URL} (mode=${ROUTING_MODE})...\n`);
+  await waitForApiReady();
 
   // 1. Ensure tenant exists & has all commercial features active
   const listTenants = await apiRequest<Array<{ id: string; slug: string; name: string }>>(
@@ -236,7 +376,7 @@ async function main() {
   const seedKeyId = seedKeyRes.data.key.id;
   const seedApiKey = seedKeyRes.data.raw_key;
 
-  // Ensure least-privilege Site API Key exists
+  // Ensure least-privilege Site API Key exists (reusing valid key from WRITE_DEMO_ENV_PATH when possible)
   const existingKeys = await apiRequest<Array<{ id: string; name: string; is_active: boolean }>>(
     'identity',
     'GET',
@@ -246,9 +386,43 @@ async function main() {
   const existingSiteKey = (existingKeys.data ?? []).find(
     (k) => k.name === 'Kōan Demo Site (Astro)' && k.is_active,
   );
-  let mintedSiteKey: string | null = null;
-  if (!existingSiteKey || ROTATE_SITE_API_KEY) {
-    if (existingSiteKey && ROTATE_SITE_API_KEY) {
+
+  let activeEnvKey: string | null = null;
+  if (WRITE_DEMO_ENV_PATH && !ROTATE_SITE_API_KEY) {
+    const candidateKey = readExistingEnvKey(WRITE_DEMO_ENV_PATH, 'IKEDA_API_KEY');
+    if (candidateKey) {
+      const [statusProbe, authProbe, billingProbe] = await Promise.all([
+        apiRequest<{ status: string }>('identity', 'GET', '/v1/tenants/me/status', {
+          apiKey: candidateKey,
+          allowStatuses: [401, 403, 404],
+        }),
+        apiRequest('identity', 'GET', '/v1/customer-auth/admin/config', {
+          apiKey: candidateKey,
+          allowStatuses: [401, 403, 404],
+        }),
+        apiRequest('billing', 'GET', '/v1/plans', {
+          apiKey: candidateKey,
+          allowStatuses: [401, 403, 404],
+        }),
+      ]);
+      if (
+        statusProbe.status === 200 &&
+        authProbe.status !== 401 &&
+        authProbe.status !== 403 &&
+        billingProbe.status !== 401 &&
+        billingProbe.status !== 403
+      ) {
+        activeEnvKey = candidateKey;
+        console.log('  ✓ Reutilizando IKEDA_API_KEY válida con scopes completos desde .env (sin rotar)');
+      } else {
+        console.log('  ↻ IKEDA_API_KEY existente en .env no tiene todos los scopes requeridos; emitiendo clave actualizada...');
+      }
+    }
+  }
+
+  let mintedSiteKey: string | null = activeEnvKey;
+  if (!activeEnvKey && (!existingSiteKey || ROTATE_SITE_API_KEY || Boolean(WRITE_DEMO_ENV_PATH))) {
+    if (existingSiteKey) {
       await apiRequest('identity', 'DELETE', `/v1/tenants/${tenant.id}/api-keys/${existingSiteKey.id}`, {
         apiKey: PLATFORM_ADMIN_API_KEY,
         allowStatuses: [204, 404],
@@ -268,7 +442,7 @@ async function main() {
     );
     mintedSiteKey = createdSiteKey.data?.raw_key ?? null;
     console.log('  ✓ API Key de mínimo privilegio emitida para examples/demo-site');
-  } else {
+  } else if (!activeEnvKey) {
     console.log('  · API Key "Kōan Demo Site (Astro)" ya existe (usa ROTATE_SITE_API_KEY=true para rotar)');
   }
 
@@ -1094,21 +1268,113 @@ async function main() {
       },
     });
 
-    // 7. CRM Clients & Sample Booking (crm-api + bookings-api)
-    console.log('\n👥 [7/7] Clientes CRM y reserva de ejemplo...');
-    const clientIds: string[] = [];
+    // 7. Site Settings (content-api)
+    console.log('\n🎨 [7/11] Diseño y SEO dinámicos (site_settings)...');
+    await apiRequest('content', 'PUT', '/v1/site-settings', {
+      apiKey: seedApiKey,
+      allowStatuses: [200, 201, 404],
+      body: {
+        template_id: 'koan-wellness-v1',
+        schema_version: 1,
+        settings_schema: [
+          { key: 'site_name', label: 'Nombre del sitio', type: 'text', group: 'Identidad', default: 'Kōan Studio' },
+          { key: 'tagline', label: 'Eslogan', type: 'text', group: 'Identidad', default: 'Bienestar, Terapias & Tienda Botánica' },
+          {
+            key: 'theme_preset',
+            label: 'Paleta base',
+            type: 'select',
+            group: 'Apariencia',
+            default: 'botanical',
+            options: [
+              { value: 'botanical', label: 'Botánico (Verde Salvia)' },
+              { value: 'sand', label: 'Arena Cálida' },
+              { value: 'slate', label: 'Pizarra Mineral' },
+              { value: 'midnight', label: 'Índigo Nocturno' },
+            ],
+          },
+          { key: 'primary_color', label: 'Color primario', type: 'color', group: 'Apariencia', default: '#2d6a4f' },
+          { key: 'accent_color', label: 'Color acento', type: 'color', group: 'Apariencia', default: '#1b4332' },
+          { key: 'seo_title', label: 'Título SEO', type: 'text', group: 'SEO' },
+          { key: 'seo_description', label: 'Descripción SEO', type: 'textarea', group: 'SEO' },
+        ],
+        values: {
+          site_name: 'Kōan Studio',
+          tagline: 'Bienestar, Terapias & Tienda Botánica',
+          theme_preset: 'botanical',
+          primary_color: '#2d6a4f',
+          accent_color: '#1b4332',
+          seo_title: 'Kōan Studio — Bienestar, Terapias & Tienda Botánica',
+          seo_description:
+            'Terapias corporales personalizadas, aromaterapia clínica y cosmética botánica artesanal en Santiago.',
+        },
+      },
+    });
+    console.log('  ✓ site_settings sincronizados');
+
+    // 8. CRM Custom Fields, Tags, Enriched Clients & Bookings (crm-api + bookings-api)
+    console.log('\n👥 [8/11] CRM enriquecido (campos, etiquetas, clientes) y reservas...');
+    const existingCustomFields =
+      (
+        await apiRequest<Array<{ id: string; field_key: string }>>('crm', 'GET', '/v1/custom-fields', {
+          apiKey: seedApiKey,
+          allowStatuses: [404],
+        })
+      ).data ?? [];
+    for (const cf of [
+      { field_key: 'preferencia_presion', label: 'Preferencia de presión', field_type: 'TEXT' },
+      { field_key: 'alergias_botanicas', label: 'Alergias botánicas', field_type: 'TEXT' },
+    ]) {
+      if (!existingCustomFields.some((f) => f.field_key === cf.field_key)) {
+        await apiRequest('crm', 'POST', '/v1/custom-fields', {
+          apiKey: seedApiKey,
+          allowStatuses: [404, 409],
+          body: cf,
+        });
+      }
+    }
+
+    const existingCrmTags =
+      (
+        await apiRequest<Array<{ id: string; name: string }>>('crm', 'GET', '/v1/tags', {
+          apiKey: seedApiKey,
+          allowStatuses: [404],
+        })
+      ).data ?? [];
+    for (const tag of [
+      { name: 'VIP', color: '#2d6a4f' },
+      { name: 'Frecuente', color: '#1e4e68' },
+    ]) {
+      if (!existingCrmTags.some((t) => t.name.toLowerCase() === tag.name.toLowerCase())) {
+        await apiRequest('crm', 'POST', '/v1/tags', {
+          apiKey: seedApiKey,
+          allowStatuses: [404, 409],
+          body: tag,
+        });
+      }
+    }
+
+    const clientsByEmail: Record<string, string> = {};
     for (const c of [
+      {
+        full_name: 'Sofía Méndez',
+        email: DEMO_CUSTOMER_EMAIL,
+        phone: '+56 9 8123 4567',
+        notes: 'Clienta demo con acceso B2C, membresía mensual e historial de facturas.',
+        metadata: { preferencia_presion: 'Media-profunda', alergias_botanicas: 'Ninguna' },
+      },
       {
         full_name: 'Valentina Morales',
         email: 'valentina.morales@example.com',
         phone: '+56 9 7456 1234',
         notes: 'Prefiere aromaterapia de lavanda y presión media.',
+        metadata: { preferencia_presion: 'Media', alergias_botanicas: 'Ninguna' },
       },
       {
         full_name: 'Matías Fuenzalida',
         email: 'matias.fuenzalida@example.com',
         phone: '+56 9 6321 9876',
         notes: 'Corredor amateur, sesiones mensuales de descarga muscular.',
+        metadata: { preferencia_presion: 'Fuerte', alergias_botanicas: 'Eucalipto' },
       },
     ]) {
       const search = await apiRequest<Array<{ id: string }>>('crm', 'POST', '/v1/clients/search', {
@@ -1119,45 +1385,436 @@ async function main() {
         },
       });
       if (search.data && search.data.length > 0) {
-        clientIds.push(search.data[0].id);
+        clientsByEmail[c.email] = search.data[0].id;
       } else {
         const created = await apiRequest<{ id: string }>('crm', 'POST', '/v1/clients', {
           apiKey: seedApiKey,
           body: c,
         });
-        if (created.data?.id) clientIds.push(created.data.id);
+        if (created.data?.id) clientsByEmail[c.email] = created.data.id;
       }
-      console.log(`  ✓ Cliente CRM: ${c.full_name}`);
+      console.log(`  ✓ Cliente CRM: ${c.full_name} (${c.email})`);
     }
 
-    if (clientIds[0] && srv1Id) {
-      await apiRequest('bookings', 'POST', '/v1/bookings', {
-        apiKey: seedApiKey,
-        idempotencyKey: 'koan-demo-booking-001',
-        allowStatuses: [409],
-        body: {
-          client_id: clientIds[0],
-          calendar_id: calendarId || null,
-          event_id: sampleEvent1.data?.id ?? null,
-          starts_at: isoDateAtOffset(1, 14, 0),
-          ends_at: isoDateAtOffset(1, 15, 0),
-          timezone: 'America/Santiago',
-          status: 'SCHEDULED',
-          currency: 'CLP',
-          notes: 'Reserva de ejemplo generada por seed-demo-tenant.ts',
-          items: [
+    const demoCrmClientId = clientsByEmail[DEMO_CUSTOMER_EMAIL] || '';
+    let demoBookingId = '';
+
+    if (demoCrmClientId && srv1Id) {
+      const existingBookings =
+        (
+          await apiRequest<Array<{ id: string; notes?: string | null }>>(
+            'bookings',
+            'POST',
+            '/v1/bookings/search',
             {
-              catalog_item_id: srv1Id,
-              name_snapshot: 'Masaje Descontracturante Profundo',
-              unit_price_snapshot: 45000,
-              duration_minutes_snapshot: 60,
-              buffer_minutes_snapshot: 15,
-              quantity: 1,
+              apiKey: seedApiKey,
+              body: {
+                filter: { and: [{ field: 'client_id', operator: 'eq', value: demoCrmClientId }] },
+                pagination: { page: 1, limit: 10 },
+              },
             },
-          ],
+          )
+        ).data ?? [];
+
+      const seededBooking = existingBookings.find((b) =>
+        (b.notes || '').includes('seed-demo-booking-primary'),
+      );
+      if (seededBooking) {
+        demoBookingId = seededBooking.id;
+      } else {
+        const createdBooking = await apiRequest<{ id: string }>('bookings', 'POST', '/v1/bookings', {
+          apiKey: seedApiKey,
+          idempotencyKey: 'koan-demo-booking-customer-001',
+          allowStatuses: [409],
+          body: {
+            client_id: demoCrmClientId,
+            calendar_id: calendarId || null,
+            event_id: sampleEvent1.data?.id ?? null,
+            starts_at: isoDateAtOffset(1, 14, 0),
+            ends_at: isoDateAtOffset(1, 15, 0),
+            timezone: 'America/Santiago',
+            status: 'SCHEDULED',
+            currency: 'CLP',
+            notes: 'Reserva demo cliente (seed-demo-booking-primary)',
+            items: [
+              {
+                catalog_item_id: srv1Id,
+                name_snapshot: 'Masaje Descontracturante Profundo',
+                unit_price_snapshot: 45000,
+                tax_rate_bps: 1900,
+                tax_included: true,
+                duration_minutes_snapshot: 60,
+                buffer_minutes_snapshot: 15,
+                quantity: 1,
+              },
+            ],
+          },
+        });
+        demoBookingId = createdBooking.data?.id ?? '';
+      }
+      console.log(`  ✓ Reserva del cliente demo vinculada (${demoBookingId || 'existente'})`);
+    }
+
+    // 9. Offers & Coupons (offers-api)
+    console.log('\n🏷️  [9/11] Promociones públicas y cupones (offers-api)...');
+    const existingOffers =
+      (
+        await apiRequest<Array<{ id: string; name: string; code?: string | null }>>(
+          'offers',
+          'POST',
+          '/v1/offers/search',
+          {
+            apiKey: seedApiKey,
+            allowStatuses: [403, 404],
+            body: { pagination: { page: 1, limit: 50 } },
+          },
+        )
+      ).data ?? [];
+
+    if (!existingOffers.some((o) => o.name === 'Mañanas de Calma — 15% OFF')) {
+      await apiRequest('offers', 'POST', '/v1/offers', {
+        apiKey: seedApiKey,
+        allowStatuses: [403, 409],
+        body: {
+          offer_type: 'PROMOTION',
+          name: 'Mañanas de Calma — 15% OFF',
+          description: 'Descuento automático de lunes a viernes entre 09:30 y 12:30 en terapias.',
+          discount_type: 'PERCENTAGE_BPS',
+          discount_value: 1500,
+          max_discount_amount: 12000,
+          currency: 'CLP',
+          starts_at: new Date().toISOString(),
+          min_subtotal_amount: 0,
+          priority: 10,
+          is_stackable: true,
+          is_public: true,
+          is_active: true,
+          conditions: {
+            schedule: {
+              timezone: 'America/Santiago',
+              windows: [{ days: [1, 2, 3, 4, 5], start: '09:30', end: '12:30' }],
+            },
+          },
+          targets: [{ scope_type: 'ALL' }],
         },
       });
-      console.log('  ✓ Reserva de ejemplo registrada (idempotente)');
+      console.log('  ✓ Promoción pública creada: Mañanas de Calma — 15% OFF');
+    } else {
+      console.log('  · Promoción pública ya existe');
+    }
+
+    if (!existingOffers.some((o) => (o.code || '').toUpperCase() === DEMO_COUPON_CODE)) {
+      await apiRequest('offers', 'POST', '/v1/offers', {
+        apiKey: seedApiKey,
+        allowStatuses: [403, 409],
+        body: {
+          offer_type: 'COUPON',
+          code: DEMO_COUPON_CODE,
+          name: 'Cupón Bienvenida Kōan 10% OFF',
+          description: '10% de descuento en tu próxima reserva o producto botánico.',
+          discount_type: 'PERCENTAGE_BPS',
+          discount_value: 1000,
+          currency: 'CLP',
+          starts_at: new Date().toISOString(),
+          min_subtotal_amount: 0,
+          priority: 20,
+          is_stackable: true,
+          is_public: false,
+          is_active: true,
+          targets: [{ scope_type: 'ALL' }],
+        },
+      });
+      console.log(`  ✓ Cupón creado: ${DEMO_COUPON_CODE} (10% OFF)`);
+    } else {
+      console.log(`  · Cupón ya existe: ${DEMO_COUPON_CODE}`);
+    }
+
+    // 10. Billing: Plan, Subscription & 3 Realistic Invoices (billing-api)
+    console.log('\n💳 [10/11] Facturación, abonos parciales y membresías (billing-api)...');
+    const existingPlans =
+      (
+        await apiRequest<Array<{ id: string; code: string }>>('billing', 'GET', '/v1/plans', {
+          apiKey: seedApiKey,
+          allowStatuses: [403, 404],
+        })
+      ).data ?? [];
+
+    let membershipPlanId = existingPlans.find((p) => p.code === 'KOAN-MENSUAL')?.id || '';
+    if (!membershipPlanId) {
+      const createdPlan = await apiRequest<{ id: string }>('billing', 'POST', '/v1/plans', {
+        apiKey: seedApiKey,
+        allowStatuses: [403, 409],
+        body: {
+          code: 'KOAN-MENSUAL',
+          name: 'Membresía Kōan Mensual',
+          description: 'Incluye 2 terapias mensuales de 60 min y 10% OFF en tienda botánica.',
+          billing_interval: 'MONTH',
+          interval_count: 1,
+          trial_days: 0,
+          grace_period_days: 5,
+          amount: 79000,
+          currency: 'CLP',
+          tax_rate_bps: 1900,
+          tax_included: true,
+          is_active: true,
+        },
+      });
+      membershipPlanId = createdPlan.data?.id ?? '';
+      console.log(`  ✓ Plan recurrente creado: Membresía Kōan Mensual (${membershipPlanId})`);
+    } else {
+      console.log('  · Plan recurrente ya existe: KOAN-MENSUAL');
+    }
+
+    if (demoCrmClientId && membershipPlanId) {
+      const existingSubs =
+        (
+          await apiRequest<Array<{ id: string; plan_id: string }>>(
+            'billing',
+            'POST',
+            '/v1/subscriptions/search',
+            {
+              apiKey: seedApiKey,
+              allowStatuses: [403, 404],
+              body: {
+                filter: { and: [{ field: 'client_id', operator: 'eq', value: demoCrmClientId }] },
+                pagination: { page: 1, limit: 10 },
+              },
+            },
+          )
+        ).data ?? [];
+
+      if (!existingSubs.some((s) => s.plan_id === membershipPlanId)) {
+        await apiRequest('billing', 'POST', '/v1/subscriptions', {
+          apiKey: seedApiKey,
+          idempotencyKey: 'koan-demo-sub-001',
+          allowStatuses: [403, 409],
+          body: {
+            plan_id: membershipPlanId,
+            client_id: demoCrmClientId,
+            gateway_provider: 'MANUAL',
+            status: 'ACTIVE',
+          },
+        });
+        console.log('  ✓ Membresía activa creada para cliente demo');
+      } else {
+        console.log('  · Membresía activa ya existe para cliente demo');
+      }
+    }
+
+    if (demoCrmClientId) {
+      const existingInvoices =
+        (
+          await apiRequest<Array<{ id: string; status: string; metadata?: Record<string, unknown> }>>(
+            'billing',
+            'POST',
+            '/v1/invoices/search',
+            {
+              apiKey: seedApiKey,
+              allowStatuses: [403, 404],
+              body: {
+                filter: { and: [{ field: 'client_id', operator: 'eq', value: demoCrmClientId }] },
+                pagination: { page: 1, limit: 50 },
+              },
+            },
+          )
+        ).data ?? [];
+
+      const findInv = (seedKey: string) =>
+        existingInvoices.find((inv) => inv.metadata?.seed_key === seedKey);
+
+      // Invoice 1: PAID (with discount + 19% IVA)
+      if (!findInv('koan-inv-paid')) {
+        const invPaid = await apiRequest<{ id: string; total_amount: number }>(
+          'billing',
+          'POST',
+          '/v1/invoices',
+          {
+            apiKey: seedApiKey,
+            idempotencyKey: 'koan-demo-inv-paid-001',
+            allowStatuses: [403, 409],
+            body: {
+              client_id: demoCrmClientId,
+              currency: 'CLP',
+              status: 'OPEN',
+              notes: 'Sesión completada y pagada con descuento de bienvenida',
+              metadata: { seed_key: 'koan-inv-paid' },
+              items: [
+                {
+                  description_snapshot: 'Pack Desconexión Total (Masaje 60m + Aceite Lavanda)',
+                  sku_snapshot: 'KOAN-BND-001',
+                  quantity: 1,
+                  unit_price_snapshot: 57900,
+                  discount_amount_snapshot: 5790,
+                  tax_rate_bps: 1900,
+                  tax_included: true,
+                },
+              ],
+            },
+          },
+        );
+        if (invPaid.data?.id) {
+          await apiRequest('billing', 'POST', `/v1/invoices/${invPaid.data.id}/checkout`, {
+            apiKey: seedApiKey,
+            idempotencyKey: 'koan-demo-pay-paid-001',
+            allowStatuses: [403, 409],
+            body: {
+              provider: 'MANUAL',
+              payment_source: 'MANUAL',
+              amount: invPaid.data.total_amount,
+              payment_method_type: 'TRANSFERENCIA',
+              reference: 'TRF-KOAN-2026-01',
+            },
+          });
+          console.log('  ✓ Factura PAID sembrada con pago completo');
+        }
+      } else {
+        console.log('  · Factura PAID ya existe');
+      }
+
+      // Invoice 2: PARTIALLY_PAID (50.000 CLP total, 20.000 CLP paid, 30.000 CLP pending)
+      if (!findInv('koan-inv-partial')) {
+        const invPartial = await apiRequest<{ id: string }>('billing', 'POST', '/v1/invoices', {
+          apiKey: seedApiKey,
+          idempotencyKey: 'koan-demo-inv-partial-001',
+          allowStatuses: [403, 409],
+          body: {
+            client_id: demoCrmClientId,
+            currency: 'CLP',
+            status: 'OPEN',
+            due_at: isoDateAtOffset(7, 23, 59),
+            notes: 'Programa de 2 sesiones — abono inicial del 40%',
+            metadata: { seed_key: 'koan-inv-partial' },
+            items: [
+              {
+                description_snapshot: 'Ritual Aromaterapia Clínica (Bono 2 sesiones)',
+                sku_snapshot: 'KOAN-SRV-002',
+                quantity: 1,
+                unit_price_snapshot: 50000,
+                discount_amount_snapshot: 0,
+                tax_rate_bps: 1900,
+                tax_included: true,
+              },
+            ],
+          },
+        });
+        if (invPartial.data?.id) {
+          await apiRequest('billing', 'POST', `/v1/invoices/${invPartial.data.id}/checkout`, {
+            apiKey: seedApiKey,
+            idempotencyKey: 'koan-demo-pay-partial-001',
+            allowStatuses: [403, 409],
+            body: {
+              provider: 'MANUAL',
+              payment_source: 'MANUAL',
+              amount: 20000,
+              payment_method_type: 'TRANSFERENCIA',
+              reference: 'ABONO-KOAN-001',
+            },
+          });
+          console.log('  ✓ Factura PARTIALLY_PAID sembrada (20.000 / 50.000 CLP)');
+        }
+      } else {
+        console.log('  · Factura PARTIALLY_PAID ya existe');
+      }
+
+      // Invoice 3: OPEN linked to demoBookingId
+      if (!findInv('koan-inv-open')) {
+        await apiRequest('billing', 'POST', '/v1/invoices', {
+          apiKey: seedApiKey,
+          idempotencyKey: 'koan-demo-inv-open-001',
+          allowStatuses: [403, 409],
+          body: {
+            client_id: demoCrmClientId,
+            booking_id: demoBookingId || null,
+            currency: 'CLP',
+            status: 'OPEN',
+            due_at: isoDateAtOffset(3, 23, 59),
+            notes: 'Factura asociada a tu próxima reserva agendada',
+            metadata: { seed_key: 'koan-inv-open' },
+            items: [
+              {
+                description_snapshot: 'Masaje Descontracturante Profundo (60 min)',
+                sku_snapshot: 'KOAN-SRV-001',
+                quantity: 1,
+                unit_price_snapshot: 45000,
+                discount_amount_snapshot: 0,
+                tax_rate_bps: 1900,
+                tax_included: true,
+              },
+            ],
+          },
+        });
+        console.log('  ✓ Factura OPEN sembrada y vinculada a la reserva demo');
+      } else {
+        console.log('  · Factura OPEN ya existe');
+      }
+    }
+
+    // 11. Customer Auth Config & Demo B2C Account (identity-api)
+    console.log('\n🔐 [11/11] Acceso de Clientes B2C (customer_auth)...');
+    await apiRequest('identity', 'PUT', '/v1/customer-auth/admin/config', {
+      apiKey: seedApiKey,
+      allowStatuses: [403],
+      body: {
+        allow_self_registration: true,
+        password_enabled: true,
+        otp_enabled: true,
+        require_email_verification: false,
+        allowed_redirect_origins: [
+          'http://localhost:4321',
+          'http://127.0.0.1:4321',
+          'http://localhost:4322',
+        ],
+      },
+    });
+    console.log('  ✓ Configuración customer_auth activada (contraseña + OTP + autorregistro)');
+
+    // Register demo B2C customer if not already present
+    await apiRequest('identity', 'POST', `/v1/customer-auth/${DEMO_SLUG}/register`, {
+      allowStatuses: [201, 409],
+      body: {
+        email: DEMO_CUSTOMER_EMAIL,
+        password: DEMO_CUSTOMER_PASS,
+        full_name: 'Sofía Méndez',
+      },
+    });
+
+    const accountsRes = await apiRequest<
+      Array<{ id: string; email: string; email_verified_at: string | null; crm_client_id: string | null }>
+    >('identity', 'GET', `/v1/customer-auth/admin/accounts?q=${encodeURIComponent(DEMO_CUSTOMER_EMAIL)}`, {
+      apiKey: seedApiKey,
+      allowStatuses: [403, 404],
+    });
+    const demoAccount = (accountsRes.data ?? []).find(
+      (a) => a.email.toLowerCase() === DEMO_CUSTOMER_EMAIL,
+    );
+
+    if (demoAccount) {
+      if (!demoAccount.email_verified_at) {
+        const verReq = await apiRequest<{ issued: boolean; delivery?: { code: string } }>(
+          'identity',
+          'POST',
+          `/v1/customer-auth/${DEMO_SLUG}/email/verification/request`,
+          {
+            apiKey: seedApiKey,
+            allowStatuses: [403, 404],
+            body: { email: DEMO_CUSTOMER_EMAIL },
+          },
+        );
+        if (verReq.data?.delivery?.code) {
+          await apiRequest('identity', 'POST', `/v1/customer-auth/${DEMO_SLUG}/email/verify`, {
+            allowStatuses: [200, 400],
+            body: { email: DEMO_CUSTOMER_EMAIL, token: verReq.data.delivery.code },
+          });
+        }
+      }
+
+      if (demoCrmClientId && demoAccount.crm_client_id !== demoCrmClientId) {
+        await apiRequest('identity', 'PATCH', `/v1/customer-auth/admin/accounts/${demoAccount.id}`, {
+          apiKey: seedApiKey,
+          body: { crm_client_id: demoCrmClientId, is_active: true },
+        });
+      }
+      console.log(`  ✓ Cuenta B2C lista y vinculada a CRM: ${DEMO_CUSTOMER_EMAIL}`);
     }
   } finally {
     // Always revoke temporary high-privilege seed key
@@ -1167,18 +1824,37 @@ async function main() {
     });
   }
 
+  if (WRITE_DEMO_ENV_PATH && mintedSiteKey) {
+    writeDemoEnvFile(WRITE_DEMO_ENV_PATH, {
+      IKEDA_API_URL: DEMO_SITE_PUBLIC_API_URL,
+      IKEDA_ROUTING_MODE: 'monolith',
+      IKEDA_API_KEY: mintedSiteKey,
+      IKEDA_TENANT_ID: tenant.id,
+      IKEDA_TENANT_SLUG: DEMO_SLUG,
+      IKEDA_CALENDAR_ID: calendarId,
+      ALLOW_INSECURE_HTTP_URLS: 'true',
+    });
+    console.log(`\n📝 Variables sincronizadas automáticamente en ${WRITE_DEMO_ENV_PATH}`);
+  }
+
   console.log('\n======================================================================');
-  console.log('✅ Seed de Kōan Studio (demo-showcase) completado con éxito.');
+  console.log('✅ Seed completo de Kōan Studio (demo-showcase) finalizado con éxito.');
   console.log('======================================================================');
-  console.log('Copia estas variables en examples/demo-site/.env:\n');
-  console.log(`IKEDA_API_URL=${BASE_URL}`);
+  console.log('Variables para examples/demo-site/.env:\n');
+  console.log(`IKEDA_API_URL=${DEMO_SITE_PUBLIC_API_URL}`);
+  console.log(`IKEDA_ROUTING_MODE=monolith`);
   console.log(`IKEDA_TENANT_ID=${tenant.id}`);
+  console.log(`IKEDA_TENANT_SLUG=${DEMO_SLUG}`);
   console.log(`IKEDA_CALENDAR_ID=${calendarId}`);
   if (mintedSiteKey) {
     console.log(`IKEDA_API_KEY=${mintedSiteKey}`);
   } else {
     console.log('# IKEDA_API_KEY=<usa la clave existente o ejecuta con ROTATE_SITE_API_KEY=true>');
   }
+  console.log('\n👤 Cliente B2C Demo (/login -> /mi-cuenta):');
+  console.log(`   Email:      ${DEMO_CUSTOMER_EMAIL}`);
+  console.log(`   Contraseña: ${DEMO_CUSTOMER_PASS}`);
+  console.log(`\n🏷️  Cupón Demo (/reservar): ${DEMO_COUPON_CODE} (10% OFF)`);
   if (previewPath) {
     console.log(`\n🔎 URL de prueba para borrador (TTL 30 min): http://localhost:4321${previewPath}`);
   }

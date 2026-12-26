@@ -1381,6 +1381,7 @@ dependencies = [
  "tower",
  "tower-http",
  "tracing",
+ "url",
  "utoipa",
  "utoipa-swagger-ui",
  "uuid",
@@ -1927,6 +1928,7 @@ dependencies = [
 name = "notifications-api"
 version = "0.1.0"
 dependencies = [
+ "ammonia",
  "async-trait",
  "axum",
  "chrono",

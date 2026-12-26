@@ -56,6 +56,7 @@ export const featuresSchema = z.object({
   billing: z.boolean().optional(),
   notifications: z.boolean().optional(),
   offers: z.boolean().optional(),
+  customer_auth: z.boolean().optional(),
 });
 
 export const createTenantSchema = z.object({
@@ -135,6 +136,9 @@ export const updateTenantSchema = z
       .regex(SLUG_REGEX, 'El slug solo puede contener minúsculas, números y guiones')
       .optional(),
     status: z.enum(['ACTIVE', 'SUSPENDED']).optional(),
+    suspension_reasons: z.array(z.string().trim().min(1).max(32)).max(16).optional(),
+    add_suspension_reason: z.string().trim().min(1).max(32).optional(),
+    remove_suspension_reason: z.string().trim().min(1).max(32).optional(),
     branding: brandingSchema.optional(),
     locale: localeSchema.optional(),
     features: featuresSchema.optional(),
@@ -144,6 +148,9 @@ export const updateTenantSchema = z
       d.name !== undefined ||
       d.slug !== undefined ||
       d.status !== undefined ||
+      d.suspension_reasons !== undefined ||
+      d.add_suspension_reason !== undefined ||
+      d.remove_suspension_reason !== undefined ||
       d.branding !== undefined ||
       d.locale !== undefined ||
       d.features !== undefined,

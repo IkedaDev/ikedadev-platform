@@ -1,5 +1,6 @@
 import { config } from '../config.js';
 import type {
+  BillingSummary,
   Criteria,
   CustomerSubscription,
   Invoice,
@@ -196,6 +197,21 @@ export const billingClient = {
   },
 
   // Invoices & Payments
+  getBillingSummary(month?: string, ctx?: RequestContext): Promise<BillingSummary> {
+    return http.requestData<BillingSummary>('GET', '/v1/billing/summary', {
+      query: month ? { month } : undefined,
+      ctx,
+    });
+  },
+
+  listInvoicePayments(invoiceId: string, ctx?: RequestContext): Promise<PaymentTransaction[]> {
+    return http.requestData<PaymentTransaction[]>(
+      'GET',
+      `/v1/invoices/${encodeURIComponent(invoiceId)}/payments`,
+      { ctx },
+    );
+  },
+
   searchInvoices(
     criteria: Criteria,
     ctx?: RequestContext,

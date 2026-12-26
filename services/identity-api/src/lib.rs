@@ -3,7 +3,9 @@ pub mod domain;
 pub mod infrastructure;
 pub mod presentation;
 
+use application::use_cases::CustomerAuthService;
 use axum::Router;
+use ikeda_core::crypto::AesGcmSecretCipher;
 use ikeda_core::error::AppError;
 use ikeda_core::tenant::{
     ApiKeyValidator, CachedApiKeyValidator, JwksConfig, JwksJwtValidator, JwtValidator,
@@ -15,10 +17,12 @@ use ikeda_core::webhooks::{
 };
 use ikeda_core::{RouterOptions, SharedAuth};
 use infrastructure::{
-    Argon2PasswordHasher, DatabaseConfig, InMemoryAuthRateLimiter, JwtIssuerConfig, KeyRingConfig,
+    build_default_oauth_registry, Argon2PasswordHasher, DatabaseConfig, FacebookOAuthEndpoints,
+    GoogleOAuthEndpoints, InMemoryAuthRateLimiter, JwtIssuerConfig, KeyRingConfig,
     NativeIdentityProvider, Rs256TokenIssuer, RsaKeyRing, SqlxApiKeyRepository,
-    SqlxCredentialRepository, SqlxPasswordResetTokenRepository, SqlxRefreshTokenRepository,
-    SqlxTenantRepository, SqlxTenantUserRepository, SqlxTenantWebhookRepository,
+    SqlxCredentialRepository, SqlxCustomerAuthRepository, SqlxPasswordResetTokenRepository,
+    SqlxRefreshTokenRepository, SqlxTenantRepository, SqlxTenantUserRepository,
+    SqlxTenantWebhookRepository,
 };
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -33,11 +37,18 @@ pub async fn run_migrations(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateE
     MIGRATOR.run(pool).await
 }
 
+#[cfg(feature = "dev-auth")]
+const DEV_FALLBACK_ENCRYPTION_KEY: &str = "ikeda-dev-identity-encryption-key-change-in-prod";
+
 /// Runtime configuration for `identity-api` (usable both standalone and in `ikeda-monolith`).
 #[derive(Debug, Clone)]
 pub struct Config {
     pub database_url: String,
     pub db_max_connections: u32,
+    pub encryption_key: Option<String>,
+    pub allow_insecure_http_urls: bool,
+    pub google_oauth: GoogleOAuthEndpoints,
+    pub facebook_oauth: FacebookOAuthEndpoints,
     pub key_ring: KeyRingConfig,
     pub jwt_issuer: JwtIssuerConfig,
     pub trust_forwarded_for: bool,
@@ -65,10 +76,30 @@ impl Config {
         let trust_forwarded_for = std::env::var("AUTH_TRUST_FORWARDED_FOR")
             .ok()
             .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
+        let encryption_key = std::env::var("IDENTITY_ENCRYPTION_KEY")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let is_production = std::env::var("APP_ENV").ok().is_some_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "production" | "prod"
+            )
+        });
+        let allow_insecure_http_urls = !is_production
+            && std::env::var("ALLOW_INSECURE_HTTP_URLS")
+                .ok()
+                .is_some_and(|v| {
+                    matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+                });
 
         Self {
             database_url,
             db_max_connections,
+            encryption_key,
+            allow_insecure_http_urls,
+            google_oauth: GoogleOAuthEndpoints::from_env(),
+            facebook_oauth: FacebookOAuthEndpoints::from_env(),
             key_ring: KeyRingConfig::from_env(),
             jwt_issuer: JwtIssuerConfig::from_env(),
             trust_forwarded_for,
@@ -96,6 +127,33 @@ pub struct Module {
     pub pool: PgPool,
     pub api_key_validator: Arc<dyn ApiKeyValidator>,
     pub jwt_validator: Arc<dyn JwtValidator>,
+}
+
+fn resolve_encryption_key(cfg: &Config) -> Result<&str, AppError> {
+    if let Some(key) = cfg
+        .encryption_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(key);
+    }
+
+    #[cfg(feature = "dev-auth")]
+    {
+        tracing::warn!(
+            "IDENTITY_ENCRYPTION_KEY is not set; using dev-auth fallback key (disabled in production builds)"
+        );
+        return Ok(DEV_FALLBACK_ENCRYPTION_KEY);
+    }
+
+    #[cfg(not(feature = "dev-auth"))]
+    {
+        Err(AppError::InternalServerError(
+            "IDENTITY_ENCRYPTION_KEY is mandatory and must be configured (min 16 characters)"
+                .to_string(),
+        ))
+    }
 }
 
 /// Builds the `identity-api` module using an existing `PgPool` (useful for tests or monolith).
@@ -177,6 +235,24 @@ pub fn build_with_pool(
     let hasher = Arc::new(Argon2PasswordHasher::new()?);
     let rate_limiter = Arc::new(InMemoryAuthRateLimiter::default());
 
+    let effective_enc_key = resolve_encryption_key(cfg)?;
+    let cipher = Arc::new(AesGcmSecretCipher::from_passphrase(
+        effective_enc_key,
+        "IDENTITY_ENCRYPTION_KEY",
+    )?);
+    let oauth_registry =
+        build_default_oauth_registry(cfg.google_oauth.clone(), cfg.facebook_oauth.clone())?;
+    let customer_auth_repo = Arc::new(SqlxCustomerAuthRepository::new(pool.clone()));
+    let customer_auth = Arc::new(CustomerAuthService::new(
+        customer_auth_repo,
+        hasher.clone(),
+        token_issuer.clone(),
+        rate_limiter.clone(),
+        cipher,
+        oauth_registry,
+        cfg.allow_insecure_http_urls,
+    ));
+
     let idp = Arc::new(
         NativeIdentityProvider::new(
             cred_repo,
@@ -217,6 +293,7 @@ pub fn build_with_pool(
         idp,
         api_key_validator.clone(),
     )
+    .with_customer_auth(customer_auth)
     .with_webhooks(webhook_repo, webhook_scheduler)
     .with_jwt_validator(jwt_validator.clone())
     .with_trust_forwarded_for(cfg.trust_forwarded_for);

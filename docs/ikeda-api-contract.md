@@ -57,7 +57,7 @@
   - `429`: header `Retry-After: <secs>`, `data: { retry_after_secs }`.
 
 ### 2.3 Catálogo Completo de Scopes (`GET /v1/api-keys/scopes`)
-El catálogo oficial en `services/identity-api/src/domain/scopes.rs` define **40 scopes granulares** (más 3 legacy de compatibilidad). Wildcard `*` y roles `platform:admin`/`tenant:admin` están **prohibidos** en API Keys (`403`).
+El catálogo oficial en `services/identity-api/src/domain/scopes.rs` define **42 scopes granulares** (más 3 legacy de compatibilidad). Wildcard `*` y roles `platform:admin`/`tenant:admin` están **prohibidos** en API Keys (`403`).
 
 | API | Feature | Scope | Permiso Efectivo |
 | :--- | :--- | :--- | :--- |
@@ -101,6 +101,8 @@ El catálogo oficial en `services/identity-api/src/domain/scopes.rs` define **40
 | `offers` | `webhooks` | `offers:webhooks:write` | Crear, editar, probar, publicar cambios pendientes y eliminar deploy hooks de ofertas. |
 | `identity` | `general` | `identity:read` | Leer usuarios, API Keys y catálogo de scopes del tenant. |
 | `identity` | `general` | `identity:write` | Crear/revocar API Keys y crear/eliminar usuarios del tenant (sin escalar admin). |
+| `identity` | `customer_auth` | `customer_auth:read` | Leer configuración B2C, proveedores OAuth (redactados) y cuentas de clientes finales (`features.customer_auth`). |
+| `identity` | `customer_auth` | `customer_auth:write` | Administrar configuración B2C, proveedores OAuth, cuentas de clientes, vínculos CRM, revocación de sesiones y emisión server-to-server de OTP/reset/verificación (`features.customer_auth`). |
 
 - **Legacy compatibles** (aceptados al crear API Keys/roles, omitidos de `GET /v1/api-keys/scopes`): `content:read` (equivale a leer blog+sections+webhooks), `content:write` (blog+sections write; **NO** otorga `webhooks:write`), `content:publish` (publicar blog+sections y escribir webhooks).
 - **Roles de usuario base:** `platform:admin`, `tenant:admin` (acceso total tenant), `tenant:member`, `staff` (otorgan lectura base en `crm`, `catalog`, `events`, `bookings`; **NO** en `telemetry`, `content`, `media`, `identity`).
@@ -196,10 +198,35 @@ Solo **3 endpoints** implementan `ETag` (SHA-256 truncado a 24 hex entre comilla
 | `POST /v1/users` | `identity:write` \| admin | `CreateTenantUserCommand` | `201` `Api<CreatedTenantUser>` |
 | `DELETE /v1/users/{id}` | `identity:write` \| admin (no self/plat) | — | `200` `Api<()>` |
 | `PATCH /v1/users/{id}/roles` | `tenant:admin` \| `platform:admin` | `{ roles: string[] }` (1..=64) | `200` `Api<TenantUser>` |
+| `GET /v1/customer-auth/{tenant_slug}/public-config` | Pública (`features.customer_auth`) | — | `200` `Api<CustomerAuthPublicConfig>` |
+| `POST /v1/customer-auth/{tenant_slug}/register` | Pública (`features.customer_auth`) | `{ email, password (8..128), full_name?, metadata? }` | `201` `Api<CustomerAuthTokenResponse>` (`403 SELF_REGISTRATION_DISABLED`) |
+| `POST /v1/customer-auth/{tenant_slug}/login` | Pública (`features.customer_auth`) | `{ email, password }` | `200` `Api<CustomerAuthTokenResponse>` (`403 EMAIL_NOT_VERIFIED`) |
+| `POST /v1/customer-auth/{tenant_slug}/otp/request` | Server-to-server `X-Api-Key` (`customer_auth:write`) | `{ email }` | `200` `Api<CustomerAuthCodeRequestResponse>` |
+| `POST /v1/customer-auth/{tenant_slug}/otp/verify` | Pública (`features.customer_auth`) | `{ email, code }` | `200` `Api<CustomerAuthTokenResponse>` (`429` al exceder `max_attempts`) |
+| `POST /v1/customer-auth/{tenant_slug}/password/forgot` | Server-to-server `X-Api-Key` (`customer_auth:write`) | `{ email }` | `200` `Api<CustomerAuthCodeRequestResponse>` |
+| `POST /v1/customer-auth/{tenant_slug}/password/reset` | Pública (`features.customer_auth`) | `{ email, token, new_password (8..128) }` | `200` `Api<()>` |
+| `POST /v1/customer-auth/{tenant_slug}/email/verification/request` | Server-to-server `X-Api-Key` (`customer_auth:write`) | `{ email }` (emite código numérico de 6 dígitos, TTL 15 min, invalida código previo, rate limit por tenant+email) | `200` `Api<CustomerAuthCodeRequestResponse>` (`429` rate limit) |
+| `POST /v1/customer-auth/{tenant_slug}/email/verify` | Pública (`features.customer_auth`) | `{ email, code }` (`code` exacto `/^\d{6}$/`, acotado por cuenta, `max_attempts = 5`) | `200` `Api<()>` (`401` genérico anti-enumeración, `429` rate limit) |
+| `POST /v1/customer-auth/{tenant_slug}/oauth/{provider}/start` | Pública (`features.customer_auth`) | `{ redirect_uri }` (validado contra `allowed_redirect_origins`) | `200` `Api<CustomerOAuthStartResponse>` |
+| `POST /v1/customer-auth/{tenant_slug}/oauth/{provider}/exchange` | Pública (`features.customer_auth`) | `{ code, state }` (PKCE + estado atómico de 1 uso) | `200` `Api<CustomerAuthTokenResponse>` (`409 ACCOUNT_LINK_REQUIRED`, `403 SELF_REGISTRATION_DISABLED`, `422 OAUTH_EMAIL_REQUIRED`) |
+| `POST /v1/customer-auth/refresh` | Pública (`features.customer_auth`) | `{ refresh_token }` (rotación + revocación de familia ante reuso) | `200` `Api<CustomerAuthTokenResponse>` |
+| `POST /v1/customer-auth/logout` | Pública | `{ refresh_token }` | `200` `Api<()>` |
+| `GET /v1/customer-auth/me` | `CustomerContext` (`actor_type: "customer"`) | — | `200` `Api<CustomerAccountView>` |
+| `PATCH /v1/customer-auth/me` | `CustomerContext` (`actor_type: "customer"`) | `{ full_name?, avatar_url?, metadata? }` | `200` `Api<CustomerAccountView>` |
+| `DELETE /v1/customer-auth/me` | `CustomerContext` (`actor_type: "customer"`) | — (soft-delete + revoca sesiones) | `200` `Api<()>` |
+| `GET /v1/customer-auth/admin/config` | `customer_auth:read\|write` \| admin (`features.customer_auth`) | — | `200` `Api<CustomerAuthConfig>` |
+| `PUT /v1/customer-auth/admin/config` | `customer_auth:write` \| admin (`features.customer_auth`) | `UpsertCustomerAuthConfigCommand` | `200` `Api<CustomerAuthConfig>` |
+| `GET /v1/customer-auth/admin/providers` | `customer_auth:read\|write` \| admin (`features.customer_auth`) | — (secretos redactados: solo `has_client_secret`) | `200` `Api<CustomerOAuthProviderAdminView[]>` |
+| `PUT /v1/customer-auth/admin/providers/{provider}` | `customer_auth:write` \| admin (`features.customer_auth`) | `{ is_enabled, client_id, client_secret?, scopes?, extra_config? }` | `200` `Api<CustomerOAuthProviderAdminView>` |
+| `DELETE /v1/customer-auth/admin/providers/{provider}` | `customer_auth:write` \| admin (`features.customer_auth`) | — | `200` `Api<()>` |
+| `GET /v1/customer-auth/admin/accounts` | `customer_auth:read\|write` \| admin (`features.customer_auth`) | Query: `q?, is_active?, crm_client_id?, page?, limit?` | `200` `Paginated<CustomerAccountView>` |
+| `PATCH /v1/customer-auth/admin/accounts/{id}` | `customer_auth:write` \| admin (`features.customer_auth`) | `{ is_active?, crm_client_id?: Uuid\|null, full_name?, metadata? }` | `200` `Api<CustomerAccountView>` |
+| `POST /v1/customer-auth/admin/accounts/{id}/revoke-sessions` | `customer_auth:write` \| admin (`features.customer_auth`) | — | `200` `Api<{ revoked_sessions: u64 }>` |
+| `DELETE /v1/customer-auth/admin/accounts/{id}` | `customer_auth:write` \| admin (`features.customer_auth`) | — (soft-delete + revoca sesiones) | `200` `Api<()>` |
 
 - `*PATCH /v1/tenants/{id}` como `tenant:admin`: solo permite enviar `config` (objeto JSON sin clave `"features"`, hace merge preservando `features`; `slug/name/status/add_suspension_reason/remove_suspension_reason/suspension_reasons` deben omitirse).
 - **Suspensión extensible multi-razón (`suspension_reasons`):** Soporta razones independientes en `UPPER_SNAKE_CASE` (`BILLING`, `ADMIN`, `MAINTENANCE`, `ABUSE`, o códigos futuros). Agregar una razón (`add_suspension_reason`) pasa `ACTIVE` → `SUSPENDED`; quitarla (`remove_suspension_reason`) solo vuelve a `ACTIVE` cuando `suspension_reasons` queda vacío (`[]`). Un `status: "SUSPENDED"` manual sin razones agrega `"ADMIN"` por defecto; `status: "ACTIVE"` manual limpia todas las razones (override de `platform:admin`). Cuando `platform:admin` cambia realmente `config.features`, `status` o `suspension_reasons` (operaciones idempotentes *no-op* se omiten), `identity-api` invalida la caché de API Keys del tenant objetivo y dispara de forma no bloqueante los `tenant_webhooks` suscritos a `tenant.features.updated` / `tenant.status.updated`.
-- **JWT y `/auth/me`:** Los tokens RS256 emitidos por `identity-api` incluyen el claim `suspension_reasons: string[]` (junto a `tenant_status`), propagado por `portal/bff` en `GET /auth/me`.
+- **JWT y `/auth/me`:** Los tokens RS256 emitidos por `identity-api` incluyen el claim `actor_type` (`"tenant_user"` para B2B, `"customer"` para B2C; ausencia tratada como `"tenant_user"` por retrocompatibilidad) y `suspension_reasons: string[]` (junto a `tenant_status`) en tokens B2B. `TenantContext` en `ikeda-core` rechaza por defecto (`403`) cualquier JWT con `actor_type == "customer"`, mientras que `CustomerContext` acepta exclusivamente `actor_type == "customer"` (con rol único `customer:self` y `crm_client_id?`). El módulo comercial `features.customer_auth` es estrictamente opt-in (`default: false`).
 - **Eventos y reglas de `tenant_webhooks`:** Eventos válidos: `tenant.features.updated` (default), `tenant.status.updated`. Solo admite `trigger_mode`: `"DEBOUNCED"` (`cooldown_seconds` `70..=3600`, default `90` para superar el TTL de 60s de `CachedApiKeyValidator`) o `"MANUAL"` (`IMMEDIATE` rechazado con `400`).
 - **DTOs:**
   - `CreateTenantUserCommand`: `{ email, full_name, initial_password? (alias temporary_password), roles?: string[], must_change_password? }`.
@@ -213,7 +240,7 @@ Solo **3 endpoints** implementan `ETag` (SHA-256 truncado a 24 hex entre comilla
 ---
 
 ### 4.2 `crm-api` (`:8081` | `/crm`)
-Scopes: `crm_read` = `crm:read|write|tenant:admin|platform:admin|tenant:member|staff`; `crm_write` = `crm:write|tenant:admin|platform:admin`; `admin` = `tenant:admin|platform:admin`.
+Scopes: `crm_read` = `crm:read|write|tenant:admin|platform:admin`; `crm_write` = `crm:write|tenant:admin|platform:admin`; `admin` = `tenant:admin|platform:admin`.
 
 | Método y Ruta | Scope | Request | Response (`2xx`) |
 | :--- | :--- | :--- | :--- |
@@ -242,7 +269,7 @@ Scopes: `crm_read` = `crm:read|write|tenant:admin|platform:admin|tenant:member|s
 ---
 
 ### 4.3 `catalog-api` (`:8083` | `/catalog`)
-Scopes: `cat_read` = `catalog:read|write|tenant:admin|platform:admin|tenant:member|staff`; `cat_write` = `catalog:write|tenant:admin|platform:admin`; `cat_wh_read` = `catalog:webhooks:read|write|tenant:admin|platform:admin`; `cat_wh_write` = `catalog:webhooks:write|tenant:admin|platform:admin`.
+Scopes: `cat_read` = `catalog:read|write|tenant:admin|platform:admin`; `cat_write` = `catalog:write|tenant:admin|platform:admin`; `cat_wh_read` = `catalog:webhooks:read|write|tenant:admin|platform:admin`; `cat_wh_write` = `catalog:webhooks:write|tenant:admin|platform:admin`.
 
 | Método y Ruta | Scope | Request | Response (`2xx`) |
 | :--- | :--- | :--- | :--- |
@@ -287,7 +314,7 @@ Scopes: `cat_read` = `catalog:read|write|tenant:admin|platform:admin|tenant:memb
 ---
 
 ### 4.4 `events-api` (`:8080` | `/events`)
-Scopes: `ev_read` = `events:read|write|tenant:admin|platform:admin|tenant:member|staff`; `ev_write` = `events:write|tenant:admin|platform:admin`.
+Scopes: `ev_read` = `events:read|write|tenant:admin|platform:admin`; `ev_write` = `events:write|tenant:admin|platform:admin`.
 
 | Método y Ruta | Scope | Request / Query / Headers | Response (`2xx`) |
 | :--- | :--- | :--- | :--- |
@@ -322,7 +349,7 @@ Scopes: `ev_read` = `events:read|write|tenant:admin|platform:admin|tenant:member
 ---
 
 ### 4.5 `bookings-api` (`:8084` | `/bookings`)
-Scopes: `bk_read` = `bookings:read|write|tenant:admin|platform:admin|tenant:member|staff`; `bk_write` = `bookings:write|tenant:admin|platform:admin`.
+Scopes: `bk_read` = `bookings:read|write|tenant:admin|platform:admin`; `bk_write` = `bookings:write|tenant:admin|platform:admin`.
 
 | Método y Ruta | Scope | Request / Headers | Response (`2xx`) |
 | :--- | :--- | :--- | :--- |
@@ -523,11 +550,13 @@ Servicio multi-moneda (`CLP`, `USD`, `ARS`, etc., unidad mínima `BIGINT` + `min
 | `GET/POST /v1/platform/tenants/{tenant_id}/billing-webhooks` | `platform:admin` | `CreatePlatformBillingWebhookCommand` (anti-SSRF + firma HMAC-SHA256 `X-Ikeda-Signature`, secreto redactado) | `200`/`201` `Api<PlatformBillingWebhookPublicView>` |
 | `PATCH/DELETE /v1/platform/tenants/{tenant_id}/billing-webhooks/{webhook_id}` | `platform:admin` | `UpdatePlatformBillingWebhookCommand` | `200`/`204` |
 | `POST /v1/platform/tenants/{tenant_id}/billing-webhooks/{webhook_id}/test` | `platform:admin` | Envía payload de prueba firmado (`X-Ikeda-Event`, `X-Ikeda-Timestamp`, `X-Ikeda-Signature`) | `200` `Api<PlatformBillingWebhookTestResult>` |
-| `POST /v1/invoices` | `billing:write` | `CreateInvoiceCommand` (`items[].discount_amount_snapshot?`, `items[].applied_offer_id?`, `Idempotency-Key?`) | `201` `Api<Invoice>` |
-| `GET /v1/invoices/{id}` · `POST /v1/invoices/search` | `billing:read` | `Criteria` | `200` `Api` / `Paginated<Invoice>` |
-| `POST /v1/invoices/{id}/void` | `billing:write` | — | `200` `Api<Invoice>` |
-| `POST /v1/invoices/{id}/checkout` | `billing:write` | `CreateCheckoutCommand` (`Idempotency-Key?`) | `201` `Api<PaymentTransaction>` |
-| `POST /v1/payments/{id}/refund` | `billing:refund` | `RefundPaymentCommand` (`Idempotency-Key?`) | `201` `Api<PaymentRefund>` |
+| `GET /v1/billing/summary` | `billing:read` | Query opcional `?month=YYYY-MM` (`422` si es inválido; default mes UTC actual); agrega KPIs financieros multi-moneda excluyendo estrictamente facturas SaaS (`platform_subscription_id IS NULL`): `collected_in_period`, `pending_amount`, `overdue_amount` (saldo pendiente real vencido), conteos por estado (`OPEN`/`PARTIALLY_PAID`/`PAID`/vencidas) y suscripciones activas/en mora | `200` `Api<BillingSummary>` |
+| `POST /v1/invoices` | `billing:write` | `CreateInvoiceCommand` (`booking_id?`, `items[].discount_amount_snapshot?`, `items[].applied_offer_id?`, `Idempotency-Key?`) | `201` `Api<Invoice>` |
+| `GET /v1/invoices/{id}` · `POST /v1/invoices/search` | `billing:read` | `Criteria` (soporta `booking_id`, `status: PARTIALLY_PAID`, etc.) | `200` `Api` / `Paginated<Invoice>` |
+| `GET /v1/invoices/{id}/payments` | `billing:read` | Lista cronológica de transacciones/abonos (`PaymentTransaction[]`, con `payment_source` y `reference`) asociados a la factura | `200` `Api<PaymentTransaction[]>` |
+| `POST /v1/invoices/{id}/void` | `billing:write` | Anula facturas `DRAFT`/`OPEN` sin abonos (`409` si `amount_paid > 0` o estado `PARTIALLY_PAID`/`PAID`) | `200` `Api<Invoice>` |
+| `POST /v1/invoices/{id}/checkout` | `billing:write` | `CreateCheckoutCommand` (`amount?` para abonos parciales `1..=amount_due`, `payment_source?: GATEWAY\|MANUAL\|VOUCHER\|GIFTCARD\|CREDIT`, `reference?`, `payment_method_type?`, `Idempotency-Key?`); serializado con `SELECT ... FOR UPDATE`, soporta `OPEN -> PARTIALLY_PAID -> PAID` y mantiene `metadata.checkout_url`/`checkout_amount` sincronizados (se limpian al liquidar un pago) | `201` `Api<PaymentTransaction>` |
+| `POST /v1/payments/{id}/refund` | `billing:refund` | `RefundPaymentCommand` (`Idempotency-Key?`); recalcula `amount_refunded` sumando reembolsos aprobados de todas las transacciones de la factura | `201` `Api<PaymentRefund>` |
 | `POST /v1/webhooks/gateways/{provider}` | Pública (HMAC `x-signature` + `x-request-id`) | Payload crudo del proveedor + query opcionales `?tenant_id=<uuid>&invoice_id=<uuid>`; verifica primero firma HMAC y deduplica `(provider, provider_event_id)` de forma idempotente, luego valida correspondencia estricta del identificador externo contra `invoices`/`platform_subscriptions` antes de mutar estado: soporta pagos únicos (`payment`), estado de suscripciones recurrentes (`subscription_preapproval`: `authorized` activa `AUTO_RECURRING` y reactiva si venía suspendida; `paused`/`cancelled` pasa a `PAST_DUE` o revierte a `INVOICE` de forma no destructiva) y cobros recurrentes autorizados (`subscription_authorized_payment`: `APPROVED` crea factura inmutable `PAID` + `payment_transaction` `APPROVED` en el tenant colector y extiende `current_period_end` desde `max(current_period_end, paid_at)`; `REJECTED`/`CANCELED` pasa a `PAST_DUE` con ventana de gracia) | `200` `Api<WebhookAckResponse>` |
 
 
@@ -548,8 +577,10 @@ Servicio 100% agnóstico de notificaciones (v1: canal `EMAIL` detrás de `EmailP
 | `DELETE /v1/email/config` | `notifications:config:write` / `tenant:admin` | — | `204` vacío |
 | `POST /v1/email/send` | `notifications:send` | `SendEmailCommand` + `Idempotency-Key?` (`to`, `cc?`, `bcc?`, `reply_to?`, `subject`+`html`/`text` o `template_key`+`variables`, `metadata?`) | `201` `Api<EmailDelivery>` |
 | `POST /v1/email/test` | `notifications:config:write` / `tenant:admin` | `{ to }` | `201` `Api<EmailDelivery>` |
-| `GET /v1/templates` · `POST /v1/templates` | `notifications:read` / `notifications:config:write` | `CreateEmailTemplateCommand` | `200`/`201` `Api<EmailTemplate[]>` / `Api<EmailTemplate>` |
-| `PATCH /v1/templates/{id}` · `DELETE /v1/templates/{id}` | `notifications:config:write` | `UpdateEmailTemplateCommand` | `200`/`204` |
+| `GET /v1/templates` | `notifications:read` | — | `200` `Api<ResolvedEmailTemplate[]>` (catálogo resuelto 2 niveles: 5 plantillas del sistema `auth.customer.welcome`, `auth.customer.verify_email`, `auth.customer.login_otp`, `auth.customer.reset_password`, `billing.receipt` con `is_system`, `is_customized`, `required_variables`, `optional_variables`, `sample_variables`, `channel`, `editor_mode`, `design_json` + plantillas propias del tenant) |
+| `PUT /v1/templates/{template_key}` | `notifications:write` / `notifications:config:write` / `tenant:admin` | `UpsertEmailTemplateCommand` (`name?`, `subject`, `html_body`, `text_body?`, `editor_mode?`, `design_json?`, `is_active?`, `metadata?`; sanitiza `html_body` con `ammonia` preservando `href="{{var}}"`, valida `required_variables` tras sanitizar y rechaza `422` si faltan o si `template_key` es `"preview"`) | `200` `Api<ResolvedEmailTemplate>` |
+| `DELETE /v1/templates/{template_key}` | `notifications:write` / `notifications:config:write` / `tenant:admin` | — (restaura a defecto de plataforma si es plantilla del sistema; soft-delete si es plantilla propia) | `204` vacío |
+| `POST /v1/templates/preview` | `notifications:read` | `PreviewEmailTemplateCommand` (`template_key?`, `subject?`, `html_body?`, `text_body?`, `variables?`; sanitiza y renderiza en Rust sin enviar correo) | `200` `Api<TemplatePreviewResult>` (`{ subject, body_html, body_text }`) |
 | `POST /v1/deliveries/search` · `GET /v1/deliveries/{id}` | `notifications:read` | `Criteria` (`id`, `provider`, `status`, `from_email`, `to_emails`, `subject`, `template_key`, `idempotency_key`, `created_at`, `sent_at`, `metadata.<key>`) | `200` `Paginated<EmailDelivery>` / `Api<EmailDelivery>` |
 | `GET/PUT/DELETE /v1/platform/email/config` | `platform:admin` (RLS `ctx.tenant_id`, exento de `features.notifications`) | `UpsertEmailProviderConfigCommand` (secretos cifrados y redactados) | `200`/`204` `Api<EmailProviderConfigPublicView \| null>` |
 | `POST /v1/platform/email/send` · `POST /v1/platform/email/test` | `platform:admin` (RLS `ctx.tenant_id`) | `SendEmailCommand` (`target_tenant_id?`, `Idempotency-Key?`) / `{ to }` | `201` `Api<EmailDelivery>` |

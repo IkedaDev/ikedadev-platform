@@ -8,6 +8,7 @@ export interface EffectiveFeatures extends TenantFeatures {
   billing: boolean;
   notifications: boolean;
   offers: boolean;
+  customer_auth: boolean;
 }
 
 function isModuleMounted(upstream: { ok: boolean; status: number } | undefined): boolean {
@@ -42,6 +43,7 @@ export function resolveEffectiveFeatures(
     billing: features.billing === true && isModuleMounted(up?.billing),
     notifications: features.notifications === true && isModuleMounted(up?.notifications),
     offers: features.offers === true && isModuleMounted(up?.offers),
+    customer_auth: features.customer_auth === true && isModuleMounted(up?.identity),
   };
 }
 
@@ -52,6 +54,8 @@ export type Permission =
   | 'settings:write'
   | 'identity:read'
   | 'identity:write'
+  | 'customer_auth:read'
+  | 'customer_auth:write'
   | 'crm:read'
   | 'crm:write'
   | 'catalog:read'
@@ -180,15 +184,23 @@ export function can(user: AuthUser | null | undefined, permission: Permission): 
     case 'media:branding:write':
       return admin;
 
+    case 'customer_auth:write':
+      return admin || hasAny(set, ['customer_auth:write']);
+
+    case 'customer_auth:read':
+      return admin || hasAny(set, ['customer_auth:write', 'customer_auth:read']);
+
     case 'crm:read':
-      return admin || hasAny(set, ['crm:write', 'crm:read', 'tenant:member', 'staff']);
+      return admin || hasAny(set, ['crm:write', 'crm:read']);
 
     case 'catalog:read':
-      return admin || hasAny(set, ['catalog:write', 'catalog:read', 'tenant:member', 'staff']);
+      return admin || hasAny(set, ['catalog:write', 'catalog:read']);
 
     case 'events:read':
+      return admin || hasAny(set, ['events:write', 'events:read']);
+
     case 'bookings:read':
-      return true;
+      return admin || hasAny(set, ['bookings:write', 'bookings:read']);
 
     case 'crm:write':
       return admin || hasAny(set, ['crm:write']);
@@ -224,15 +236,23 @@ export function can(user: AuthUser | null | undefined, permission: Permission): 
       );
 
     case 'notifications:config:write':
-      return admin || hasAny(set, ['notifications:config:write']);
+      return admin || hasAny(set, ['notifications:config:write', 'notifications:write']);
 
     case 'notifications:send':
-      return admin || hasAny(set, ['notifications:config:write', 'notifications:send']);
+      return (
+        admin ||
+        hasAny(set, ['notifications:config:write', 'notifications:write', 'notifications:send'])
+      );
 
     case 'notifications:read':
       return (
         admin ||
-        hasAny(set, ['notifications:config:write', 'notifications:send', 'notifications:read'])
+        hasAny(set, [
+          'notifications:config:write',
+          'notifications:write',
+          'notifications:send',
+          'notifications:read',
+        ])
       );
 
     case 'offers:write':
@@ -407,6 +427,8 @@ export function canAccessSection(
       return effective.telemetry && can(user, 'telemetry:read');
     case 'identity':
       return can(user, 'identity:read');
+    case 'customer-auth':
+      return effective.customer_auth && can(user, 'customer_auth:read');
     case 'publishing': {
       const contentActive = effective.blog || effective.site_sections || effective.gallery;
       return (

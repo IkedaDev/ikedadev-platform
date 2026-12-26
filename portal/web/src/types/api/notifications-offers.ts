@@ -88,6 +88,55 @@ export interface NotifyExpiringPlatformResult {
   notified: number;
 }
 
+export type TemplateEditorMode = 'SIMPLE' | 'BLOCKS';
+
+export interface ResolvedEmailTemplate {
+  id: string | null;
+  key: string;
+  channel: string;
+  name: string;
+  description: string | null;
+  subject: string;
+  html_body: string;
+  text_body: string | null;
+  is_system: boolean;
+  is_customized: boolean;
+  is_active: boolean;
+  editor_mode: TemplateEditorMode;
+  design_json: Record<string, unknown> | null;
+  required_variables: string[];
+  optional_variables: string[];
+  sample_variables: Record<string, string>;
+  metadata: Record<string, unknown>;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface UpsertEmailTemplatePayload {
+  name?: string;
+  subject: string;
+  html_body: string;
+  text_body?: string | null;
+  is_active?: boolean;
+  editor_mode?: TemplateEditorMode;
+  design_json?: Record<string, unknown> | null;
+  metadata?: Record<string, unknown>;
+}
+
+export interface PreviewEmailTemplatePayload {
+  template_key?: string;
+  subject?: string;
+  html_body?: string;
+  text_body?: string | null;
+  variables?: Record<string, unknown>;
+}
+
+export interface TemplatePreviewResult {
+  subject: string;
+  body_html: string;
+  body_text: string;
+}
+
 // Offers & Coupons API (offers-api)
 
 export type OfferType = 'PROMOTION' | 'COUPON';

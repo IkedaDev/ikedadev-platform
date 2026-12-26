@@ -387,6 +387,29 @@ const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
         action: "write",
         description: "Gestionar usuarios y API Keys del tenant (nunca privilegios de administrador).",
     },
+    // 8b. Identity API — Customer Auth (B2C)
+    ScopeSpec {
+        scope: "customer_auth:read",
+        api: "identity",
+        api_label: "Identidad",
+        api_feature_flag: None,
+        feature: "customer_auth",
+        feature_label: "Autenticación de Clientes (B2C)",
+        feature_flag: Some("customer_auth"),
+        action: "read",
+        description: "Leer configuración B2C, proveedores OAuth configurados (sin secretos) y cuentas de clientes finales.",
+    },
+    ScopeSpec {
+        scope: "customer_auth:write",
+        api: "identity",
+        api_label: "Identidad",
+        api_feature_flag: None,
+        feature: "customer_auth",
+        feature_label: "Autenticación de Clientes (B2C)",
+        feature_flag: Some("customer_auth"),
+        action: "write",
+        description: "Administrar configuración B2C, proveedores OAuth, cuentas de clientes, vínculos CRM, revocación de sesiones y emisión server-to-server de OTP/reset/verificación.",
+    },
     // 9. Billing API
     ScopeSpec {
         scope: "billing:read",
@@ -593,6 +616,8 @@ pub fn required_any_feature_for_scope(scope: &str) -> Option<&'static [&'static 
         Some(&["notifications"])
     } else if scope.starts_with("offers:") {
         Some(&["offers"])
+    } else if scope.starts_with("customer_auth:") {
+        Some(&["customer_auth"])
     } else {
         None
     }

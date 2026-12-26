@@ -1,13 +1,21 @@
 use crate::application::use_cases::invoice_use_cases::CreateInvoiceCommand;
-use crate::domain::models::Invoice;
+use crate::domain::models::{BillingSummary, Invoice};
 use crate::presentation::state::AppState;
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     Json,
 };
 use ikeda_core::{ApiResponse, AppError, Criteria, PaginatedApiResponse, TenantContext};
+use serde::Deserialize;
+use utoipa::IntoParams;
 use uuid::Uuid;
+
+#[derive(Debug, Deserialize, IntoParams)]
+pub struct BillingSummaryQuery {
+    /// Optional calendar month in `YYYY-MM` format (defaults to current UTC month).
+    pub month: Option<String>,
+}
 
 fn extract_idempotency_key(headers: &HeaderMap) -> Option<&str> {
     headers
@@ -97,4 +105,25 @@ pub async fn void_invoice(
 ) -> Result<ApiResponse<Invoice>, AppError> {
     let inv = state.invoice_uc.void_invoice(&ctx, id).await?;
     Ok(ApiResponse::ok(inv))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/billing/summary",
+    tag = "Invoices",
+    params(BillingSummaryQuery),
+    responses(
+        (status = 200, description = "Multi-currency financial KPI summary for end-customer billing", body = ApiResponse<BillingSummary>)
+    )
+)]
+pub async fn get_billing_summary(
+    State(state): State<AppState>,
+    ctx: TenantContext,
+    Query(query): Query<BillingSummaryQuery>,
+) -> Result<ApiResponse<BillingSummary>, AppError> {
+    let summary = state
+        .invoice_uc
+        .get_summary(&ctx, query.month.as_deref())
+        .await?;
+    Ok(ApiResponse::ok(summary))
 }

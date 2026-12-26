@@ -1,6 +1,12 @@
 ---
+import type { SiteSection } from '@ikedadev/sdk';
 import '../styles/global.css';
-import { getPublishedSections, getSiteAvailabilityStatus } from '../lib/ikeda';
+import {
+  getCustomerAuthPublicConfig,
+  getPublishedSections,
+  getResolvedSiteSettings,
+  getSiteAvailabilityStatus,
+} from '../lib/ikeda';
 
 export interface Props {
   title?: string;
@@ -11,23 +17,31 @@ export interface Props {
   activePath?: string;
 }
 
+const siteStatus = await getSiteAvailabilityStatus();
+const isSuspended = siteStatus.suspended;
+
+const [sections, settings, customerAuth] = isSuspended
+  ? [{} as Record<string, SiteSection>, await getResolvedSiteSettings(), { enabled: false, config: null }]
+  : await Promise.all([
+      getPublishedSections(),
+      getResolvedSiteSettings(),
+      getCustomerAuthPublicConfig(),
+    ]);
+
 const {
-  title = 'Kōan Studio — Bienestar, Terapias & Tienda Botánica',
-  description = 'Terapias corporales, aromaterapia clínica y cosmética botánica artesanal en Santiago.',
-  ogImage = null,
+  title = settings.seoTitle,
+  description = settings.seoDescription,
+  ogImage = settings.ogImageUrl,
   canonicalUrl = null,
   noindex = false,
   activePath = '/',
 } = Astro.props;
 
-const siteStatus = await getSiteAvailabilityStatus();
-const isSuspended = siteStatus.suspended;
-const sections = isSuspended ? {} : await getPublishedSections();
 const contact = (sections.contact?.content ?? {}) as Record<string, string>;
 ---
 
 <!doctype html>
-<html lang="es">
+<html lang="es" style={settings.cssVariables}>
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -41,7 +55,7 @@ const contact = (sections.contact?.content ?? {}) as Record<string, string>;
     {isSuspended ? (
       <main class="suspended-shell">
         <div class="suspended-card">
-          <span class="eyebrow">Kōan Studio</span>
+          <span class="eyebrow">{settings.brandName}</span>
           {siteStatus.reason === 'MAINTENANCE' ? (
             <>
               <h1 class="h2">Sitio en mantenimiento programado</h1>
@@ -63,7 +77,13 @@ const contact = (sections.contact?.content ?? {}) as Record<string, string>;
       <>
         <header class="site-header">
           <div class="container header-inner">
-            <a class="brand" href="/">Kōan Studio</a>
+            <a class="brand" href="/">
+              {settings.logoUrl ? (
+                <img src={settings.logoUrl} alt={settings.brandName} style="height: 30px; width: auto;" />
+              ) : (
+                settings.brandName
+              )}
+            </a>
             <nav class="nav-links" aria-label="Navegación principal">
               <a href="/" class={activePath === '/' ? 'active' : ''}>Inicio</a>
               <a href="/servicios" class={activePath === '/servicios' ? 'active' : ''}>Servicios</a>
@@ -71,6 +91,14 @@ const contact = (sections.contact?.content ?? {}) as Record<string, string>;
               <a href="/galeria" class={activePath === '/galeria' ? 'active' : ''}>Galería</a>
               <a href="/blog" class={activePath === '/blog' ? 'active' : ''}>Blog</a>
               <a href="/contacto" class={activePath === '/contacto' ? 'active' : ''}>Contacto</a>
+              {customerAuth.enabled && (
+                <a
+                  href="/mi-cuenta"
+                  class={activePath === '/mi-cuenta' || activePath === '/login' ? 'active' : ''}
+                >
+                  Mi Cuenta
+                </a>
+              )}
               <a href="/reservar" class="btn btn-primary">Reservar hora</a>
             </nav>
           </div>
@@ -83,7 +111,7 @@ const contact = (sections.contact?.content ?? {}) as Record<string, string>;
         <footer class="site-footer">
           <div class="container row-between">
             <div>
-              <strong>Kōan Studio</strong> — Bienestar, Terapias &amp; Tienda Botánica
+              <strong>{settings.brandName}</strong> — {settings.tagline}
               {contact.address && <div>{contact.address}</div>}
             </div>
             <div>

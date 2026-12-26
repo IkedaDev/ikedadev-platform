@@ -10,8 +10,9 @@ pub use gateway::{
 };
 pub use invoice::{Invoice, InvoiceItem, InvoiceStatus};
 pub use payment::{
-    GatewayWebhookEvent, IdempotencyRecord, PaymentRefund, PaymentTransaction,
-    PaymentTransactionStatus, RefundStatus, ResolvedWebhookContext, WebhookProcessingStatus,
+    BillingSummary, CurrencyBillingSummary, GatewayWebhookEvent, IdempotencyRecord, PaymentRefund,
+    PaymentSource, PaymentTransaction, PaymentTransactionStatus, RefundStatus,
+    ResolvedWebhookContext, WebhookProcessingStatus,
 };
 pub use plan::{BillingInterval, SubscriptionPlan};
 pub use platform_webhook::{

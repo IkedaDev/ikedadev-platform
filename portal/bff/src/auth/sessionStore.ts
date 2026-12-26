@@ -13,6 +13,30 @@ import type {
 export type { BffSession, ImpersonatedTenant, SessionStore, SessionUser, ViewAsState };
 export { MAX_SESSIONS, MemorySessionStore };
 
+export class CustomerActorForbiddenError extends Error {
+  readonly code = 'CUSTOMER_ACTOR_FORBIDDEN';
+
+  constructor(
+    message = 'Las cuentas de clientes (B2C) no tienen acceso al portal administrativo.',
+  ) {
+    super(message);
+    this.name = 'CustomerActorForbiddenError';
+  }
+}
+
+export function extractActorTypeFromClaims(
+  claims: Record<string, unknown>,
+): string | undefined {
+  if (typeof claims.actor_type !== 'string') return undefined;
+  const normalized = claims.actor_type.trim().toLowerCase();
+  return normalized.length > 0 ? normalized : undefined;
+}
+
+export function isCustomerActorToken(accessToken: string): boolean {
+  const claims = decodeJwtPayload(accessToken);
+  return extractActorTypeFromClaims(claims) === 'customer';
+}
+
 const SESSION_MAX_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours (aligned with cookie maxAge)
 
 const defaultMemoryStore = new MemorySessionStore();
@@ -151,6 +175,9 @@ export async function createSession(
   tokens: NativeAuthTokenResponse,
   options?: { maxSessions?: number },
 ): Promise<BffSession> {
+  if (isCustomerActorToken(tokens.access_token)) {
+    throw new CustomerActorForbiddenError();
+  }
   const id = generateRandomUrlSafe(32);
   const now = Date.now();
   const refreshTtlMs =
@@ -238,6 +265,11 @@ export async function refreshSessionTokens(session: BffSession): Promise<BffSess
   if (!tokens) {
     await activeStore.delete(session.id);
     return null;
+  }
+
+  if (isCustomerActorToken(tokens.access_token)) {
+    await activeStore.delete(session.id);
+    throw new CustomerActorForbiddenError();
   }
 
   // Prevent resurrecting a session that was explicitly logged out while refresh was in flight
@@ -333,6 +365,11 @@ export async function getValidSession(sessionId: string | undefined): Promise<Bf
   if (now >= session.sessionExpiresAt) {
     await activeStore.delete(sessionId);
     return null;
+  }
+
+  if (isCustomerActorToken(session.accessToken)) {
+    await activeStore.delete(sessionId);
+    throw new CustomerActorForbiddenError();
   }
 
   // Refresh proactively if access token expires in less than 30 seconds (deduplicated per session)

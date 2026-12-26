@@ -91,7 +91,12 @@ pub async fn create_article(
     require_blog_write(ctx)?;
 
     let title = cmd.title.trim().to_string();
-    if title.is_empty() || title.len() > 255 {
+    if title.contains('\0') {
+        return Err(AppError::BadRequest(
+            "title cannot contain NUL characters".to_string(),
+        ));
+    }
+    if title.is_empty() || title.chars().count() > 255 {
         return Err(AppError::BadRequest(
             "title must be between 1 and 255 characters".to_string(),
         ));
@@ -116,6 +121,11 @@ pub async fn create_article(
     validate_json_size(&content_json, "content_json", MAX_CONTENT_JSON_BYTES)?;
 
     let raw_html = cmd.content_html.unwrap_or_default();
+    if raw_html.contains('\0') {
+        return Err(AppError::BadRequest(
+            "content_html cannot contain NUL characters".to_string(),
+        ));
+    }
     if raw_html.len() > MAX_CONTENT_HTML_BYTES {
         return Err(AppError::BadRequest(format!(
             "content_html exceeds maximum size of {MAX_CONTENT_HTML_BYTES} bytes"
@@ -238,7 +248,12 @@ pub async fn update_article(
     let title = match cmd.title {
         Some(raw) => {
             let t = raw.trim().to_string();
-            if t.is_empty() || t.len() > 255 {
+            if t.contains('\0') {
+                return Err(AppError::BadRequest(
+                    "title cannot contain NUL characters".to_string(),
+                ));
+            }
+            if t.is_empty() || t.chars().count() > 255 {
                 return Err(AppError::BadRequest(
                     "title must be between 1 and 255 characters".to_string(),
                 ));

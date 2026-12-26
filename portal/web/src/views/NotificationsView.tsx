@@ -1,7 +1,8 @@
-import { History, Mail, Send, Settings2, Trash2 } from 'lucide-react';
+import { FileCode2, History, Mail, Send, Settings2, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { BffApiError, bffClient } from '../api/bffClient';
 import { usePermissions } from '../auth/permissions';
+import { EmailTemplatesTab } from '../components/notifications/EmailTemplatesTab';
 import type {
   AuthUser,
   DeliveryStatus,
@@ -31,7 +32,7 @@ export interface NotificationsViewProps {
   mode: 'tenant' | 'platform';
 }
 
-type ActiveTab = 'config' | 'send' | 'deliveries';
+type ActiveTab = 'config' | 'templates' | 'send' | 'deliveries';
 
 const PROVIDER_OPTIONS: Array<{ value: EmailProviderType; label: string }> = [
   { value: 'RESEND', label: 'Resend (API HTTP)' },
@@ -360,13 +361,16 @@ export function NotificationsView({ user, mode }: NotificationsViewProps) {
         )}
       </div>
 
-      <Tabs<'config' | 'send' | 'deliveries'>
+      <Tabs<'config' | 'templates' | 'send' | 'deliveries'>
         variant="underline"
         ariaLabel="Secciones de notificaciones"
         value={tab}
         onChange={setTab}
         items={[
           { id: 'config', label: 'Proveedor de Correo', icon: <Settings2 size={15} /> },
+          ...(!isPlatform
+            ? [{ id: 'templates' as const, label: 'Plantillas', icon: <FileCode2 size={15} /> }]
+            : []),
           ...(canSend
             ? [{ id: 'send' as const, label: 'Enviar Aviso', icon: <Send size={15} /> }]
             : []),
@@ -570,6 +574,10 @@ export function NotificationsView({ user, mode }: NotificationsViewProps) {
             </form>
           )}
         </div>
+      )}
+
+      {tab === 'templates' && !isPlatform && (
+        <EmailTemplatesTab canEdit={canEditConfig} />
       )}
 
       {tab === 'send' && canSend && (

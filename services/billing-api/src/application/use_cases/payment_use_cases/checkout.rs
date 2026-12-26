@@ -1,10 +1,12 @@
 use super::*;
 use crate::application::rbac::{
-    require_billing_refund, require_billing_write, require_platform_admin, require_tenant_admin,
+    require_billing_read, require_billing_refund, require_billing_write, require_platform_admin,
+    require_tenant_admin,
 };
 use crate::domain::models::{
     GatewayEnvironment, GatewayProvider, Invoice, InvoiceItem, InvoiceStatus, PaymentRefund,
-    PaymentTransaction, PaymentTransactionStatus, PlatformSubscriptionStatus, RefundStatus,
+    PaymentSource, PaymentTransaction, PaymentTransactionStatus, PlatformSubscriptionStatus,
+    RefundStatus,
 };
 use crate::domain::ports::{
     CheckoutItemInput, CreateCheckoutRequest, GatewayCredentials, RefundPaymentRequest,
@@ -18,6 +20,22 @@ use ikeda_core::money::CurrencyCode;
 use ikeda_core::tenant::TenantContext;
 
 impl PaymentUseCases {
+    pub async fn list_invoice_payments(
+        &self,
+        ctx: &TenantContext,
+        invoice_id: Uuid,
+    ) -> Result<Vec<PaymentTransaction>, AppError> {
+        require_billing_read(ctx)?;
+        let _invoice = self
+            .invoice_repo
+            .find_by_id(ctx.tenant_id, invoice_id)
+            .await?
+            .ok_or_else(|| AppError::NotFound("Invoice not found".to_string()))?;
+        self.payment_repo
+            .list_transactions_for_invoice(ctx.tenant_id, invoice_id)
+            .await
+    }
+
     pub async fn create_checkout(
         &self,
         ctx: &TenantContext,
@@ -66,11 +84,57 @@ impl PaymentUseCases {
             require_platform_admin(ctx)?;
         }
 
-        if invoice.status != InvoiceStatus::Open {
+        if !matches!(
+            invoice.status,
+            InvoiceStatus::Open | InvoiceStatus::PartiallyPaid
+        ) {
             return Err(AppError::Conflict(format!(
-                "Only OPEN invoices can initiate checkout (current status: {})",
+                "Only OPEN or PARTIALLY_PAID invoices can initiate checkout (current status: {})",
                 invoice.status.as_str()
             )));
+        }
+
+        let amount_due = invoice.amount_due();
+        let charge_amount = cmd.amount.unwrap_or(amount_due);
+        if invoice.total_amount > 0 {
+            if charge_amount <= 0 {
+                return Err(AppError::validation(
+                    "Invalid payment amount",
+                    [ValidationErrorDetail::new(
+                        "amount",
+                        "Payment amount must be greater than 0",
+                    )],
+                ));
+            }
+            if charge_amount > amount_due {
+                return Err(AppError::Conflict(format!(
+                    "Payment amount ({charge_amount}) exceeds remaining invoice balance ({amount_due})"
+                )));
+            }
+        } else if charge_amount != 0 {
+            return Err(AppError::validation(
+                "Invalid payment amount",
+                [ValidationErrorDetail::new(
+                    "amount",
+                    "Zero-total invoices only accept amount 0",
+                )],
+            ));
+        }
+
+        let clean_reference = cmd
+            .reference
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty());
+        if let Some(ref r) = clean_reference {
+            if r.chars().count() > 120 {
+                return Err(AppError::validation(
+                    "Invalid payment reference",
+                    [ValidationErrorDetail::new(
+                        "reference",
+                        "Payment reference must be at most 120 characters",
+                    )],
+                ));
+            }
         }
 
         let gw_cfg = match cmd.provider {
@@ -102,6 +166,12 @@ impl PaymentUseCases {
                         .to_string(),
                 )
             })?;
+
+        let payment_source = cmd.payment_source.unwrap_or(match provider {
+            GatewayProvider::Manual => PaymentSource::Manual,
+            _ => PaymentSource::Gateway,
+        });
+        payment_source.validate_for_provider(provider)?;
 
         if let Some(ref cfg) = gw_cfg {
             if !cfg
@@ -157,23 +227,30 @@ impl PaymentUseCases {
             })
         });
 
-        let checkout_items: Vec<CheckoutItemInput> = if invoice.items.is_empty() {
-            vec![CheckoutItemInput {
-                title: format!("Invoice {}", invoice.invoice_number),
-                quantity: 1,
-                unit_amount_minor: invoice.total_amount,
-            }]
-        } else {
-            invoice
-                .items
-                .iter()
-                .map(|i| CheckoutItemInput {
-                    title: i.description_snapshot.clone(),
+        let is_full_initial_charge =
+            charge_amount == invoice.total_amount && invoice.amount_paid == 0;
+        let checkout_items: Vec<CheckoutItemInput> =
+            if !is_full_initial_charge || invoice.items.is_empty() {
+                vec![CheckoutItemInput {
+                    title: if is_full_initial_charge {
+                        format!("Invoice {}", invoice.invoice_number)
+                    } else {
+                        format!("Abono factura {}", invoice.invoice_number)
+                    },
                     quantity: 1,
-                    unit_amount_minor: i.line_total,
-                })
-                .collect()
-        };
+                    unit_amount_minor: charge_amount,
+                }]
+            } else {
+                invoice
+                    .items
+                    .iter()
+                    .map(|i| CheckoutItemInput {
+                        title: i.description_snapshot.clone(),
+                        quantity: 1,
+                        unit_amount_minor: i.line_total,
+                    })
+                    .collect()
+            };
 
         let session = adapter
             .create_checkout(
@@ -182,7 +259,7 @@ impl PaymentUseCases {
                     invoice_id: invoice.id,
                     invoice_number: invoice.invoice_number.clone(),
                     currency,
-                    total_amount_minor: invoice.total_amount,
+                    total_amount_minor: charge_amount,
                     items: checkout_items,
                     payer_email: cmd.payer_email,
                     notification_url,
@@ -201,14 +278,16 @@ impl PaymentUseCases {
             tenant_id: ctx.tenant_id,
             invoice_id: invoice.id,
             gateway_provider: provider,
+            payment_source,
             external_payment_id: session.external_payment_id,
             external_preference_id: session.external_preference_id,
             checkout_url: session.checkout_url,
             status: session.status,
-            amount: invoice.total_amount,
+            amount: charge_amount,
             currency: invoice.currency.clone(),
             minor_unit_decimals: invoice.minor_unit_decimals,
             payment_method_type: session.payment_method_type,
+            reference: clean_reference,
             failure_code: None,
             failure_message: None,
             raw_provider_payload: session.raw_payload,
@@ -221,15 +300,17 @@ impl PaymentUseCases {
             updated_at: now,
         };
 
-        let created_tx = self
-            .payment_repo
-            .create_transaction(ctx.tenant_id, &tx_model)
+        // Atomically lock invoice row (FOR UPDATE), validate remaining balance, persist tx,
+        // update amount_paid / PARTIALLY_PAID / PAID, and sync checkout_url/checkout_amount.
+        let settlement = self
+            .invoice_repo
+            .record_payment_settlement(ctx.tenant_id, invoice.id, Some(&tx_model), None, false)
             .await?;
+        let created_tx = settlement.transaction;
 
-        // Manual gateway settles immediately -> transition invoice & linked subscription
-        if created_tx.status == PaymentTransactionStatus::Approved {
+        if settlement.became_paid {
             let _ = self
-                .settle_paid_invoice(ctx.tenant_id, &invoice, created_tx.amount)
+                .on_invoice_became_paid(ctx.tenant_id, &settlement.invoice)
                 .await?;
         }
 
@@ -611,6 +692,11 @@ impl PaymentUseCases {
             tenant_id: ctx.tenant_id,
             invoice_id: created_invoice.id,
             gateway_provider: provider,
+            payment_source: if provider == GatewayProvider::Manual {
+                PaymentSource::Manual
+            } else {
+                PaymentSource::Gateway
+            },
             external_payment_id: session.external_payment_id,
             external_preference_id: session.external_preference_id,
             checkout_url: session.checkout_url,
@@ -619,6 +705,7 @@ impl PaymentUseCases {
             currency: created_invoice.currency.clone(),
             minor_unit_decimals: created_invoice.minor_unit_decimals,
             payment_method_type: session.payment_method_type,
+            reference: None,
             failure_code: None,
             failure_message: None,
             raw_provider_payload: session.raw_payload,
@@ -1063,6 +1150,7 @@ impl PaymentUseCases {
             tenant_id: collector_tenant_id,
             invoice_id: created_invoice.id,
             gateway_provider: provider,
+            payment_source: PaymentSource::Gateway,
             external_payment_id: session.external_payment_id,
             external_preference_id: session.external_preference_id,
             checkout_url: session.checkout_url,
@@ -1071,6 +1159,7 @@ impl PaymentUseCases {
             currency: created_invoice.currency.clone(),
             minor_unit_decimals: created_invoice.minor_unit_decimals,
             payment_method_type: session.payment_method_type,
+            reference: None,
             failure_code: None,
             failure_message: None,
             raw_provider_payload: session.raw_payload,
@@ -1273,17 +1362,27 @@ impl PaymentUseCases {
             .await?;
 
         if created_refund.status == RefundStatus::Approved {
-            let new_refunded_total = already_refunded + created_refund.amount;
+            let new_tx_refunded_total = already_refunded + created_refund.amount;
+            let invoice_refunded_total = self
+                .payment_repo
+                .sum_approved_refunds_for_invoice(ctx.tenant_id, tx.invoice_id)
+                .await?;
+            let invoice_paid_sum = self
+                .payment_repo
+                .sum_approved_payments_for_invoice(ctx.tenant_id, tx.invoice_id)
+                .await?;
             if let Some(invoice) = self
                 .invoice_repo
                 .find_by_id(ctx.tenant_id, tx.invoice_id)
                 .await?
             {
-                let next_inv_status = if new_refunded_total >= invoice.amount_paid {
-                    InvoiceStatus::Refunded
-                } else {
-                    InvoiceStatus::PartiallyRefunded
-                };
+                let effective_paid = std::cmp::max(invoice.amount_paid, invoice_paid_sum);
+                let next_inv_status = InvoiceStatus::resolve_for_amounts(
+                    invoice.status,
+                    invoice.total_amount,
+                    effective_paid,
+                    invoice_refunded_total,
+                );
                 if invoice.status.can_transition_to(next_inv_status) {
                     let _ = self
                         .invoice_repo
@@ -1291,15 +1390,15 @@ impl PaymentUseCases {
                             ctx.tenant_id,
                             invoice.id,
                             next_inv_status,
-                            invoice.amount_paid,
-                            new_refunded_total,
+                            effective_paid,
+                            invoice_refunded_total,
                             invoice.paid_at,
                             invoice.voided_at,
                         )
                         .await?;
                 }
             }
-            if new_refunded_total >= tx.amount {
+            if new_tx_refunded_total >= tx.amount {
                 let _ = self
                     .payment_repo
                     .update_transaction_status(

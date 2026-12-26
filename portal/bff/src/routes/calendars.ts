@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { forbiddenResponse, isTenantAdmin } from '../auth/permissions.js';
+import { canReadEvents, forbiddenResponse, isTenantAdmin } from '../auth/permissions.js';
 import { eventsClient } from '../clients/eventsClient.js';
 import { identityClient } from '../clients/identityClient.js';
 import { telemetryClient } from '../clients/telemetryClient.js';
@@ -127,6 +127,9 @@ export const calendarsRoutes = new Hono();
 // GET /api/calendars
 calendarsRoutes.get('/', async (c) => {
   const ctx = getCtx(c);
+  if (!canReadEvents(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para consultar calendarios.');
+  }
   const calendars = await eventsClient.listCalendars(ctx);
   return c.json({ success: true, data: calendars });
 });
@@ -134,6 +137,9 @@ calendarsRoutes.get('/', async (c) => {
 // GET /api/calendars/settings
 calendarsRoutes.get('/settings', async (c) => {
   const ctx = getCtx(c);
+  if (!canReadEvents(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para consultar la configuración de calendarios.');
+  }
   const settings = await eventsClient.getCalendarSettings(ctx);
   return c.json({ success: true, data: settings });
 });

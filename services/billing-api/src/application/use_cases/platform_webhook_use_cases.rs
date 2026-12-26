@@ -8,8 +8,9 @@ use chrono::Utc;
 use ikeda_core::error::{AppError, ValidationErrorDetail};
 use ikeda_core::tenant::TenantContext;
 use ikeda_core::webhooks::{
-    compute_ikeda_webhook_signature, deliver_signed_webhook, validate_webhook_events,
-    validate_webhook_target_url, WebhookDeliveryResult, DEFAULT_WEBHOOK_TIMEOUT,
+    compute_ikeda_webhook_signature, deliver_signed_webhook, publish_qstash_with_headers,
+    validate_webhook_events, validate_webhook_target_url, WebhookDeliveryResult,
+    DEFAULT_WEBHOOK_TIMEOUT,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -49,11 +50,19 @@ const fn default_true() -> bool {
     true
 }
 
+const DEFAULT_QSTASH_BASE_URL: &str = "https://qstash.upstash.io/v2/publish";
+/// 3 retries with exponential backoff (15s, 30s, 60s = 105s total), staying strictly within
+/// the 300-second anti-replay window of `verifyIkedaWebhookSignature` in `portal/bff`.
+const QSTASH_GLOBAL_OUTBOUND_RETRIES: u8 = 3;
+const QSTASH_GLOBAL_OUTBOUND_RETRY_DELAY: &str = "pow(2, retried) * 15";
+
 pub struct PlatformWebhookUseCases {
     repo: Arc<dyn PlatformBillingWebhookRepository>,
     allow_insecure_http: bool,
     global_outbound_url: Option<String>,
     global_outbound_secret: Option<String>,
+    qstash_token: Option<String>,
+    qstash_base_url: String,
     dev_http_client: reqwest::Client,
 }
 
@@ -70,6 +79,8 @@ impl PlatformWebhookUseCases {
             allow_insecure_http,
             global_outbound_url: None,
             global_outbound_secret: None,
+            qstash_token: None,
+            qstash_base_url: DEFAULT_QSTASH_BASE_URL.to_string(),
             dev_http_client,
         }
     }
@@ -78,6 +89,20 @@ impl PlatformWebhookUseCases {
     pub fn with_global_outbound(mut self, url: Option<String>, secret: Option<String>) -> Self {
         self.global_outbound_url = url.filter(|s| !s.trim().is_empty());
         self.global_outbound_secret = secret.filter(|s| !s.trim().is_empty());
+        self
+    }
+
+    #[must_use]
+    pub fn with_qstash(mut self, token: Option<String>, base_url: Option<String>) -> Self {
+        self.qstash_token = token
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(url) = base_url
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty())
+        {
+            self.qstash_base_url = url;
+        }
         self
     }
 
@@ -104,6 +129,81 @@ impl PlatformWebhookUseCases {
             return Ok(trimmed.to_string());
         }
         validate_webhook_target_url(trimmed)
+    }
+
+    async fn deliver_global_outbound(
+        &self,
+        target_url: &str,
+        signing_secret: Option<&str>,
+        event_name: &str,
+        payload: &serde_json::Value,
+    ) -> WebhookDeliveryResult {
+        if let Some(ref qstash_token) = self.qstash_token {
+            if !self.is_allowed_dev_http(target_url) {
+                let raw_body = match serde_json::to_vec(payload) {
+                    Ok(b) => b,
+                    Err(err) => {
+                        return WebhookDeliveryResult {
+                            status_code: 0,
+                            ok: false,
+                            error: Some(format!("Failed to serialize payload: {err}")),
+                        };
+                    }
+                };
+                let timestamp = Utc::now().timestamp();
+                let ts_str = timestamp.to_string();
+                let sig = signing_secret
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|secret| compute_ikeda_webhook_signature(secret, timestamp, &raw_body))
+                    .filter(|s| !s.is_empty());
+
+                let mut forward_headers: Vec<(&str, &str)> = vec![
+                    ("User-Agent", "ikeda-platform-billing-hooks/1.0"),
+                    ("X-Ikeda-Timestamp", ts_str.as_str()),
+                    ("X-Ikeda-Event", event_name),
+                ];
+                if let Some(ref signature) = sig {
+                    forward_headers.push(("X-Ikeda-Signature", signature.as_str()));
+                }
+
+                match publish_qstash_with_headers(
+                    &self.dev_http_client,
+                    &self.qstash_base_url,
+                    qstash_token,
+                    target_url,
+                    QSTASH_GLOBAL_OUTBOUND_RETRIES,
+                    Some(QSTASH_GLOBAL_OUTBOUND_RETRY_DELAY),
+                    &forward_headers,
+                    raw_body,
+                )
+                .await
+                {
+                    Ok(message_id) => {
+                        tracing::info!(
+                            event = event_name,
+                            qstash_message_id = %message_id,
+                            "Published global BILLING_OUTBOUND_WEBHOOK_URL event via QStash"
+                        );
+                        return WebhookDeliveryResult {
+                            status_code: 202,
+                            ok: true,
+                            error: None,
+                        };
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            event = event_name,
+                            error = %err,
+                            "QStash publish for BILLING_OUTBOUND_WEBHOOK_URL failed; falling back to direct delivery"
+                        );
+                    }
+                }
+            }
+        }
+
+        self.deliver_payload(target_url, signing_secret, event_name, payload)
+            .await
     }
 
     async fn deliver_payload(
@@ -397,7 +497,7 @@ impl PlatformWebhookUseCases {
         // per-tenant `platform_billing_webhooks` (e.g. Cloudflare hooks) run.
         if let Some(ref global_url) = self.global_outbound_url {
             let result = self
-                .deliver_payload(
+                .deliver_global_outbound(
                     global_url,
                     self.global_outbound_secret.as_deref(),
                     event_name,
@@ -594,5 +694,126 @@ mod tests {
         server.abort();
         let calls = log.lock().await.clone();
         assert_eq!(calls, vec!["global", "tenant"]);
+    }
+
+    #[tokio::test]
+    async fn dispatch_global_outbound_routes_through_qstash_with_forwarded_hmac_headers() {
+        #[derive(Default)]
+        struct Captured {
+            auth: Option<String>,
+            retries: Option<String>,
+            retry_delay: Option<String>,
+            fwd_sig: Option<String>,
+            fwd_ts: Option<String>,
+            fwd_event: Option<String>,
+            body: Vec<u8>,
+        }
+
+        let captured = Arc::new(Mutex::new(Captured::default()));
+        let app = Router::new()
+            .route(
+                "/v2/publish/{*target}",
+                post(
+                    |State(cap): State<Arc<Mutex<Captured>>>,
+                     headers: axum::http::HeaderMap,
+                     body: axum::body::Bytes| async move {
+                        let mut c = cap.lock().await;
+                        c.auth = headers
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        c.retries = headers
+                            .get("upstash-retries")
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        c.retry_delay = headers
+                            .get("upstash-retry-delay")
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        c.fwd_sig = headers
+                            .get("upstash-forward-x-ikeda-signature")
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        c.fwd_ts = headers
+                            .get("upstash-forward-x-ikeda-timestamp")
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        c.fwd_event = headers
+                            .get("upstash-forward-x-ikeda-event")
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        c.body = body.to_vec();
+                        (
+                            axum::http::StatusCode::ACCEPTED,
+                            axum::Json(serde_json::json!({ "messageId": "msg_test_123" })),
+                        )
+                    },
+                ),
+            )
+            .with_state(captured.clone());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let now = Utc::now();
+        let sub = PlatformSubscription {
+            id: Uuid::new_v4(),
+            tenant_id: Uuid::new_v4(),
+            plan_code: "PRO".to_string(),
+            plan_name: "Pro Plan".to_string(),
+            status: PlatformSubscriptionStatus::Active,
+            billing_interval: BillingInterval::Month,
+            interval_count: 1,
+            amount: 29990,
+            currency: "CLP".to_string(),
+            minor_unit_decimals: 0,
+            tax_rate_bps: 0,
+            tax_included: true,
+            gateway_provider: GatewayProvider::Manual,
+            billing_mode: PlatformBillingMode::default(),
+            external_subscription_id: None,
+            external_subscription_status: None,
+            current_period_start: now - Duration::days(30),
+            current_period_end: now,
+            grace_period_ends_at: None,
+            entitlements_snapshot: serde_json::json!({}),
+            metadata: serde_json::json!({}),
+            created_at: now,
+            updated_at: now,
+        };
+
+        let secret = "super-secret-signing-key-12345";
+        let uc = PlatformWebhookUseCases::new(Arc::new(StaticHooksRepo { hooks: vec![] }), false)
+            .with_global_outbound(
+                Some("https://bff.example.com/internal/webhooks/billing".to_string()),
+                Some(secret.to_string()),
+            )
+            .with_qstash(
+                Some("qstash-test-token".to_string()),
+                Some(format!("http://{addr}/v2/publish")),
+            );
+
+        uc.dispatch_subscription_status_event(
+            &sub,
+            Some(PlatformSubscriptionStatus::Suspended),
+            "platform.subscription.reactivated",
+        )
+        .await;
+
+        server.abort();
+        let c = captured.lock().await;
+        assert_eq!(c.auth.as_deref(), Some("Bearer qstash-test-token"));
+        assert_eq!(c.retries.as_deref(), Some("3"));
+        assert_eq!(c.retry_delay.as_deref(), Some("pow(2, retried) * 15"));
+        assert_eq!(
+            c.fwd_event.as_deref(),
+            Some("platform.subscription.reactivated")
+        );
+        let ts: i64 = c.fwd_ts.as_deref().unwrap().parse().unwrap();
+        let expected_sig = compute_ikeda_webhook_signature(secret, ts, &c.body);
+        assert_eq!(c.fwd_sig.as_deref(), Some(expected_sig.as_str()));
     }
 }

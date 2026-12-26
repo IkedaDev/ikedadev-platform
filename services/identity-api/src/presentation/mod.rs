@@ -1,5 +1,7 @@
 pub mod api_key_handlers;
 pub mod auth_handlers;
+pub mod customer_auth_admin_handlers;
+pub mod customer_auth_handlers;
 pub mod routes;
 pub mod state;
 pub mod tenant_handlers;

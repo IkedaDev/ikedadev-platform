@@ -10,7 +10,6 @@ import {
 import { notificationsClient } from '../clients/notificationsClient.js';
 import { telemetryClient } from '../clients/telemetryClient.js';
 import { getAuthRequestContext as getCtx } from '../middleware/auth.js';
-import { isValidUuid } from '../utils/validation.js';
 
 const upsertConfigSchema = z.object({
   provider: z.enum(['RESEND', 'POSTMARK', 'SMTP']),
@@ -53,17 +52,41 @@ const sendTestEmailSchema = z.object({
   to: z.string().trim().email('Ingresa un correo electrónico válido para la prueba'),
 });
 
-const createTemplateSchema = z.object({
-  key: z.string().trim().min(1).max(100),
-  name: z.string().trim().min(1).max(160),
-  subject: z.string().trim().min(1).max(300),
-  html_body: z.string().trim().min(1),
+const TEMPLATE_KEY_RE = /^[a-zA-Z0-9._-]{1,100}$/;
+
+function isValidTemplateKey(raw: string): boolean {
+  return TEMPLATE_KEY_RE.test(raw) && raw.toLowerCase() !== 'preview';
+}
+
+const upsertTemplateSchema = z.object({
+  name: z.string().trim().min(1).max(160).optional(),
+  subject: z.string().trim().min(1, 'El asunto es obligatorio').max(300),
+  html_body: z.string().trim().min(1, 'El cuerpo HTML es obligatorio'),
   text_body: z.string().optional().nullable(),
   is_active: z.boolean().optional(),
+  editor_mode: z.enum(['SIMPLE', 'BLOCKS']).optional(),
+  design_json: z.record(z.unknown()).optional().nullable(),
   metadata: z.record(z.unknown()).optional(),
 });
 
-const updateTemplateSchema = createTemplateSchema.omit({ key: true }).partial();
+const previewTemplateSchema = z
+  .object({
+    template_key: z
+      .string()
+      .trim()
+      .refine((v) => isValidTemplateKey(v), 'Clave de plantilla inválida')
+      .optional(),
+    subject: z.string().trim().max(300).optional(),
+    html_body: z.string().optional(),
+    text_body: z.string().optional().nullable(),
+    variables: z.record(z.unknown()).optional(),
+  })
+  .refine(
+    (data) => Boolean(data.template_key) || (Boolean(data.subject) && Boolean(data.html_body)),
+    {
+      message: 'Debes indicar template_key o subject + html_body para previsualizar.',
+    },
+  );
 
 // =============================================================================
 // Tenant Notifications Routes (`/api/notifications/*`, under requireFeature('notifications'))
@@ -174,13 +197,50 @@ notificationsRoutes.get('/templates', async (c) => {
   return c.json({ success: true, data });
 });
 
-notificationsRoutes.post('/templates', async (c) => {
+notificationsRoutes.post('/templates/preview', async (c) => {
   const ctx = getCtx(c);
-  if (!canManageNotificationsConfig(ctx.roles)) {
-    return forbiddenResponse(c, 'Se requiere permiso notifications:config:write o tenant:admin.');
+  if (!canReadNotifications(ctx.roles)) {
+    return forbiddenResponse(c, 'Se requiere permiso notifications:read.');
   }
   const raw = await c.req.json().catch(() => null);
-  const parsed = createTemplateSchema.safeParse(raw);
+  const parsed = previewTemplateSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Datos de vista previa inválidos.',
+        details: parsed.error.flatten().fieldErrors,
+      },
+      422,
+    );
+  }
+  const preview = await notificationsClient.previewTemplate(parsed.data, ctx);
+  return c.json({ success: true, data: preview });
+});
+
+notificationsRoutes.put('/templates/:templateKey', async (c) => {
+  const ctx = getCtx(c);
+  if (!canManageNotificationsConfig(ctx.roles)) {
+    return forbiddenResponse(
+      c,
+      'Se requiere permiso notifications:write, notifications:config:write o tenant:admin.',
+    );
+  }
+  const templateKey = c.req.param('templateKey').trim();
+  if (!isValidTemplateKey(templateKey)) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message:
+          'templateKey debe tener entre 1 y 100 caracteres ([a-zA-Z0-9._-]) y no puede ser "preview".',
+      },
+      422,
+    );
+  }
+  const raw = await c.req.json().catch(() => null);
+  const parsed = upsertTemplateSchema.safeParse(raw);
   if (!parsed.success) {
     return c.json(
       {
@@ -192,52 +252,53 @@ notificationsRoutes.post('/templates', async (c) => {
       422,
     );
   }
-  const created = await notificationsClient.createTemplate(parsed.data, ctx);
-  return c.json({ success: true, data: created }, 201);
+  const saved = await notificationsClient.upsertTemplate(templateKey, parsed.data, ctx);
+  telemetryClient.emitAuditEventAsync(
+    {
+      event_name: 'notifications.template.upserted',
+      resource_type: 'email_template',
+      resource_id: saved.id ?? saved.key,
+      properties: {
+        template_key: saved.key,
+        is_system: saved.is_system,
+        editor_mode: saved.editor_mode,
+      },
+    },
+    ctx,
+  );
+  return c.json({ success: true, data: saved });
 });
 
-notificationsRoutes.patch('/templates/:id', async (c) => {
+notificationsRoutes.delete('/templates/:templateKey', async (c) => {
   const ctx = getCtx(c);
   if (!canManageNotificationsConfig(ctx.roles)) {
-    return forbiddenResponse(c, 'Se requiere permiso notifications:config:write o tenant:admin.');
-  }
-  const id = c.req.param('id');
-  if (!isValidUuid(id)) {
-    return c.json(
-      { success: false, code: 'VALIDATION_ERROR', message: 'id debe ser un UUID válido' },
-      422,
+    return forbiddenResponse(
+      c,
+      'Se requiere permiso notifications:write, notifications:config:write o tenant:admin.',
     );
   }
-  const raw = await c.req.json().catch(() => null);
-  const parsed = updateTemplateSchema.safeParse(raw);
-  if (!parsed.success) {
+  const templateKey = c.req.param('templateKey').trim();
+  if (!isValidTemplateKey(templateKey)) {
     return c.json(
       {
         success: false,
         code: 'VALIDATION_ERROR',
-        message: 'Datos de actualización de plantilla inválidos.',
-        details: parsed.error.flatten().fieldErrors,
+        message:
+          'templateKey debe tener entre 1 y 100 caracteres ([a-zA-Z0-9._-]) y no puede ser "preview".',
       },
       422,
     );
   }
-  const updated = await notificationsClient.updateTemplate(id, parsed.data, ctx);
-  return c.json({ success: true, data: updated });
-});
-
-notificationsRoutes.delete('/templates/:id', async (c) => {
-  const ctx = getCtx(c);
-  if (!canManageNotificationsConfig(ctx.roles)) {
-    return forbiddenResponse(c, 'Se requiere permiso notifications:config:write o tenant:admin.');
-  }
-  const id = c.req.param('id');
-  if (!isValidUuid(id)) {
-    return c.json(
-      { success: false, code: 'VALIDATION_ERROR', message: 'id debe ser un UUID válido' },
-      422,
-    );
-  }
-  await notificationsClient.deleteTemplate(id, ctx);
+  await notificationsClient.deleteTemplate(templateKey, ctx);
+  telemetryClient.emitAuditEventAsync(
+    {
+      event_name: 'notifications.template.deleted',
+      resource_type: 'email_template',
+      resource_id: templateKey,
+      properties: { template_key: templateKey },
+    },
+    ctx,
+  );
   return c.body(null, 204);
 });
 

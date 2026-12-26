@@ -242,5 +242,9 @@ pub async fn revoke_api_key(
     require_identity_write(&ctx)?;
     let use_case = RevokeApiKeyUseCase::new(state.api_key_repo.clone());
     use_case.execute(ctx.tenant_id, id).await?;
+    state
+        .api_key_validator
+        .invalidate_tenant(ctx.tenant_id)
+        .await;
     Ok(Json(ApiResponse::message("API key revoked successfully")))
 }

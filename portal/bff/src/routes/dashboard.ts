@@ -1,5 +1,10 @@
 import { Hono } from 'hono';
-import { hasFeature } from '../auth/permissions.js';
+import {
+  canReadBookings,
+  canReadCatalog,
+  canReadCrm,
+  hasFeature,
+} from '../auth/permissions.js';
 import { catalogClient } from '../clients/catalogClient.js';
 import { crmClient } from '../clients/crmClient.js';
 import { getAuthRequestContext } from '../middleware/auth.js';
@@ -14,9 +19,9 @@ dashboardRoutes.get('/', async (c) => {
   const now = new Date();
   const in30Days = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
 
-  const crmEnabled = hasFeature(ctx.features, 'crm');
-  const catalogEnabled = hasFeature(ctx.features, 'catalog');
-  const bookingsEnabled = hasFeature(ctx.features, 'bookings');
+  const crmEnabled = hasFeature(ctx.features, 'crm') && canReadCrm(ctx.roles);
+  const catalogEnabled = hasFeature(ctx.features, 'catalog') && canReadCatalog(ctx.roles);
+  const bookingsEnabled = hasFeature(ctx.features, 'bookings') && canReadBookings(ctx.roles);
 
   const [clientsRes, catalogRes, bookingsRes] = await Promise.allSettled([
     crmEnabled

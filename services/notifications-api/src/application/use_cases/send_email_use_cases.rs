@@ -12,7 +12,8 @@ use crate::domain::ports::{
     EmailDeliveryRepository, EmailProviderConfigRepository, EmailProviderRegistry,
     EmailTemplateRepository, IdempotencyRepository, SecretCipher,
 };
-use crate::domain::template_engine::render_template;
+use crate::domain::system_templates::{find_system_email_template, DEFAULT_EMAIL_CHANNEL};
+use crate::domain::template_engine::{html_to_plain_text, render_template};
 use chrono::Utc;
 use ikeda_core::error::AppError;
 use ikeda_core::tenant::TenantContext;
@@ -168,24 +169,37 @@ pub async fn send_email(
         .filter(|s| !s.is_empty());
 
     let (subject, html_body, text_body) = if let Some(ref tpl_key) = template_key {
-        let tpl = deps
+        let vars = cmd.variables.unwrap_or_else(|| serde_json::json!({}));
+
+        // Two-level resolution: Tenant Override -> Platform Default
+        if let Some(tpl) = deps
             .template_repo
-            .find_by_key(ctx.tenant_id, scope, tpl_key)
+            .find_by_key(ctx.tenant_id, scope, DEFAULT_EMAIL_CHANNEL, tpl_key)
             .await?
-            .ok_or_else(|| AppError::NotFound(format!("Email template '{tpl_key}' not found")))?;
-        if !tpl.is_active {
-            return Err(AppError::BadRequest(format!(
-                "Email template '{tpl_key}' is disabled"
+        {
+            if !tpl.is_active {
+                return Err(AppError::BadRequest(format!(
+                    "Email template '{tpl_key}' is disabled"
+                )));
+            }
+            let rendered_subject = render_template(&tpl.subject, &vars, false);
+            let rendered_html = render_template(&tpl.html_body, &vars, true);
+            let rendered_text = tpl
+                .text_body
+                .as_deref()
+                .map(|t| render_template(t, &vars, false))
+                .or_else(|| Some(html_to_plain_text(&rendered_html)));
+            (rendered_subject, Some(rendered_html), rendered_text)
+        } else if let Some(sys_def) = find_system_email_template(tpl_key) {
+            let rendered_subject = render_template(sys_def.default_subject, &vars, false);
+            let rendered_html = render_template(sys_def.default_body_html, &vars, true);
+            let rendered_text = Some(render_template(sys_def.default_body_text, &vars, false));
+            (rendered_subject, Some(rendered_html), rendered_text)
+        } else {
+            return Err(AppError::NotFound(format!(
+                "Email template '{tpl_key}' not found"
             )));
         }
-        let vars = cmd.variables.unwrap_or_else(|| serde_json::json!({}));
-        let rendered_subject = render_template(&tpl.subject, &vars, false);
-        let rendered_html = render_template(&tpl.html_body, &vars, true);
-        let rendered_text = tpl
-            .text_body
-            .as_deref()
-            .map(|t| render_template(t, &vars, false));
-        (rendered_subject, Some(rendered_html), rendered_text)
     } else {
         let subj = cmd
             .subject

@@ -1,16 +1,27 @@
 use crate::domain::models::{
-    GatewayEnvironment, GatewayProvider, Invoice, PaymentTransaction, PlatformSubscription,
+    GatewayEnvironment, GatewayProvider, Invoice, PaymentSource, PaymentTransaction,
+    PlatformSubscription,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 pub struct CreateCheckoutCommand {
     /// Optional provider override (defaults to the tenant's default gateway).
     #[serde(default)]
     pub provider: Option<GatewayProvider>,
     #[serde(default)]
     pub environment: Option<GatewayEnvironment>,
+    /// Optional partial payment amount in integer minor units (defaults to remaining `amount_due`).
+    #[serde(default)]
+    pub amount: Option<i64>,
+    /// Optional agnostic payment origin (`GATEWAY` for external gateways; `MANUAL`/`VOUCHER`/`GIFTCARD`/`CREDIT` for manual).
+    #[serde(default)]
+    pub payment_source: Option<PaymentSource>,
+    /// Optional payment reference (e.g. bank transfer voucher, POS auth code, receipt note; max 120 chars).
+    #[serde(default)]
+    pub reference: Option<String>,
     #[serde(default)]
     pub payer_email: Option<String>,
     #[serde(default)]
@@ -21,7 +32,7 @@ pub struct CreateCheckoutCommand {
     pub failure_url: Option<String>,
     #[serde(default)]
     pub pending_url: Option<String>,
-    /// Used by `MANUAL` gateway (e.g. `cash`, `bank_transfer`, `pos`).
+    /// Used by `MANUAL` gateway (e.g. `TRANSFER`, `CASH`, `CARD_POS`, `OTHER`).
     #[serde(default)]
     pub payment_method_type: Option<String>,
 }
@@ -149,4 +160,6 @@ pub struct OutboundWebhookConfig {
     pub url: Option<String>,
     pub secret: Option<String>,
     pub allow_insecure_http: bool,
+    pub qstash_token: Option<String>,
+    pub qstash_base_url: Option<String>,
 }

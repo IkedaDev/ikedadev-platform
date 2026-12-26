@@ -21,6 +21,10 @@ async fn test_monolith_lite_health_ready_and_mounted_prefixes() {
         "BILLING_ENCRYPTION_KEY",
         "test-billing-encryption-key-0123456789",
     );
+    std::env::set_var(
+        "IDENTITY_ENCRYPTION_KEY",
+        "test-identity-encryption-key-0123456789",
+    );
 
     let monolith = ikeda_monolith::build_from_env(true)
         .await

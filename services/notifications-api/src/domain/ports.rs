@@ -90,6 +90,7 @@ pub trait EmailTemplateRepository: Send + Sync {
         &self,
         tenant_id: Uuid,
         scope: NotificationScope,
+        channel: &str,
         key: &str,
     ) -> Result<Option<EmailTemplate>, AppError>;
 
@@ -97,11 +98,21 @@ pub trait EmailTemplateRepository: Send + Sync {
 
     async fn update(&self, template: &EmailTemplate) -> Result<EmailTemplate, AppError>;
 
+    async fn upsert_by_key(&self, template: &EmailTemplate) -> Result<EmailTemplate, AppError>;
+
     async fn soft_delete(
         &self,
         tenant_id: Uuid,
         scope: NotificationScope,
         id: Uuid,
+    ) -> Result<bool, AppError>;
+
+    async fn soft_delete_by_key(
+        &self,
+        tenant_id: Uuid,
+        scope: NotificationScope,
+        channel: &str,
+        key: &str,
     ) -> Result<bool, AppError>;
 }
 

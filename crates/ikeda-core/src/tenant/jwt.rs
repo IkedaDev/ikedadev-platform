@@ -1,3 +1,4 @@
+use super::context::ActorType;
 use crate::error::AppError;
 use jsonwebtoken::{decode, decode_header, jwk::JwkSet, Algorithm, DecodingKey, Validation};
 use serde::Deserialize;
@@ -21,8 +22,13 @@ pub const DEFAULT_TENANT_CLAIM_NAME: &str = "tenant_id";
 pub struct AuthenticatedUser {
     /// Tenant UUID extracted from the JWT `tenant_id` claim.
     pub tenant_id: Uuid,
-    /// Authenticated user UUID extracted from the JWT `sub` claim.
+    /// Authenticated subject UUID extracted from the JWT `sub` claim
+    /// (`tenant_user.id` for B2B or `customer_account.id` for B2C).
     pub user_id: Uuid,
+    /// Actor discriminator (`tenant_user` vs `customer`) for cryptographic B2B/B2C isolation.
+    pub actor_type: ActorType,
+    /// Optional linked CRM client UUID (present on B2C customer tokens when linked).
+    pub crm_client_id: Option<Uuid>,
     /// Unified list of OIDC scopes and identity provider roles.
     pub scopes: Vec<String>,
     /// Commercial modules/features enabled for this tenant (extracted from JWT `features` claim).
@@ -145,6 +151,8 @@ impl CachedJwkSet {
 #[derive(Debug, Deserialize)]
 struct JwtClaims {
     sub: Option<String>,
+    actor_type: Option<String>,
+    crm_client_id: Option<String>,
     scope: Option<String>,
     roles: Option<Vec<String>>,
     features: Option<Vec<String>>,
@@ -407,6 +415,25 @@ impl JwtValidator for JwksJwtValidator {
             }
         }
 
+        let actor_type = ActorType::parse_jwt_claim(claims.actor_type.as_deref())?;
+
+        let crm_client_id = match claims.crm_client_id.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(raw_cid) => {
+                let parsed = Uuid::parse_str(raw_cid).map_err(|_| {
+                    AppError::Unauthorized(
+                        "JWT 'crm_client_id' claim is not a valid UUID".to_string(),
+                    )
+                })?;
+                if parsed.is_nil() {
+                    return Err(AppError::Unauthorized(
+                        "JWT 'crm_client_id' claim cannot be the nil UUID".to_string(),
+                    ));
+                }
+                Some(parsed)
+            }
+        };
+
         let enabled_features = claims.features.map(|list| {
             list.into_iter()
                 .map(|f| f.trim().to_string())
@@ -417,6 +444,8 @@ impl JwtValidator for JwksJwtValidator {
         Ok(AuthenticatedUser {
             tenant_id,
             user_id,
+            actor_type,
+            crm_client_id,
             scopes,
             enabled_features,
         })

@@ -1,11 +1,12 @@
 use super::*;
 use crate::domain::models::{
-    GatewayProvider, GatewayWebhookEvent, Invoice, InvoiceItem, InvoiceStatus, PaymentTransaction,
-    PaymentTransactionStatus, PlatformBillingMode, PlatformSubscription,
+    GatewayProvider, GatewayWebhookEvent, Invoice, InvoiceItem, InvoiceStatus, PaymentSource,
+    PaymentTransaction, PaymentTransactionStatus, PlatformBillingMode, PlatformSubscription,
     PlatformSubscriptionStatus, ResolvedWebhookContext, SubscriptionStatus,
     WebhookProcessingStatus,
 };
 use crate::domain::ports::GatewayCredentials;
+use crate::domain::repositories::UpdatePaymentTxSettlement;
 use crate::domain::services::{
     advance_billing_period, calculate_invoice_totals, generate_invoice_number, InvoiceItemInput,
 };
@@ -402,7 +403,104 @@ impl PaymentUseCases {
         };
 
         let now = Utc::now();
-        let updated_tx = if let Some(tx) = existing_tx {
+        let updated_tx = if provider_status.status == PaymentTransactionStatus::Approved {
+            if !provider_status
+                .currency
+                .as_str()
+                .eq_ignore_ascii_case(&invoice.currency)
+            {
+                return Err(AppError::Conflict(format!(
+                    "Provider payment currency '{}' does not match invoice currency '{}'",
+                    provider_status.currency.as_str(),
+                    invoice.currency
+                )));
+            }
+            if invoice.total_amount > 0 && provider_status.amount_minor <= 0 {
+                return Err(AppError::Conflict(format!(
+                    "Provider payment amount ({}) must be positive",
+                    provider_status.amount_minor
+                )));
+            }
+
+            // Match an existing PENDING/matching tx for this external_payment_id or amount;
+            // if none matches (e.g. a second partial payment), insert a new transaction so we
+            // never overwrite an earlier APPROVED payment on the same invoice.
+            let matching_tx = existing_tx.filter(|tx| {
+                tx.external_payment_id.as_deref() == Some(ext_payment_id)
+                    || (tx.status == PaymentTransactionStatus::Pending
+                        && tx.amount == provider_status.amount_minor)
+            });
+
+            let settlement = if let Some(tx) = matching_tx {
+                let upd = UpdatePaymentTxSettlement {
+                    tx_id: tx.id,
+                    external_payment_id: Some(provider_status.external_payment_id.clone()),
+                    status: provider_status.status,
+                    payment_method_type: provider_status.payment_method_type.clone(),
+                    failure_code: provider_status.failure_code.clone(),
+                    failure_message: provider_status.failure_message.clone(),
+                    raw_payload: provider_status.raw_payload.clone(),
+                    processed_at: Some(now),
+                };
+                self.invoice_repo
+                    .record_payment_settlement(tenant_id, invoice.id, None, Some(&upd), true)
+                    .await?
+            } else {
+                let new_tx = PaymentTransaction {
+                    id: Uuid::new_v4(),
+                    tenant_id,
+                    invoice_id: invoice.id,
+                    gateway_provider: provider,
+                    payment_source: PaymentSource::Gateway,
+                    external_payment_id: Some(provider_status.external_payment_id.clone()),
+                    external_preference_id: None,
+                    checkout_url: None,
+                    status: provider_status.status,
+                    amount: provider_status.amount_minor,
+                    currency: provider_status.currency.as_str().to_string(),
+                    minor_unit_decimals: provider_status.currency.minor_unit_decimals(),
+                    payment_method_type: provider_status.payment_method_type.clone(),
+                    reference: None,
+                    failure_code: provider_status.failure_code.clone(),
+                    failure_message: provider_status.failure_message.clone(),
+                    raw_provider_payload: provider_status.raw_payload.clone(),
+                    processed_at: Some(now),
+                    created_at: now,
+                    updated_at: now,
+                };
+                self.invoice_repo
+                    .record_payment_settlement(tenant_id, invoice.id, Some(&new_tx), None, true)
+                    .await?
+            };
+
+            if settlement.overpayment_amount > 0 {
+                tracing::warn!(
+                    tenant_id = %tenant_id,
+                    invoice_id = %invoice.id,
+                    external_payment_id = %provider_status.external_payment_id,
+                    overpayment_amount = settlement.overpayment_amount,
+                    total_amount = settlement.invoice.total_amount,
+                    amount_paid = settlement.invoice.amount_paid,
+                    "Recorded APPROVED external gateway payment exceeding invoice total (parallel payment / overpayment); review or refund excess"
+                );
+            }
+
+            if invoice.status == InvoiceStatus::Void {
+                tracing::warn!(
+                    tenant_id = %tenant_id,
+                    invoice_id = %invoice.id,
+                    external_payment_id = %provider_status.external_payment_id,
+                    amount_minor = provider_status.amount_minor,
+                    "Received APPROVED gateway payment for an already VOID invoice; manual review or refund may be required"
+                );
+            } else if settlement.became_paid {
+                let _ = self
+                    .on_invoice_became_paid(tenant_id, &settlement.invoice)
+                    .await?;
+            }
+
+            settlement.transaction
+        } else if let Some(tx) = existing_tx {
             self.payment_repo
                 .update_transaction_status(
                     tenant_id,
@@ -422,6 +520,7 @@ impl PaymentUseCases {
                 tenant_id,
                 invoice_id: invoice.id,
                 gateway_provider: provider,
+                payment_source: PaymentSource::Gateway,
                 external_payment_id: Some(provider_status.external_payment_id.clone()),
                 external_preference_id: None,
                 checkout_url: None,
@@ -430,6 +529,7 @@ impl PaymentUseCases {
                 currency: provider_status.currency.as_str().to_string(),
                 minor_unit_decimals: provider_status.currency.minor_unit_decimals(),
                 payment_method_type: provider_status.payment_method_type.clone(),
+                reference: None,
                 failure_code: provider_status.failure_code.clone(),
                 failure_message: provider_status.failure_message.clone(),
                 raw_provider_payload: provider_status.raw_payload.clone(),
@@ -441,40 +541,6 @@ impl PaymentUseCases {
                 .create_transaction(tenant_id, &new_tx)
                 .await?
         };
-
-        if provider_status.status == PaymentTransactionStatus::Approved {
-            if !provider_status
-                .currency
-                .as_str()
-                .eq_ignore_ascii_case(&invoice.currency)
-            {
-                return Err(AppError::Conflict(format!(
-                    "Provider payment currency '{}' does not match invoice currency '{}'",
-                    provider_status.currency.as_str(),
-                    invoice.currency
-                )));
-            }
-            if provider_status.amount_minor < invoice.total_amount {
-                return Err(AppError::Conflict(format!(
-                    "Provider payment amount ({}) is less than invoice total ({})",
-                    provider_status.amount_minor, invoice.total_amount
-                )));
-            }
-
-            if invoice.status == InvoiceStatus::Open {
-                let _ = self
-                    .settle_paid_invoice(tenant_id, &invoice, provider_status.amount_minor)
-                    .await?;
-            } else if invoice.status == InvoiceStatus::Void {
-                tracing::warn!(
-                    tenant_id = %tenant_id,
-                    invoice_id = %invoice.id,
-                    external_payment_id = %provider_status.external_payment_id,
-                    amount_minor = provider_status.amount_minor,
-                    "Received APPROVED gateway payment for an already VOID invoice; manual review or refund may be required"
-                );
-            }
-        }
 
         Ok(Some(serde_json::json!({
             "tenant_id": tenant_id,
@@ -544,7 +610,21 @@ impl PaymentUseCases {
             )
             .await?;
 
-        if let Some(sub_id) = invoice.subscription_id {
+        let updated_platform_sub = self
+            .on_invoice_became_paid(tenant_id, &paid_invoice)
+            .await?;
+
+        Ok((paid_invoice, updated_platform_sub))
+    }
+
+    pub(super) async fn on_invoice_became_paid(
+        &self,
+        tenant_id: Uuid,
+        paid_invoice: &Invoice,
+    ) -> Result<Option<PlatformSubscription>, AppError> {
+        let paid_at = paid_invoice.paid_at.unwrap_or_else(Utc::now);
+
+        if let Some(sub_id) = paid_invoice.subscription_id {
             let _ = self
                 .sub_repo
                 .update_status_from_payment(
@@ -558,7 +638,7 @@ impl PaymentUseCases {
         }
 
         let mut updated_platform_sub = None;
-        if let Some(platform_sub_id) = invoice.platform_subscription_id {
+        if let Some(platform_sub_id) = paid_invoice.platform_subscription_id {
             // Defense in depth: void any sibling OPEN invoices for this SaaS subscription
             // once one invoice has been paid (guards against concurrent checkouts).
             self.void_other_open_platform_invoices(
@@ -568,7 +648,7 @@ impl PaymentUseCases {
             )
             .await?;
 
-            let target_tenant_id = invoice
+            let target_tenant_id = paid_invoice
                 .metadata
                 .get("platform_subscription_tenant_id")
                 .and_then(|v| v.as_str())
@@ -619,7 +699,7 @@ impl PaymentUseCases {
             }
         }
 
-        Ok((paid_invoice, updated_platform_sub))
+        Ok(updated_platform_sub)
     }
 
     async fn apply_recurring_subscription_webhook(
@@ -974,6 +1054,7 @@ impl PaymentUseCases {
                     tenant_id: collector_tenant_id,
                     invoice_id: created_inv.id,
                     gateway_provider: provider,
+                    payment_source: PaymentSource::Gateway,
                     external_payment_id: Some(auth_pay.external_payment_id.clone()),
                     external_preference_id: None,
                     checkout_url: None,
@@ -982,6 +1063,7 @@ impl PaymentUseCases {
                     currency: auth_pay.currency.as_str().to_string(),
                     minor_unit_decimals: auth_pay.currency.minor_unit_decimals(),
                     payment_method_type: auth_pay.payment_method_type.clone(),
+                    reference: None,
                     failure_code: None,
                     failure_message: None,
                     raw_provider_payload: auth_pay.raw_payload.clone(),

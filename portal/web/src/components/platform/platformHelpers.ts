@@ -17,6 +17,13 @@ export const MODULE_OPTIONS: ModuleOption[] = [
   { key: 'billing', label: 'Cobros y Suscripciones', shortLabel: 'Cobros', description: 'Planes recurrentes, facturas y pagos' },
   { key: 'offers', label: 'Ofertas y Cupones', shortLabel: 'Ofertas', description: 'Promociones automáticas, cupones y horarios Happy Hour' },
   { key: 'notifications', label: 'Correo y Notificaciones', shortLabel: 'Correo', description: 'Proveedor de correo (Resend, Postmark, SMTP) y avisos' },
+  {
+    key: 'customer_auth',
+    label: 'Acceso de Clientes (B2C)',
+    shortLabel: 'Acceso B2C',
+    description:
+      'Registro, login por contraseña/OTP y OAuth social para clientes finales (desactivar oculta el acceso sin eliminar cuentas).',
+  },
   { key: 'blog', label: 'Blog', shortLabel: 'Blog', description: 'Artículos, revisiones y taxonomías' },
   { key: 'site_sections', label: 'Mi Sitio Web', shortLabel: 'Sitio Web', description: 'Secciones dinámicas y variables estáticas' },
   { key: 'gallery', label: 'Galería', shortLabel: 'Galería', description: 'Álbumes fotográficos e imágenes públicas' },
@@ -46,6 +53,7 @@ export const PLAN_PRESETS: PlanPreset[] = [
       billing: false,
       notifications: false,
       offers: false,
+      customer_auth: false,
       blog: false,
       site_sections: false,
       gallery: false,
@@ -65,6 +73,7 @@ export const PLAN_PRESETS: PlanPreset[] = [
       billing: false,
       notifications: false,
       offers: false,
+      customer_auth: false,
       blog: true,
       site_sections: true,
       gallery: true,
@@ -84,6 +93,7 @@ export const PLAN_PRESETS: PlanPreset[] = [
       billing: true,
       notifications: true,
       offers: true,
+      customer_auth: false,
       blog: true,
       site_sections: true,
       gallery: true,
@@ -122,6 +132,8 @@ export const API_KEY_SCOPE_OPTIONS: Array<{ id: string; label: string }> = [
   { id: 'offers:read', label: 'Ofertas (lectura y simulación)' },
   { id: 'offers:redeem', label: 'Ofertas (canje y reversión)' },
   { id: 'offers:write', label: 'Ofertas (gestión)' },
+  { id: 'customer_auth:read', label: 'Acceso Clientes B2C (lectura)' },
+  { id: 'customer_auth:write', label: 'Acceso Clientes B2C (gestión y OTP/reset)' },
   { id: 'content:read', label: 'Contenido (lectura)' },
   { id: 'content:write', label: 'Contenido (escritura)' },
   { id: 'content:publish', label: 'Contenido (publicar)' },
@@ -212,6 +224,7 @@ export function getTenantFeatures(tenant: PlatformTenant): ExplicitTenantFeature
     billing: f?.billing === true,
     notifications: f?.notifications === true,
     offers: f?.offers === true,
+    customer_auth: f?.customer_auth === true,
   };
 }
 

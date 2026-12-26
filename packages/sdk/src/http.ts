@@ -48,8 +48,14 @@ export interface HttpRequestParams {
   query?: Record<string, string | number | boolean | undefined>;
   body?: unknown;
   options?: RequestOptions;
-  /** When true (e.g. signed preview endpoint), omits auth headers completely. */
+  /** When true (e.g. public customer auth or signed preview endpoints), omits auth headers completely. */
   skipAuth?: boolean;
+  /**
+   * Per-request Bearer token override (e.g. end-customer JWT on `/v1/customer-auth/me`).
+   * Suppresses the client's configured `X-Api-Key` / default auth and sends exclusively
+   * `Authorization: Bearer <token>`, preserving strict header mutual exclusion.
+   */
+  bearerTokenOverride?: string;
 }
 
 export interface ResolvedAuthCredential {
@@ -467,6 +473,16 @@ export class HttpClient {
   }
 
   /**
+   * Executes a request whose success response carries no required `data` payload
+   * (e.g. message-only `200 OK` or `204 No Content`).
+   */
+  public async requestVoid(params: HttpRequestParams): Promise<{ requestId?: string }> {
+    const response = await this.executeRaw(params);
+    const requestId = response.headers.get('x-request-id') ?? params.options?.requestId;
+    return { requestId };
+  }
+
+  /**
    * Executes a request returning a `PaginatedApiResponse<T>` envelope.
    */
   public async requestPaginated<T>(params: HttpRequestParams): Promise<PaginatedResult<T>> {
@@ -626,7 +642,16 @@ export class HttpClient {
       headers.set('If-None-Match', params.options.ifNoneMatch);
     }
 
-    if (!params.skipAuth) {
+    if (params.bearerTokenOverride !== undefined) {
+      const trimmedToken = params.bearerTokenOverride.trim();
+      if (trimmedToken.length === 0) {
+        throw new IkedaValidationError('accessToken cannot be empty', {
+          field: 'accessToken',
+          code: 'INVALID_TOKEN',
+        });
+      }
+      headers.set('Authorization', `Bearer ${trimmedToken}`);
+    } else if (!params.skipAuth) {
       const cred = await this.resolveAuthCredential();
       if (cred.type === 'apiKey' && cred.secret) {
         headers.set('X-Api-Key', cred.secret);

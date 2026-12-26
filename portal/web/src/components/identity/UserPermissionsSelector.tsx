@@ -6,6 +6,7 @@ import {
   USER_SCOPE_LABELS,
   extractGranularScopes,
   getDefaultScopesForFeatures,
+  getReadOnlyScopesForFeatures,
   isUserScopeGroupInactive,
   toggleUserScope,
 } from './userScopeConfig';
@@ -33,6 +34,10 @@ export function UserPermissionsSelector({
   );
   const defaultOperational = useMemo(
     () => getDefaultScopesForFeatures(tenantFeatures),
+    [tenantFeatures],
+  );
+  const readOnlyScopes = useMemo(
+    () => getReadOnlyScopesForFeatures(tenantFeatures),
     [tenantFeatures],
   );
 
@@ -66,17 +71,26 @@ export function UserPermissionsSelector({
           type="button"
           className="scope-preset-btn"
           disabled={disabled}
-          onClick={() => onChange([])}
+          onClick={() => onChange(readOnlyScopes)}
         >
           Solo lectura
+        </button>
+        <button
+          type="button"
+          className="scope-preset-btn"
+          disabled={disabled}
+          onClick={() => onChange([])}
+        >
+          Limpiar
         </button>
       </div>
 
       {selectedSet.has('bookings:write') && (
         <div className="alert-banner alert-banner-info">
           <div className="alert-banner-body text-xs">
-            Crear reservas requiere permisos de agenda (<code>events:write</code>), por lo que se
-            mantiene activo automáticamente junto con <code>bookings:write</code>.
+            Crear reservas requiere permisos de agenda (<code>events:write</code>), clientes (
+            <code>crm:read</code>) y catálogo (<code>catalog:read</code>), por lo que se mantienen
+            activos automáticamente junto con <code>bookings:write</code>.
           </div>
         </div>
       )}
@@ -141,7 +155,7 @@ export function UserPermissionsBadges({ roles }: UserPermissionsBadgesProps) {
   }
   const granular = extractGranularScopes(roles);
   if (granular.length === 0) {
-    return <StatusBadge label="Solo lectura" tone="gray" />;
+    return <StatusBadge label="Sin permisos" tone="gray" />;
   }
   const visible = granular.slice(0, 3);
   const remaining = granular.length - visible.length;

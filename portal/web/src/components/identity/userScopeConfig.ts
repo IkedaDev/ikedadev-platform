@@ -31,9 +31,14 @@ export const USER_SCOPE_GROUPS: UserScopeGroup[] = [
     featureKey: 'crm',
     options: [
       {
+        scope: 'crm:read',
+        label: 'Ver clientes',
+        description: 'Consultar, buscar y exportar clientes, etiquetas y campos personalizados.',
+      },
+      {
         scope: 'crm:write',
         label: 'Gestionar clientes',
-        description: 'Crear, editar y eliminar clientes (la lectura viene incluida).',
+        description: 'Crear, editar, importar y eliminar clientes (incluye lectura).',
       },
     ],
   },
@@ -43,14 +48,25 @@ export const USER_SCOPE_GROUPS: UserScopeGroup[] = [
     featureKey: 'bookings',
     options: [
       {
+        scope: 'bookings:read',
+        label: 'Ver reservas',
+        description: 'Consultar el calendario y el listado de reservas del negocio.',
+      },
+      {
         scope: 'bookings:write',
         label: 'Gestionar reservas',
-        description: 'Crear, confirmar, cancelar y eliminar reservas (activa Agenda automáticamente).',
+        description:
+          'Crear, confirmar, cancelar y eliminar reservas (incluye agenda, clientes y catálogo en lectura).',
+      },
+      {
+        scope: 'events:read',
+        label: 'Ver calendarios y eventos',
+        description: 'Consultar calendarios, disponibilidad y eventos agendados.',
       },
       {
         scope: 'events:write',
         label: 'Gestionar calendarios y eventos',
-        description: 'Crear calendarios, bloquear horarios y agendar eventos.',
+        description: 'Bloquear horarios y crear o editar eventos del calendario (incluye lectura).',
       },
     ],
   },
@@ -60,9 +76,14 @@ export const USER_SCOPE_GROUPS: UserScopeGroup[] = [
     featureKey: 'catalog',
     options: [
       {
+        scope: 'catalog:read',
+        label: 'Ver catálogo',
+        description: 'Consultar categorías, servicios, productos y variantes.',
+      },
+      {
         scope: 'catalog:write',
         label: 'Gestionar catálogo',
-        description: 'Crear, editar y eliminar servicios, productos y categorías.',
+        description: 'Crear, editar y eliminar servicios, productos y categorías (incluye lectura).',
       },
     ],
   },
@@ -172,6 +193,24 @@ export const USER_SCOPE_GROUPS: UserScopeGroup[] = [
     ],
   },
   {
+    id: 'customer_auth',
+    label: 'Acceso Clientes (B2C)',
+    featureKey: 'customer_auth',
+    options: [
+      {
+        scope: 'customer_auth:read',
+        label: 'Ver configuración y cuentas',
+        description: 'Consultar métodos de acceso, proveedores OAuth (sin secretos) y cuentas B2C.',
+      },
+      {
+        scope: 'customer_auth:write',
+        label: 'Administrar acceso B2C',
+        description:
+          'Editar políticas, configurar login social, suspender cuentas, revocar sesiones y vincular CRM.',
+      },
+    ],
+  },
+  {
     id: 'telemetry',
     label: 'Actividad',
     featureKey: 'telemetry',
@@ -195,8 +234,12 @@ export const USER_SCOPE_LABELS = new Map<string, string>(
 );
 
 const DEFAULT_COLLABORATOR_SCOPES: readonly string[] = [
+  'crm:read',
   'crm:write',
+  'catalog:read',
+  'bookings:read',
   'bookings:write',
+  'events:read',
   'events:write',
   'content:blog:read',
   'content:blog:write',
@@ -204,6 +247,19 @@ const DEFAULT_COLLABORATOR_SCOPES: readonly string[] = [
   'content:sections:write',
   'media:read',
   'media:write',
+];
+
+const READ_ONLY_COLLABORATOR_SCOPES: readonly string[] = [
+  'crm:read',
+  'catalog:read',
+  'bookings:read',
+  'events:read',
+  'content:blog:read',
+  'content:sections:read',
+  'content:gallery:read',
+  'media:read',
+  'customer_auth:read',
+  'telemetry:read',
 ];
 
 export function isUserScopeGroupInactive(
@@ -215,6 +271,15 @@ export function isUserScopeGroupInactive(
     return group.requiresAnyFeature.every((k) => features[k] === false);
   }
   if (group.featureKey) {
+    if (
+      group.featureKey === 'gallery' ||
+      group.featureKey === 'billing' ||
+      group.featureKey === 'notifications' ||
+      group.featureKey === 'offers' ||
+      group.featureKey === 'customer_auth'
+    ) {
+      return features[group.featureKey] !== true;
+    }
     return features[group.featureKey] === false;
   }
   return false;
@@ -227,6 +292,15 @@ export function getDefaultScopesForFeatures(features?: TenantFeatures): string[]
     ),
   );
   return DEFAULT_COLLABORATOR_SCOPES.filter((s) => allowed.has(s));
+}
+
+export function getReadOnlyScopesForFeatures(features?: TenantFeatures): string[] {
+  const allowed = new Set(
+    USER_SCOPE_GROUPS.filter((g) => !isUserScopeGroupInactive(g, features)).flatMap((g) =>
+      g.options.map((o) => o.scope),
+    ),
+  );
+  return READ_ONLY_COLLABORATOR_SCOPES.filter((s) => allowed.has(s));
 }
 
 export function extractGranularScopes(roles: string[]): string[] {
@@ -247,9 +321,22 @@ export function toggleUserScope(current: string[], scope: string): string[] {
 
   if (adding) {
     next.add(scope);
-    // Booking creation requires both bookings:write and events:write
+    if (scope === 'crm:write') {
+      next.add('crm:read');
+    }
+    if (scope === 'catalog:write') {
+      next.add('catalog:read');
+    }
+    if (scope === 'events:write') {
+      next.add('events:read');
+    }
+    // Booking creation requires bookings:read, events:write/read, crm:read (clients), and catalog:read (services)
     if (scope === 'bookings:write') {
+      next.add('bookings:read');
+      next.add('events:read');
       next.add('events:write');
+      next.add('crm:read');
+      next.add('catalog:read');
     }
     if (scope === 'content:blog:write') {
       next.add('content:blog:read');
@@ -282,8 +369,26 @@ export function toggleUserScope(current: string[], scope: string): string[] {
       next.add('media:read');
       next.add('media:write');
     }
+    if (scope === 'customer_auth:write') {
+      next.add('customer_auth:read');
+    }
   } else {
     next.delete(scope);
+    if (scope === 'crm:read') {
+      next.delete('crm:write');
+      next.delete('bookings:write');
+    }
+    if (scope === 'catalog:read') {
+      next.delete('catalog:write');
+      next.delete('bookings:write');
+    }
+    if (scope === 'bookings:read') {
+      next.delete('bookings:write');
+    }
+    if (scope === 'events:read') {
+      next.delete('events:write');
+      next.delete('bookings:write');
+    }
     if (scope === 'events:write') {
       next.delete('bookings:write');
     }
@@ -317,6 +422,9 @@ export function toggleUserScope(current: string[], scope: string): string[] {
     }
     if (scope === 'media:write') {
       next.delete('media:delete');
+    }
+    if (scope === 'customer_auth:read') {
+      next.delete('customer_auth:write');
     }
   }
 

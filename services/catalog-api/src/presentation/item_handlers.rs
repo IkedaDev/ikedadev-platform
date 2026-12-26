@@ -38,8 +38,6 @@ pub(crate) fn require_catalog_read(ctx: &TenantContext) -> Result<(), AppError> 
         || ctx.has_scope("catalog:write")
         || ctx.has_scope("tenant:admin")
         || ctx.has_scope("platform:admin")
-        || ctx.has_scope("tenant:member")
-        || ctx.has_scope("staff")
     {
         Ok(())
     } else {
@@ -496,8 +494,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_staff_member_can_read_catalog_but_gets_403_on_write_and_413_on_huge_body() {
-        let state = AppState::new(
+    async fn test_staff_member_requires_explicit_catalog_read_and_gets_403_on_write_and_413_on_huge_body(
+    ) {
+        let state_no_read = AppState::new(
             Arc::new(DummyCatRepo),
             Arc::new(DummyItemRepo),
             Arc::new(DummyWebhookRepo),
@@ -505,9 +504,33 @@ mod tests {
                 scopes: vec!["tenant:member".into(), "bookings:write".into()],
             }),
         );
+        let app_no_read = create_router(state_no_read);
+
+        // Without catalog:read, tenant:member gets 403 Forbidden
+        let denied_read_resp = app_no_read
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/categories")
+                    .header(HEADER_API_KEY, "k")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied_read_resp.status(), StatusCode::FORBIDDEN);
+
+        let state = AppState::new(
+            Arc::new(DummyCatRepo),
+            Arc::new(DummyItemRepo),
+            Arc::new(DummyWebhookRepo),
+            Arc::new(ScopedValidator {
+                scopes: vec!["tenant:member".into(), "catalog:read".into()],
+            }),
+        );
         let app = create_router(state);
 
-        // Read succeeds
+        // Read succeeds with explicit catalog:read
         let read_resp = app
             .clone()
             .oneshot(

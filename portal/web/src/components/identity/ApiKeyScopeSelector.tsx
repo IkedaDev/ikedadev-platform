@@ -48,6 +48,12 @@ export const API_KEY_SCOPE_PRESETS: ScopePreset[] = [
       'bookings:write',
     ],
   },
+  {
+    id: 'ssr-customer-portal',
+    label: 'Web SSR / BFF — Acceso Clientes (B2C)',
+    description: 'Emisión server-to-server de OTP, verificación de correo y recuperación B2C',
+    scopes: ['customer_auth:read', 'customer_auth:write'],
+  },
 ];
 
 const FALLBACK_SCOPE_GROUPS: ScopeApiGroup[] = [
@@ -458,6 +464,29 @@ const FALLBACK_SCOPE_GROUPS: ScopeApiGroup[] = [
           },
         ],
       },
+      {
+        id: 'customer_auth',
+        label: 'Acceso Clientes (B2C)',
+        feature_flag: 'customer_auth',
+        scopes: [
+          {
+            scope: 'customer_auth:read',
+            api: 'identity',
+            feature: 'customer_auth',
+            action: 'read',
+            description:
+              'Leer configuración B2C, proveedores OAuth (redactados) y cuentas de clientes finales.',
+          },
+          {
+            scope: 'customer_auth:write',
+            api: 'identity',
+            feature: 'customer_auth',
+            action: 'write',
+            description:
+              'Administrar configuración B2C, cuentas y emitir códigos server-to-server (OTP, reset y verificación).',
+          },
+        ],
+      },
     ],
   },
 ];
@@ -492,7 +521,13 @@ function isFeatureFlagEnabled(
     const legacy = typeof features.content === 'boolean' ? features.content : undefined;
     return (features.site_sections ?? legacy ?? true) !== false;
   }
-  if (flag === 'gallery' || flag === 'billing' || flag === 'notifications' || flag === 'offers') {
+  if (
+    flag === 'gallery' ||
+    flag === 'billing' ||
+    flag === 'notifications' ||
+    flag === 'offers' ||
+    flag === 'customer_auth'
+  ) {
     return features[flag] === true;
   }
   const key = flag as keyof TenantFeatures;
@@ -527,6 +562,7 @@ export function isScopeAllowedForFeatures(
   if (scope.startsWith('billing:')) return isFeatureFlagEnabled('billing', features);
   if (scope.startsWith('notifications:')) return isFeatureFlagEnabled('notifications', features);
   if (scope.startsWith('offers:')) return isFeatureFlagEnabled('offers', features);
+  if (scope.startsWith('customer_auth:')) return isFeatureFlagEnabled('customer_auth', features);
   if (scope.startsWith('telemetry:')) return isFeatureFlagEnabled('telemetry', features);
   return true;
 }

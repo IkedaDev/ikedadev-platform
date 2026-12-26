@@ -98,8 +98,20 @@ export function canReadIdentityUsers(roles: string[] | undefined): boolean {
   return isTenantAdmin(roles);
 }
 
+export function canWriteCustomerAuth(roles: string[] | undefined): boolean {
+  return isTenantAdmin(roles) || hasAnyRole(roles, ['customer_auth:write']);
+}
+
+export function canReadCustomerAuth(roles: string[] | undefined): boolean {
+  return canWriteCustomerAuth(roles) || hasAnyRole(roles, ['customer_auth:read']);
+}
+
 export function canWriteEvents(roles: string[] | undefined): boolean {
   return isTenantAdmin(roles) || hasAnyRole(roles, ['events:write']);
+}
+
+export function canReadEvents(roles: string[] | undefined): boolean {
+  return canWriteEvents(roles) || hasAnyRole(roles, ['events:read']);
 }
 
 export function canWriteCrm(roles: string[] | undefined): boolean {
@@ -107,7 +119,7 @@ export function canWriteCrm(roles: string[] | undefined): boolean {
 }
 
 export function canReadCrm(roles: string[] | undefined): boolean {
-  return canWriteCrm(roles) || hasAnyRole(roles, ['crm:read', 'tenant:member', 'staff']);
+  return canWriteCrm(roles) || hasAnyRole(roles, ['crm:read']);
 }
 
 export function canWriteCatalog(roles: string[] | undefined): boolean {
@@ -115,7 +127,7 @@ export function canWriteCatalog(roles: string[] | undefined): boolean {
 }
 
 export function canReadCatalog(roles: string[] | undefined): boolean {
-  return canWriteCatalog(roles) || hasAnyRole(roles, ['catalog:read', 'tenant:member', 'staff']);
+  return canWriteCatalog(roles) || hasAnyRole(roles, ['catalog:read']);
 }
 
 export function canManageCatalogWebhooks(roles: string[] | undefined): boolean {
@@ -128,6 +140,10 @@ export function canReadCatalogWebhooks(roles: string[] | undefined): boolean {
 
 export function canWriteBookings(roles: string[] | undefined): boolean {
   return isTenantAdmin(roles) || hasAnyRole(roles, ['bookings:write']);
+}
+
+export function canReadBookings(roles: string[] | undefined): boolean {
+  return canWriteBookings(roles) || hasAnyRole(roles, ['bookings:read']);
 }
 
 export function canManageBillingGateways(roles: string[] | undefined): boolean {
@@ -150,7 +166,9 @@ export function canReadBilling(roles: string[] | undefined): boolean {
 }
 
 export function canManageNotificationsConfig(roles: string[] | undefined): boolean {
-  return isTenantAdmin(roles) || hasAnyRole(roles, ['notifications:config:write']);
+  return (
+    isTenantAdmin(roles) || hasAnyRole(roles, ['notifications:config:write', 'notifications:write'])
+  );
 }
 
 export function canSendNotifications(roles: string[] | undefined): boolean {
@@ -276,16 +294,24 @@ export function canWriteMediaContext(
   return canWriteMedia(roles);
 }
 
+// Commercial features that are strictly opt-in (default false even if `features` claim is omitted)
+const STRICT_OPT_IN_FEATURES = new Set<string>(['customer_auth']);
+
 // Commercial module entitlement checks (from JWT `features` claim)
 export function hasFeature(features: string[] | undefined, feature: string): boolean {
   // When `features` is undefined (legacy tokens issued before `features` claim existed),
-  // allow through so downstream Rust APIs remain the final authority.
-  if (features === undefined) return true;
+  // allow non-opt-in modules through so downstream Rust APIs remain the final authority,
+  // while strictly opt-in modules like `customer_auth` remain disabled by default.
+  if (features === undefined) {
+    return !STRICT_OPT_IN_FEATURES.has(feature);
+  }
   return features.includes(feature);
 }
 
 export function hasAnyFeature(features: string[] | undefined, required: readonly string[]): boolean {
-  if (features === undefined) return true;
+  if (features === undefined) {
+    return required.some((f) => !STRICT_OPT_IN_FEATURES.has(f));
+  }
   return required.some((f) => features.includes(f));
 }
 

@@ -1,0 +1,222 @@
+---
+export const prerender = false;
+
+import '../../../styles/global.css';
+import {
+  computeInvoiceBreakdown,
+  formatMoney,
+  getInvoiceStatusMeta,
+  getPaymentSourceLabel,
+  getPaymentStatusLabel,
+} from '../../../lib/billing';
+import { resolveCustomerSession } from '../../../lib/customer-session';
+import {
+  getIkedaClient,
+  getOwnedCustomerInvoiceWithPayments,
+  getResolvedSiteSettings,
+} from '../../../lib/ikeda';
+
+Astro.response.headers.set('Cache-Control', 'no-store');
+
+const client = getIkedaClient();
+const session = await resolveCustomerSession(Astro.cookies, Astro.url, client);
+if (!session) {
+  return Astro.redirect('/login', 302);
+}
+
+const invoiceId = (Astro.params.id || '').trim();
+const crmClientId = session.customer.crm_client_id;
+const [owned, settings] = await Promise.all([
+  crmClientId && invoiceId
+    ? getOwnedCustomerInvoiceWithPayments(crmClientId, invoiceId)
+    : Promise.resolve(null),
+  getResolvedSiteSettings(),
+]);
+
+if (!owned) {
+  return new Response('Comprobante no encontrado o sin acceso.', { status: 404 });
+}
+
+const { invoice, payments } = owned;
+const bd = computeInvoiceBreakdown(invoice);
+const badge = getInvoiceStatusMeta(invoice.status);
+
+function formatDate(iso: string | null): string {
+  if (!iso) return '—';
+  try {
+    return new Intl.DateTimeFormat('es-CL', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+      timeZone: 'America/Santiago',
+    }).format(new Date(iso));
+  } catch {
+    return iso;
+  }
+}
+---
+
+<!doctype html>
+<html lang="es" style={settings.cssVariables}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>Comprobante {invoice.invoice_number} | {settings.brandName}</title>
+  </head>
+  <body class="receipt-body">
+    <div class="receipt-actions no-print">
+      <a class="btn btn-secondary" href="/mi-cuenta#facturas">← Volver a Mi Cuenta</a>
+      <button type="button" class="btn btn-primary" onclick="window.print()">
+        Imprimir / Guardar PDF
+      </button>
+    </div>
+
+    <main class="receipt-sheet">
+      <header class="receipt-header">
+        <div>
+          <span class="eyebrow">{settings.brandName}</span>
+          <h1 class="h2" style="margin: 0;">Comprobante de Pago</h1>
+          <p class="card-desc">{settings.tagline}</p>
+        </div>
+        <div style="text-align: right;">
+          <div class="sku-meta" style="font-size: 1rem; font-weight: 700;">
+            {invoice.invoice_number}
+          </div>
+          <span class={`badge ${badge.tone}`} style="margin-top: 4px;">{badge.label}</span>
+          <div class="card-desc" style="margin-top: 6px;">
+            Emitido: {formatDate(invoice.created_at)}
+          </div>
+          {invoice.due_at && (
+            <div class="card-desc">Vencimiento: {formatDate(invoice.due_at)}</div>
+          )}
+        </div>
+      </header>
+
+      <section class="receipt-section">
+        <div class="receipt-meta-grid">
+          <div>
+            <strong>Cliente</strong>
+            <div>{session.customer.full_name || 'Cliente registrado'}</div>
+            <div class="card-desc">{session.customer.email}</div>
+          </div>
+          <div style="text-align: right;">
+            <strong>Moneda</strong>
+            <div>{invoice.currency}</div>
+            <div class="card-desc">{bd.taxRateSummary}</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="receipt-section">
+        <h2 class="card-title" style="margin-bottom: 10px;">Detalle de conceptos</h2>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Descripción</th>
+                <th style="text-align: right;">Cant.</th>
+                <th style="text-align: right;">Precio Unit.</th>
+                <th style="text-align: right;">Descuento</th>
+                <th style="text-align: right;">Total Línea</th>
+              </tr>
+            </thead>
+            <tbody>
+              {invoice.items.map((item) => (
+                <tr>
+                  <td>
+                    <strong>{item.description_snapshot}</strong>
+                    {item.sku_snapshot && <div class="sku-meta">{item.sku_snapshot}</div>}
+                  </td>
+                  <td style="text-align: right;">{item.quantity}</td>
+                  <td style="text-align: right;">
+                    {formatMoney(item.unit_price_snapshot, invoice.currency, invoice.minor_unit_decimals)}
+                  </td>
+                  <td style="text-align: right;">
+                    {item.discount_amount_snapshot > 0
+                      ? `-${formatMoney(item.discount_amount_snapshot, invoice.currency, invoice.minor_unit_decimals)}`
+                      : '—'}
+                  </td>
+                  <td style="text-align: right; font-weight: 600;">
+                    {formatMoney(item.line_total, invoice.currency, invoice.minor_unit_decimals)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="receipt-totals">
+        <div class="totals-box">
+          <div class="kpi-row">
+            <span>Neto</span>
+            <span>{formatMoney(bd.netTotal, invoice.currency, invoice.minor_unit_decimals)}</span>
+          </div>
+          {bd.discountTotal > 0 && (
+            <div class="kpi-row">
+              <span>Descuentos aplicados</span>
+              <span>-{formatMoney(bd.discountTotal, invoice.currency, invoice.minor_unit_decimals)}</span>
+            </div>
+          )}
+          <div class="kpi-row">
+            <span>IVA ({bd.taxRateSummary})</span>
+            <span>{formatMoney(bd.taxTotal, invoice.currency, invoice.minor_unit_decimals)}</span>
+          </div>
+          <div class="kpi-row totals-grand">
+            <span>Total</span>
+            <span>{formatMoney(bd.grossTotal, invoice.currency, invoice.minor_unit_decimals)}</span>
+          </div>
+          <div class="kpi-row">
+            <span>Total abonado</span>
+            <strong>{formatMoney(bd.amountPaid, invoice.currency, invoice.minor_unit_decimals)}</strong>
+          </div>
+          <div class="kpi-row">
+            <span>Saldo pendiente</span>
+            <strong style={bd.amountDue > 0 ? 'color: var(--danger);' : ''}>
+              {formatMoney(bd.amountDue, invoice.currency, invoice.minor_unit_decimals)}
+            </strong>
+          </div>
+        </div>
+      </section>
+
+      {payments.length > 0 && (
+        <section class="receipt-section">
+          <h2 class="card-title" style="margin-bottom: 10px;">Historial de abonos</h2>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Fecha</th>
+                  <th>Origen / Método</th>
+                  <th>Referencia</th>
+                  <th>Estado</th>
+                  <th style="text-align: right;">Monto</th>
+                </tr>
+              </thead>
+              <tbody>
+                {payments.map((tx) => (
+                  <tr>
+                    <td>{formatDate(tx.processed_at || tx.created_at)}</td>
+                    <td>
+                      {getPaymentSourceLabel(tx.payment_source)}
+                      {tx.payment_method_type ? ` (${tx.payment_method_type})` : ''}
+                    </td>
+                    <td class="sku-meta">{tx.reference || tx.external_payment_id || '—'}</td>
+                    <td>{getPaymentStatusLabel(tx.status)}</td>
+                    <td style="text-align: right; font-weight: 600;">
+                      {formatMoney(tx.amount, tx.currency, tx.minor_unit_decimals)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      <footer class="receipt-legal">
+        Comprobante interno de pago — no válido como documento tributario.
+      </footer>
+    </main>
+  </body>
+</html>

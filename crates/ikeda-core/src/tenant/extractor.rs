@@ -1,4 +1,4 @@
-use super::context::{AuthSource, TenantContext};
+use super::context::{ActorType, AuthSource, TenantContext};
 use super::jwt::JwtValidator;
 use super::validator::{hash_api_key, ApiKeyValidator};
 use crate::error::AppError;
@@ -102,6 +102,11 @@ where
                 };
 
                 let user = validator.validate_token(token).await?;
+                if user.actor_type != ActorType::TenantUser {
+                    return Err(AppError::Forbidden(
+                        "Customer tokens are not authorized for tenant B2B endpoints".to_string(),
+                    ));
+                }
                 let ctx = Self {
                     tenant_id: user.tenant_id,
                     user_id: Some(user.user_id),

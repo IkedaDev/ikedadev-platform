@@ -329,11 +329,11 @@ tenantsRoutes.patch('/:id', async (c) => {
   }
 
   const patch = parsed.data;
-  if (
-    ctx.tenantId &&
-    id.toLowerCase() === ctx.tenantId.toLowerCase() &&
-    patch.status === 'SUSPENDED'
-  ) {
+  const wouldSelfSuspend =
+    patch.status === 'SUSPENDED' ||
+    patch.add_suspension_reason !== undefined ||
+    (Array.isArray(patch.suspension_reasons) && patch.suspension_reasons.length > 0);
+  if (ctx.tenantId && id.toLowerCase() === ctx.tenantId.toLowerCase() && wouldSelfSuspend) {
     return c.json(
       {
         success: false,
@@ -348,7 +348,13 @@ tenantsRoutes.patch('/:id', async (c) => {
   const needsConfigMerge =
     patch.branding !== undefined || patch.locale !== undefined || patch.features !== undefined;
 
-  if (needsConfigMerge || patch.status !== undefined) {
+  if (
+    needsConfigMerge ||
+    patch.status !== undefined ||
+    patch.suspension_reasons !== undefined ||
+    patch.add_suspension_reason !== undefined ||
+    patch.remove_suspension_reason !== undefined
+  ) {
     currentTenant = await identityClient.getTenant(id, { ctx });
   }
 
@@ -356,6 +362,13 @@ tenantsRoutes.patch('/:id', async (c) => {
   if (patch.name !== undefined) cmd.name = patch.name;
   if (patch.slug !== undefined) cmd.slug = patch.slug;
   if (patch.status !== undefined) cmd.status = patch.status;
+  if (patch.suspension_reasons !== undefined) cmd.suspension_reasons = patch.suspension_reasons;
+  if (patch.add_suspension_reason !== undefined) {
+    cmd.add_suspension_reason = patch.add_suspension_reason;
+  }
+  if (patch.remove_suspension_reason !== undefined) {
+    cmd.remove_suspension_reason = patch.remove_suspension_reason;
+  }
 
   if (needsConfigMerge && currentTenant) {
     const existingConfig = isPlainObject(currentTenant.config) ? currentTenant.config : {};

@@ -593,6 +593,7 @@ export interface TenantFeatureFlags {
   billing?: boolean;
   notifications?: boolean;
   offers?: boolean;
+  customer_auth?: boolean;
   /** @deprecated Legacy unified flag kept optional for backwards-compatible reads only. */
   content?: boolean;
 }
@@ -1273,11 +1274,14 @@ export type PlatformSubscriptionStatus =
 export type InvoiceStatus =
   | 'DRAFT'
   | 'OPEN'
+  | 'PARTIALLY_PAID'
   | 'PAID'
   | 'VOID'
   | 'UNCOLLECTIBLE'
   | 'REFUNDED'
   | 'PARTIALLY_REFUNDED';
+
+export type PaymentSource = 'GATEWAY' | 'MANUAL' | 'VOUCHER' | 'GIFTCARD' | 'CREDIT';
 
 export type PaymentTransactionStatus =
   | 'PENDING'
@@ -1512,6 +1516,7 @@ export interface PaymentTransaction {
   tenant_id: string;
   invoice_id: string;
   gateway_provider: GatewayProvider;
+  payment_source?: PaymentSource;
   external_payment_id: string | null;
   external_preference_id: string | null;
   checkout_url: string | null;
@@ -1520,12 +1525,34 @@ export interface PaymentTransaction {
   currency: string;
   minor_unit_decimals: number;
   payment_method_type: string | null;
+  reference?: string | null;
   failure_code: string | null;
   failure_message: string | null;
   raw_provider_payload: Record<string, unknown>;
   processed_at: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface CurrencyBillingSummary {
+  currency: string;
+  minor_unit_decimals: number;
+  collected_in_period: number;
+  pending_amount: number;
+  overdue_amount: number;
+  open_invoices_count: number;
+  partially_paid_invoices_count: number;
+  paid_invoices_count: number;
+  overdue_invoices_count: number;
+  active_subscriptions_count: number;
+  past_due_subscriptions_count: number;
+}
+
+export interface BillingSummary {
+  period: string;
+  period_start: string;
+  period_end: string;
+  currencies: CurrencyBillingSummary[];
 }
 
 export interface PaymentRefund {
@@ -1576,19 +1603,52 @@ export interface EmailProviderConfigPublicView {
   updated_at: string;
 }
 
+export type TemplateEditorMode = 'SIMPLE' | 'BLOCKS';
+
 export interface EmailTemplate {
   id: string;
   tenant_id: string;
   scope: 'PLATFORM' | 'TENANT';
+  channel: string;
   key: string;
   name: string;
   subject: string;
   html_body: string;
   text_body: string | null;
   is_active: boolean;
+  editor_mode: TemplateEditorMode;
+  design_json: Record<string, unknown> | null;
   metadata: Record<string, unknown>;
   created_at: string;
   updated_at: string;
+}
+
+export interface ResolvedEmailTemplate {
+  id: string | null;
+  key: string;
+  channel: string;
+  name: string;
+  description: string | null;
+  subject: string;
+  html_body: string;
+  text_body: string | null;
+  is_system: boolean;
+  is_customized: boolean;
+  is_active: boolean;
+  editor_mode: TemplateEditorMode;
+  design_json: Record<string, unknown> | null;
+  required_variables: string[];
+  optional_variables: string[];
+  sample_variables: Record<string, string>;
+  metadata: Record<string, unknown>;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface TemplatePreviewResult {
+  subject: string;
+  body_html: string;
+  body_text: string;
 }
 
 export interface EmailDelivery {
@@ -1860,3 +1920,100 @@ export interface RedeemOffersUpstreamResponse {
 }
 
 export type OfferWebhook = PublishWebhook;
+
+// ============================================================================
+// Customer Auth B2C Admin (identity-api `/v1/customer-auth/admin/*`)
+// ============================================================================
+
+export type CustomerOAuthProviderKey = 'google' | 'facebook';
+
+export interface CustomerAuthConfig {
+  tenant_id: string;
+  allow_self_registration: boolean;
+  password_enabled: boolean;
+  otp_enabled: boolean;
+  require_email_verification: boolean;
+  allowed_redirect_origins: string[];
+  access_token_ttl_seconds: number;
+  refresh_token_ttl_days: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UpsertCustomerAuthConfigCommand {
+  allow_self_registration: boolean;
+  password_enabled: boolean;
+  otp_enabled: boolean;
+  require_email_verification: boolean;
+  allowed_redirect_origins: string[];
+  access_token_ttl_seconds: number;
+  refresh_token_ttl_days: number;
+}
+
+export interface CustomerOAuthProviderAdminView {
+  id: string;
+  tenant_id: string;
+  provider: string;
+  is_enabled: boolean;
+  client_id: string;
+  has_client_secret: boolean;
+  scopes: string[];
+  extra_config: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UpsertCustomerOAuthProviderCommand {
+  is_enabled: boolean;
+  client_id: string;
+  client_secret?: string;
+  scopes?: string[];
+  extra_config?: Record<string, unknown>;
+}
+
+export interface CustomerIdentity {
+  id: string;
+  tenant_id: string;
+  customer_account_id: string;
+  provider: string;
+  provider_subject: string;
+  provider_email: string | null;
+  email_verified: boolean;
+  linked_at: string;
+}
+
+export interface CustomerAccountView {
+  id: string;
+  tenant_id: string;
+  email: string;
+  full_name: string | null;
+  avatar_url: string | null;
+  email_verified_at: string | null;
+  is_active: boolean;
+  crm_client_id: string | null;
+  has_password: boolean;
+  metadata: Record<string, unknown>;
+  last_login_at: string | null;
+  created_at: string;
+  updated_at: string;
+  identities: CustomerIdentity[];
+}
+
+export interface AdminListCustomerAccountsQuery {
+  q?: string;
+  is_active?: boolean;
+  crm_client_id?: string;
+  page?: number;
+  limit?: number;
+}
+
+export interface AdminUpdateCustomerAccountCommand {
+  is_active?: boolean;
+  crm_client_id?: string | null;
+  full_name?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface RevokeCustomerSessionsResult {
+  revoked_sessions: number;
+}

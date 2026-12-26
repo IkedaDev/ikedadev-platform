@@ -10,7 +10,11 @@ import {
 } from 'react';
 import { flushSync } from 'react-dom';
 import { bffClient } from '../api/bffClient';
-import { sanitizeLogoUrl } from '../utils/url';
+import {
+  KROPY_DEFAULT_BRANDING,
+  KROPY_DEFAULT_SETTINGS,
+  mergeSettings,
+} from './themeSettings';
 import type {
   TenantBranding,
   TenantSettings,
@@ -18,36 +22,7 @@ import type {
   ThemeMode,
 } from '../types/api';
 
-export const KROPY_DEFAULT_BRANDING: TenantBranding = {
-  displayName: 'Kropy',
-  logoUrl: '',
-  primaryColor: '#059669',
-  accentColor: '#0f172a',
-  themeMode: 'light',
-};
-
-export const KROPY_DEFAULT_SETTINGS: TenantSettings = {
-  branding: { ...KROPY_DEFAULT_BRANDING },
-  locale: {
-    currency: 'CLP',
-    timezone: 'America/Santiago',
-    language: 'es',
-  },
-  features: {
-    crm: true,
-    catalog: true,
-    events: true,
-    bookings: true,
-    telemetry: true,
-    blog: true,
-    site_sections: true,
-    gallery: false,
-    media: true,
-    billing: false,
-    notifications: false,
-    offers: false,
-  },
-};
+export { KROPY_DEFAULT_BRANDING, KROPY_DEFAULT_SETTINGS, mergeSettings };
 
 export interface TenantMeta {
   tenantId: string;
@@ -195,43 +170,6 @@ function resolveSlugFromLocation(): string | null {
 function getSystemDark(): boolean {
   if (typeof window === 'undefined' || !window.matchMedia) return false;
   return window.matchMedia('(prefers-color-scheme: dark)').matches;
-}
-
-function mergeSettings(raw?: Partial<TenantSettings>): TenantSettings {
-  const mergedBranding = {
-    ...KROPY_DEFAULT_SETTINGS.branding,
-    ...(raw?.branding ?? {}),
-  };
-  mergedBranding.logoUrl = sanitizeLogoUrl(mergedBranding.logoUrl) ?? '';
-
-  const rawFeatures = raw?.features;
-  const legacyContent =
-    typeof rawFeatures?.content === 'boolean' ? rawFeatures.content : undefined;
-
-  return {
-    branding: mergedBranding,
-    locale: {
-      ...KROPY_DEFAULT_SETTINGS.locale,
-      ...(raw?.locale ?? {}),
-    },
-    features: {
-      crm: rawFeatures?.crm ?? KROPY_DEFAULT_SETTINGS.features.crm,
-      catalog: rawFeatures?.catalog ?? KROPY_DEFAULT_SETTINGS.features.catalog,
-      events: rawFeatures?.events ?? KROPY_DEFAULT_SETTINGS.features.events,
-      bookings: rawFeatures?.bookings ?? KROPY_DEFAULT_SETTINGS.features.bookings,
-      telemetry: rawFeatures?.telemetry ?? KROPY_DEFAULT_SETTINGS.features.telemetry,
-      blog: rawFeatures?.blog ?? legacyContent ?? KROPY_DEFAULT_SETTINGS.features.blog,
-      site_sections:
-        rawFeatures?.site_sections ??
-        legacyContent ??
-        KROPY_DEFAULT_SETTINGS.features.site_sections,
-      gallery: rawFeatures?.gallery ?? KROPY_DEFAULT_SETTINGS.features.gallery,
-      media: rawFeatures?.media ?? KROPY_DEFAULT_SETTINGS.features.media,
-      billing: rawFeatures?.billing ?? KROPY_DEFAULT_SETTINGS.features.billing,
-      notifications: rawFeatures?.notifications ?? KROPY_DEFAULT_SETTINGS.features.notifications,
-      offers: rawFeatures?.offers ?? KROPY_DEFAULT_SETTINGS.features.offers,
-    },
-  };
 }
 
 function computeCssPalette(
@@ -405,23 +343,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const reloadSettings = useCallback(async (opts?: { allowUnauthenticated?: boolean }) => {
     setIsLoading(true);
-    try {
-      const res = await bffClient.getSettings({
-        silent: true,
-        skipUnauthorizedHandler: opts?.allowUnauthenticated,
-      });
-      const merged = mergeSettings(res.settings);
-      setSettings(merged);
-      writeCachedBranding(merged.branding, null);
-      setTenantMeta({
-        tenantId: res.tenantId,
-        slug: res.slug,
-        name: res.name,
-      });
-      setCanEditSettings(Boolean(res.canEdit));
-      setCanEditFeatures(Boolean(res.canEditFeatures));
-    } catch {
-      // Not authenticated or settings unavailable: try public branding by ?tenant= / subdomain
+    const loadPublicBrandingFallback = async () => {
       setTenantMeta(null);
       setCanEditSettings(false);
       setCanEditFeatures(false);
@@ -442,6 +364,30 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         clearCachedBranding();
         setSettings(mergeSettings());
       }
+    };
+
+    try {
+      if (opts?.allowUnauthenticated) {
+        await loadPublicBrandingFallback();
+        return;
+      }
+      const res = await bffClient.getSettings({
+        silent: true,
+        skipUnauthorizedHandler: false,
+      });
+      const merged = mergeSettings(res.settings);
+      setSettings(merged);
+      writeCachedBranding(merged.branding, null);
+      setTenantMeta({
+        tenantId: res.tenantId,
+        slug: res.slug,
+        name: res.name,
+      });
+      setCanEditSettings(Boolean(res.canEdit));
+      setCanEditFeatures(Boolean(res.canEditFeatures));
+    } catch {
+      // Not authenticated or settings unavailable: try public branding by ?tenant= / subdomain
+      await loadPublicBrandingFallback();
     } finally {
       setIsLoading(false);
     }

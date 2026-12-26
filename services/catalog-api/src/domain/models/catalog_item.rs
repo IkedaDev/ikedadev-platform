@@ -387,6 +387,35 @@ impl CatalogItem {
                 "Catalog item 'name' cannot be empty".to_string(),
             ));
         }
+        if self.name.contains('\0') {
+            return Err(AppError::BadRequest(
+                "Catalog item 'name' cannot contain NUL characters".to_string(),
+            ));
+        }
+        if self.name.chars().count() > 255 {
+            return Err(AppError::BadRequest(
+                "Catalog item 'name' cannot exceed 255 characters".to_string(),
+            ));
+        }
+        if let Some(ref desc) = self.description {
+            if desc.contains('\0') {
+                return Err(AppError::BadRequest(
+                    "Catalog item 'description' cannot contain NUL characters".to_string(),
+                ));
+            }
+        }
+        if let Some(ref sku) = self.sku {
+            if sku.contains('\0') {
+                return Err(AppError::BadRequest(
+                    "Catalog item 'sku' cannot contain NUL characters".to_string(),
+                ));
+            }
+            if sku.chars().count() > 100 {
+                return Err(AppError::BadRequest(
+                    "Catalog item 'sku' cannot exceed 100 characters".to_string(),
+                ));
+            }
+        }
 
         if let Some(ref url) = self.image_url {
             validate_image_url(url, "image_url", allow_http_urls)?;
@@ -475,5 +504,57 @@ impl CatalogItem {
         let now = Utc::now();
         self.deleted_at = Some(now);
         self.updated_at = now;
+    }
+}
+
+#[cfg(test)]
+mod input_validation_tests {
+    use super::*;
+
+    fn sample_item(name: String, description: Option<String>) -> CatalogItem {
+        let now = Utc::now();
+        CatalogItem {
+            id: Uuid::now_v7(),
+            tenant_id: Uuid::now_v7(),
+            category_id: None,
+            sku: None,
+            name,
+            description,
+            image_url: None,
+            gallery_urls: Vec::new(),
+            base_price: 1000,
+            currency: "CLP".to_string(),
+            tax_rate_bps: 0,
+            tax_included: true,
+            details: ItemDetails::Service {
+                duration_minutes: 30,
+                buffer_minutes: 0,
+            },
+            is_active: true,
+            metadata: serde_json::json!({}),
+            option_schema: Vec::new(),
+            variants: Vec::new(),
+            created_at: now,
+            updated_at: now,
+            deleted_at: None,
+        }
+    }
+
+    #[test]
+    fn rejects_nul_bytes_and_oversized_name_with_400() {
+        // Regression [BUG-06] & [BUG-07]
+        assert!(matches!(
+            sample_item("Bad\0Name".to_string(), None).validate(),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            sample_item("Valid".to_string(), Some("Desc\0Bad".to_string())).validate(),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            sample_item("x".repeat(256), None).validate(),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(sample_item("á".repeat(255), None).validate().is_ok());
     }
 }

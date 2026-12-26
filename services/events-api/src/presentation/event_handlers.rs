@@ -43,8 +43,6 @@ pub(crate) fn require_events_read(ctx: &TenantContext) -> Result<(), AppError> {
         || ctx.has_scope("events:write")
         || ctx.has_scope("tenant:admin")
         || ctx.has_scope("platform:admin")
-        || ctx.has_scope("tenant:member")
-        || ctx.has_scope("staff")
     {
         Ok(())
     } else {
@@ -368,4 +366,25 @@ pub async fn get_calendar_availability(
     let availability = use_case.execute(tenant.tenant_id, query).await?;
 
     Ok(Json(ApiResponse::ok(availability)))
+}
+
+#[cfg(test)]
+mod rbac_tests {
+    use super::require_events_read;
+    use ikeda_core::tenant::TenantContext;
+    use uuid::Uuid;
+
+    fn ctx_with(scopes: &[&str]) -> TenantContext {
+        TenantContext::new(Uuid::now_v7())
+            .with_scopes(scopes.iter().map(|s| (*s).to_string()).collect())
+    }
+
+    #[test]
+    fn strict_events_read_denies_plain_tenant_member_and_implies_read_from_write() {
+        // Regression [BUG-03]
+        assert!(require_events_read(&ctx_with(&["tenant:member", "content:blog:write"])).is_err());
+        assert!(require_events_read(&ctx_with(&["tenant:member", "events:read"])).is_ok());
+        assert!(require_events_read(&ctx_with(&["tenant:member", "events:write"])).is_ok());
+        assert!(require_events_read(&ctx_with(&["tenant:admin"])).is_ok());
+    }
 }

@@ -123,6 +123,8 @@ services:
       JWT_KEY_ID: "${JWT_KEY_ID:-ikeda-key-1}"
       JWT_PRIVATE_KEY_PEM: "${JWT_PRIVATE_KEY_PEM:-}"
       JWT_DEV_EPHEMERAL_KEY: "${JWT_DEV_EPHEMERAL_KEY:-true}"
+      IDENTITY_ENCRYPTION_KEY: "${IDENTITY_ENCRYPTION_KEY:-dev-identity-encryption-key-change-me}"
+      ALLOW_INSECURE_HTTP_URLS: "${ALLOW_INSECURE_HTTP_URLS:-true}"
       AUTH_TRUST_FORWARDED_FOR: "${AUTH_TRUST_FORWARDED_FOR:-false}"
       QSTASH_TOKEN: "${QSTASH_TOKEN:-}"
       QSTASH_CURRENT_SIGNING_KEY: "${QSTASH_CURRENT_SIGNING_KEY:-}"
@@ -393,6 +395,56 @@ services:
       RUST_LOG: "info,offers_api=debug,tower_http=info"
     ports:
       - "127.0.0.1:8090:8090"
+
+  # ============================================================================
+  # 12b. One-Shot Demo Tenant Seed (Kōan Studio — demo-showcase)
+  #     Profiles: apis | full
+  # ============================================================================
+  demo-seed:
+    image: node:22-alpine
+    container_name: ikedadev-demo-seed
+    profiles: ["apis", "full"]
+    restart: "no"
+    working_dir: /workspace
+    depends_on:
+      postgres:
+        condition: service_healthy
+      identity-api:
+        condition: service_started
+      content-api:
+        condition: service_started
+      catalog-api:
+        condition: service_started
+      events-api:
+        condition: service_started
+      crm-api:
+        condition: service_started
+      bookings-api:
+        condition: service_started
+      billing-api:
+        condition: service_started
+      offers-api:
+        condition: service_started
+    environment:
+      IKEDA_ROUTING_MODE: "microservices"
+      IDENTITY_API_URL: "http://identity-api:8082"
+      CONTENT_API_URL: "http://content-api:8086"
+      CATALOG_API_URL: "http://catalog-api:8083"
+      EVENTS_API_URL: "http://events-api:8080"
+      CRM_API_URL: "http://crm-api:8081"
+      BOOKINGS_API_URL: "http://bookings-api:8084"
+      MEDIA_API_URL: "http://media-api:8087"
+      BILLING_API_URL: "http://billing-api:8088"
+      NOTIFICATIONS_API_URL: "http://notifications-api:8089"
+      OFFERS_API_URL: "http://offers-api:8090"
+      DEMO_SITE_PUBLIC_API_URL: "${DEMO_SITE_PUBLIC_API_URL:-http://localhost:8080}"
+      PLATFORM_ADMIN_API_KEY: "${PLATFORM_ADMIN_API_KEY:-ik_live_dev_tenant_portal_local_2026}"
+      WRITE_DEMO_ENV_PATH: "/workspace/examples/demo-site/.env"
+      SEED_WAIT_TIMEOUT_SECONDS: "90"
+    volumes:
+      - ./scripts:/workspace/scripts:ro
+      - ./examples/demo-site:/workspace/examples/demo-site
+    command: ["node", "--experimental-strip-types", "/workspace/scripts/seed-demo-tenant.ts"]
 
   # ============================================================================
   # 13. Local Observability Stack (Loki + Promtail + Grafana)

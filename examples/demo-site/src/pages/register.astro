@@ -1,0 +1,283 @@
+---
+export const prerender = false;
+
+import Layout from '../layouts/Layout.astro';
+import { resolveCustomerSession } from '../lib/customer-session';
+import { getCustomerAuthPublicConfig, getIkedaClient } from '../lib/ikeda';
+
+Astro.response.headers.set('Cache-Control', 'no-store');
+
+const client = getIkedaClient();
+const existingSession = await resolveCustomerSession(Astro.cookies, Astro.url, client);
+if (existingSession) {
+  return Astro.redirect('/mi-cuenta', 302);
+}
+
+const { enabled, config } = await getCustomerAuthPublicConfig();
+const canRegister = Boolean(enabled && config && config.allow_self_registration && config.password_enabled);
+---
+
+<Layout title="Crear cuenta | Kōan Studio" activePath="/register" noindex={true}>
+  <section class="section">
+    <div class="container auth-shell">
+      {!canRegister ? (
+        <div class="card">
+          <div class="card-body form-stack">
+            <span class="eyebrow">Registro de Clientes</span>
+            <h1 class="h2">El registro público no está habilitado</h1>
+            <p class="card-desc">
+              {enabled
+                ? 'Este negocio no permite el autorregistro con contraseña en este momento. Revisa las opciones disponibles en la pantalla de acceso.'
+                : 'El portal de clientes no está habilitado actualmente.'}
+            </p>
+            <div class="row-gap">
+              {enabled && <a class="btn btn-primary" href="/login">Ir a iniciar sesión</a>}
+              <a class="btn btn-secondary" href="/">Volver al inicio</a>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div class="card">
+          <div class="card-body form-stack">
+            <span class="eyebrow">Registro · {config?.tenant_name}</span>
+            <h1 class="h2">Crea tu cuenta de cliente</h1>
+            <p class="card-desc">
+              Gestiona tus reservas, membresías y comprobantes de pago en un solo lugar.
+            </p>
+
+            <form id="register-form" class="form-stack">
+              <div class="field">
+                <label for="reg-name">Nombre completo</label>
+                <input id="reg-name" name="fullName" type="text" required minlength="2" maxlength="120" placeholder="Ej. Camila Rojas" />
+              </div>
+              <div class="field">
+                <label for="reg-email">Correo electrónico</label>
+                <input id="reg-email" name="email" type="email" required maxlength="180" autocomplete="email" placeholder="camila@correo.cl" />
+              </div>
+              <div class="field">
+                <label for="reg-password">Contraseña (mínimo 8 caracteres)</label>
+                <input id="reg-password" name="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password" placeholder="••••••••" />
+              </div>
+              <div id="register-feedback" role="status"></div>
+              <button type="submit" id="register-submit" class="btn btn-primary">
+                Crear cuenta
+              </button>
+            </form>
+
+            <div id="register-verify-panel" class="sub-panel form-stack" hidden>
+              <h2 class="card-title">Verifica tu correo electrónico</h2>
+              <p class="card-desc">
+                Enviamos un código numérico de 6 dígitos a tu correo (vigente por 15 minutos).
+              </p>
+              <form id="register-verify-form" class="form-stack">
+                <div class="field">
+                  <label for="reg-verify-email">Correo electrónico</label>
+                  <input
+                    id="reg-verify-email"
+                    name="email"
+                    type="email"
+                    required
+                    maxlength="180"
+                    autocomplete="email"
+                    placeholder="camila@correo.cl"
+                  />
+                </div>
+                <div class="field">
+                  <label for="reg-verify-code">Código de 6 dígitos</label>
+                  <input
+                    id="reg-verify-code"
+                    name="code"
+                    type="text"
+                    inputmode="numeric"
+                    pattern="[0-9]{6}"
+                    maxlength="6"
+                    required
+                    autocomplete="one-time-code"
+                    placeholder="Ej. 482913"
+                  />
+                </div>
+                <div id="reg-verify-feedback" role="status"></div>
+                <div class="row-gap">
+                  <button type="submit" id="reg-verify-submit" class="btn btn-primary">
+                    Verificar correo
+                  </button>
+                  <button type="button" id="reg-verify-resend" class="btn btn-secondary">
+                    Reenviar código
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            <p class="card-desc" style="text-align: center;">
+              ¿Ya tienes una cuenta?{' '}
+              <a href="/login" style="color: var(--primary); font-weight: 600;">
+                Iniciar sesión
+              </a>
+            </p>
+          </div>
+        </div>
+      )}
+    </div>
+  </section>
+
+  <script>
+    const form = document.getElementById('register-form') as HTMLFormElement | null;
+    const submitBtn = document.getElementById('register-submit') as HTMLButtonElement | null;
+    const feedback = document.getElementById('register-feedback');
+
+    const verifyPanel = document.getElementById('register-verify-panel');
+    const verifyForm = document.getElementById('register-verify-form') as HTMLFormElement | null;
+    const verifyEmailInput = document.getElementById('reg-verify-email') as HTMLInputElement | null;
+    const verifyCodeInput = document.getElementById('reg-verify-code') as HTMLInputElement | null;
+    const verifySubmitBtn = document.getElementById('reg-verify-submit') as HTMLButtonElement | null;
+    const verifyResendBtn = document.getElementById('reg-verify-resend') as HTMLButtonElement | null;
+    const verifyFeedback = document.getElementById('reg-verify-feedback');
+
+    function setMsg(target: HTMLElement | null, message: string, isError: boolean) {
+      if (!target) return;
+      target.innerHTML = '';
+      const box = document.createElement('div');
+      box.className = `alert ${isError ? 'alert-error' : 'alert-success'}`;
+      box.textContent = message;
+      target.appendChild(box);
+    }
+
+    function normalizeSixDigitInput(input: HTMLInputElement | null) {
+      if (!input) return;
+      input.value = input.value.replace(/\D/g, '').slice(0, 6);
+    }
+
+    verifyCodeInput?.addEventListener('input', () => normalizeSixDigitInput(verifyCodeInput));
+    verifyCodeInput?.addEventListener('paste', (e) => {
+      const pasted = e.clipboardData?.getData('text') || '';
+      if (pasted) {
+        e.preventDefault();
+        verifyCodeInput.value = pasted.replace(/\D/g, '').slice(0, 6);
+      }
+    });
+
+    let resendTimer: number | undefined;
+    function startCooldown(btn: HTMLButtonElement | null, seconds = 30) {
+      if (!btn) return;
+      let remaining = seconds;
+      btn.disabled = true;
+      btn.textContent = `Reenviar (${remaining}s)`;
+      if (resendTimer) window.clearInterval(resendTimer);
+      resendTimer = window.setInterval(() => {
+        remaining -= 1;
+        if (remaining <= 0) {
+          window.clearInterval(resendTimer);
+          resendTimer = undefined;
+          btn.disabled = false;
+          btn.textContent = 'Reenviar código';
+        } else {
+          btn.textContent = `Reenviar (${remaining}s)`;
+        }
+      }, 1000);
+    }
+
+    form?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!submitBtn) return;
+      submitBtn.disabled = true;
+      const fd = new FormData(form);
+      const submittedEmail = String(fd.get('email') || '').trim().toLowerCase();
+      try {
+        const res = await fetch('/api/customer-auth/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fullName: String(fd.get('fullName') || '').trim(),
+            email: submittedEmail,
+            password: String(fd.get('password') || ''),
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok || !json.success) {
+          setMsg(feedback, json.message || 'No se pudo crear tu cuenta.', true);
+          return;
+        }
+        if (json.data?.requiresEmailVerification) {
+          form.hidden = true;
+          if (verifyPanel) verifyPanel.hidden = false;
+          if (verifyEmailInput) verifyEmailInput.value = json.data.email || submittedEmail;
+          setMsg(
+            verifyFeedback,
+            json.data.message || 'Ingresa el código de 6 dígitos que enviamos a tu correo.',
+            false,
+          );
+          startCooldown(verifyResendBtn, 30);
+          verifyCodeInput?.focus();
+          return;
+        }
+        window.location.href = '/mi-cuenta';
+      } catch {
+        setMsg(feedback, 'Error de conexión al crear tu cuenta.', true);
+      } finally {
+        submitBtn.disabled = false;
+      }
+    });
+
+    verifyResendBtn?.addEventListener('click', async () => {
+      const email = (verifyEmailInput?.value || '').trim();
+      if (!email) {
+        setMsg(verifyFeedback, 'Ingresa tu correo electrónico primero.', true);
+        verifyEmailInput?.focus();
+        return;
+      }
+      verifyResendBtn.disabled = true;
+      verifyResendBtn.textContent = 'Enviando...';
+      try {
+        const res = await fetch('/api/customer-auth/email/verify-request', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email }),
+        });
+        const json = await res.json();
+        setMsg(verifyFeedback, json.message || 'Solicitud procesada.', !res.ok || !json.success);
+        if (res.ok && json.success) {
+          startCooldown(verifyResendBtn, 30);
+        } else {
+          verifyResendBtn.disabled = false;
+          verifyResendBtn.textContent = 'Reenviar código';
+        }
+      } catch {
+        setMsg(verifyFeedback, 'Error de conexión al reenviar el código.', true);
+        verifyResendBtn.disabled = false;
+        verifyResendBtn.textContent = 'Reenviar código';
+      }
+    });
+
+    verifyForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!verifySubmitBtn) return;
+      const email = (verifyEmailInput?.value || '').trim();
+      const code = (verifyCodeInput?.value || '').replace(/\D/g, '').slice(0, 6);
+      if (verifyCodeInput) verifyCodeInput.value = code;
+      if (code.length !== 6) {
+        setMsg(verifyFeedback, 'Ingresa el código numérico de 6 dígitos.', true);
+        verifyCodeInput?.focus();
+        return;
+      }
+      verifySubmitBtn.disabled = true;
+      try {
+        const res = await fetch('/api/customer-auth/email/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, code }),
+        });
+        const json = await res.json();
+        setMsg(verifyFeedback, json.message || 'Correo verificado.', !res.ok || !json.success);
+        if (res.ok && json.success) {
+          window.setTimeout(() => {
+            window.location.href = '/login';
+          }, 1200);
+        }
+      } catch {
+        setMsg(verifyFeedback, 'Error de conexión al verificar tu correo.', true);
+      } finally {
+        verifySubmitBtn.disabled = false;
+      }
+    });
+  </script>
+</Layout>

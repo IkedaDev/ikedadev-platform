@@ -6,6 +6,7 @@ import type {
   CalendarEventRecord,
   CalendarSettings,
   EnrichedBooking,
+  Invoice,
   WorkingHoursMap,
 } from '../../types/api';
 import { request } from '../http';
@@ -193,4 +194,15 @@ export const schedulingApi = {
   },
 
   deleteBooking: (id: string) => request<{ success: boolean }>('DELETE', `/api/bookings/${id}`),
+
+  createBookingInvoice: async (bookingId: string, idempotencyKey?: string) => {
+    const res = await request<{
+      success: boolean;
+      data: Invoice;
+      meta?: { created?: boolean };
+    }>('POST', `/api/bookings/${encodeURIComponent(bookingId)}/invoice`, {
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+    });
+    return res;
+  },
 };
