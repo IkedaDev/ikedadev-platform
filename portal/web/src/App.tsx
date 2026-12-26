@@ -747,6 +747,9 @@ export function App() {
             onOperateTenant={(tenant) => {
               void handleSwitchTenant(tenant.id);
             }}
+            onActiveTenantUpdated={() => {
+              void checkSession();
+            }}
             onManageDirtyChange={handlePlatformManageDirtyChange}
           />
         )}

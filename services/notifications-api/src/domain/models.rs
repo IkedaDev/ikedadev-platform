@@ -231,21 +231,84 @@ pub struct ResolvedEmailProvider {
     pub secrets: EmailProviderSecrets,
 }
 
-/// Domain-agnostic reusable email template.
+/// Editor mode for a template (`SIMPLE` HTML/text now, `BLOCKS` reserved for future visual editor).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TemplateEditorMode {
+    #[default]
+    Simple,
+    Blocks,
+}
+
+impl TemplateEditorMode {
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Simple => "SIMPLE",
+            Self::Blocks => "BLOCKS",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_uppercase().as_str() {
+            "SIMPLE" => Some(Self::Simple),
+            "BLOCKS" => Some(Self::Blocks),
+            _ => None,
+        }
+    }
+}
+
+/// Domain-agnostic reusable email template persisted in `email_templates`.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct EmailTemplate {
     pub id: Uuid,
     pub tenant_id: Uuid,
     pub scope: NotificationScope,
+    pub channel: String,
     pub key: String,
     pub name: String,
     pub subject: String,
     pub html_body: String,
     pub text_body: Option<String>,
     pub is_active: bool,
+    pub editor_mode: TemplateEditorMode,
+    pub design_json: Option<serde_json::Value>,
     pub metadata: serde_json::Value,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// Resolved email template returned by `GET /v1/templates` combining the platform
+/// system catalog (`Tenant Override -> Platform Default`) and tenant custom templates.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ResolvedEmailTemplate {
+    pub id: Option<Uuid>,
+    pub key: String,
+    pub channel: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub subject: String,
+    pub html_body: String,
+    pub text_body: Option<String>,
+    pub is_system: bool,
+    pub is_customized: bool,
+    pub is_active: bool,
+    pub editor_mode: TemplateEditorMode,
+    pub design_json: Option<serde_json::Value>,
+    pub required_variables: Vec<String>,
+    pub optional_variables: Vec<String>,
+    pub sample_variables: serde_json::Value,
+    pub metadata: serde_json::Value,
+    pub created_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+/// Rendered preview output from `POST /v1/templates/preview` (no email sent).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct TemplatePreviewResult {
+    pub subject: String,
+    pub body_html: String,
+    pub body_text: String,
 }
 
 /// Delivery record stored in `email_deliveries`.

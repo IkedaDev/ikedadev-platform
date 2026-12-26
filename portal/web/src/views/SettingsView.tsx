@@ -92,6 +92,11 @@ const FEATURE_MODULES: Array<{
     description: 'Promociones automáticas, códigos promocionales y horarios Happy Hour.',
   },
   {
+    key: 'customer_auth',
+    label: 'Acceso de Clientes (B2C)',
+    description: 'Registro, inicio de sesión, Login Social (Google/Facebook) y cuentas de clientes.',
+  },
+  {
     key: 'notifications',
     label: 'Correo y Notificaciones',
     description: 'Configuración de proveedor de correo (Resend, Postmark, SMTP) y envío de avisos.',
@@ -251,7 +256,11 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
     if (!canEditModules) return;
     setFeatures((prev) => {
       const currentlyOn =
-        key === 'gallery' || key === 'billing' || key === 'notifications' || key === 'offers'
+        key === 'gallery' ||
+        key === 'billing' ||
+        key === 'notifications' ||
+        key === 'offers' ||
+        key === 'customer_auth'
           ? prev[key] === true
           : prev[key] !== false;
       return {
@@ -326,7 +335,13 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
   };
 
   const isFeatureOn = (key: keyof TenantFeatures): boolean => {
-    if (key === 'gallery' || key === 'billing' || key === 'notifications' || key === 'offers') {
+    if (
+      key === 'gallery' ||
+      key === 'billing' ||
+      key === 'notifications' ||
+      key === 'offers' ||
+      key === 'customer_auth'
+    ) {
       return features[key] === true;
     }
     return features[key] !== false;

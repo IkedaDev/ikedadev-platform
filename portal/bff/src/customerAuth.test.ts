@@ -8,6 +8,7 @@ import {
   CustomerActorForbiddenError,
   getSessionCount,
   refreshSessionTokens,
+  switchSessionTenant,
 } from './auth/sessionStore.js';
 import { requireAuth } from './middleware/auth.js';
 import {
@@ -465,5 +466,78 @@ describe('Customer Auth BFF Routes — Feature Flag, RBAC, Validation & Secret R
       body: JSON.stringify({ crm_client_id: 'not-a-uuid' }),
     });
     assert.equal(res4.status, 422);
+  });
+});
+
+describe('switchSessionTenant — preserves customer_auth feature claim', () => {
+  it('updates session.user.features with customer_auth from switched tenant JWT', async () => {
+    const homeTenantId = '11111111-1111-4111-8111-111111111111';
+    const targetTenantId = 'a1b2c3d4-0001-4000-8000-000000000001';
+    const homeToken = makeUnsignedJwt({
+      sub: 'user-platform-admin',
+      tenant_id: homeTenantId,
+      actor_type: 'tenant_user',
+      roles: ['platform:admin'],
+      features: ['crm', 'catalog'],
+    });
+    const switchedToken = makeUnsignedJwt({
+      sub: 'user-platform-admin',
+      tenant_id: targetTenantId,
+      actor_type: 'tenant_user',
+      roles: ['platform:admin'],
+      features: ['crm', 'catalog', 'customer_auth'],
+    });
+
+    const session = await createSession({
+      access_token: homeToken,
+      refresh_token: 'refresh-home',
+      expires_in: 900,
+      refresh_expires_in: 86400,
+      token_type: 'Bearer',
+      user: {
+        id: 'user-platform-admin',
+        email: 'admin@demo.ikedadev.com',
+        full_name: 'Platform Admin',
+        tenant_id: homeTenantId,
+        roles: ['platform:admin'],
+        features: ['crm', 'catalog'],
+        must_change_password: false,
+      },
+    });
+
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            access_token: switchedToken,
+            token_type: 'Bearer',
+            expires_in: 900,
+            tenant_id: targetTenantId,
+            tenant_slug: 'demo-showcase',
+            tenant_name: 'Kōan Studio',
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )) as typeof fetch;
+
+    const res = await switchSessionTenant(session, targetTenantId);
+    assert.equal(res.ok, true);
+    if (res.ok) {
+      assert.equal(res.session.user.tenant_id, targetTenantId);
+      assert.ok(res.session.user.features?.includes('customer_auth'));
+    }
+  });
+
+  it('normalizes customer_auth: true in mergeTenantConfigWithDefaults and keeps opt-in false when omitted', () => {
+    const enabled = mergeTenantConfigWithDefaults({
+      features: { crm: true, customer_auth: true },
+    });
+    assert.equal(enabled.features.customer_auth, true);
+
+    const omitted = mergeTenantConfigWithDefaults({
+      features: { crm: true },
+    });
+    assert.equal(omitted.features.customer_auth, false);
   });
 });

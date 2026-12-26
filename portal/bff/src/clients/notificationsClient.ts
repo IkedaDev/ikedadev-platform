@@ -3,8 +3,9 @@ import type {
   Criteria,
   EmailDelivery,
   EmailProviderConfigPublicView,
-  EmailTemplate,
   PaginatedApiResponse,
+  ResolvedEmailTemplate,
+  TemplatePreviewResult,
 } from '../types/platform.js';
 import { ServiceHttpClient, UpstreamApiError, type RequestContext } from './http.js';
 
@@ -108,31 +109,36 @@ export const notificationsClient = {
     });
   },
 
-  listTemplates(ctx?: RequestContext): Promise<EmailTemplate[]> {
-    return requireClient().requestData<EmailTemplate[]>('GET', '/v1/templates', { ctx });
+  listTemplates(ctx?: RequestContext): Promise<ResolvedEmailTemplate[]> {
+    return requireClient().requestData<ResolvedEmailTemplate[]>('GET', '/v1/templates', { ctx });
   },
 
-  createTemplate(cmd: Record<string, unknown>, ctx?: RequestContext): Promise<EmailTemplate> {
-    return requireClient().requestData<EmailTemplate>('POST', '/v1/templates', {
-      body: cmd,
-      ctx,
-    });
-  },
-
-  updateTemplate(
-    id: string,
+  upsertTemplate(
+    templateKey: string,
     cmd: Record<string, unknown>,
     ctx?: RequestContext,
-  ): Promise<EmailTemplate> {
-    return requireClient().requestData<EmailTemplate>(
-      'PATCH',
-      `/v1/templates/${encodeURIComponent(id)}`,
+  ): Promise<ResolvedEmailTemplate> {
+    return requireClient().requestData<ResolvedEmailTemplate>(
+      'PUT',
+      `/v1/templates/${encodeURIComponent(templateKey)}`,
       { body: cmd, ctx },
     );
   },
 
-  deleteTemplate(id: string, ctx?: RequestContext): Promise<void> {
-    return requireClient().request<void>('DELETE', `/v1/templates/${encodeURIComponent(id)}`, {
+  deleteTemplate(templateKey: string, ctx?: RequestContext): Promise<void> {
+    return requireClient().request<void>(
+      'DELETE',
+      `/v1/templates/${encodeURIComponent(templateKey)}`,
+      { ctx },
+    );
+  },
+
+  previewTemplate(
+    cmd: Record<string, unknown>,
+    ctx?: RequestContext,
+  ): Promise<TemplatePreviewResult> {
+    return requireClient().requestData<TemplatePreviewResult>('POST', '/v1/templates/preview', {
+      body: cmd,
       ctx,
     });
   },

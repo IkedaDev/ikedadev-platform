@@ -5914,31 +5914,64 @@ describe('[PASADA-2] BFF RBAC Alignment, UUID Validation, and Disabled Bookings 
     assert.equal(perms.canReadCatalog(['catalog:read']), true);
   });
 
-  it('rejects non-UUID :id with 422 on PATCH and DELETE /api/notifications/templates/:id', async () => {
+  it('rejects invalid or reserved :templateKey with 422 and enforces RBAC on /api/notifications/templates/*', async () => {
     const { notificationsRoutes } = await import('./routes/notifications.js');
     const app = new Hono();
+    let activeRoles: string[] = ['tenant:admin'];
     app.use('/api/notifications/*', async (c, next) => {
       c.set('tenantId' as never, TENANT_A_ID as never);
       c.set('actorId' as never, TENANT_A_ID as never);
-      c.set('requestId' as never, 'req-notif-uuid' as never);
-      c.set('roles' as never, ['tenant:admin'] as never);
+      c.set('requestId' as never, 'req-notif-tpl' as never);
+      c.set('roles' as never, activeRoles as never);
       c.set('features' as never, ['notifications'] as never);
       c.set('authorization' as never, 'Bearer jwt' as never);
       await next();
     });
     app.route('/api/notifications', notificationsRoutes);
 
-    const patchRes = await app.request('/api/notifications/templates/not-a-uuid', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'Updated' }),
-    });
-    assert.equal(patchRes.status, 422);
+    // Reject reserved key "preview" and invalid characters with 422
+    for (const badKey of ['preview', 'PREVIEW', 'bad key!', 'a$b']) {
+      const putRes = await app.request(`/api/notifications/templates/${encodeURIComponent(badKey)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Test',
+          subject: 'Asunto',
+          html_body: '<p>Hola</p>',
+        }),
+      });
+      assert.equal(putRes.status, 422, `Expected 422 on PUT for templateKey=${badKey}`);
 
-    const delRes = await app.request('/api/notifications/templates/not-a-uuid', {
+      const delRes = await app.request(`/api/notifications/templates/${encodeURIComponent(badKey)}`, {
+        method: 'DELETE',
+      });
+      assert.equal(delRes.status, 422, `Expected 422 on DELETE for templateKey=${badKey}`);
+    }
+
+    // Reject empty preview payload with 422
+    const emptyPreview = await app.request('/api/notifications/templates/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(emptyPreview.status, 422);
+
+    // Enforce RBAC: notifications:read cannot PUT or DELETE templates
+    activeRoles = ['notifications:read'];
+    const readOnlyPut = await app.request('/api/notifications/templates/auth.customer.welcome', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        subject: 'Hola {{tenant_name}}',
+        html_body: '<p>Bienvenido {{customer_name}}</p>',
+      }),
+    });
+    assert.equal(readOnlyPut.status, 403);
+
+    const readOnlyDel = await app.request('/api/notifications/templates/auth.customer.welcome', {
       method: 'DELETE',
     });
-    assert.equal(delRes.status, 422);
+    assert.equal(readOnlyDel.status, 403);
   });
 
   it('returns { summary, upcoming: [], recent: [] } object shape on GET /api/clients/:id/bookings when bookings feature is disabled', async () => {

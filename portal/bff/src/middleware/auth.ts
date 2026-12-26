@@ -38,6 +38,7 @@ export const READ_ONLY_POST_ALLOWLIST = new Set<string>([
   '/api/clients/search',
   '/api/items/search',
   '/api/notifications/deliveries/search',
+  '/api/notifications/templates/preview',
   '/api/offers/search',
   '/api/offers/evaluate',
 ]);

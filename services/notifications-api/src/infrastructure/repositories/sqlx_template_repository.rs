@@ -1,4 +1,4 @@
-use crate::domain::models::{EmailTemplate, NotificationScope};
+use crate::domain::models::{EmailTemplate, NotificationScope, TemplateEditorMode};
 use crate::domain::ports::EmailTemplateRepository;
 use crate::infrastructure::database::begin_tenant_tx;
 use async_trait::async_trait;
@@ -12,12 +12,15 @@ struct TemplateRow {
     id: Uuid,
     tenant_id: Uuid,
     scope: String,
+    channel: String,
     key: String,
     name: String,
     subject: String,
     html_body: String,
     text_body: Option<String>,
     is_active: bool,
+    editor_mode: String,
+    design_json: Option<serde_json::Value>,
     metadata: serde_json::Value,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -30,16 +33,25 @@ impl TryFrom<TemplateRow> for EmailTemplate {
         let scope = NotificationScope::parse(&row.scope).ok_or_else(|| {
             AppError::DatabaseError(format!("Invalid template scope in DB: {}", row.scope))
         })?;
+        let editor_mode = TemplateEditorMode::parse(&row.editor_mode).ok_or_else(|| {
+            AppError::DatabaseError(format!(
+                "Invalid template editor_mode in DB: {}",
+                row.editor_mode
+            ))
+        })?;
         Ok(Self {
             id: row.id,
             tenant_id: row.tenant_id,
             scope,
+            channel: row.channel,
             key: row.key,
             name: row.name,
             subject: row.subject,
             html_body: row.html_body,
             text_body: row.text_body,
             is_active: row.is_active,
+            editor_mode,
+            design_json: row.design_json,
             metadata: row.metadata,
             created_at: row.created_at,
             updated_at: row.updated_at,
@@ -68,8 +80,8 @@ impl EmailTemplateRepository for SqlxEmailTemplateRepository {
         let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
         let rows = sqlx::query_as::<_, TemplateRow>(
             r#"
-            SELECT id, tenant_id, scope, key, name, subject, html_body, text_body,
-                   is_active, metadata, created_at, updated_at
+            SELECT id, tenant_id, scope, channel, key, name, subject, html_body, text_body,
+                   is_active, editor_mode, design_json, metadata, created_at, updated_at
             FROM email_templates
             WHERE tenant_id = $1 AND scope = $2 AND deleted_at IS NULL
             ORDER BY created_at DESC
@@ -97,8 +109,8 @@ impl EmailTemplateRepository for SqlxEmailTemplateRepository {
         let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
         let row = sqlx::query_as::<_, TemplateRow>(
             r#"
-            SELECT id, tenant_id, scope, key, name, subject, html_body, text_body,
-                   is_active, metadata, created_at, updated_at
+            SELECT id, tenant_id, scope, channel, key, name, subject, html_body, text_body,
+                   is_active, editor_mode, design_json, metadata, created_at, updated_at
             FROM email_templates
             WHERE tenant_id = $1 AND scope = $2 AND id = $3 AND deleted_at IS NULL
             "#,
@@ -121,19 +133,21 @@ impl EmailTemplateRepository for SqlxEmailTemplateRepository {
         &self,
         tenant_id: Uuid,
         scope: NotificationScope,
+        channel: &str,
         key: &str,
     ) -> Result<Option<EmailTemplate>, AppError> {
         let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
         let row = sqlx::query_as::<_, TemplateRow>(
             r#"
-            SELECT id, tenant_id, scope, key, name, subject, html_body, text_body,
-                   is_active, metadata, created_at, updated_at
+            SELECT id, tenant_id, scope, channel, key, name, subject, html_body, text_body,
+                   is_active, editor_mode, design_json, metadata, created_at, updated_at
             FROM email_templates
-            WHERE tenant_id = $1 AND scope = $2 AND key = $3 AND deleted_at IS NULL
+            WHERE tenant_id = $1 AND scope = $2 AND channel = $3 AND key = $4 AND deleted_at IS NULL
             "#,
         )
         .bind(tenant_id)
         .bind(scope.as_str())
+        .bind(channel)
         .bind(key)
         .fetch_optional(&mut *tx)
         .await
@@ -153,23 +167,26 @@ impl EmailTemplateRepository for SqlxEmailTemplateRepository {
         let row = sqlx::query_as::<_, TemplateRow>(
             r#"
             INSERT INTO email_templates (
-                id, tenant_id, scope, key, name, subject, html_body, text_body,
-                is_active, metadata, created_at, updated_at
+                id, tenant_id, scope, channel, key, name, subject, html_body, text_body,
+                is_active, editor_mode, design_json, metadata, created_at, updated_at
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-            RETURNING id, tenant_id, scope, key, name, subject, html_body, text_body,
-                      is_active, metadata, created_at, updated_at
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+            RETURNING id, tenant_id, scope, channel, key, name, subject, html_body, text_body,
+                      is_active, editor_mode, design_json, metadata, created_at, updated_at
             "#,
         )
         .bind(template.id)
         .bind(template.tenant_id)
         .bind(template.scope.as_str())
+        .bind(&template.channel)
         .bind(&template.key)
         .bind(&template.name)
         .bind(&template.subject)
         .bind(&template.html_body)
         .bind(&template.text_body)
         .bind(template.is_active)
+        .bind(template.editor_mode.as_str())
+        .bind(&template.design_json)
         .bind(&template.metadata)
         .bind(template.created_at)
         .bind(template.updated_at)
@@ -204,11 +221,13 @@ impl EmailTemplateRepository for SqlxEmailTemplateRepository {
                 html_body = $6,
                 text_body = $7,
                 is_active = $8,
-                metadata = $9,
-                updated_at = $10
+                editor_mode = $9,
+                design_json = $10,
+                metadata = $11,
+                updated_at = $12
             WHERE tenant_id = $1 AND scope = $2 AND id = $3 AND deleted_at IS NULL
-            RETURNING id, tenant_id, scope, key, name, subject, html_body, text_body,
-                      is_active, metadata, created_at, updated_at
+            RETURNING id, tenant_id, scope, channel, key, name, subject, html_body, text_body,
+                      is_active, editor_mode, design_json, metadata, created_at, updated_at
             "#,
         )
         .bind(template.tenant_id)
@@ -219,6 +238,8 @@ impl EmailTemplateRepository for SqlxEmailTemplateRepository {
         .bind(&template.html_body)
         .bind(&template.text_body)
         .bind(template.is_active)
+        .bind(template.editor_mode.as_str())
+        .bind(&template.design_json)
         .bind(&template.metadata)
         .bind(template.updated_at)
         .fetch_optional(&mut *tx)
@@ -232,6 +253,56 @@ impl EmailTemplateRepository for SqlxEmailTemplateRepository {
         let Some(row) = row else {
             return Err(AppError::NotFound("Email template not found".to_string()));
         };
+        row.try_into()
+    }
+
+    async fn upsert_by_key(&self, template: &EmailTemplate) -> Result<EmailTemplate, AppError> {
+        let mut tx = begin_tenant_tx(&self.pool, template.tenant_id).await?;
+        let row = sqlx::query_as::<_, TemplateRow>(
+            r#"
+            INSERT INTO email_templates (
+                id, tenant_id, scope, channel, key, name, subject, html_body, text_body,
+                is_active, editor_mode, design_json, metadata, created_at, updated_at
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+            ON CONFLICT (tenant_id, scope, channel, key) WHERE deleted_at IS NULL
+            DO UPDATE SET
+                name = EXCLUDED.name,
+                subject = EXCLUDED.subject,
+                html_body = EXCLUDED.html_body,
+                text_body = EXCLUDED.text_body,
+                is_active = EXCLUDED.is_active,
+                editor_mode = EXCLUDED.editor_mode,
+                design_json = EXCLUDED.design_json,
+                metadata = EXCLUDED.metadata,
+                updated_at = EXCLUDED.updated_at
+            RETURNING id, tenant_id, scope, channel, key, name, subject, html_body, text_body,
+                      is_active, editor_mode, design_json, metadata, created_at, updated_at
+            "#,
+        )
+        .bind(template.id)
+        .bind(template.tenant_id)
+        .bind(template.scope.as_str())
+        .bind(&template.channel)
+        .bind(&template.key)
+        .bind(&template.name)
+        .bind(&template.subject)
+        .bind(&template.html_body)
+        .bind(&template.text_body)
+        .bind(template.is_active)
+        .bind(template.editor_mode.as_str())
+        .bind(&template.design_json)
+        .bind(&template.metadata)
+        .bind(template.created_at)
+        .bind(template.updated_at)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| AppError::DatabaseError(format!("Failed to upsert email template: {e}")))?;
+
+        tx.commit()
+            .await
+            .map_err(|e| AppError::DatabaseError(format!("Failed to commit transaction: {e}")))?;
+
         row.try_into()
     }
 
@@ -255,6 +326,38 @@ impl EmailTemplateRepository for SqlxEmailTemplateRepository {
         .execute(&mut *tx)
         .await
         .map_err(|e| AppError::DatabaseError(format!("Failed to delete email template: {e}")))?;
+
+        tx.commit()
+            .await
+            .map_err(|e| AppError::DatabaseError(format!("Failed to commit transaction: {e}")))?;
+
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn soft_delete_by_key(
+        &self,
+        tenant_id: Uuid,
+        scope: NotificationScope,
+        channel: &str,
+        key: &str,
+    ) -> Result<bool, AppError> {
+        let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
+        let res = sqlx::query(
+            r#"
+            UPDATE email_templates
+            SET deleted_at = NOW(), updated_at = NOW()
+            WHERE tenant_id = $1 AND scope = $2 AND channel = $3 AND key = $4 AND deleted_at IS NULL
+            "#,
+        )
+        .bind(tenant_id)
+        .bind(scope.as_str())
+        .bind(channel)
+        .bind(key)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| {
+            AppError::DatabaseError(format!("Failed to delete email template by key: {e}"))
+        })?;
 
         tx.commit()
             .await

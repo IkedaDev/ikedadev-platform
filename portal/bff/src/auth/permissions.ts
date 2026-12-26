@@ -158,7 +158,9 @@ export function canReadBilling(roles: string[] | undefined): boolean {
 }
 
 export function canManageNotificationsConfig(roles: string[] | undefined): boolean {
-  return isTenantAdmin(roles) || hasAnyRole(roles, ['notifications:config:write']);
+  return (
+    isTenantAdmin(roles) || hasAnyRole(roles, ['notifications:config:write', 'notifications:write'])
+  );
 }
 
 export function canSendNotifications(roles: string[] | undefined): boolean {

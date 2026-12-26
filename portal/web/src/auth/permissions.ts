@@ -234,15 +234,23 @@ export function can(user: AuthUser | null | undefined, permission: Permission): 
       );
 
     case 'notifications:config:write':
-      return admin || hasAny(set, ['notifications:config:write']);
+      return admin || hasAny(set, ['notifications:config:write', 'notifications:write']);
 
     case 'notifications:send':
-      return admin || hasAny(set, ['notifications:config:write', 'notifications:send']);
+      return (
+        admin ||
+        hasAny(set, ['notifications:config:write', 'notifications:write', 'notifications:send'])
+      );
 
     case 'notifications:read':
       return (
         admin ||
-        hasAny(set, ['notifications:config:write', 'notifications:send', 'notifications:read'])
+        hasAny(set, [
+          'notifications:config:write',
+          'notifications:write',
+          'notifications:send',
+          'notifications:read',
+        ])
       );
 
     case 'offers:write':

@@ -9,14 +9,18 @@ import type {
   OfferEvaluationResult,
   OfferRedemption,
   PaginatedResponse,
+  PreviewEmailTemplatePayload,
   PublishHookModule,
   PublishHooksSummaryResponse,
   PublishWebhook,
+  ResolvedEmailTemplate,
   SendEmailPayload,
   SyncPublishHooksPayload,
   SyncPublishHooksResult,
+  TemplatePreviewResult,
   UpdateOfferPayload,
   UpsertEmailProviderConfigPayload,
+  UpsertEmailTemplatePayload,
   WebhookFlushSummary,
   WebhookTestResult,
   WebhookTriggerMode,
@@ -66,6 +70,35 @@ export const notificationsOffersApi = {
     request<PaginatedResponse<EmailDelivery>>('POST', '/api/notifications/deliveries/search', {
       body: criteria,
     }),
+
+  listEmailTemplates: async () => {
+    const res = await request<{ success: boolean; data: ResolvedEmailTemplate[] }>(
+      'GET',
+      '/api/notifications/templates',
+    );
+    return res.data;
+  },
+
+  upsertEmailTemplate: async (templateKey: string, payload: UpsertEmailTemplatePayload) => {
+    const res = await request<{ success: boolean; data: ResolvedEmailTemplate }>(
+      'PUT',
+      `/api/notifications/templates/${encodeURIComponent(templateKey)}`,
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  deleteEmailTemplate: (templateKey: string) =>
+    request<void>('DELETE', `/api/notifications/templates/${encodeURIComponent(templateKey)}`),
+
+  previewEmailTemplate: async (payload: PreviewEmailTemplatePayload) => {
+    const res = await request<{ success: boolean; data: TemplatePreviewResult }>(
+      'POST',
+      '/api/notifications/templates/preview',
+      { body: payload },
+    );
+    return res.data;
+  },
 
   // Offers & Coupons API
   searchOffers: (criteria: Criteria) =>

@@ -14,6 +14,7 @@ pub fn require_notifications_read(ctx: &TenantContext) -> Result<(), AppError> {
             "tenant:admin",
             "notifications:read",
             "notifications:send",
+            "notifications:write",
             "notifications:config:write",
         ],
     ) {
@@ -32,6 +33,7 @@ pub fn require_notifications_send(ctx: &TenantContext) -> Result<(), AppError> {
             "platform:admin",
             "tenant:admin",
             "notifications:send",
+            "notifications:write",
             "notifications:config:write",
         ],
     ) {
@@ -49,13 +51,15 @@ pub fn require_notifications_config_write(ctx: &TenantContext) -> Result<(), App
         &[
             "platform:admin",
             "tenant:admin",
+            "notifications:write",
             "notifications:config:write",
         ],
     ) {
         return Ok(());
     }
     Err(AppError::Forbidden(
-        "Missing required scope: notifications:config:write or tenant:admin".to_string(),
+        "Missing required scope: notifications:write, notifications:config:write, or tenant:admin"
+            .to_string(),
     ))
 }
 

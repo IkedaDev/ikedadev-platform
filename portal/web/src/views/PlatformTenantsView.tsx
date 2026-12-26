@@ -13,6 +13,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BffApiError, bffClient } from '../api/bffClient';
 import { isPlatformAdminRoles } from '../auth/permissions';
+import { useTheme } from '../context/ThemeProvider';
 import { PaymentGatewaysPanel } from '../components/billing/PaymentGatewaysPanel';
 import { OnboardTenantDrawer } from '../components/platform/OnboardTenantDrawer';
 import { OnboardingCredentialsModal } from '../components/platform/OnboardingCredentialsModal';
@@ -46,6 +47,7 @@ export interface PlatformTenantsViewProps {
   user: AuthUser;
   switchingTenant?: boolean;
   onOperateTenant?: (tenant: PlatformTenant) => void;
+  onActiveTenantUpdated?: () => void;
   onManageDirtyChange?: (dirty: boolean) => void;
 }
 
@@ -60,8 +62,10 @@ export function PlatformTenantsView({
   user,
   switchingTenant = false,
   onOperateTenant,
+  onActiveTenantUpdated,
   onManageDirtyChange,
 }: PlatformTenantsViewProps) {
+  const { reloadSettings } = useTheme();
   const { openDrawer, closeDrawer } = useDrawer();
   const { openModal, closeModal, confirm } = useModal();
   const { toast } = useToast();
@@ -466,6 +470,10 @@ export function PlatformTenantsView({
           setSelectedTenant(updated);
           setTenants((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
           void loadTenants();
+          if (user.tenant_id && updated.id.toLowerCase() === user.tenant_id.toLowerCase()) {
+            void reloadSettings({ allowUnauthenticated: false });
+            onActiveTenantUpdated?.();
+          }
         }}
         onBack={() => {
           void handleBackFromManage();
