@@ -249,6 +249,50 @@ const siteStatus = await getAstroSiteStatus(ikeda, {
 )}
 ```
 
+### Notifications (`client.notifications` + `SYSTEM_EMAIL_TEMPLATE_KEYS`)
+
+`ikeda.notifications.sendEmail` supports both **template mode** (resolved server-side as `Tenant Override -> Platform Default`) and **direct mode** (`subject` + `html`/`text`), with automatic `Idempotency-Key` header propagation from either `options.idempotencyKey` or `payload.idempotency_key`:
+
+```ts
+import { SYSTEM_EMAIL_TEMPLATE_KEYS } from '@ikedadev/sdk';
+
+// 1. Reserved system template (typed placeholder variables + Tenant Override -> Platform Default)
+await ikeda.notifications.sendEmail(
+  {
+    to: ['cliente@example.com'],
+    template_key: SYSTEM_EMAIL_TEMPLATE_KEYS.AUTH_CUSTOMER_LOGIN_OTP,
+    variables: {
+      otp_code: '482913',
+      customer_name: 'Camila Rojas',
+      tenant_name: 'Estudio Kropy',
+      expires_in_minutes: 10,
+    },
+    idempotency_key: 'otp-2026-0001',
+  },
+);
+
+// 2. Custom tenant template key
+await ikeda.notifications.sendEmail(
+  {
+    to: ['cliente@example.com'],
+    template_key: 'booking.reminder',
+    variables: { booking_code: 'BK-2026-0042' },
+  },
+  { idempotencyKey: 'reminder-BK-2026-0042' },
+);
+
+// 3. Direct / freeform email (backwards compatible)
+await ikeda.notifications.sendEmail({
+  to: ['cliente@example.com'],
+  subject: 'Confirmación de cita',
+  html: '<p>Tu reserva fue confirmada.</p>',
+  text: 'Tu reserva fue confirmada.',
+});
+```
+
+Available reserved keys in `SYSTEM_EMAIL_TEMPLATE_KEYS`:
+`auth.customer.welcome`, `auth.customer.verify_email`, `auth.customer.login_otp`, `auth.customer.reset_password`, `billing.receipt`.
+
 ---
 
 ## Error Taxonomy

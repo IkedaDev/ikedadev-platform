@@ -249,11 +249,19 @@ export type {
   SubscriptionStatus,
 } from './types/billing.js';
 
+export { SYSTEM_EMAIL_TEMPLATE_KEYS } from './types/notifications.js';
+
 export type {
   DeliveryStatus,
   EmailDelivery,
   EmailProviderType,
   NotificationChannel,
   NotificationScope,
+  SendDirectEmailPayload,
+  SendEmailBasePayload,
   SendEmailPayload,
+  SendSystemTemplateEmailPayload,
+  SendTemplateEmailPayload,
+  SystemEmailTemplateKey,
+  SystemEmailTemplateVariablesMap,
 } from './types/notifications.js';
