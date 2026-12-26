@@ -301,7 +301,7 @@ authRoutes.get('/me', async (c) => {
 
   if (!session) {
     deleteCookie(c, config.SESSION_COOKIE_NAME, { path: '/', secure: IS_HTTPS });
-    return c.json({ authenticated: false, user: null }, 401);
+    return c.json({ authenticated: false, user: null }, 200);
   }
 
   return c.json(buildAuthMePayload(session));

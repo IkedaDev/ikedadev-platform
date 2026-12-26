@@ -2,7 +2,8 @@ use crate::domain::models::{Booking, BookingItem, BookingStatus};
 use crate::domain::repositories::{BookingRepository, IdempotentCreateResult};
 use crate::domain::services::{
     calculate_booking_totals, generate_booking_code, validate_currency, validate_time_range,
-    BookingItemInput,
+    BookingItemInput, MAX_BOOKING_CANCELLATION_REASON_LEN, MAX_BOOKING_NOTES_LEN,
+    MAX_BOOKING_TIMEZONE_LEN,
 };
 use chrono::{DateTime, Duration, Utc};
 use ikeda_core::criteria::Criteria;
@@ -75,6 +76,94 @@ fn hash_request_payload<T: Serialize>(payload: &T) -> Result<String, AppError> {
     let mut hasher = Sha256::new();
     hasher.update(&bytes);
     Ok(hex::encode(hasher.finalize()))
+}
+
+fn validate_booking_text_fields(
+    timezone: Option<&str>,
+    notes: Option<&str>,
+) -> Result<(), AppError> {
+    if let Some(tz) = timezone {
+        if tz.contains('\0') {
+            return Err(AppError::BadRequest(
+                "Booking 'timezone' cannot contain NUL characters".to_string(),
+            ));
+        }
+    }
+    if let Some(n) = notes {
+        if n.contains('\0') {
+            return Err(AppError::BadRequest(
+                "Booking 'notes' cannot contain NUL characters".to_string(),
+            ));
+        }
+    }
+
+    let mut errors = Vec::new();
+    if let Some(tz) = timezone {
+        if tz.chars().count() > MAX_BOOKING_TIMEZONE_LEN {
+            errors.push(
+                ValidationErrorDetail::new(
+                    "timezone",
+                    format!("timezone must be at most {MAX_BOOKING_TIMEZONE_LEN} characters"),
+                )
+                .with_code("max_length"),
+            );
+        }
+    }
+    if let Some(n) = notes {
+        if n.chars().count() > MAX_BOOKING_NOTES_LEN {
+            errors.push(
+                ValidationErrorDetail::new(
+                    "notes",
+                    format!("notes must be at most {MAX_BOOKING_NOTES_LEN} characters"),
+                )
+                .with_code("max_length"),
+            );
+        }
+    }
+    if !errors.is_empty() {
+        return Err(AppError::validation("Invalid booking fields", errors));
+    }
+    Ok(())
+}
+
+fn validate_item_text_nul(items: &[BookingItemInput]) -> Result<(), AppError> {
+    for item in items {
+        if item.name_snapshot.contains('\0')
+            || item
+                .sku_snapshot
+                .as_deref()
+                .is_some_and(|s| s.contains('\0'))
+        {
+            return Err(AppError::BadRequest(
+                "Booking item text fields cannot contain NUL characters".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_cancellation_reason(reason: Option<&str>) -> Result<(), AppError> {
+    if let Some(raw) = reason {
+        let trimmed = raw.trim();
+        if trimmed.contains('\0') {
+            return Err(AppError::BadRequest(
+                "Booking 'cancellation_reason' cannot contain NUL characters".to_string(),
+            ));
+        }
+        if trimmed.chars().count() > MAX_BOOKING_CANCELLATION_REASON_LEN {
+            return Err(AppError::validation(
+                "Invalid cancellation reason",
+                [ValidationErrorDetail::new(
+                    "cancellation_reason",
+                    format!(
+                        "cancellation_reason must be at most {MAX_BOOKING_CANCELLATION_REASON_LEN} characters"
+                    ),
+                )
+                .with_code("max_length")],
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn build_booking_items(
@@ -158,6 +247,9 @@ impl CreateBookingUseCase {
             .unwrap_or("UTC")
             .to_string();
 
+        validate_booking_text_fields(Some(&timezone), cmd.notes.as_deref())?;
+        validate_item_text_nul(&cmd.items)?;
+
         let totals = calculate_booking_totals(&cmd.items, cmd.starts_at, cmd.ends_at)?;
         let request_hash = hash_request_payload(&cmd)?;
 
@@ -165,31 +257,6 @@ impl CreateBookingUseCase {
         let booking_id = Uuid::now_v7();
         let booking_code = generate_booking_code(now, booking_id);
         let items = build_booking_items(tenant_id, booking_id, &cmd.items, &totals.line_items, now);
-
-        if let Some(ref notes) = cmd.notes {
-            if notes.contains('\0') {
-                return Err(AppError::BadRequest(
-                    "Booking 'notes' cannot contain NUL characters".to_string(),
-                ));
-            }
-        }
-        if timezone.contains('\0') {
-            return Err(AppError::BadRequest(
-                "Booking 'timezone' cannot contain NUL characters".to_string(),
-            ));
-        }
-        for item in &cmd.items {
-            if item.name_snapshot.contains('\0')
-                || item
-                    .sku_snapshot
-                    .as_deref()
-                    .is_some_and(|s| s.contains('\0'))
-            {
-                return Err(AppError::BadRequest(
-                    "Booking item text fields cannot contain NUL characters".to_string(),
-                ));
-            }
-        }
 
         let booking = Booking {
             id: booking_id,
@@ -307,23 +374,15 @@ impl UpdateBookingUseCase {
         }
         validate_time_range(booking.starts_at, booking.ends_at)?;
 
-        if let Some(tz) = cmd.timezone {
-            let trimmed = tz.trim();
-            if trimmed.contains('\0') {
-                return Err(AppError::BadRequest(
-                    "Booking 'timezone' cannot contain NUL characters".to_string(),
-                ));
-            }
+        let trimmed_tz = cmd.timezone.as_deref().map(str::trim);
+        validate_booking_text_fields(trimmed_tz, cmd.notes.as_deref())?;
+
+        if let Some(trimmed) = trimmed_tz {
             if !trimmed.is_empty() {
                 booking.timezone = trimmed.to_string();
             }
         }
         if let Some(notes) = cmd.notes {
-            if notes.contains('\0') {
-                return Err(AppError::BadRequest(
-                    "Booking 'notes' cannot contain NUL characters".to_string(),
-                ));
-            }
             booking.notes = Some(notes);
         }
         if let Some(metadata) = cmd.metadata {
@@ -332,6 +391,7 @@ impl UpdateBookingUseCase {
 
         let now = Utc::now();
         let replace_items = if let Some(ref new_items) = cmd.items {
+            validate_item_text_nul(new_items)?;
             let totals = calculate_booking_totals(new_items, booking.starts_at, booking.ends_at)?;
             booking.subtotal = totals.subtotal;
             booking.tax_total = totals.tax_total;
@@ -384,6 +444,8 @@ impl TransitionBookingStatusUseCase {
                 cmd.status.as_str()
             )));
         }
+
+        validate_cancellation_reason(cmd.cancellation_reason.as_deref())?;
 
         let now = Utc::now();
         booking.status = cmd.status;

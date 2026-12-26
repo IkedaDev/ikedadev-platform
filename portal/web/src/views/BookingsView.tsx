@@ -24,7 +24,11 @@ import {
 import {
   BOOKING_STATUS_LABEL,
   bookingStatusTone,
+  loadBookingsAndEventsGuarded,
+  loadBookingsBaseDataGuarded,
+  loadCalendarAvailabilityGuarded,
   readFavoriteCalendarId,
+  resolveBookingsViewCapabilities,
   toLocalDateTimeInputValue,
   writeFavoriteCalendarId,
 } from '../components/bookings/bookingViewHelpers';
@@ -65,12 +69,17 @@ export function BookingsView({
     () => resolveEffectiveFeatures(settings.features, health),
     [settings.features, health],
   );
-  const canWriteBookings = can('bookings:write');
-  const canWriteEvents = can('events:write');
-  const canChargeBooking = effectiveFeatures.billing && can('billing:write');
-  const canSendReceiptEmail = effectiveFeatures.notifications && can('notifications:send');
-  const canCreateCalendar = effectiveFeatures.events && isAdmin;
-  const canCreateBooking = canWriteBookings && canWriteEvents;
+  const {
+    eventsEnabled,
+    crmEnabled,
+    catalogEnabled,
+    canWriteBookings,
+    canWriteEvents,
+    canChargeBooking,
+    canSendReceiptEmail,
+    canCreateCalendar,
+    canCreateBooking,
+  } = resolveBookingsViewCapabilities({ effectiveFeatures, can, isAdmin });
   const { openDrawer, closeDrawer } = useDrawer();
   const { confirm } = useModal();
   const { toast } = useToast();
@@ -121,20 +130,13 @@ export function BookingsView({
     setBookingsLoading(true);
     try {
       const range = getCalendarVisibleRange(calendarAnchor, calendarPeriod);
-      const [bookingsList, eventsList] = await Promise.all([
-        bffClient.listBookings({
-          start: range.startIso,
-          end: range.endIso,
-          calendarId: selectedCalendarId,
-        }),
-        bffClient
-          .listCalendarEvents({
-            calendar_id: selectedCalendarId,
-            starts_at: range.startIso,
-            ends_at: range.endIso,
-          })
-          .catch((): CalendarEventInstance[] => []),
-      ]);
+      const { bookings: bookingsList, calendarEvents: eventsList } =
+        await loadBookingsAndEventsGuarded(bffClient, {
+          selectedCalendarId,
+          startIso: range.startIso,
+          endIso: range.endIso,
+          eventsEnabled,
+        });
       setBookings(bookingsList);
       setRawCalendarEvents(eventsList);
     } catch (err) {
@@ -142,40 +144,24 @@ export function BookingsView({
     } finally {
       setBookingsLoading(false);
     }
-  }, [calendarAnchor, calendarPeriod, selectedCalendarId]);
-
-  const eventsEnabled = settings.features.events !== false;
-  const crmEnabled = settings.features.crm !== false && can('crm:read');
-  const catalogEnabled = settings.features.catalog !== false && can('catalog:read');
+  }, [calendarAnchor, calendarPeriod, selectedCalendarId, eventsEnabled]);
 
   const loadBaseData = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [cals, clientsData, itemsData, usersData, calSettingsData] = await Promise.all([
-        eventsEnabled ? bffClient.listCalendars().catch((): Calendar[] => []) : Promise.resolve([]),
-        crmEnabled
-          ? bffClient
-              .searchClients({ pagination: { page: 1, limit: 100 } })
-              .then((r) => r.data)
-              .catch((): Client[] => [])
-          : Promise.resolve([]),
-        catalogEnabled
-          ? bffClient
-              .searchItems({
-                filter: { and: [{ field: 'is_active', operator: 'eq', value: true }] },
-                pagination: { page: 1, limit: 100 },
-              })
-              .then((r) => r.data)
-              .catch((): CatalogItem[] => [])
-          : Promise.resolve([]),
-        isAdmin ? bffClient.listUsers().catch((): TenantUser[] => []) : Promise.resolve([]),
-        isAdmin && eventsEnabled
-          ? bffClient
-              .getCalendarSettings()
-              .catch((): CalendarSettings => ({ whatsapp_mode: 'GENERAL' }))
-          : Promise.resolve<CalendarSettings>({ whatsapp_mode: 'GENERAL' }),
-      ]);
+      const {
+        calendars: cals,
+        clients: clientsData,
+        catalogItems: itemsData,
+        tenantUsers: usersData,
+        calendarSettings: calSettingsData,
+      } = await loadBookingsBaseDataGuarded(bffClient, {
+        eventsEnabled,
+        crmEnabled,
+        catalogEnabled,
+        isAdmin,
+      });
 
       setCalendars(cals);
       setClients(clientsData);
@@ -210,7 +196,7 @@ export function BookingsView({
   }, [loadBookings]);
 
   const loadAvailability = useCallback(async () => {
-    if (!selectedCalendarId || calendarPeriod === 'month') {
+    if (!eventsEnabled || !selectedCalendarId || calendarPeriod === 'month') {
       setAvailableSlots([]);
       setAvailLoading(false);
       return;
@@ -218,19 +204,22 @@ export function BookingsView({
     setAvailLoading(true);
     try {
       const range = getCalendarVisibleRange(calendarAnchor, calendarPeriod);
-      const res = await bffClient.getAvailability(selectedCalendarId, {
-        starts_at: range.startIso,
-        ends_at: range.endIso,
-        slot_duration_minutes: slotDuration,
+      const slots = await loadCalendarAvailabilityGuarded(bffClient, {
+        selectedCalendarId,
+        startIso: range.startIso,
+        endIso: range.endIso,
+        slotDurationMinutes: slotDuration,
+        eventsEnabled,
+        isMonthView: false,
       });
-      setAvailableSlots(res.available_slots ?? []);
+      setAvailableSlots(slots);
     } catch (err) {
       setAvailableSlots([]);
       setError(err instanceof Error ? err.message : 'Error consultando disponibilidad');
     } finally {
       setAvailLoading(false);
     }
-  }, [selectedCalendarId, calendarAnchor, calendarPeriod, slotDuration]);
+  }, [eventsEnabled, selectedCalendarId, calendarAnchor, calendarPeriod, slotDuration]);
 
   useEffect(() => {
     void loadAvailability();

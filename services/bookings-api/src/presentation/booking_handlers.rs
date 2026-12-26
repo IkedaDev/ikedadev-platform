@@ -173,6 +173,7 @@ pub async fn patch_booking(
         (status = 200, description = "Booking status transitioned", body = ApiResponse<Booking>),
         (status = 404, description = "Booking not found", body = ApiResponse<serde_json::Value>),
         (status = 409, description = "Invalid state transition", body = ApiResponse<serde_json::Value>),
+        (status = 422, description = "Validation error", body = ApiResponse<serde_json::Value>),
         (status = 401, description = "Unauthorized", body = ApiResponse<serde_json::Value>)
     )
 )]

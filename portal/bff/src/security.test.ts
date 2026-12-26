@@ -6190,3 +6190,26 @@ describe('sessionStore — forceRefreshSession & forceRefreshSessionById dedupli
     assert.equal(getSessionCount(), 0);
   });
 });
+
+describe('[BUG-16] GET /auth/me — 200 OK unauthenticated response', () => {
+  afterEach(() => {
+    clearAllSessionsForTest();
+  });
+
+  it('returns 200 OK with { authenticated: false, user: null } when there is no active session', async () => {
+    const app = new Hono();
+    app.route('/auth', authRoutes);
+
+    const noCookieRes = await app.request('/auth/me');
+    assert.equal(noCookieRes.status, 200);
+    assert.deepEqual(await noCookieRes.json(), { authenticated: false, user: null });
+
+    const invalidCookieRes = await app.request('/auth/me', {
+      headers: { Cookie: `${config.SESSION_COOKIE_NAME}=expired-or-unknown-session` },
+    });
+    assert.equal(invalidCookieRes.status, 200);
+    assert.deepEqual(await invalidCookieRes.json(), { authenticated: false, user: null });
+    const setCookie = invalidCookieRes.headers.get('set-cookie') ?? '';
+    assert.ok(setCookie.includes(`${config.SESSION_COOKIE_NAME}=`));
+  });
+});

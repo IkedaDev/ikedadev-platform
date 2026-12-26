@@ -3,7 +3,11 @@ import { BffApiError, bffClient } from '../../api/bffClient';
 import type { TenantFeatures, TenantUser } from '../../types/api';
 import { Button, Input, Select, useToast } from '../../ui';
 import { UserPermissionsSelector } from './UserPermissionsSelector';
-import { extractGranularScopes, getDefaultScopesForFeatures } from './userScopeConfig';
+import {
+  buildCollaboratorRoles,
+  extractGranularScopes,
+  getDefaultScopesForFeatures,
+} from './userScopeConfig';
 
 export interface UserDrawerFormProps {
   tenantFeatures?: TenantFeatures;
@@ -185,7 +189,9 @@ export function EditUserPermissionsForm({
     e.preventDefault();
     setFormError(null);
     const nextRoles =
-      role === 'tenant:admin' ? ['tenant:admin'] : ['tenant:member', ...selectedScopes];
+      role === 'tenant:admin'
+        ? ['tenant:admin']
+        : buildCollaboratorRoles(selectedScopes, target.roles);
 
     setSaving(true);
     try {

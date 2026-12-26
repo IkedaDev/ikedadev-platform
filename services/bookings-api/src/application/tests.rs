@@ -7,7 +7,10 @@ use crate::domain::models::{Booking, BookingStatus};
 use crate::domain::repositories::{
     BookingRepository, BookingSearchPage, IdempotencyRecord, IdempotentCreateResult,
 };
-use crate::domain::services::BookingItemInput;
+use crate::domain::services::{
+    BookingItemInput, MAX_BOOKING_CANCELLATION_REASON_LEN, MAX_BOOKING_NOTES_LEN,
+    MAX_BOOKING_TIMEZONE_LEN, MAX_ITEM_NAME_SNAPSHOT_LEN, MAX_ITEM_SKU_SNAPSHOT_LEN,
+};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ikeda_core::criteria::Criteria;
@@ -315,4 +318,244 @@ async fn test_optimistic_status_guard_rejects_stale_expected_status() {
         .await
         .unwrap_err();
     assert!(matches!(err, AppError::Conflict(_)));
+}
+
+fn assert_max_length_validation_error(err: AppError, expected_field: &str) {
+    match err {
+        AppError::UnprocessableEntity { errors, .. } => {
+            assert!(
+                errors
+                    .iter()
+                    .any(|e| e.field == expected_field && e.code.as_deref() == Some("max_length")),
+                "Expected max_length validation error for '{expected_field}', got: {errors:?}"
+            );
+        }
+        other => {
+            panic!("Expected AppError::UnprocessableEntity for '{expected_field}', got: {other:?}")
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_create_booking_enforces_max_lengths_and_accepts_exact_boundaries() {
+    let repo = Arc::new(InMemoryBookingRepo::default());
+    let uc = CreateBookingUseCase::new(repo);
+    let tenant_id = Uuid::new_v4();
+
+    // 1. notes > 4_000 (including 120 KB payload)
+    for over_len in [MAX_BOOKING_NOTES_LEN + 1, 120_000] {
+        let mut cmd = sample_create_cmd(Utc::now());
+        cmd.notes = Some("n".repeat(over_len));
+        let err = uc.execute(tenant_id, None, cmd, None).await.unwrap_err();
+        assert_max_length_validation_error(err, "notes");
+    }
+
+    // 2. timezone > 64
+    let mut cmd = sample_create_cmd(Utc::now());
+    cmd.timezone = Some("t".repeat(MAX_BOOKING_TIMEZONE_LEN + 1));
+    let err = uc.execute(tenant_id, None, cmd, None).await.unwrap_err();
+    assert_max_length_validation_error(err, "timezone");
+
+    // 3. items[0].name_snapshot > 255
+    let mut cmd = sample_create_cmd(Utc::now());
+    cmd.items[0].name_snapshot = "a".repeat(MAX_ITEM_NAME_SNAPSHOT_LEN + 1);
+    let err = uc.execute(tenant_id, None, cmd, None).await.unwrap_err();
+    assert_max_length_validation_error(err, "items[0].name_snapshot");
+
+    // 4. items[0].sku_snapshot > 100
+    let mut cmd = sample_create_cmd(Utc::now());
+    cmd.items[0].sku_snapshot = Some("S".repeat(MAX_ITEM_SKU_SNAPSHOT_LEN + 1));
+    let err = uc.execute(tenant_id, None, cmd, None).await.unwrap_err();
+    assert_max_length_validation_error(err, "items[0].sku_snapshot");
+
+    // 5. Exact boundary values (including multi-byte Unicode characters) are accepted
+    let mut boundary_cmd = sample_create_cmd(Utc::now());
+    boundary_cmd.notes = Some("á".repeat(MAX_BOOKING_NOTES_LEN));
+    boundary_cmd.timezone = Some("Z".repeat(MAX_BOOKING_TIMEZONE_LEN));
+    boundary_cmd.items[0].name_snapshot = "é".repeat(MAX_ITEM_NAME_SNAPSHOT_LEN);
+    boundary_cmd.items[0].sku_snapshot = Some("K".repeat(MAX_ITEM_SKU_SNAPSHOT_LEN));
+
+    let created = uc
+        .execute(tenant_id, None, boundary_cmd, None)
+        .await
+        .expect("Exact boundary lengths should succeed on create");
+    assert!(matches!(created, IdempotentCreateResult::Created(_)));
+}
+
+#[tokio::test]
+async fn test_update_booking_enforces_max_lengths_and_accepts_exact_boundaries() {
+    let repo = Arc::new(InMemoryBookingRepo::default());
+    let create_uc = CreateBookingUseCase::new(repo.clone());
+    let update_uc = UpdateBookingUseCase::new(repo);
+    let tenant_id = Uuid::new_v4();
+
+    let created = match create_uc
+        .execute(tenant_id, None, sample_create_cmd(Utc::now()), None)
+        .await
+        .unwrap()
+    {
+        IdempotentCreateResult::Created(b) => b,
+        IdempotentCreateResult::Replayed { .. } => panic!("Expected Created"),
+    };
+
+    // 1. notes > 4_000 (including 120 KB payload)
+    for over_len in [MAX_BOOKING_NOTES_LEN + 1, 120_000] {
+        let err = update_uc
+            .execute(
+                tenant_id,
+                created.id,
+                None,
+                UpdateBookingCommand {
+                    notes: Some("x".repeat(over_len)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_max_length_validation_error(err, "notes");
+    }
+
+    // 2. timezone > 64
+    let err = update_uc
+        .execute(
+            tenant_id,
+            created.id,
+            None,
+            UpdateBookingCommand {
+                timezone: Some("T".repeat(MAX_BOOKING_TIMEZONE_LEN + 1)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_max_length_validation_error(err, "timezone");
+
+    // 3. items[0].name_snapshot > 255
+    let mut bad_name_item = sample_create_cmd(Utc::now()).items.remove(0);
+    bad_name_item.name_snapshot = "N".repeat(MAX_ITEM_NAME_SNAPSHOT_LEN + 1);
+    let err = update_uc
+        .execute(
+            tenant_id,
+            created.id,
+            None,
+            UpdateBookingCommand {
+                items: Some(vec![bad_name_item]),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_max_length_validation_error(err, "items[0].name_snapshot");
+
+    // 4. items[0].sku_snapshot > 100
+    let mut bad_sku_item = sample_create_cmd(Utc::now()).items.remove(0);
+    bad_sku_item.sku_snapshot = Some("S".repeat(MAX_ITEM_SKU_SNAPSHOT_LEN + 1));
+    let err = update_uc
+        .execute(
+            tenant_id,
+            created.id,
+            None,
+            UpdateBookingCommand {
+                items: Some(vec![bad_sku_item]),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_max_length_validation_error(err, "items[0].sku_snapshot");
+
+    // 5. Exact boundary values are accepted
+    let mut boundary_item = sample_create_cmd(Utc::now()).items.remove(0);
+    boundary_item.name_snapshot = "ó".repeat(MAX_ITEM_NAME_SNAPSHOT_LEN);
+    boundary_item.sku_snapshot = Some("S".repeat(MAX_ITEM_SKU_SNAPSHOT_LEN));
+    let updated = update_uc
+        .execute(
+            tenant_id,
+            created.id,
+            None,
+            UpdateBookingCommand {
+                timezone: Some("T".repeat(MAX_BOOKING_TIMEZONE_LEN)),
+                notes: Some("ñ".repeat(MAX_BOOKING_NOTES_LEN)),
+                items: Some(vec![boundary_item]),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("Exact boundary lengths should succeed on update");
+    assert_eq!(updated.timezone.chars().count(), MAX_BOOKING_TIMEZONE_LEN);
+    assert_eq!(
+        updated.notes.as_deref().unwrap().chars().count(),
+        MAX_BOOKING_NOTES_LEN
+    );
+    assert_eq!(
+        updated.items[0].name_snapshot.chars().count(),
+        MAX_ITEM_NAME_SNAPSHOT_LEN
+    );
+    assert_eq!(
+        updated.items[0]
+            .sku_snapshot
+            .as_deref()
+            .unwrap()
+            .chars()
+            .count(),
+        MAX_ITEM_SKU_SNAPSHOT_LEN
+    );
+}
+
+#[tokio::test]
+async fn test_transition_booking_enforces_cancellation_reason_max_length_and_accepts_boundary() {
+    let repo = Arc::new(InMemoryBookingRepo::default());
+    let create_uc = CreateBookingUseCase::new(repo.clone());
+    let transition_uc = TransitionBookingStatusUseCase::new(repo);
+    let tenant_id = Uuid::new_v4();
+
+    let created = match create_uc
+        .execute(tenant_id, None, sample_create_cmd(Utc::now()), None)
+        .await
+        .unwrap()
+    {
+        IdempotentCreateResult::Created(b) => b,
+        IdempotentCreateResult::Replayed { .. } => panic!("Expected Created"),
+    };
+
+    // 1. cancellation_reason > 1_000 -> 422 UnprocessableEntity
+    let err = transition_uc
+        .execute(
+            tenant_id,
+            created.id,
+            None,
+            TransitionBookingStatusCommand {
+                status: BookingStatus::Cancelled,
+                cancellation_reason: Some("r".repeat(MAX_BOOKING_CANCELLATION_REASON_LEN + 1)),
+                metadata: None,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_max_length_validation_error(err, "cancellation_reason");
+
+    // 2. Exact boundary (1_000 Unicode chars) -> accepted
+    let cancelled = transition_uc
+        .execute(
+            tenant_id,
+            created.id,
+            None,
+            TransitionBookingStatusCommand {
+                status: BookingStatus::Cancelled,
+                cancellation_reason: Some("ú".repeat(MAX_BOOKING_CANCELLATION_REASON_LEN)),
+                metadata: None,
+            },
+        )
+        .await
+        .expect("Exact boundary cancellation_reason should succeed");
+    assert_eq!(cancelled.status, BookingStatus::Cancelled);
+    assert_eq!(
+        cancelled
+            .cancellation_reason
+            .as_deref()
+            .unwrap()
+            .chars()
+            .count(),
+        MAX_BOOKING_CANCELLATION_REASON_LEN
+    );
 }
