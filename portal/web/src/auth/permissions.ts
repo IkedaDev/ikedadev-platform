@@ -191,14 +191,16 @@ export function can(user: AuthUser | null | undefined, permission: Permission): 
       return admin || hasAny(set, ['customer_auth:write', 'customer_auth:read']);
 
     case 'crm:read':
-      return admin || hasAny(set, ['crm:write', 'crm:read', 'tenant:member', 'staff']);
+      return admin || hasAny(set, ['crm:write', 'crm:read']);
 
     case 'catalog:read':
-      return admin || hasAny(set, ['catalog:write', 'catalog:read', 'tenant:member', 'staff']);
+      return admin || hasAny(set, ['catalog:write', 'catalog:read']);
 
     case 'events:read':
+      return admin || hasAny(set, ['events:write', 'events:read']);
+
     case 'bookings:read':
-      return true;
+      return admin || hasAny(set, ['bookings:write', 'bookings:read']);
 
     case 'crm:write':
       return admin || hasAny(set, ['crm:write']);

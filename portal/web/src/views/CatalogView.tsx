@@ -107,10 +107,12 @@ function CategoryDrawerForm({
   const [name, setName] = useState(initialCategory?.name ?? '');
   const [description, setDescription] = useState(initialCategory?.description ?? '');
   const [saving, setSaving] = useState(false);
+  const submittingRef = useRef(false);
   const [formError, setFormError] = useState<string | null>(null);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current || saving) return;
     setFormError(null);
     const trimmedName = name.trim();
     if (!trimmedName) {
@@ -120,6 +122,7 @@ function CategoryDrawerForm({
 
     const generatedSlug = slugify(trimmedName) || `categoria-${Date.now()}`;
 
+    submittingRef.current = true;
     setSaving(true);
     try {
       if (initialCategory) {
@@ -146,6 +149,7 @@ function CategoryDrawerForm({
         toast.error(msg);
       }
     } finally {
+      submittingRef.current = false;
       setSaving(false);
     }
   };

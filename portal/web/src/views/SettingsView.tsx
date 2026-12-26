@@ -286,9 +286,11 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
     }
   };
 
+  const submittingRef = useRef(false);
+
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
-    if (!canEditSettings) return;
+    if (!canEditSettings || submittingRef.current || saving) return;
 
     if (!HEX_REGEX.test(branding.primaryColor) || !HEX_REGEX.test(branding.accentColor)) {
       toast.error('Los colores deben tener un código hexadecimal válido (ej: #059669).');
@@ -302,6 +304,7 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
       return;
     }
 
+    submittingRef.current = true;
     setSaving(true);
     try {
       const updated = await updateSettings({
@@ -330,6 +333,7 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
         toast.error(err instanceof Error ? err.message : 'Error guardando los ajustes.');
       }
     } finally {
+      submittingRef.current = false;
       setSaving(false);
     }
   };
@@ -611,7 +615,7 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
                 value={locale.currency}
                 onChange={(e) => {
                   setLocale((prev) => ({ ...prev, currency: e.target.value }));
-                  onDirtyChange?.(true);
+                  markDirty(true);
                 }}
                 disabled={!canEditSettings}
               >
@@ -627,7 +631,7 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
                 value={locale.timezone}
                 onChange={(e) => {
                   setLocale((prev) => ({ ...prev, timezone: e.target.value }));
-                  onDirtyChange?.(true);
+                  markDirty(true);
                 }}
                 disabled={!canEditSettings}
               >
@@ -643,7 +647,7 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
                 value="es"
                 onChange={(e) => {
                   setLocale((prev) => ({ ...prev, language: e.target.value }));
-                  onDirtyChange?.(true);
+                  markDirty(true);
                 }}
                 disabled={!canEditSettings}
               >

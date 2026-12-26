@@ -138,8 +138,11 @@ function ConnectSiteDrawerForm({
     [writableModules, selectedEventsByModule],
   );
 
+  const submittingRef = useRef(false);
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current || saving) return;
     setFormError(null);
     if (!name.trim() || !targetUrl.trim()) {
       setFormError('Completa el nombre y la URL HTTPS del Deploy Hook.');
@@ -155,6 +158,7 @@ function ConnectSiteDrawerForm({
       ? Math.min(60, Math.max(1, Math.round(parsedMins)))
       : 5;
 
+    submittingRef.current = true;
     setSaving(true);
     try {
       const res = await bffClient.syncPublishHooks({
@@ -193,6 +197,7 @@ function ConnectSiteDrawerForm({
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'No se pudo sincronizar el Deploy Hook.');
     } finally {
+      submittingRef.current = false;
       setSaving(false);
     }
   };

@@ -166,6 +166,31 @@ impl CreateBookingUseCase {
         let booking_code = generate_booking_code(now, booking_id);
         let items = build_booking_items(tenant_id, booking_id, &cmd.items, &totals.line_items, now);
 
+        if let Some(ref notes) = cmd.notes {
+            if notes.contains('\0') {
+                return Err(AppError::BadRequest(
+                    "Booking 'notes' cannot contain NUL characters".to_string(),
+                ));
+            }
+        }
+        if timezone.contains('\0') {
+            return Err(AppError::BadRequest(
+                "Booking 'timezone' cannot contain NUL characters".to_string(),
+            ));
+        }
+        for item in &cmd.items {
+            if item.name_snapshot.contains('\0')
+                || item
+                    .sku_snapshot
+                    .as_deref()
+                    .is_some_and(|s| s.contains('\0'))
+            {
+                return Err(AppError::BadRequest(
+                    "Booking item text fields cannot contain NUL characters".to_string(),
+                ));
+            }
+        }
+
         let booking = Booking {
             id: booking_id,
             tenant_id,
@@ -284,11 +309,21 @@ impl UpdateBookingUseCase {
 
         if let Some(tz) = cmd.timezone {
             let trimmed = tz.trim();
+            if trimmed.contains('\0') {
+                return Err(AppError::BadRequest(
+                    "Booking 'timezone' cannot contain NUL characters".to_string(),
+                ));
+            }
             if !trimmed.is_empty() {
                 booking.timezone = trimmed.to_string();
             }
         }
         if let Some(notes) = cmd.notes {
+            if notes.contains('\0') {
+                return Err(AppError::BadRequest(
+                    "Booking 'notes' cannot contain NUL characters".to_string(),
+                ));
+            }
             booking.notes = Some(notes);
         }
         if let Some(metadata) = cmd.metadata {

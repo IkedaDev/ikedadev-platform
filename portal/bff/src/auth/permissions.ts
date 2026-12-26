@@ -110,12 +110,16 @@ export function canWriteEvents(roles: string[] | undefined): boolean {
   return isTenantAdmin(roles) || hasAnyRole(roles, ['events:write']);
 }
 
+export function canReadEvents(roles: string[] | undefined): boolean {
+  return canWriteEvents(roles) || hasAnyRole(roles, ['events:read']);
+}
+
 export function canWriteCrm(roles: string[] | undefined): boolean {
   return isTenantAdmin(roles) || hasAnyRole(roles, ['crm:write']);
 }
 
 export function canReadCrm(roles: string[] | undefined): boolean {
-  return canWriteCrm(roles) || hasAnyRole(roles, ['crm:read', 'tenant:member', 'staff']);
+  return canWriteCrm(roles) || hasAnyRole(roles, ['crm:read']);
 }
 
 export function canWriteCatalog(roles: string[] | undefined): boolean {
@@ -123,7 +127,7 @@ export function canWriteCatalog(roles: string[] | undefined): boolean {
 }
 
 export function canReadCatalog(roles: string[] | undefined): boolean {
-  return canWriteCatalog(roles) || hasAnyRole(roles, ['catalog:read', 'tenant:member', 'staff']);
+  return canWriteCatalog(roles) || hasAnyRole(roles, ['catalog:read']);
 }
 
 export function canManageCatalogWebhooks(roles: string[] | undefined): boolean {
@@ -136,6 +140,10 @@ export function canReadCatalogWebhooks(roles: string[] | undefined): boolean {
 
 export function canWriteBookings(roles: string[] | undefined): boolean {
   return isTenantAdmin(roles) || hasAnyRole(roles, ['bookings:write']);
+}
+
+export function canReadBookings(roles: string[] | undefined): boolean {
+  return canWriteBookings(roles) || hasAnyRole(roles, ['bookings:read']);
 }
 
 export function canManageBillingGateways(roles: string[] | undefined): boolean {

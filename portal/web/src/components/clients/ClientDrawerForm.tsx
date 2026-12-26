@@ -1,5 +1,5 @@
 import { Check, X } from 'lucide-react';
-import { useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useRef, useState, type FormEvent } from 'react';
 import { BffApiError, bffClient } from '../../api/bffClient';
 import type { Client, ClientCustomField, ClientTag } from '../../types/api';
 import { Button, Input, Select, StatusBadge, Textarea, useToast } from '../../ui';
@@ -126,8 +126,11 @@ export function ClientDrawerForm({
     );
   };
 
+  const submittingRef = useRef(false);
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current || saving) return;
     setFormError(null);
 
     if (!form.full_name.trim()) {
@@ -162,6 +165,7 @@ export function ClientDrawerForm({
       }
     }
 
+    submittingRef.current = true;
     setSaving(true);
     try {
       const payload = {
@@ -192,6 +196,7 @@ export function ClientDrawerForm({
         toast.error(msg);
       }
     } finally {
+      submittingRef.current = false;
       setSaving(false);
     }
   };

@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { canWriteCatalog, forbiddenResponse } from '../../auth/permissions.js';
+import { canReadCatalog, canWriteCatalog, forbiddenResponse } from '../../auth/permissions.js';
 import { catalogClient } from '../../clients/catalogClient.js';
 import { telemetryClient } from '../../clients/telemetryClient.js';
 import { getAuthRequestContext as getCtx } from '../../middleware/auth.js';
@@ -11,6 +11,9 @@ export const categoriesRoutes = new Hono();
 // GET /api/categories
 categoriesRoutes.get('/', async (c) => {
   const ctx = getCtx(c);
+  if (!canReadCatalog(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para consultar categorías del catálogo.');
+  }
   const categories = await catalogClient.listCategories(ctx);
   return c.json({ success: true, data: categories });
 });

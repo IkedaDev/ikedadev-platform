@@ -127,15 +127,39 @@ export function customerActorForbiddenResponse(c: Context) {
 export async function requireAuth(c: Context, next: Next) {
   const headerAuth = c.req.header('Authorization');
   if (headerAuth?.startsWith('Bearer ')) {
-    const claims = decodeJwtPayload(headerAuth.slice('Bearer '.length).trim());
+    const rawToken = headerAuth.slice('Bearer '.length).trim();
+    const segments = rawToken.split('.');
+    const base64UrlRegex = /^[A-Za-z0-9_-]+$/;
+    if (
+      segments.length !== 3 ||
+      !segments.every((seg) => seg.length > 0 && base64UrlRegex.test(seg))
+    ) {
+      return c.json(
+        {
+          success: false,
+          code: 'UNAUTHENTICATED',
+          message: 'Token Bearer con formato inválido.',
+        },
+        401,
+      );
+    }
+    const claims = decodeJwtPayload(rawToken);
+    if (typeof claims.sub !== 'string' || claims.sub.trim().length === 0) {
+      return c.json(
+        {
+          success: false,
+          code: 'UNAUTHENTICATED',
+          message: 'Token Bearer inválido o sin identificador de sujeto.',
+        },
+        401,
+      );
+    }
     if (extractActorTypeFromClaims(claims) === 'customer') {
       return customerActorForbiddenResponse(c);
     }
     c.set('authorization', headerAuth);
     c.set('authMethod', 'bearer');
-    if (typeof claims.sub === 'string' && claims.sub) {
-      c.set('actorId', claims.sub);
-    }
+    c.set('actorId', claims.sub);
     if (typeof claims.tenant_id === 'string' && claims.tenant_id) {
       c.set('tenantId', claims.tenant_id);
     }

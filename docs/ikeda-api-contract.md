@@ -240,7 +240,7 @@ Solo **3 endpoints** implementan `ETag` (SHA-256 truncado a 24 hex entre comilla
 ---
 
 ### 4.2 `crm-api` (`:8081` | `/crm`)
-Scopes: `crm_read` = `crm:read|write|tenant:admin|platform:admin|tenant:member|staff`; `crm_write` = `crm:write|tenant:admin|platform:admin`; `admin` = `tenant:admin|platform:admin`.
+Scopes: `crm_read` = `crm:read|write|tenant:admin|platform:admin`; `crm_write` = `crm:write|tenant:admin|platform:admin`; `admin` = `tenant:admin|platform:admin`.
 
 | Método y Ruta | Scope | Request | Response (`2xx`) |
 | :--- | :--- | :--- | :--- |
@@ -269,7 +269,7 @@ Scopes: `crm_read` = `crm:read|write|tenant:admin|platform:admin|tenant:member|s
 ---
 
 ### 4.3 `catalog-api` (`:8083` | `/catalog`)
-Scopes: `cat_read` = `catalog:read|write|tenant:admin|platform:admin|tenant:member|staff`; `cat_write` = `catalog:write|tenant:admin|platform:admin`; `cat_wh_read` = `catalog:webhooks:read|write|tenant:admin|platform:admin`; `cat_wh_write` = `catalog:webhooks:write|tenant:admin|platform:admin`.
+Scopes: `cat_read` = `catalog:read|write|tenant:admin|platform:admin`; `cat_write` = `catalog:write|tenant:admin|platform:admin`; `cat_wh_read` = `catalog:webhooks:read|write|tenant:admin|platform:admin`; `cat_wh_write` = `catalog:webhooks:write|tenant:admin|platform:admin`.
 
 | Método y Ruta | Scope | Request | Response (`2xx`) |
 | :--- | :--- | :--- | :--- |
@@ -314,7 +314,7 @@ Scopes: `cat_read` = `catalog:read|write|tenant:admin|platform:admin|tenant:memb
 ---
 
 ### 4.4 `events-api` (`:8080` | `/events`)
-Scopes: `ev_read` = `events:read|write|tenant:admin|platform:admin|tenant:member|staff`; `ev_write` = `events:write|tenant:admin|platform:admin`.
+Scopes: `ev_read` = `events:read|write|tenant:admin|platform:admin`; `ev_write` = `events:write|tenant:admin|platform:admin`.
 
 | Método y Ruta | Scope | Request / Query / Headers | Response (`2xx`) |
 | :--- | :--- | :--- | :--- |
@@ -349,7 +349,7 @@ Scopes: `ev_read` = `events:read|write|tenant:admin|platform:admin|tenant:member
 ---
 
 ### 4.5 `bookings-api` (`:8084` | `/bookings`)
-Scopes: `bk_read` = `bookings:read|write|tenant:admin|platform:admin|tenant:member|staff`; `bk_write` = `bookings:write|tenant:admin|platform:admin`.
+Scopes: `bk_read` = `bookings:read|write|tenant:admin|platform:admin`; `bk_write` = `bookings:write|tenant:admin|platform:admin`.
 
 | Método y Ruta | Scope | Request / Headers | Response (`2xx`) |
 | :--- | :--- | :--- | :--- |

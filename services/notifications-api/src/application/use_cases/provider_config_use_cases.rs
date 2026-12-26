@@ -217,9 +217,7 @@ pub async fn upsert_email_provider_config(
                 SmtpTlsMode::Tls => 465,
                 SmtpTlsMode::None => 1025,
             });
-            if !allow_insecure_smtp {
-                ikeda_core::webhooks::validate_host_dns_not_blocked(&smtp_host, smtp_port).await?;
-            }
+            validate_smtp_host_ssrf(&smtp_host, smtp_port, allow_insecure_smtp).await?;
             EmailProviderPublicSettings {
                 smtp_host: Some(smtp_host),
                 smtp_port: Some(smtp_port),
@@ -399,4 +397,115 @@ pub async fn resolve_active_provider(
     Err(AppError::BadRequest(
         "No active email provider is configured for this scope".to_string(),
     ))
+}
+
+const DEFAULT_SMTP_ALLOWED_PRIVATE_HOSTS: &str =
+    "localhost,127.0.0.1,::1,mailpit,ikeda-mailpit,ikeda-qa-mailpit";
+
+fn is_cloud_metadata_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_link_local(), // 169.254.0.0/16
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return v4.is_link_local();
+            }
+            (v6.segments()[0] & 0xffc0) == 0xfe80 // fe80::/10
+        }
+    }
+}
+
+/// Validates an SMTP host against SSRF rules.
+///
+/// - Always blocks cloud metadata hostnames (`metadata`, `metadata.google.internal`) and
+///   link-local/metadata IP ranges (`169.254.0.0/16`, `fe80::/10`), even when
+///   `allow_insecure_smtp` is enabled for local/staging Mailpit.
+/// - When `allow_insecure_smtp` is `true`, private hosts are permitted **only** if explicitly
+///   listed in `SMTP_ALLOWED_PRIVATE_HOSTS` (default: `localhost,127.0.0.1,::1,mailpit,ikeda-mailpit,ikeda-qa-mailpit`).
+/// - All other hosts undergo full `validate_host_dns_not_blocked` DNS/IP SSRF validation.
+pub(crate) async fn validate_smtp_host_ssrf(
+    host: &str,
+    port: u16,
+    allow_insecure_smtp: bool,
+) -> Result<(), AppError> {
+    let trimmed = host.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::BadRequest(
+            "smtp_host must not be empty".to_string(),
+        ));
+    }
+
+    let lower = trimmed.trim_end_matches('.').to_ascii_lowercase();
+    let unbracketed = lower
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(&lower);
+
+    if unbracketed == "metadata" || unbracketed == "metadata.google.internal" {
+        return Err(AppError::BadRequest(format!(
+            "SSRF protection blocked cloud metadata host: '{host}'"
+        )));
+    }
+
+    if let Ok(ip) = unbracketed.parse::<std::net::IpAddr>() {
+        if is_cloud_metadata_ip(ip) {
+            return Err(AppError::BadRequest(format!(
+                "SSRF protection blocked link-local/metadata IP address: '{ip}'"
+            )));
+        }
+    }
+
+    if allow_insecure_smtp {
+        let raw_allowlist = std::env::var("SMTP_ALLOWED_PRIVATE_HOSTS")
+            .unwrap_or_else(|_| DEFAULT_SMTP_ALLOWED_PRIVATE_HOSTS.to_string());
+        let allowed = raw_allowlist
+            .split(',')
+            .map(|entry| entry.trim().trim_end_matches('.').to_ascii_lowercase())
+            .filter(|entry| !entry.is_empty())
+            .any(|entry| {
+                let entry_unbracketed = entry
+                    .strip_prefix('[')
+                    .and_then(|s| s.strip_suffix(']'))
+                    .unwrap_or(&entry);
+                entry_unbracketed == unbracketed
+            });
+        if allowed {
+            return Ok(());
+        }
+    }
+
+    ikeda_core::webhooks::validate_host_dns_not_blocked(trimmed, port).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod ssrf_tests {
+    use super::validate_smtp_host_ssrf;
+
+    #[tokio::test]
+    async fn blocks_cloud_metadata_and_unlisted_private_ips_even_when_insecure_smtp_enabled() {
+        // Regression [BUG-12]: ALLOW_INSECURE_SMTP=true must still block metadata & non-allowlisted private IPs.
+        assert!(validate_smtp_host_ssrf("169.254.169.254", 587, true)
+            .await
+            .is_err());
+        assert!(
+            validate_smtp_host_ssrf("metadata.google.internal", 587, true)
+                .await
+                .is_err()
+        );
+        assert!(validate_smtp_host_ssrf("fe80::1", 587, true).await.is_err());
+        assert!(validate_smtp_host_ssrf("10.0.0.1", 587, true)
+            .await
+            .is_err());
+        assert!(validate_smtp_host_ssrf("192.168.1.1", 587, true)
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn allows_default_dev_smtp_hosts_when_insecure_smtp_enabled() {
+        assert!(validate_smtp_host_ssrf("localhost", 1025, true)
+            .await
+            .is_ok());
+        assert!(validate_smtp_host_ssrf("mailpit", 1025, true).await.is_ok());
+    }
 }

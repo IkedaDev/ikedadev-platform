@@ -35,8 +35,6 @@ pub(crate) fn require_crm_read(ctx: &TenantContext) -> Result<(), AppError> {
         || ctx.has_scope("crm:write")
         || ctx.has_scope("tenant:admin")
         || ctx.has_scope("platform:admin")
-        || ctx.has_scope("tenant:member")
-        || ctx.has_scope("staff")
     {
         Ok(())
     } else {

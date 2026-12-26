@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { canWriteEvents, forbiddenResponse } from '../auth/permissions.js';
+import { canReadEvents, canWriteEvents, forbiddenResponse } from '../auth/permissions.js';
 import { eventsClient } from '../clients/eventsClient.js';
 import { getAuthRequestContext as getCtx } from '../middleware/auth.js';
 
@@ -42,6 +42,9 @@ export const eventsRoutes = new Hono();
 // GET /api/events?calendar_id=...&starts_at=...&ends_at=...
 eventsRoutes.get('/', async (c) => {
   const ctx = getCtx(c);
+  if (!canReadEvents(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para consultar eventos del calendario.');
+  }
   const calendarId = c.req.query('calendar_id') || c.req.query('calendarId') || '';
   const startsAt = c.req.query('starts_at') || c.req.query('start') || '';
   const endsAt = c.req.query('ends_at') || c.req.query('end') || '';
@@ -68,6 +71,9 @@ eventsRoutes.get('/', async (c) => {
 // GET /api/events/:id
 eventsRoutes.get('/:id', async (c) => {
   const ctx = getCtx(c);
+  if (!canReadEvents(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para consultar eventos del calendario.');
+  }
   const id = c.req.param('id');
   if (!UUID_REGEX.test(id)) {
     return c.json(

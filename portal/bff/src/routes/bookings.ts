@@ -1,6 +1,7 @@
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import {
+  canReadBookings,
   canWriteBilling,
   canWriteBookings,
   canWriteEvents,
@@ -221,6 +222,9 @@ export const bookingsRoutes = new Hono();
 // GET /api/bookings?start=...&end=...&calendarId=...&status=...
 bookingsRoutes.get('/', async (c) => {
   const ctx = getRequestContext(c);
+  if (!canReadBookings(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para consultar reservas.');
+  }
   const now = new Date();
   const defaultStart = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
   const defaultEnd = new Date(now.getTime() + 60 * 24 * 60 * 60 * 1000).toISOString();
@@ -341,7 +345,7 @@ bookingsRoutes.post('/', async (c) => {
       ends_at: endDate.toISOString(),
       timezone: calendar.timezone || 'UTC',
       status: 'CONFIRMED',
-      external_resource_id: client.id,
+      ...(idempotencyKey ? { external_resource_id: `bff-booking:${idempotencyKey}` } : {}),
       metadata: {
         source: 'tenant-portal-bff',
         client_id: client.id,

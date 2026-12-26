@@ -87,6 +87,9 @@ const ALLOWED_API_KEY_SCOPES = new Set<string>([
   // Identity
   'identity:read',
   'identity:write',
+  // Customer Auth (B2C)
+  'customer_auth:read',
+  'customer_auth:write',
 ]);
 
 function isPrivilegedApiKeyScope(scope: string): boolean {
@@ -115,20 +118,20 @@ function validateUserRolesPayload(
   for (const raw of rawRoles) {
     const trimmed = raw.trim();
     const lower = trimmed.toLowerCase();
-    if (!trimmed || !SCOPE_IDENTIFIER_REGEX.test(trimmed)) {
-      return {
-        ok: false,
-        status: 400,
-        code: 'INVALID_ROLE',
-        message: `Identificador de rol o permiso inválido: "${raw}".`,
-      };
-    }
     if (trimmed === '*') {
       return {
         ok: false,
         status: 403,
         code: 'PRIVILEGE_ESCALATION_FORBIDDEN',
         message: 'No está permitido asignar el comodín "*" a una cuenta de usuario.',
+      };
+    }
+    if (!trimmed || !SCOPE_IDENTIFIER_REGEX.test(trimmed)) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_ROLE',
+        message: `Identificador de rol o permiso inválido: "${raw}".`,
       };
     }
     if (lower === 'platform:admin') {

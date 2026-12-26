@@ -2161,7 +2161,7 @@ describe('CRM Custom Fields RBAC & Client Bookings Summary', () => {
           email: 'staff@nutri.cl',
           full_name: 'Staff',
           tenant_id: TENANT_A_ID,
-          roles: ['tenant:member'],
+          roles: ['tenant:member', 'crm:read', 'bookings:read', 'events:read'],
         },
       });
 

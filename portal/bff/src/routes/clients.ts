@@ -1,7 +1,9 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import {
+  canReadBookings,
   canReadCrm,
+  canReadEvents,
   canWriteCrm,
   forbiddenResponse,
   hasFeature,
@@ -121,6 +123,9 @@ export const clientsRoutes = new Hono();
 // GET /api/clients/custom-fields
 clientsRoutes.get('/custom-fields', async (c) => {
   const ctx = getCtx(c);
+  if (!canReadCrm(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para consultar campos personalizados.');
+  }
   const items = await crmClient.listCustomFields(ctx);
   return c.json({ success: true, data: items });
 });
@@ -219,6 +224,9 @@ clientsRoutes.delete('/custom-fields/:id', async (c) => {
 // GET /api/clients/tags
 clientsRoutes.get('/tags', async (c) => {
   const ctx = getCtx(c);
+  if (!canReadCrm(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para consultar etiquetas de clientes.');
+  }
   const items = await crmClient.listTags(ctx);
   return c.json({ success: true, data: items });
 });
@@ -449,6 +457,9 @@ clientsRoutes.get('/export', async (c) => {
 // GET /api/clients/:id/bookings — Compact booking summary & upcoming/recent list for Client360Drawer
 clientsRoutes.get('/:id/bookings', async (c) => {
   const ctx = getCtx(c);
+  if (!canReadCrm(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permisos para consultar clientes.');
+  }
   const id = c.req.param('id');
   if (!UUID_REGEX.test(id)) {
     return c.json(
@@ -461,7 +472,7 @@ clientsRoutes.get('/:id/bookings', async (c) => {
     );
   }
 
-  if (!hasFeature(ctx.features, 'bookings')) {
+  if (!hasFeature(ctx.features, 'bookings') || !canReadBookings(ctx.roles)) {
     return c.json({
       success: true,
       data: {
@@ -483,7 +494,7 @@ clientsRoutes.get('/:id/bookings', async (c) => {
       },
       ctx,
     ),
-    hasFeature(ctx.features, 'events')
+    hasFeature(ctx.features, 'events') && canReadEvents(ctx.roles)
       ? eventsClient.listCalendars(ctx).catch((): Calendar[] => [])
       : Promise.resolve([] as Calendar[]),
   ]);

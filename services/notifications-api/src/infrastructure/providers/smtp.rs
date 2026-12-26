@@ -75,9 +75,12 @@ impl EmailProviderPort for SmtpEmailProvider {
         };
         let port = provider_cfg.config_public.smtp_port.unwrap_or(default_port);
 
-        if !self.allow_insecure_smtp {
-            ikeda_core::webhooks::validate_host_dns_not_blocked(host, port).await?;
-        }
+        crate::application::use_cases::provider_config_use_cases::validate_smtp_host_ssrf(
+            host,
+            port,
+            self.allow_insecure_smtp,
+        )
+        .await?;
 
         let mut builder = Message::builder()
             .from(parse_mailbox(

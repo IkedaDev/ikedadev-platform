@@ -40,8 +40,6 @@ fn require_bookings_read(ctx: &TenantContext) -> Result<(), AppError> {
         || ctx.has_scope("bookings:write")
         || ctx.has_scope("tenant:admin")
         || ctx.has_scope("platform:admin")
-        || ctx.has_scope("tenant:member")
-        || ctx.has_scope("staff")
     {
         Ok(())
     } else {
@@ -238,4 +236,25 @@ pub async fn search_bookings(
     let uc = SearchBookingsUseCase::new(state.booking_repo.clone());
     let response = uc.execute(tenant.tenant_id, criteria).await?;
     Ok(Json(response))
+}
+
+#[cfg(test)]
+mod rbac_tests {
+    use super::require_bookings_read;
+    use ikeda_core::tenant::TenantContext;
+    use uuid::Uuid;
+
+    fn ctx_with(scopes: &[&str]) -> TenantContext {
+        TenantContext::new(Uuid::now_v7())
+            .with_scopes(scopes.iter().map(|s| (*s).to_string()).collect())
+    }
+
+    #[test]
+    fn strict_bookings_read_denies_plain_tenant_member_and_implies_read_from_write() {
+        // Regression [BUG-03]
+        assert!(require_bookings_read(&ctx_with(&["tenant:member", "offers:write"])).is_err());
+        assert!(require_bookings_read(&ctx_with(&["tenant:member", "bookings:read"])).is_ok());
+        assert!(require_bookings_read(&ctx_with(&["tenant:member", "bookings:write"])).is_ok());
+        assert!(require_bookings_read(&ctx_with(&["tenant:admin"])).is_ok());
+    }
 }

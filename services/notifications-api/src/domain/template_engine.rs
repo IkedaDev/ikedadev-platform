@@ -60,7 +60,7 @@ fn protect_href_placeholders(html: &str, sentinel_host: &str) -> (String, Vec<(S
     while i < len {
         // Look for ASCII case-insensitive `href` preceded by whitespace or `<`
         if i + 4 <= len
-            && html[i..i + 4].eq_ignore_ascii_case("href")
+            && bytes[i..i + 4].eq_ignore_ascii_case(b"href")
             && (i == 0
                 || bytes[i - 1].is_ascii_whitespace()
                 || bytes[i - 1] == b'<'
@@ -387,5 +387,24 @@ mod tests {
         assert!(vars.contains("reset_url"));
         assert!(vars.contains("expires_in_minutes"));
         assert_eq!(vars.len(), 3);
+    }
+
+    #[test]
+    fn sanitizes_spanish_utf8_and_emojis_at_all_byte_offsets_before_href() {
+        // Regression [BUG-02]: slicing `html[i..i+4]` panicked when `i+4` fell inside a multibyte char.
+        for pad in ["", "a", "ab", "abc"] {
+            let raw = format!(
+                r#"<div><p>{pad}Tu código de acceso para {{{{tenant_name}}}} es: <strong>{{{{otp_code}}}}</strong> ¡ÁÉÍÓÚñ¿ 🔐</p><a href="{{{{reset_url}}}}">Restablecer contraseña</a></div>"#
+            );
+            let clean = sanitize_email_html(&raw);
+            assert!(
+                clean.contains("código"),
+                "Expected UTF-8 Spanish text preserved for pad='{pad}', got: {clean}"
+            );
+            assert!(
+                clean.contains(r#"href="{{reset_url}}""#),
+                "Expected placeholder href preserved for pad='{pad}', got: {clean}"
+            );
+        }
     }
 }

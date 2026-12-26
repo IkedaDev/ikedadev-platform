@@ -42,10 +42,21 @@ impl SqlxEventRepository {
             .map_err(|e| AppError::DatabaseError(format!("Idempotency lookup failed: {e}")))?;
 
             if let Some(row) = existing {
+                let existing_event = row.into_event()?;
+                if existing_event.time_range.starts_at != event.time_range.starts_at
+                    || existing_event.time_range.ends_at != event.time_range.ends_at
+                    || existing_event.rrule != event.rrule
+                    || existing_event.title != event.title
+                {
+                    return Err(AppError::Conflict(
+                        "Idempotency key or external_resource_id already used with a different event payload"
+                            .to_string(),
+                    ));
+                }
                 tx.commit().await.map_err(|e| {
                     AppError::DatabaseError(format!("Transaction commit failed: {e}"))
                 })?;
-                return row.into_event();
+                return Ok(existing_event);
             }
         }
 

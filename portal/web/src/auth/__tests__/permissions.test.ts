@@ -3,6 +3,11 @@ import { describe, it } from 'node:test';
 import { mergeSettings } from '../../context/themeSettings';
 import type { AuthUser, BffHealth } from '../../types/api';
 import { can, canAccessSection, canViewAsUser, resolveEffectiveFeatures } from '../permissions';
+import {
+  getDefaultScopesForFeatures,
+  getReadOnlyScopesForFeatures,
+  toggleUserScope,
+} from '../../components/identity/userScopeConfig';
 
 describe('canViewAsUser — UI authorization matrix for Read-Only View-As', () => {
   const platformAdmin = { id: 'u-plat-1', roles: ['platform:admin', 'tenant:admin'] };
@@ -176,5 +181,77 @@ describe('customer_auth visibility — ThemeProvider mergeSettings & canAccessSe
     assert.equal(canAccessSection(platformAdminOnDemo, 'customer-auth', disabledSettings.features, healthyLite), false);
     assert.equal(canAccessSection(tenantAdminUser, 'customer-auth', disabledSettings.features, healthyLite), false);
     assert.equal(canAccessSection(staffWithRead, 'customer-auth', disabledSettings.features, healthyLite), false);
+  });
+});
+
+describe('[QA-REG] [BUG-03] Strict RBAC for tenant:member & collaborator scope presets', () => {
+  const allFeatures = mergeSettings({
+    features: {
+      crm: true,
+      catalog: true,
+      events: true,
+      bookings: true,
+      blog: true,
+      site_sections: true,
+      gallery: true,
+      media: true,
+      telemetry: true,
+    },
+  }).features;
+
+  it('denies implicit crm/catalog/events/bookings read for tenant:member without explicit scopes', () => {
+    const contentEditor: AuthUser = {
+      id: 'u-content-1',
+      email: 'editor@kropy.cl',
+      name: 'Editor',
+      tenant_id: 'a1b2c3d4-0001-4000-8000-000000000001',
+      roles: ['tenant:member', 'content:blog:write', 'media:read'],
+    };
+
+    assert.equal(can(contentEditor, 'crm:read'), false);
+    assert.equal(can(contentEditor, 'catalog:read'), false);
+    assert.equal(can(contentEditor, 'events:read'), false);
+    assert.equal(can(contentEditor, 'bookings:read'), false);
+    assert.equal(canAccessSection(contentEditor, 'clients', allFeatures), false);
+    assert.equal(canAccessSection(contentEditor, 'catalog', allFeatures), false);
+    assert.equal(canAccessSection(contentEditor, 'bookings', allFeatures), false);
+  });
+
+  it('implies <domain>:read whenever <domain>:write is granted', () => {
+    const writer: AuthUser = {
+      id: 'u-writer-1',
+      email: 'writer@kropy.cl',
+      name: 'Writer',
+      tenant_id: 'a1b2c3d4-0001-4000-8000-000000000001',
+      roles: ['tenant:member', 'crm:write', 'catalog:write', 'events:write', 'bookings:write'],
+    };
+
+    assert.equal(can(writer, 'crm:read'), true);
+    assert.equal(can(writer, 'catalog:read'), true);
+    assert.equal(can(writer, 'events:read'), true);
+    assert.equal(can(writer, 'bookings:read'), true);
+  });
+
+  it('keeps collaborator presets and toggleUserScope coherent (bookings:write enables crm:read & catalog:read)', () => {
+    const operational = getDefaultScopesForFeatures(allFeatures);
+    assert.ok(operational.includes('crm:read'));
+    assert.ok(operational.includes('catalog:read'));
+    assert.ok(operational.includes('bookings:write'));
+    assert.ok(operational.includes('events:write'));
+
+    const readOnly = getReadOnlyScopesForFeatures(allFeatures);
+    assert.ok(readOnly.includes('crm:read'));
+    assert.ok(readOnly.includes('catalog:read'));
+    assert.ok(readOnly.includes('bookings:read'));
+    assert.ok(readOnly.includes('events:read'));
+    assert.equal(readOnly.includes('crm:write'), false);
+
+    const toggled = toggleUserScope([], 'bookings:write');
+    assert.ok(toggled.includes('bookings:write'));
+    assert.ok(toggled.includes('bookings:read'));
+    assert.ok(toggled.includes('events:write'));
+    assert.ok(toggled.includes('events:read'));
+    assert.ok(toggled.includes('crm:read'));
+    assert.ok(toggled.includes('catalog:read'));
   });
 });

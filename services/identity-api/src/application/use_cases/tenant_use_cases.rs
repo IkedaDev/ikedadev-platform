@@ -109,11 +109,7 @@ impl CreateTenantUseCase {
         }
 
         let config = cmd.config.unwrap_or_else(|| serde_json::json!({}));
-        if !config.is_object() {
-            return Err(AppError::BadRequest(
-                "Tenant 'config' must be a JSON object".to_string(),
-            ));
-        }
+        validate_tenant_config(&config)?;
 
         let tenant = Tenant::new(slug, name, config);
         self.tenant_repo.create(&tenant).await
@@ -404,11 +400,7 @@ impl UpdateTenantUseCase {
         }
 
         if let Some(config) = cmd.config {
-            if !config.is_object() {
-                return Err(AppError::BadRequest(
-                    "Tenant 'config' must be a JSON object".to_string(),
-                ));
-            }
+            validate_tenant_config(&config)?;
             tenant.config = config;
         }
 
@@ -431,6 +423,7 @@ impl UpdateTenantUseCase {
         let patch_obj = patch_config.as_object().ok_or_else(|| {
             AppError::BadRequest("Tenant 'config' must be a JSON object".to_string())
         })?;
+        validate_tenant_config(&patch_config)?;
 
         if patch_obj.contains_key("features") {
             return Err(AppError::Forbidden(
@@ -470,6 +463,57 @@ impl UpdateTenantUseCase {
     }
 }
 
+/// Validates tenant JSONB `config` object, including safe URL scheme checks on
+/// `config.branding.logoUrl` / `config.branding.logo_url` (defense-in-depth against XSS).
+pub(crate) fn validate_tenant_config(config: &serde_json::Value) -> Result<(), AppError> {
+    let Some(obj) = config.as_object() else {
+        return Err(AppError::BadRequest(
+            "Tenant 'config' must be a JSON object".to_string(),
+        ));
+    };
+    if let Some(branding) = obj.get("branding").and_then(|v| v.as_object()) {
+        for key in ["logoUrl", "logo_url"] {
+            if let Some(raw_val) = branding.get(key) {
+                if let Some(raw_str) = raw_val.as_str() {
+                    validate_safe_logo_url(raw_str, key)?;
+                } else if !raw_val.is_null() {
+                    return Err(AppError::BadRequest(format!(
+                        "Tenant 'config.branding.{key}' must be a string or null"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_safe_logo_url(raw: &str, field: &str) -> Result<(), AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    if trimmed.len() > 2048 {
+        return Err(AppError::BadRequest(format!(
+            "Tenant 'config.branding.{field}' cannot exceed 2048 characters"
+        )));
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(AppError::BadRequest(format!(
+            "Tenant 'config.branding.{field}' contains invalid whitespace or control characters"
+        )));
+    }
+    if trimmed.starts_with('/') && !trimmed.starts_with("//") {
+        return Ok(());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("https://") || lower.starts_with("http://") {
+        return Ok(());
+    }
+    Err(AppError::BadRequest(format!(
+        "Tenant 'config.branding.{field}' must use https://, http://, or a relative path starting with '/'"
+    )))
+}
+
 /// Use case: soft-deletes a platform tenant (`deleted_at = NOW()`, `status = 'SUSPENDED'`).
 pub struct DeleteTenantUseCase {
     tenant_repo: Arc<dyn TenantRepository>,
@@ -488,5 +532,44 @@ impl DeleteTenantUseCase {
             )));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod config_validation_tests {
+    use super::validate_tenant_config;
+    use serde_json::json;
+
+    #[test]
+    fn rejects_dangerous_logo_url_schemes_and_accepts_safe_urls() {
+        // Regression [BUG-11]: identity-api must reject XSS schemes directly in config.branding.logoUrl / logo_url.
+        for bad in [
+            "javascript:alert(1)",
+            "vbscript:msgbox(1)",
+            "data:image/svg+xml,<svg/>",
+            "//evil.example.com/logo.png",
+            "https://evil.example.com/logo\n.png",
+        ] {
+            assert!(
+                validate_tenant_config(&json!({ "branding": { "logo_url": bad } })).is_err(),
+                "Expected '{bad}' to be rejected for logo_url"
+            );
+            assert!(
+                validate_tenant_config(&json!({ "branding": { "logoUrl": bad } })).is_err(),
+                "Expected '{bad}' to be rejected for logoUrl"
+            );
+        }
+
+        for good in [
+            "",
+            "/images/logo.png",
+            "https://cdn.kropy.cl/logo.webp",
+            "http://localhost:8087/media/logo.png",
+        ] {
+            assert!(
+                validate_tenant_config(&json!({ "branding": { "logoUrl": good } })).is_ok(),
+                "Expected '{good}' to be accepted"
+            );
+        }
     }
 }

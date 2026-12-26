@@ -343,23 +343,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const reloadSettings = useCallback(async (opts?: { allowUnauthenticated?: boolean }) => {
     setIsLoading(true);
-    try {
-      const res = await bffClient.getSettings({
-        silent: true,
-        skipUnauthorizedHandler: opts?.allowUnauthenticated,
-      });
-      const merged = mergeSettings(res.settings);
-      setSettings(merged);
-      writeCachedBranding(merged.branding, null);
-      setTenantMeta({
-        tenantId: res.tenantId,
-        slug: res.slug,
-        name: res.name,
-      });
-      setCanEditSettings(Boolean(res.canEdit));
-      setCanEditFeatures(Boolean(res.canEditFeatures));
-    } catch {
-      // Not authenticated or settings unavailable: try public branding by ?tenant= / subdomain
+    const loadPublicBrandingFallback = async () => {
       setTenantMeta(null);
       setCanEditSettings(false);
       setCanEditFeatures(false);
@@ -380,6 +364,30 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         clearCachedBranding();
         setSettings(mergeSettings());
       }
+    };
+
+    try {
+      if (opts?.allowUnauthenticated) {
+        await loadPublicBrandingFallback();
+        return;
+      }
+      const res = await bffClient.getSettings({
+        silent: true,
+        skipUnauthorizedHandler: false,
+      });
+      const merged = mergeSettings(res.settings);
+      setSettings(merged);
+      writeCachedBranding(merged.branding, null);
+      setTenantMeta({
+        tenantId: res.tenantId,
+        slug: res.slug,
+        name: res.name,
+      });
+      setCanEditSettings(Boolean(res.canEdit));
+      setCanEditFeatures(Boolean(res.canEditFeatures));
+    } catch {
+      // Not authenticated or settings unavailable: try public branding by ?tenant= / subdomain
+      await loadPublicBrandingFallback();
     } finally {
       setIsLoading(false);
     }

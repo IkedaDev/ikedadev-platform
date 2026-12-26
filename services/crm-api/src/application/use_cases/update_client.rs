@@ -1,5 +1,5 @@
 use super::client_tags::canonicalize_client_tags;
-use super::create_client::{normalize_optional_str, normalize_tags};
+use super::create_client::{normalize_optional_str, normalize_tags, validate_client_text_field};
 use super::custom_fields::validate_required_custom_fields;
 use crate::domain::models::Client;
 use crate::domain::repositories::{ClientRepository, ClientTagRepository, CustomFieldRepository};
@@ -85,12 +85,14 @@ impl UpdateClientUseCase {
                     "Client 'full_name' cannot be empty".to_string(),
                 ));
             }
+            validate_client_text_field(trimmed, "full_name", Some(255))?;
             client.full_name = trimmed.to_string();
         }
 
         if let Some(raw_email) = cmd.email {
             let normalized = normalize_optional_str(Some(raw_email)).map(|s| s.to_lowercase());
             if let Some(ref email) = normalized {
+                validate_client_text_field(email, "email", Some(255))?;
                 if let Some(existing) = self.client_repo.find_by_email(tenant_id, email).await? {
                     if existing.id != client_id {
                         return Err(AppError::Conflict(format!(
@@ -105,6 +107,7 @@ impl UpdateClientUseCase {
         if let Some(raw_tax_id) = cmd.tax_id {
             let normalized = normalize_optional_str(Some(raw_tax_id));
             if let Some(ref tax_id) = normalized {
+                validate_client_text_field(tax_id, "tax_id", Some(100))?;
                 if let Some(existing) = self.client_repo.find_by_tax_id(tenant_id, tax_id).await? {
                     if existing.id != client_id {
                         return Err(AppError::Conflict(format!(
@@ -117,15 +120,27 @@ impl UpdateClientUseCase {
         }
 
         if let Some(phone) = cmd.phone {
-            client.phone = normalize_optional_str(Some(phone));
+            let normalized = normalize_optional_str(Some(phone));
+            if let Some(ref v) = normalized {
+                validate_client_text_field(v, "phone", Some(50))?;
+            }
+            client.phone = normalized;
         }
 
         if let Some(address) = cmd.address {
-            client.address = normalize_optional_str(Some(address));
+            let normalized = normalize_optional_str(Some(address));
+            if let Some(ref v) = normalized {
+                validate_client_text_field(v, "address", None)?;
+            }
+            client.address = normalized;
         }
 
         if let Some(notes) = cmd.notes {
-            client.notes = normalize_optional_str(Some(notes));
+            let normalized = normalize_optional_str(Some(notes));
+            if let Some(ref v) = normalized {
+                validate_client_text_field(v, "notes", None)?;
+            }
+            client.notes = normalized;
         }
 
         if let Some(external_user_id) = cmd.external_user_id {
