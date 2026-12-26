@@ -7,6 +7,8 @@ use super::tenant_handlers::{self, *};
 use super::tenant_webhook_handlers::{self, *};
 use super::user_handlers::{self, *};
 use crate::application::use_cases::{
+    AdminActivationTokenPayload, AdminCreateCustomerAccountCommand,
+    AdminCreatedCustomerAccountResponse, AdminIssuedActivationTokenResponse,
     AdminUpdateCustomerAccountCommand, ChangePasswordCommand, CreateApiKeyCommand,
     CreateTenantCommand, CreateTenantUserCommand, CreateTenantWebhookCommand,
     CustomerEmailVerificationRequestCommand, CustomerEmailVerifyCommand, CustomerLoginCommand,
@@ -115,6 +117,8 @@ pub struct HealthStatus {
         customer_auth_admin_handlers::admin_upsert_provider,
         customer_auth_admin_handlers::admin_delete_provider,
         customer_auth_admin_handlers::admin_list_accounts,
+        customer_auth_admin_handlers::admin_create_account,
+        customer_auth_admin_handlers::admin_issue_activation_token,
         customer_auth_admin_handlers::admin_update_account,
         customer_auth_admin_handlers::admin_revoke_sessions,
         customer_auth_admin_handlers::admin_delete_account
@@ -203,7 +207,13 @@ pub struct HealthStatus {
             CustomerOAuthExchangeCommand,
             UpsertCustomerAuthConfigCommand,
             UpsertCustomerOAuthProviderCommand,
+            AdminCreateCustomerAccountCommand,
+            AdminActivationTokenPayload,
+            AdminCreatedCustomerAccountResponse,
+            AdminIssuedActivationTokenResponse,
             AdminUpdateCustomerAccountCommand,
+            ApiResponse<AdminCreatedCustomerAccountResponse>,
+            ApiResponse<AdminIssuedActivationTokenResponse>,
             ApiResponse<CustomerAuthPublicConfig>,
             ApiResponse<CustomerAuthConfig>,
             ApiResponse<CustomerAuthTokenResponse>,
@@ -281,10 +291,17 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
             "/v1/customer-auth/admin/providers/{provider}",
             put(admin_upsert_provider).delete(admin_delete_provider),
         )
-        .route("/v1/customer-auth/admin/accounts", get(admin_list_accounts))
+        .route(
+            "/v1/customer-auth/admin/accounts",
+            get(admin_list_accounts).post(admin_create_account),
+        )
         .route(
             "/v1/customer-auth/admin/accounts/{id}",
             patch(admin_update_account).delete(admin_delete_account),
+        )
+        .route(
+            "/v1/customer-auth/admin/accounts/{id}/activation-token",
+            post(admin_issue_activation_token),
         )
         .route(
             "/v1/customer-auth/admin/accounts/{id}/revoke-sessions",

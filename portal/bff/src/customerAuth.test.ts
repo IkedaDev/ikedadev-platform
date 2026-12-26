@@ -541,3 +541,322 @@ describe('switchSessionTenant — preserves customer_auth feature claim', () => 
     assert.equal(omitted.features.customer_auth, false);
   });
 });
+
+describe('Admin B2C Account Creation & Activation Link Security', () => {
+  it('blocks POST /api/customer-auth/accounts and /activation-link with 403 MODULE_DISABLED when feature is off', async () => {
+    const app = buildCustomerAuthTestApp();
+    const token = makeUnsignedJwt({
+      sub: '44444444-4444-4444-8444-444444444444',
+      tenant_id: TENANT_ID,
+      roles: ['tenant:admin'],
+      features: ['crm', 'notifications'],
+    });
+
+    const resCreate = await app.request('/api/customer-auth/accounts', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ email: 'clienta@anami.cl' }),
+    });
+    assert.equal(resCreate.status, 403);
+    const bodyCreate = (await resCreate.json()) as { code: string };
+    assert.equal(bodyCreate.code, 'MODULE_DISABLED');
+
+    const resLink = await app.request(`/api/customer-auth/accounts/${ACCOUNT_ID}/activation-link`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ generate_link: true }),
+    });
+    assert.equal(resLink.status, 403);
+    const bodyLink = (await resLink.json()) as { code: string };
+    assert.equal(bodyLink.code, 'MODULE_DISABLED');
+  });
+
+  it('blocks callers with only customer_auth:read (403 FORBIDDEN)', async () => {
+    const app = buildCustomerAuthTestApp();
+    const readOnlyToken = makeUnsignedJwt({
+      sub: '44444444-4444-4444-8444-444444444444',
+      tenant_id: TENANT_ID,
+      roles: ['tenant:member', 'customer_auth:read'],
+      features: ['customer_auth'],
+    });
+
+    const res = await app.request('/api/customer-auth/accounts', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${readOnlyToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ email: 'clienta@anami.cl' }),
+    });
+    assert.equal(res.status, 403);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+  });
+
+  it('rejects crm_client_id with 422 when features.crm is disabled (never skips anti-IDOR)', async () => {
+    const app = buildCustomerAuthTestApp();
+    const token = makeUnsignedJwt({
+      sub: '44444444-4444-4444-8444-444444444444',
+      tenant_id: TENANT_ID,
+      roles: ['tenant:admin'],
+      features: ['customer_auth'],
+    });
+
+    let fetchCalled = false;
+    globalThis.fetch = (async () => {
+      fetchCalled = true;
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch;
+
+    const res = await app.request('/api/customer-auth/accounts', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        email: 'clienta@anami.cl',
+        crm_client_id: CRM_CLIENT_ID,
+      }),
+    });
+    assert.equal(res.status, 422);
+    assert.equal(fetchCalled, false);
+  });
+
+  it('enforces anti-IDOR on crm_client_id (404 when client does not exist in tenant CRM)', async () => {
+    const app = buildCustomerAuthTestApp();
+    const token = makeUnsignedJwt({
+      sub: '44444444-4444-4444-8444-444444444444',
+      tenant_id: TENANT_ID,
+      roles: ['tenant:admin'],
+      features: ['customer_auth', 'crm'],
+    });
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes(`/v1/clients/${CRM_CLIENT_ID}`)) {
+        return new Response(JSON.stringify({ success: false, message: 'Not found' }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      throw new Error(`Unexpected upstream call: ${url}`);
+    }) as typeof fetch;
+
+    const res = await app.request('/api/customer-auth/accounts', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        email: 'clienta@anami.cl',
+        crm_client_id: CRM_CLIENT_ID,
+      }),
+    });
+    assert.equal(res.status, 404);
+    const body = (await res.json()) as { code: string };
+    assert.equal(body.code, 'CLIENT_NOT_FOUND');
+  });
+
+  it('enforces anti-Open Redirect on activation_origin (422 for external origin or empty allowlist)', async () => {
+    const app = buildCustomerAuthTestApp();
+    const token = makeUnsignedJwt({
+      sub: '44444444-4444-4444-8444-444444444444',
+      tenant_id: TENANT_ID,
+      roles: ['tenant:admin'],
+      features: ['customer_auth'],
+    });
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/v1/customer-auth/admin/config')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              tenant_id: TENANT_ID,
+              allow_self_registration: false,
+              password_enabled: true,
+              otp_enabled: true,
+              require_email_verification: false,
+              allowed_redirect_origins: ['https://anamimasoterapia.cl'],
+              access_token_ttl_seconds: 900,
+              refresh_token_ttl_days: 30,
+              created_at: '2026-01-01T00:00:00Z',
+              updated_at: '2026-01-01T00:00:00Z',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      throw new Error(`Unexpected upstream call: ${url}`);
+    }) as typeof fetch;
+
+    const res = await app.request('/api/customer-auth/accounts', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        email: 'clienta@anami.cl',
+        generate_activation_link: true,
+        activation_origin: 'https://evil-phishing.example',
+      }),
+    });
+    assert.equal(res.status, 422);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+  });
+
+  it('returns Cache-Control: no-store, degrades gracefully when email fails with fallback URL, and never logs token in AUDIT', async () => {
+    const app = buildCustomerAuthTestApp();
+    const token = makeUnsignedJwt({
+      sub: '44444444-4444-4444-8444-444444444444',
+      tenant_id: TENANT_ID,
+      roles: ['tenant:member', 'customer_auth:write', 'notifications:send'],
+      features: ['customer_auth', 'notifications'],
+    });
+
+    const secretToken = 'SUPER_SECRET_ACTIVATION_TOKEN_123456';
+    const auditPayloads: string[] = [];
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/v1/customer-auth/admin/config')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              tenant_id: TENANT_ID,
+              allow_self_registration: false,
+              password_enabled: true,
+              otp_enabled: true,
+              require_email_verification: false,
+              allowed_redirect_origins: ['https://anamimasoterapia.cl'],
+              access_token_ttl_seconds: 900,
+              refresh_token_ttl_days: 30,
+              created_at: '2026-01-01T00:00:00Z',
+              updated_at: '2026-01-01T00:00:00Z',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/v1/customer-auth/admin/accounts') && init?.method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              account: {
+                id: ACCOUNT_ID,
+                tenant_id: TENANT_ID,
+                email: 'camila@anami.cl',
+                full_name: 'Camila Soto',
+                avatar_url: null,
+                email_verified_at: '2026-12-26T00:00:00Z',
+                is_active: true,
+                crm_client_id: null,
+                has_password: false,
+                metadata: {},
+                last_login_at: null,
+                created_at: '2026-12-26T00:00:00Z',
+                updated_at: '2026-12-26T00:00:00Z',
+                identities: [],
+              },
+              activation: {
+                token: secretToken,
+                expires_at: '2026-12-27T00:00:00Z',
+              },
+            },
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/v1/email/send')) {
+        return new Response(
+          JSON.stringify({ success: false, message: 'Email provider not configured' }),
+          { status: 422, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/v1/events')) {
+        auditPayloads.push(String(init?.body ?? ''));
+        return new Response(JSON.stringify({ success: true, data: {} }), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ success: true, data: {} }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const res = await app.request('/api/customer-auth/accounts', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        email: 'camila@anami.cl',
+        full_name: 'Camila Soto',
+        send_activation_email: true,
+        activation_origin: 'https://anamimasoterapia.cl',
+      }),
+    });
+
+    assert.equal(res.status, 201);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    const body = (await res.json()) as {
+      data: {
+        email_sent: boolean;
+        email_warning: string | null;
+        activation_url?: string;
+        expires_at?: string;
+      };
+    };
+    assert.equal(body.data.email_sent, false);
+    assert.ok(body.data.email_warning && body.data.email_warning.length > 0);
+    assert.equal(
+      body.data.activation_url,
+      `https://anamimasoterapia.cl/activar-cuenta?token=${secretToken}&email=camila%40anami.cl`,
+    );
+
+    // Wait a tick for async audit emission and verify zero token/URL leakage
+    await new Promise((r) => setTimeout(r, 20));
+    for (const payload of auditPayloads) {
+      assert.ok(!payload.includes(secretToken), 'AUDIT event must never contain raw token');
+      assert.ok(!payload.includes('activar-cuenta?token='), 'AUDIT event must never contain activation URL');
+    }
+  });
+
+  it('rejects send_activation_email when collaborator lacks notifications:send permission (403)', async () => {
+    const app = buildCustomerAuthTestApp();
+    const token = makeUnsignedJwt({
+      sub: '44444444-4444-4444-8444-444444444444',
+      tenant_id: TENANT_ID,
+      roles: ['tenant:member', 'customer_auth:write'],
+      features: ['customer_auth', 'notifications'],
+    });
+
+    const res = await app.request('/api/customer-auth/accounts', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        email: 'camila@anami.cl',
+        send_activation_email: true,
+      }),
+    });
+    assert.equal(res.status, 403);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+  });
+});

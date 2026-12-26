@@ -1,15 +1,18 @@
 import {
+  KeyRound,
   Link2,
   Link2Off,
   LogOut,
+  Plus,
   RefreshCw,
   ShieldCheck,
   ShieldOff,
   Trash2,
   Users,
 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { BffApiError, bffClient } from '../../api/bffClient';
+import type { EffectiveFeatures, Permission } from '../../auth/permissions';
 import type { CustomerAccountView } from '../../types/api';
 import {
   Button,
@@ -18,13 +21,20 @@ import {
   Select,
   StatusBadge,
   formatDateTime,
+  useDrawer,
   useModal,
   useToast,
   type DataTableColumn,
 } from '../../ui';
+import { CreateCustomerAccountDrawer } from './CreateCustomerAccountDrawer';
+import { resolveCustomerAuthUiCapabilities } from './customerAuthVisibility';
 
 export interface CustomerAuthAccountsTabProps {
   canWrite: boolean;
+  effectiveFeatures: Pick<EffectiveFeatures, 'customer_auth' | 'notifications' | 'crm'>;
+  can: (permission: Permission) => boolean;
+  allowedOrigins: readonly string[];
+  passwordEnabled: boolean;
 }
 
 const UUID_REGEX =
@@ -111,9 +121,28 @@ function LinkCrmClientModalForm({ account, onSuccess, onCancel }: LinkCrmFormPro
   );
 }
 
-export function CustomerAuthAccountsTab({ canWrite }: CustomerAuthAccountsTabProps) {
+export function CustomerAuthAccountsTab({
+  canWrite,
+  effectiveFeatures,
+  can,
+  allowedOrigins,
+  passwordEnabled,
+}: CustomerAuthAccountsTabProps) {
+  const { openDrawer, closeDrawer } = useDrawer();
   const { confirm, openModal, closeModal } = useModal();
   const { toast } = useToast();
+
+  const caps = useMemo(
+    () =>
+      resolveCustomerAuthUiCapabilities({
+        effectiveFeatures,
+        can,
+        allowedOrigins,
+        passwordEnabled,
+      }),
+    [effectiveFeatures, can, allowedOrigins, passwordEnabled],
+  );
+  const canCreate = canWrite && caps.canCreateCustomerAccount;
 
   const [accounts, setAccounts] = useState<CustomerAccountView[]>([]);
   const [loading, setLoading] = useState(true);
@@ -268,6 +297,58 @@ export function CustomerAuthAccountsTab({ canWrite }: CustomerAuthAccountsTabPro
     [canWrite, busyRowId, confirm, toast],
   );
 
+  const handleOpenCreateAccount = useCallback(() => {
+    if (!canCreate) return;
+    openDrawer({
+      title: 'Crear acceso de cliente',
+      subtitle: 'Habilita una cuenta B2C sin inventar contraseñas manuales.',
+      size: 'md',
+      content: (
+        <CreateCustomerAccountDrawer
+          mode="create"
+          effectiveFeatures={effectiveFeatures}
+          can={can}
+          allowedOrigins={allowedOrigins}
+          passwordEnabled={passwordEnabled}
+          onCreated={() => setReloadNonce((n) => n + 1)}
+          onClose={() => closeDrawer(true)}
+        />
+      ),
+    });
+  }, [canCreate, openDrawer, closeDrawer, effectiveFeatures, can, allowedOrigins, passwordEnabled]);
+
+  const handleOpenActivation = useCallback(
+    (account: CustomerAccountView) => {
+      if (!canCreate || !account.is_active || busyRowId) return;
+      openDrawer({
+        title: 'Generar / Enviar activación',
+        subtitle: account.email,
+        size: 'md',
+        content: (
+          <CreateCustomerAccountDrawer
+            mode="activation"
+            existingAccount={account}
+            effectiveFeatures={effectiveFeatures}
+            can={can}
+            allowedOrigins={allowedOrigins}
+            passwordEnabled={passwordEnabled}
+            onClose={() => closeDrawer(true)}
+          />
+        ),
+      });
+    },
+    [
+      canCreate,
+      busyRowId,
+      openDrawer,
+      closeDrawer,
+      effectiveFeatures,
+      can,
+      allowedOrigins,
+      passwordEnabled,
+    ],
+  );
+
   const handleOpenLinkCrm = useCallback(
     (account: CustomerAccountView) => {
       if (!canWrite) return;
@@ -386,6 +467,19 @@ export function CustomerAuthAccountsTab({ canWrite }: CustomerAuthAccountsTabPro
         const isBusy = busyRowId === row.id;
         return (
           <div className="row-xs row-wrap row-end">
+            {canCreate && row.is_active && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                icon={<KeyRound size={13} />}
+                disabled={busyRowId !== null}
+                onClick={() => handleOpenActivation(row)}
+                title="Generar o enviar enlace de activación"
+              >
+                Activación
+              </Button>
+            )}
             <Button
               type="button"
               variant="secondary"
@@ -468,6 +562,17 @@ export function CustomerAuthAccountsTab({ canWrite }: CustomerAuthAccountsTabPro
             >
               Actualizar
             </Button>
+            {canCreate && (
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                icon={<Plus size={14} />}
+                onClick={handleOpenCreateAccount}
+              >
+                Crear acceso de cliente
+              </Button>
+            )}
           </div>
         }
       />

@@ -7,8 +7,8 @@ use crate::domain::models::{
 };
 use crate::domain::repositories::{
     AdminUpdateCustomerAccountData, CreateCustomerAccountData, CustomerAccountListFilter,
-    CustomerAuthRepository, InsertCustomerOAuthStateData, UpdateCustomerProfileData,
-    UpsertCustomerAuthConfigData, UpsertCustomerOAuthProviderData,
+    CustomerAuthRepository, InitialAuthTokenData, InsertCustomerOAuthStateData,
+    UpdateCustomerProfileData, UpsertCustomerAuthConfigData, UpsertCustomerOAuthProviderData,
 };
 use crate::domain::services::{
     OAuthAuthorizationRequest, OAuthCodeExchangeRequest, OAuthProviderAdapter,
@@ -296,6 +296,81 @@ impl CustomerAuthRepository for MockCustomerAuthRepo {
             deleted_at: None,
         };
         db.accounts.insert(acc.id, acc.clone());
+        Ok(acc)
+    }
+
+    async fn create_account_with_optional_token(
+        &self,
+        tenant_id: Uuid,
+        data: CreateCustomerAccountData,
+        initial_token: Option<InitialAuthTokenData>,
+    ) -> Result<CustomerAccount, AppError> {
+        let mut db = self.db.lock().unwrap();
+        let email = data.email.trim().to_ascii_lowercase();
+        if let Some(crm_client_id) = data.crm_client_id {
+            if db.accounts.values().any(|a| {
+                a.tenant_id == tenant_id
+                    && a.deleted_at.is_none()
+                    && a.crm_client_id == Some(crm_client_id)
+            }) {
+                return Err(AppError::ConflictWithCode {
+                    code: "CRM_CLIENT_ALREADY_LINKED".to_string(),
+                    message: "This CRM client is already linked to an active customer account"
+                        .to_string(),
+                    details: serde_json::json!({ "crm_client_id": crm_client_id }),
+                });
+            }
+        }
+        if db
+            .accounts
+            .values()
+            .any(|a| a.tenant_id == tenant_id && a.deleted_at.is_none() && a.email == email)
+        {
+            return Err(AppError::ConflictWithCode {
+                code: "CUSTOMER_ACCOUNT_ALREADY_EXISTS".to_string(),
+                message: "A customer account with this email already exists".to_string(),
+                details: serde_json::Value::Null,
+            });
+        }
+        let now = Utc::now();
+        let acc = CustomerAccount {
+            id: Uuid::new_v4(),
+            tenant_id,
+            email,
+            password_hash: data.password_hash,
+            full_name: data.full_name,
+            avatar_url: data.avatar_url,
+            email_verified_at: data.email_verified_at,
+            is_active: true,
+            crm_client_id: data.crm_client_id,
+            metadata: data.metadata,
+            last_login_at: None,
+            created_at: now,
+            updated_at: now,
+            deleted_at: None,
+        };
+        db.accounts.insert(acc.id, acc.clone());
+        if let Some(tok) = initial_token {
+            for existing in &mut db.auth_tokens {
+                if existing.tenant_id == tenant_id
+                    && existing.account_id == acc.id
+                    && existing.purpose == tok.purpose
+                    && existing.consumed_at.is_none()
+                {
+                    existing.consumed_at = Some(now);
+                }
+            }
+            db.auth_tokens.push(StoredAuthToken {
+                tenant_id,
+                account_id: acc.id,
+                purpose: tok.purpose,
+                code_hash: tok.code_hash,
+                expires_at: tok.expires_at,
+                attempts: 0,
+                max_attempts: tok.max_attempts,
+                consumed_at: None,
+            });
+        }
         Ok(acc)
     }
 
@@ -1759,5 +1834,210 @@ async fn test_verify_email_6_digit_attempts_lockout_expiration_invalidation_and_
         )
         .await,
         Err(CustomerAuthError::RateLimited { .. })
+    ));
+}
+
+#[tokio::test]
+async fn admin_create_account_and_activation_token_security_and_lifecycle() {
+    let repo = Arc::new(MockCustomerAuthRepo::new());
+    let tenant_id = Uuid::new_v4();
+    let other_tenant_id = Uuid::new_v4();
+    repo.seed_tenant(tenant_id, "anami", true);
+    repo.seed_tenant(other_tenant_id, "otro-negocio", true);
+    let (svc, _) = build_test_service(repo.clone(), OAuthProviderRegistry::new(), false);
+
+    let make_ctx = |tid: Uuid, scopes: &[&str], feature_on: bool| TenantContext {
+        tenant_id: tid,
+        scopes: scopes.iter().map(|s| (*s).to_string()).collect(),
+        enabled_features: if feature_on {
+            Some(HashSet::from([FEATURE_CUSTOMER_AUTH.to_string()]))
+        } else {
+            Some(HashSet::new())
+        },
+        auth_source: AuthSource::Jwt,
+        user_id: Some(Uuid::new_v4()),
+    };
+
+    // 1. 403 MODULE_DISABLED when feature is off
+    let disabled_ctx = make_ctx(tenant_id, &["tenant:admin"], false);
+    assert!(matches!(
+        svc.admin_create_account(
+            &disabled_ctx,
+            AdminCreateCustomerAccountCommand {
+                email: "clienta@anami.cl".into(),
+                full_name: Some("Camila".into()),
+                crm_client_id: None,
+                mark_email_verified: true,
+                issue_activation_token: false,
+            }
+        )
+        .await,
+        Err(CustomerAuthError::App(AppError::ModuleDisabled(_)))
+    ));
+    assert!(matches!(
+        svc.admin_issue_activation_token(&disabled_ctx, Uuid::new_v4())
+            .await,
+        Err(CustomerAuthError::App(AppError::ModuleDisabled(_)))
+    ));
+
+    // 2. 403 Forbidden RBAC when caller only has customer_auth:read
+    let reader_ctx = make_ctx(tenant_id, &["customer_auth:read"], true);
+    assert!(matches!(
+        svc.admin_create_account(
+            &reader_ctx,
+            AdminCreateCustomerAccountCommand {
+                email: "clienta@anami.cl".into(),
+                full_name: None,
+                crm_client_id: None,
+                mark_email_verified: true,
+                issue_activation_token: false,
+            }
+        )
+        .await,
+        Err(CustomerAuthError::App(AppError::Forbidden(_)))
+    ));
+    assert!(matches!(
+        svc.admin_issue_activation_token(&reader_ctx, Uuid::new_v4())
+            .await,
+        Err(CustomerAuthError::App(AppError::Forbidden(_)))
+    ));
+
+    // 3. Create account with customer_auth:write + atomic activation token + mark_email_verified = false
+    let writer_ctx = make_ctx(tenant_id, &["customer_auth:write"], true);
+    let crm_id = Uuid::new_v4();
+    let created = svc
+        .admin_create_account(
+            &writer_ctx,
+            AdminCreateCustomerAccountCommand {
+                email: "  Camila.Soto@Anami.cl ".into(),
+                full_name: Some("  Camila Soto  ".into()),
+                crm_client_id: Some(crm_id),
+                mark_email_verified: false,
+                issue_activation_token: true,
+            },
+        )
+        .await
+        .expect("admin create should succeed");
+
+    assert_eq!(created.account.email, "camila.soto@anami.cl");
+    assert_eq!(created.account.full_name.as_deref(), Some("Camila Soto"));
+    assert!(!created.account.has_password);
+    assert!(created.account.email_verified_at.is_none());
+    assert_eq!(created.account.crm_client_id, Some(crm_id));
+    let first_activation = created
+        .activation
+        .expect("activation token should be returned");
+    assert!(!first_activation.token.is_empty());
+
+    // 4. 409 CUSTOMER_ACCOUNT_ALREADY_EXISTS on duplicate email (case-insensitive)
+    let dup_email_err = svc
+        .admin_create_account(
+            &writer_ctx,
+            AdminCreateCustomerAccountCommand {
+                email: "CAMILA.SOTO@ANAMI.CL".into(),
+                full_name: None,
+                crm_client_id: None,
+                mark_email_verified: true,
+                issue_activation_token: false,
+            },
+        )
+        .await
+        .unwrap_err();
+    match dup_email_err {
+        CustomerAuthError::App(AppError::ConflictWithCode { code, .. }) => {
+            assert_eq!(code, "CUSTOMER_ACCOUNT_ALREADY_EXISTS");
+        }
+        other => panic!("expected ConflictWithCode CUSTOMER_ACCOUNT_ALREADY_EXISTS, got {other:?}"),
+    }
+
+    // 5. 409 CRM_CLIENT_ALREADY_LINKED on duplicate active crm_client_id in same tenant
+    let dup_crm_err = svc
+        .admin_create_account(
+            &writer_ctx,
+            AdminCreateCustomerAccountCommand {
+                email: "otra@anami.cl".into(),
+                full_name: None,
+                crm_client_id: Some(crm_id),
+                mark_email_verified: true,
+                issue_activation_token: false,
+            },
+        )
+        .await
+        .unwrap_err();
+    match dup_crm_err {
+        CustomerAuthError::App(AppError::ConflictWithCode { code, .. }) => {
+            assert_eq!(code, "CRM_CLIENT_ALREADY_LINKED");
+        }
+        other => panic!("expected ConflictWithCode CRM_CLIENT_ALREADY_LINKED, got {other:?}"),
+    }
+
+    // 6. Re-issuing activation token invalidates the first token
+    let reissued = svc
+        .admin_issue_activation_token(&writer_ctx, created.account.id)
+        .await
+        .expect("reissue should succeed");
+    assert_ne!(reissued.token, first_activation.token);
+    assert_eq!(reissued.email, "camila.soto@anami.cl");
+
+    let meta = ClientMeta {
+        ip_address: Some("10.20.0.1".into()),
+        user_agent: None,
+    };
+    // Old token must fail
+    assert!(matches!(
+        svc.reset_password(
+            "anami",
+            CustomerPasswordResetCommand {
+                email: "camila.soto@anami.cl".into(),
+                token: first_activation.token,
+                new_password: "NewPassword123!".into(),
+            },
+            &meta,
+        )
+        .await,
+        Err(CustomerAuthError::App(AppError::Unauthorized(_)))
+    ));
+
+    // New token succeeds on passwordless account AND stamps email_verified_at
+    svc.reset_password(
+        "anami",
+        CustomerPasswordResetCommand {
+            email: "camila.soto@anami.cl".into(),
+            token: reissued.token,
+            new_password: "NewPassword123!".into(),
+        },
+        &meta,
+    )
+    .await
+    .expect("password activation reset should succeed");
+
+    let after_reset = repo
+        .find_account_by_id(tenant_id, created.account.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(after_reset.password_hash.is_some());
+    assert!(
+        after_reset.email_verified_at.is_some(),
+        "password activation must stamp email_verified_at"
+    );
+
+    // 7. Re-issuing activation token on a suspended account returns 422
+    svc.admin_update_account(
+        &writer_ctx,
+        created.account.id,
+        AdminUpdateCustomerAccountCommand {
+            is_active: Some(false),
+            crm_client_id: None,
+            full_name: None,
+            metadata: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        svc.admin_issue_activation_token(&writer_ctx, created.account.id)
+            .await,
+        Err(CustomerAuthError::App(AppError::UnprocessableEntity { .. }))
     ));
 }

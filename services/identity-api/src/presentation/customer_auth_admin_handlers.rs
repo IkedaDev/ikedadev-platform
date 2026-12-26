@@ -1,8 +1,10 @@
 use super::customer_auth_handlers::customer_auth_error_to_response;
 use super::state::AppState;
 use crate::application::use_cases::customer_auth_use_cases::{
-    AdminListCustomerAccountsQuery, AdminUpdateCustomerAccountCommand,
-    UpsertCustomerAuthConfigCommand, UpsertCustomerOAuthProviderCommand,
+    AdminCreateCustomerAccountCommand, AdminCreatedCustomerAccountResponse,
+    AdminIssuedActivationTokenResponse, AdminListCustomerAccountsQuery,
+    AdminUpdateCustomerAccountCommand, UpsertCustomerAuthConfigCommand,
+    UpsertCustomerOAuthProviderCommand,
 };
 use crate::domain::models::{
     CustomerAccountView, CustomerAuthConfig, CustomerOAuthProviderAdminView,
@@ -192,6 +194,66 @@ pub async fn admin_list_accounts(
             )
                 .into_response()
         }
+        Err(err) => customer_auth_error_to_response(err),
+    }
+}
+
+/// Creates a B2C customer account without a password and optionally issues an initial single-use activation token.
+#[utoipa::path(
+    post,
+    path = "/v1/customer-auth/admin/accounts",
+    tag = "Customer Auth Admin",
+    request_body = AdminCreateCustomerAccountCommand,
+    responses(
+        (status = 201, description = "Customer account created", body = ApiResponse<AdminCreatedCustomerAccountResponse>),
+        (status = 403, description = "Forbidden or MODULE_DISABLED", body = ApiResponse<serde_json::Value>),
+        (status = 409, description = "Duplicate email (CUSTOMER_ACCOUNT_ALREADY_EXISTS) or CRM link (CRM_CLIENT_ALREADY_LINKED)", body = ApiResponse<serde_json::Value>),
+        (status = 422, description = "Validation error", body = ApiResponse<serde_json::Value>)
+    )
+)]
+pub async fn admin_create_account(
+    State(state): State<AppState>,
+    ctx: TenantContext,
+    Json(cmd): Json<AdminCreateCustomerAccountCommand>,
+) -> Response {
+    let svc = match require_customer_auth_service(&state) {
+        Ok(s) => s,
+        Err(e) => return e.into_response(),
+    };
+    match svc.admin_create_account(&ctx, cmd).await {
+        Ok(res) => (
+            StatusCode::CREATED,
+            Json(ApiResponse::created(res, "Customer account created")),
+        )
+            .into_response(),
+        Err(err) => customer_auth_error_to_response(err),
+    }
+}
+
+/// Re-issues a single-use activation / password-setup token for an active customer account.
+#[utoipa::path(
+    post,
+    path = "/v1/customer-auth/admin/accounts/{id}/activation-token",
+    tag = "Customer Auth Admin",
+    params(("id" = Uuid, Path, description = "Customer account UUID")),
+    responses(
+        (status = 200, description = "Activation token issued", body = ApiResponse<AdminIssuedActivationTokenResponse>),
+        (status = 403, description = "Forbidden or MODULE_DISABLED", body = ApiResponse<serde_json::Value>),
+        (status = 404, description = "Customer account not found", body = ApiResponse<serde_json::Value>),
+        (status = 422, description = "Customer account is suspended or inactive", body = ApiResponse<serde_json::Value>)
+    )
+)]
+pub async fn admin_issue_activation_token(
+    State(state): State<AppState>,
+    ctx: TenantContext,
+    Path(account_id): Path<Uuid>,
+) -> Response {
+    let svc = match require_customer_auth_service(&state) {
+        Ok(s) => s,
+        Err(e) => return e.into_response(),
+    };
+    match svc.admin_issue_activation_token(&ctx, account_id).await {
+        Ok(res) => (StatusCode::OK, Json(ApiResponse::ok(res))).into_response(),
         Err(err) => customer_auth_error_to_response(err),
     }
 }

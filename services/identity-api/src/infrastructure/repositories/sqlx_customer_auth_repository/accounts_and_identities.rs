@@ -2,7 +2,7 @@ use super::SqlxCustomerAuthRepository;
 use crate::domain::models::{CustomerAccount, CustomerIdentity};
 use crate::domain::repositories::{
     AdminUpdateCustomerAccountData, CreateCustomerAccountData, CustomerAccountListFilter,
-    UpdateCustomerProfileData,
+    InitialAuthTokenData, UpdateCustomerProfileData,
 };
 use crate::infrastructure::database::begin_tenant_tx;
 use ikeda_core::error::AppError;
@@ -86,6 +86,124 @@ impl SqlxCustomerAuthRepository {
             AppError::DatabaseError(format!("Failed to commit create_account tx: {e}"))
         })?;
         Ok(map_account_row(&row))
+    }
+
+    pub(crate) async fn create_account_with_optional_token_impl(
+        &self,
+        tenant_id: Uuid,
+        data: CreateCustomerAccountData,
+        initial_token: Option<InitialAuthTokenData>,
+    ) -> Result<CustomerAccount, AppError> {
+        let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
+        let email = data.email.trim().to_ascii_lowercase();
+
+        if let Some(crm_client_id) = data.crm_client_id {
+            let existing_link: Option<Uuid> = sqlx::query_scalar(
+                "SELECT id
+                 FROM customer_accounts
+                 WHERE tenant_id = $1
+                   AND crm_client_id = $2
+                   AND deleted_at IS NULL
+                 LIMIT 1",
+            )
+            .bind(tenant_id)
+            .bind(crm_client_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| {
+                AppError::DatabaseError(format!("Failed to check existing crm_client_id link: {e}"))
+            })?;
+
+            if existing_link.is_some() {
+                return Err(AppError::ConflictWithCode {
+                    code: "CRM_CLIENT_ALREADY_LINKED".to_string(),
+                    message: "This CRM client is already linked to an active customer account"
+                        .to_string(),
+                    details: serde_json::json!({ "crm_client_id": crm_client_id }),
+                });
+            }
+        }
+
+        let row = sqlx::query(
+            "INSERT INTO customer_accounts (
+                tenant_id, email, password_hash, full_name, avatar_url,
+                email_verified_at, crm_client_id, metadata
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             RETURNING id, tenant_id, email, password_hash, full_name, avatar_url,
+                       email_verified_at, is_active, crm_client_id, metadata,
+                       last_login_at, created_at, updated_at, deleted_at",
+        )
+        .bind(tenant_id)
+        .bind(&email)
+        .bind(data.password_hash)
+        .bind(data.full_name)
+        .bind(data.avatar_url)
+        .bind(data.email_verified_at)
+        .bind(data.crm_client_id)
+        .bind(data.metadata)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| {
+            if let Some(db_err) = e.as_database_error() {
+                if db_err.code().as_deref() == Some("23505") {
+                    return AppError::ConflictWithCode {
+                        code: "CUSTOMER_ACCOUNT_ALREADY_EXISTS".to_string(),
+                        message: "A customer account with this email already exists".to_string(),
+                        details: serde_json::Value::Null,
+                    };
+                }
+            }
+            AppError::DatabaseError(format!("Failed to create customer_account: {e}"))
+        })?;
+
+        let account = map_account_row(&row);
+
+        if let Some(tok) = initial_token {
+            sqlx::query(
+                "UPDATE customer_auth_tokens
+                 SET consumed_at = NOW()
+                 WHERE tenant_id = $1
+                   AND customer_account_id = $2
+                   AND purpose = $3
+                   AND consumed_at IS NULL",
+            )
+            .bind(tenant_id)
+            .bind(account.id)
+            .bind(tok.purpose.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| {
+                AppError::DatabaseError(format!(
+                    "Failed to invalidate prior customer auth tokens: {e}"
+                ))
+            })?;
+
+            sqlx::query(
+                "INSERT INTO customer_auth_tokens (
+                    tenant_id, customer_account_id, purpose, code_hash, expires_at, max_attempts
+                 )
+                 VALUES ($1, $2, $3, $4, $5, $6)",
+            )
+            .bind(tenant_id)
+            .bind(account.id)
+            .bind(tok.purpose.as_str())
+            .bind(&tok.code_hash)
+            .bind(tok.expires_at)
+            .bind(tok.max_attempts)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| {
+                AppError::DatabaseError(format!("Failed to insert activation auth token: {e}"))
+            })?;
+        }
+
+        tx.commit().await.map_err(|e| {
+            AppError::DatabaseError(format!(
+                "Failed to commit create_account_with_optional_token tx: {e}"
+            ))
+        })?;
+        Ok(account)
     }
 
     pub(crate) async fn find_account_by_id_impl(

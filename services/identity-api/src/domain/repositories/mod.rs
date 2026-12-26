@@ -11,8 +11,8 @@ pub use api_key_repository::ApiKeyRepository;
 pub use credential_repository::CredentialRepository;
 pub use customer_auth_repository::{
     AdminUpdateCustomerAccountData, CreateCustomerAccountData, CustomerAccountListFilter,
-    CustomerAuthRepository, InsertCustomerOAuthStateData, UpdateCustomerProfileData,
-    UpsertCustomerAuthConfigData, UpsertCustomerOAuthProviderData,
+    CustomerAuthRepository, InitialAuthTokenData, InsertCustomerOAuthStateData,
+    UpdateCustomerProfileData, UpsertCustomerAuthConfigData, UpsertCustomerOAuthProviderData,
 };
 pub use password_reset_repository::{
     ConsumePasswordResetOutcome, NoopPasswordResetTokenRepository, PasswordResetTokenRepository,

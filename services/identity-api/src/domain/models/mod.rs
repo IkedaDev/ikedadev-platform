@@ -19,8 +19,8 @@ pub use customer_auth::{
     CustomerOAuthStartResponse, CustomerRefreshTokenRecord, IssuedCustomerAuthDelivery,
     PublicOAuthProviderInfo, ResolvedCustomerOAuthStateTenant, ResolvedCustomerRefreshTenant,
     ResolvedCustomerTenant, RotateCustomerRefreshOutcome, VerifyCustomerAuthTokenOutcome,
-    DEFAULT_TOKEN_MAX_ATTEMPTS, EMAIL_VERIFICATION_TTL_SECS, FEATURE_CUSTOMER_AUTH,
-    OAUTH_STATE_TTL_SECS, OTP_CODE_TTL_SECS, PASSWORD_RESET_TTL_SECS,
+    ACTIVATION_TOKEN_TTL_SECS, DEFAULT_TOKEN_MAX_ATTEMPTS, EMAIL_VERIFICATION_TTL_SECS,
+    FEATURE_CUSTOMER_AUTH, OAUTH_STATE_TTL_SECS, OTP_CODE_TTL_SECS, PASSWORD_RESET_TTL_SECS,
 };
 pub use tenant::{
     normalize_suspension_reasons, resolve_primary_suspension_reason, validate_suspension_reason,

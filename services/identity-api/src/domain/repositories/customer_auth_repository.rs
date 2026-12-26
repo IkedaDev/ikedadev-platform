@@ -54,6 +54,15 @@ pub struct CreateCustomerAccountData {
     pub metadata: serde_json::Value,
 }
 
+/// Optional initial single-use auth token created atomically alongside a customer account.
+#[derive(Debug, Clone)]
+pub struct InitialAuthTokenData {
+    pub purpose: CustomerAuthTokenPurpose,
+    pub code_hash: String,
+    pub expires_at: DateTime<Utc>,
+    pub max_attempts: i32,
+}
+
 /// Input for updating customer profile (`/me`).
 #[derive(Debug, Clone, Default)]
 pub struct UpdateCustomerProfileData {
@@ -138,6 +147,16 @@ pub trait CustomerAuthRepository: Send + Sync {
         &self,
         tenant_id: Uuid,
         data: CreateCustomerAccountData,
+    ) -> Result<CustomerAccount, AppError>;
+
+    /// Atomically creates a customer account (verifying `crm_client_id` uniqueness among active
+    /// accounts in the same tenant) and optionally invalidates prior tokens and inserts an
+    /// initial single-use auth token within the same RLS transaction.
+    async fn create_account_with_optional_token(
+        &self,
+        tenant_id: Uuid,
+        data: CreateCustomerAccountData,
+        initial_token: Option<InitialAuthTokenData>,
     ) -> Result<CustomerAccount, AppError>;
 
     async fn find_account_by_id(

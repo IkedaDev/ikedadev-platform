@@ -729,7 +729,11 @@ export function App() {
       )}
       {section === 'customer-auth' &&
         canAccessSection(user, 'customer-auth', settings.features, health) && (
-          <CustomerAuthView user={user} onDirtyChange={handleCustomerAuthDirtyChange} />
+          <CustomerAuthView
+            user={user}
+            health={health}
+            onDirtyChange={handleCustomerAuthDirtyChange}
+          />
         )}
       {section === 'publishing' &&
         canAccessSection(user, 'publishing', settings.features, health) && <PublishingView />}

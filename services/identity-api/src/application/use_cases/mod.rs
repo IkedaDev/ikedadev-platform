@@ -15,6 +15,8 @@ pub use auth_use_cases::{
     SwitchTenantTokenResponse, SwitchTenantUseCase,
 };
 pub use customer_auth_use_cases::{
+    AdminActivationTokenPayload, AdminCreateCustomerAccountCommand,
+    AdminCreatedCustomerAccountResponse, AdminIssuedActivationTokenResponse,
     AdminListCustomerAccountsQuery, AdminUpdateCustomerAccountCommand, CustomerAuthError,
     CustomerAuthService, CustomerEmailVerificationRequestCommand, CustomerEmailVerifyCommand,
     CustomerLoginCommand, CustomerLogoutCommand, CustomerOAuthExchangeCommand,

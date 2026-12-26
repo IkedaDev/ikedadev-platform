@@ -2014,6 +2014,31 @@ export interface AdminUpdateCustomerAccountCommand {
   metadata?: Record<string, unknown>;
 }
 
+export interface AdminCreateCustomerAccountCommand {
+  email: string;
+  full_name?: string;
+  crm_client_id?: string;
+  mark_email_verified?: boolean;
+  issue_activation_token?: boolean;
+}
+
+export interface AdminActivationTokenPayload {
+  token: string;
+  expires_at: string;
+}
+
+export interface AdminCreatedCustomerAccountResponse {
+  account: CustomerAccountView;
+  activation?: AdminActivationTokenPayload;
+}
+
+export interface AdminIssuedActivationTokenResponse {
+  token: string;
+  expires_at: string;
+  email: string;
+  full_name: string | null;
+}
+
 export interface RevokeCustomerSessionsResult {
   revoked_sessions: number;
 }

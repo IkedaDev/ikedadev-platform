@@ -241,6 +241,8 @@ export function ClientsView({ user, health, onScheduleBooking }: ClientsViewProp
             showActivity={canViewActivity}
             showBookings={canViewBookings}
             canScheduleBooking={canScheduleBooking}
+            effectiveFeatures={effectiveFeatures}
+            can={can}
             onEdit={canWrite ? () => openClientDrawer(client) : undefined}
             onScheduleBooking={onScheduleBooking}
           />
@@ -254,6 +256,8 @@ export function ClientsView({ user, health, onScheduleBooking }: ClientsViewProp
       canViewActivity,
       canViewBookings,
       canScheduleBooking,
+      effectiveFeatures,
+      can,
       canWrite,
       openClientDrawer,
       onScheduleBooking,

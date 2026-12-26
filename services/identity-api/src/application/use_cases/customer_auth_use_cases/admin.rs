@@ -1,15 +1,20 @@
-use super::{CustomerAuthError, CustomerAuthService};
+use super::{
+    generate_opaque_token, normalize_and_validate_email, sha256_hex, CustomerAuthError,
+    CustomerAuthService,
+};
 use crate::domain::models::{
-    normalize_allowed_origin, CustomerAccountView, CustomerAuthConfig,
-    CustomerOAuthProviderAdminView, FEATURE_CUSTOMER_AUTH,
+    normalize_allowed_origin, CustomerAccountView, CustomerAuthConfig, CustomerAuthTokenPurpose,
+    CustomerOAuthProviderAdminView, ACTIVATION_TOKEN_TTL_SECS, DEFAULT_TOKEN_MAX_ATTEMPTS,
+    FEATURE_CUSTOMER_AUTH,
 };
 use crate::domain::repositories::{
-    AdminUpdateCustomerAccountData, CustomerAccountListFilter, UpsertCustomerAuthConfigData,
-    UpsertCustomerOAuthProviderData,
+    AdminUpdateCustomerAccountData, CreateCustomerAccountData, CustomerAccountListFilter,
+    InitialAuthTokenData, UpsertCustomerAuthConfigData, UpsertCustomerOAuthProviderData,
 };
+use chrono::{DateTime, Duration, Utc};
 use ikeda_core::error::{AppError, ValidationErrorDetail};
 use ikeda_core::tenant::TenantContext;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
@@ -60,6 +65,44 @@ pub struct AdminListCustomerAccountsQuery {
     pub crm_client_id: Option<Uuid>,
     pub page: Option<u64>,
     pub limit: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct AdminCreateCustomerAccountCommand {
+    pub email: String,
+    #[serde(default)]
+    pub full_name: Option<String>,
+    #[serde(default)]
+    pub crm_client_id: Option<Uuid>,
+    #[serde(default = "default_true")]
+    pub mark_email_verified: bool,
+    #[serde(default)]
+    pub issue_activation_token: bool,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminActivationTokenPayload {
+    pub token: String,
+    pub expires_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminCreatedCustomerAccountResponse {
+    pub account: CustomerAccountView,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activation: Option<AdminActivationTokenPayload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminIssuedActivationTokenResponse {
+    pub token: String,
+    pub expires_at: DateTime<Utc>,
+    pub email: String,
+    pub full_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
@@ -298,6 +341,128 @@ impl CustomerAuthService {
             .collect();
 
         Ok((views, page, limit, total))
+    }
+
+    pub async fn admin_create_account(
+        &self,
+        ctx: &TenantContext,
+        cmd: AdminCreateCustomerAccountCommand,
+    ) -> Result<AdminCreatedCustomerAccountResponse, CustomerAuthError> {
+        require_admin_write(ctx)?;
+
+        let email = normalize_and_validate_email(&cmd.email)?;
+
+        let full_name = cmd
+            .full_name
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(ref name) = full_name {
+            if name.chars().count() > 150 {
+                return Err(AppError::validation(
+                    "Invalid full_name",
+                    [ValidationErrorDetail::new(
+                        "full_name",
+                        "full_name cannot exceed 150 characters",
+                    )],
+                )
+                .into());
+            }
+        }
+
+        let email_verified_at = if cmd.mark_email_verified {
+            Some(Utc::now())
+        } else {
+            None
+        };
+
+        let (initial_token, activation) = if cmd.issue_activation_token {
+            let raw_token = generate_opaque_token(32);
+            let code_hash = sha256_hex(&raw_token);
+            let expires_at = Utc::now() + Duration::seconds(ACTIVATION_TOKEN_TTL_SECS);
+            (
+                Some(InitialAuthTokenData {
+                    purpose: CustomerAuthTokenPurpose::ResetPassword,
+                    code_hash,
+                    expires_at,
+                    max_attempts: DEFAULT_TOKEN_MAX_ATTEMPTS,
+                }),
+                Some(AdminActivationTokenPayload {
+                    token: raw_token,
+                    expires_at,
+                }),
+            )
+        } else {
+            (None, None)
+        };
+
+        let created = self
+            .repo
+            .create_account_with_optional_token(
+                ctx.tenant_id,
+                CreateCustomerAccountData {
+                    email,
+                    password_hash: None,
+                    full_name,
+                    avatar_url: None,
+                    email_verified_at,
+                    crm_client_id: cmd.crm_client_id,
+                    metadata: serde_json::json!({}),
+                },
+                initial_token,
+            )
+            .await?;
+
+        Ok(AdminCreatedCustomerAccountResponse {
+            account: CustomerAccountView::from_parts(created, Vec::new()),
+            activation,
+        })
+    }
+
+    pub async fn admin_issue_activation_token(
+        &self,
+        ctx: &TenantContext,
+        account_id: Uuid,
+    ) -> Result<AdminIssuedActivationTokenResponse, CustomerAuthError> {
+        require_admin_write(ctx)?;
+
+        let account = self
+            .repo
+            .find_account_by_id(ctx.tenant_id, account_id)
+            .await?
+            .ok_or_else(|| AppError::NotFound("Customer account not found".to_string()))?;
+
+        if !account.is_active || account.deleted_at.is_some() {
+            return Err(AppError::validation(
+                "Customer account is not active",
+                [ValidationErrorDetail::new(
+                    "account_id",
+                    "Cannot issue activation token for a suspended or deleted customer account",
+                )],
+            )
+            .into());
+        }
+
+        let raw_token = generate_opaque_token(32);
+        let code_hash = sha256_hex(&raw_token);
+        let expires_at = Utc::now() + Duration::seconds(ACTIVATION_TOKEN_TTL_SECS);
+
+        self.repo
+            .replace_auth_token(
+                ctx.tenant_id,
+                account.id,
+                CustomerAuthTokenPurpose::ResetPassword,
+                &code_hash,
+                expires_at,
+                DEFAULT_TOKEN_MAX_ATTEMPTS,
+            )
+            .await?;
+
+        Ok(AdminIssuedActivationTokenResponse {
+            token: raw_token,
+            expires_at,
+            email: account.email,
+            full_name: account.full_name,
+        })
     }
 
     pub async fn admin_update_account(

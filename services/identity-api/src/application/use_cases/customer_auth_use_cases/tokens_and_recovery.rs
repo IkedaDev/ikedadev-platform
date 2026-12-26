@@ -370,6 +370,11 @@ impl CustomerAuthService {
                 self.repo
                     .update_password_hash(tenant.tenant_id, account.id, &new_hash)
                     .await?;
+                if account.email_verified_at.is_none() {
+                    self.repo
+                        .mark_email_verified(tenant.tenant_id, account.id)
+                        .await?;
+                }
                 self.repo
                     .revoke_all_refresh_tokens_for_account(tenant.tenant_id, account.id)
                     .await?;
