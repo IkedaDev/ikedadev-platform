@@ -1,12 +1,14 @@
 import { KeyRound, RefreshCw, Shield, Users } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BffApiError, bffClient } from '../api/bffClient';
-import { usePermissions } from '../auth/permissions';
+import { resolveEffectiveFeatures, usePermissions } from '../auth/permissions';
 import { CustomerAuthAccountsTab } from '../components/customer-auth/CustomerAuthAccountsTab';
 import { CustomerAuthConfigTab } from '../components/customer-auth/CustomerAuthConfigTab';
 import { CustomerAuthProvidersTab } from '../components/customer-auth/CustomerAuthProvidersTab';
+import { useTheme } from '../context/ThemeProvider';
 import type {
   AuthUser,
+  BffHealth,
   CustomerAuthConfig,
   CustomerOAuthProviderAdminView,
 } from '../types/api';
@@ -16,14 +18,17 @@ export type CustomerAuthTabId = 'config' | 'providers' | 'accounts';
 
 export interface CustomerAuthViewProps {
   user: AuthUser;
+  health?: BffHealth | null;
   onDirtyChange?: (dirty: boolean) => void;
 }
 
-export function CustomerAuthView({ user, onDirtyChange }: CustomerAuthViewProps) {
+export function CustomerAuthView({ user, health, onDirtyChange }: CustomerAuthViewProps) {
+  const { settings } = useTheme();
   const { can } = usePermissions(user);
   const { confirm } = useModal();
   const { toast } = useToast();
 
+  const effectiveFeatures = resolveEffectiveFeatures(settings.features, health);
   const canWrite = can('customer_auth:write');
   const [activeTab, setActiveTab] = useState<CustomerAuthTabId>('config');
   const [config, setConfig] = useState<CustomerAuthConfig | null>(null);
@@ -179,7 +184,15 @@ export function CustomerAuthView({ user, onDirtyChange }: CustomerAuthViewProps)
             />
           )}
 
-          {activeTab === 'accounts' && <CustomerAuthAccountsTab canWrite={canWrite} />}
+          {activeTab === 'accounts' && (
+            <CustomerAuthAccountsTab
+              canWrite={canWrite}
+              effectiveFeatures={effectiveFeatures}
+              can={can}
+              allowedOrigins={config?.allowed_redirect_origins ?? []}
+              passwordEnabled={config?.password_enabled ?? true}
+            />
+          )}
         </>
       )}
     </div>

@@ -87,6 +87,36 @@ export interface AdminUpdateCustomerAccountCommand {
   metadata?: Record<string, unknown>;
 }
 
+export interface AdminCreateCustomerAccountCommand {
+  email: string;
+  full_name?: string;
+  crm_client_id?: string;
+  send_activation_email?: boolean;
+  generate_activation_link?: boolean;
+  activation_origin?: string;
+}
+
+export interface AdminCreateCustomerAccountResult {
+  account: CustomerAccountView;
+  email_sent: boolean;
+  email_warning: string | null;
+  activation_url?: string;
+  expires_at?: string;
+}
+
+export interface AdminIssueActivationLinkCommand {
+  send_email?: boolean;
+  generate_link?: boolean;
+  activation_origin?: string;
+}
+
+export interface AdminIssueActivationLinkResult {
+  email_sent: boolean;
+  email_warning: string | null;
+  activation_url?: string;
+  expires_at: string;
+}
+
 export interface RevokeCustomerSessionsResult {
   revoked_sessions: number;
 }

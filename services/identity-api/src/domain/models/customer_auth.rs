@@ -16,6 +16,8 @@ pub const OTP_CODE_TTL_SECS: i64 = 600;
 pub const EMAIL_VERIFICATION_TTL_SECS: i64 = 15 * 60;
 /// Default password reset token TTL (30 minutes).
 pub const PASSWORD_RESET_TTL_SECS: i64 = 30 * 60;
+/// Default admin-issued account activation / password setup token TTL (24 hours).
+pub const ACTIVATION_TOKEN_TTL_SECS: i64 = 24 * 60 * 60;
 /// Default max verification attempts per OTP/reset/verify token.
 pub const DEFAULT_TOKEN_MAX_ATTEMPTS: i32 = 5;
 

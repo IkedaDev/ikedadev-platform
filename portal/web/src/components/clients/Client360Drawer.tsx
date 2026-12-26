@@ -1,11 +1,23 @@
-import { Activity, CalendarDays, CalendarPlus, Copy, MessageCircle, Pencil } from 'lucide-react';
+import {
+  Activity,
+  CalendarDays,
+  CalendarPlus,
+  Copy,
+  KeyRound,
+  MessageCircle,
+  Pencil,
+  UserPlus,
+} from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { bffClient } from '../../api/bffClient';
+import type { EffectiveFeatures, Permission } from '../../auth/permissions';
 import type {
   Client,
   ClientBookingCompactItem,
   ClientBookingsHistory,
   ClientCustomField,
+  CustomerAccountView,
+  CustomerAuthConfig,
   TagTone,
   TelemetryEvent,
 } from '../../types/api';
@@ -16,8 +28,11 @@ import {
   StatusBadge,
   formatDateTime,
   formatMoney,
+  useDrawer,
   useToast,
 } from '../../ui';
+import { CreateCustomerAccountDrawer } from '../customer-auth/CreateCustomerAccountDrawer';
+import { resolveCustomerAuthUiCapabilities } from '../customer-auth/customerAuthVisibility';
 import {
   BOOKING_STATUS_LABEL,
   bookingStatusTone,
@@ -35,6 +50,8 @@ export interface Client360DrawerProps {
   showActivity: boolean;
   showBookings: boolean;
   canScheduleBooking: boolean;
+  effectiveFeatures: Pick<EffectiveFeatures, 'customer_auth' | 'notifications' | 'crm'>;
+  can: (permission: Permission) => boolean;
   onEdit?: () => void;
   onScheduleBooking?: (client: Client) => void;
 }
@@ -46,14 +63,112 @@ export function Client360Drawer({
   showActivity,
   showBookings,
   canScheduleBooking,
+  effectiveFeatures,
+  can,
   onEdit,
   onScheduleBooking,
 }: Client360DrawerProps) {
+  const { openDrawer, closeDrawer } = useDrawer();
   const { toast } = useToast();
   const [timeline, setTimeline] = useState<TelemetryEvent[]>([]);
   const [loadingTimeline, setLoadingTimeline] = useState(showActivity);
   const [bookingsHistory, setBookingsHistory] = useState<ClientBookingsHistory | null>(null);
   const [loadingBookings, setLoadingBookings] = useState(showBookings);
+
+  const customerAuthCaps = useMemo(
+    () =>
+      resolveCustomerAuthUiCapabilities({
+        effectiveFeatures,
+        can,
+      }),
+    [effectiveFeatures, can],
+  );
+  const [linkedAccount, setLinkedAccount] = useState<CustomerAccountView | null>(null);
+  const [customerAuthCfg, setCustomerAuthCfg] = useState<CustomerAuthConfig | null>(null);
+  const [loadingCustomerAuth, setLoadingCustomerAuth] = useState(
+    customerAuthCaps.canQueryCustomerAuth,
+  );
+
+  // Strictly gated to effectiveFeatures.customer_auth && can('customer_auth:read'):
+  // zero network requests to /api/customer-auth/* when B2C module is disabled.
+  useEffect(() => {
+    if (!customerAuthCaps.canQueryCustomerAuth) {
+      setLinkedAccount(null);
+      setCustomerAuthCfg(null);
+      setLoadingCustomerAuth(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setLoadingCustomerAuth(true);
+    void Promise.all([
+      bffClient.listCustomerAuthAccounts(
+        { crm_client_id: client.id, page: 1, limit: 1 },
+        controller.signal,
+      ),
+      bffClient.getCustomerAuthConfig(controller.signal),
+    ])
+      .then(([accountsRes, cfg]) => {
+        if (!controller.signal.aborted) {
+          setLinkedAccount(accountsRes.data?.[0] ?? null);
+          setCustomerAuthCfg(cfg);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setLinkedAccount(null);
+          setCustomerAuthCfg(null);
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setLoadingCustomerAuth(false);
+        }
+      });
+
+    return () => controller.abort();
+  }, [client.id, customerAuthCaps.canQueryCustomerAuth]);
+
+  const handleOpenCreateCustomerAccount = () => {
+    if (!customerAuthCaps.canCreateCustomerAccount || !client.email) return;
+    openDrawer({
+      title: 'Crear acceso B2C',
+      subtitle: client.full_name,
+      size: 'md',
+      content: (
+        <CreateCustomerAccountDrawer
+          mode="create"
+          lockedCrmClient={client}
+          effectiveFeatures={effectiveFeatures}
+          can={can}
+          allowedOrigins={customerAuthCfg?.allowed_redirect_origins ?? []}
+          passwordEnabled={customerAuthCfg?.password_enabled ?? true}
+          onCreated={(created) => setLinkedAccount(created)}
+          onClose={() => closeDrawer(true)}
+        />
+      ),
+    });
+  };
+
+  const handleOpenActivationForLinked = () => {
+    if (!customerAuthCaps.canCreateCustomerAccount || !linkedAccount?.is_active) return;
+    openDrawer({
+      title: 'Generar / Enviar activación',
+      subtitle: linkedAccount.email,
+      size: 'md',
+      content: (
+        <CreateCustomerAccountDrawer
+          mode="activation"
+          existingAccount={linkedAccount}
+          effectiveFeatures={effectiveFeatures}
+          can={can}
+          allowedOrigins={customerAuthCfg?.allowed_redirect_origins ?? []}
+          passwordEnabled={customerAuthCfg?.password_enabled ?? true}
+          onClose={() => closeDrawer(true)}
+        />
+      ),
+    });
+  };
 
   useEffect(() => {
     if (!showActivity) {
@@ -292,6 +407,57 @@ export function Client360Drawer({
                 />
               ))}
             </div>
+          </div>
+        )}
+
+        {customerAuthCaps.canShowCrmCustomerAuthSection && (
+          <div className="stack-xs">
+            <span className="text-xs font-semibold text-muted">Acceso web del cliente (B2C)</span>
+            {loadingCustomerAuth ? (
+              <Skeleton variant="line-sm" />
+            ) : linkedAccount ? (
+              <div className="row-between row-wrap">
+                <div className="row-xs row-wrap">
+                  <StatusBadge
+                    label={linkedAccount.is_active ? 'Acceso B2C activo' : 'Acceso B2C suspendido'}
+                    tone={linkedAccount.is_active ? 'green' : 'red'}
+                  />
+                  <span className="text-xs text-muted">{linkedAccount.email}</span>
+                </div>
+                {customerAuthCaps.canCreateCustomerAccount && linkedAccount.is_active && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    icon={<KeyRound size={13} />}
+                    onClick={handleOpenActivationForLinked}
+                  >
+                    Generar / Enviar activación
+                  </Button>
+                )}
+              </div>
+            ) : customerAuthCaps.canCreateCustomerAccount ? (
+              client.email ? (
+                <div className="row-between row-wrap">
+                  <span className="text-xs text-muted">Sin cuenta B2C vinculada</span>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    icon={<UserPlus size={13} />}
+                    onClick={handleOpenCreateCustomerAccount}
+                  >
+                    Crear acceso B2C
+                  </Button>
+                </div>
+              ) : (
+                <span className="text-xs text-muted">
+                  Agrega un correo electrónico a esta ficha para crear su acceso B2C.
+                </span>
+              )
+            ) : (
+              <span className="text-xs text-muted">Sin cuenta B2C vinculada</span>
+            )}
           </div>
         )}
       </div>

@@ -7,6 +7,8 @@ pub mod tokens_and_recovery;
 mod tests;
 
 pub use admin::{
+    AdminActivationTokenPayload, AdminCreateCustomerAccountCommand,
+    AdminCreatedCustomerAccountResponse, AdminIssuedActivationTokenResponse,
     AdminListCustomerAccountsQuery, AdminUpdateCustomerAccountCommand,
     UpsertCustomerAuthConfigCommand, UpsertCustomerOAuthProviderCommand,
 };

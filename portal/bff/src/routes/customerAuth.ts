@@ -2,13 +2,23 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import {
   canReadCustomerAuth,
+  canSendNotifications,
   canWriteCustomerAuth,
   forbiddenResponse,
+  hasFeature,
+  isTenantAdmin,
+  moduleDisabledResponse,
 } from '../auth/permissions.js';
+import { crmClient } from '../clients/crmClient.js';
+import { UpstreamApiError, type RequestContext } from '../clients/http.js';
 import { identityClient } from '../clients/identityClient.js';
 import { telemetryClient } from '../clients/telemetryClient.js';
 import { config } from '../config.js';
 import { getAuthRequestContext as getCtx } from '../middleware/auth.js';
+import {
+  buildCustomerActivationUrl,
+  dispatchCustomerActivationEmail,
+} from '../notifications/customerActivationEmail.js';
 import type {
   AdminListCustomerAccountsQuery,
   AdminUpdateCustomerAccountCommand,
@@ -187,6 +197,83 @@ const updateAccountBodySchema = z.object({
   full_name: z.string().trim().max(150, 'El nombre no puede superar 150 caracteres').optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
 });
+
+const createAccountBodySchema = z.object({
+  email: z
+    .string()
+    .trim()
+    .email('Ingresa un correo electrónico válido.')
+    .max(254, 'El correo electrónico no puede superar 254 caracteres.'),
+  full_name: z.string().trim().max(150, 'El nombre no puede superar 150 caracteres.').optional(),
+  crm_client_id: z.string().trim().optional(),
+  send_activation_email: z.boolean().optional().default(false),
+  generate_activation_link: z.boolean().optional().default(false),
+  activation_origin: z.string().trim().max(255).optional(),
+});
+
+const issueActivationLinkBodySchema = z
+  .object({
+    send_email: z.boolean().optional().default(false),
+    generate_link: z.boolean().optional().default(false),
+    activation_origin: z.string().trim().max(255).optional(),
+  })
+  .refine((data) => data.send_email || data.generate_link, {
+    message: 'Debes solicitar enviar correo o generar un enlace de activación.',
+  });
+
+export function resolveValidatedActivationOrigin(
+  requestedOrigin: string | undefined,
+  allowedOrigins: string[],
+  allowLocalHttp = allowLocalhostHttpOrigins(),
+): OriginValidationResult {
+  if (allowedOrigins.length === 0) {
+    return {
+      ok: false,
+      message:
+        'Debes configurar al menos un origen permitido en "Orígenes de redirección" antes de generar enlaces de activación.',
+    };
+  }
+
+  const trimmed = requestedOrigin?.trim();
+  if (!trimmed) {
+    return { ok: true, origin: allowedOrigins[0] };
+  }
+
+  const parsed = validateAllowedRedirectOrigin(trimmed, allowLocalHttp);
+  if (!parsed.ok) {
+    return parsed;
+  }
+
+  if (!allowedOrigins.includes(parsed.origin)) {
+    return {
+      ok: false,
+      message:
+        'El origen de activación seleccionado no pertenece a los orígenes permitidos del negocio.',
+    };
+  }
+
+  return { ok: true, origin: parsed.origin };
+}
+
+async function resolveTenantBrandingForEmail(
+  ctx: RequestContext & { roles?: string[]; tenantId?: string },
+): Promise<{ tenantName: string; logoUrl: string | null }> {
+  if (!isTenantAdmin(ctx.roles) || !ctx.tenantId) {
+    return { tenantName: 'tu cuenta', logoUrl: null };
+  }
+  try {
+    const tenant = await identityClient.getTenant(ctx.tenantId, { ctx });
+    const branding = (tenant.config?.branding ?? {}) as Record<string, unknown>;
+    const logoUrl = typeof branding.logo_url === 'string' ? branding.logo_url : null;
+    const displayName =
+      typeof branding.display_name === 'string' && branding.display_name.trim()
+        ? branding.display_name.trim()
+        : tenant.name;
+    return { tenantName: displayName || 'tu cuenta', logoUrl };
+  } catch {
+    return { tenantName: 'tu cuenta', logoUrl: null };
+  }
+}
 
 export const customerAuthRoutes = new Hono();
 
@@ -475,6 +562,304 @@ customerAuthRoutes.get('/accounts', async (c) => {
   return c.json({
     data: result.data,
     pagination: result.pagination,
+  });
+});
+
+// POST /api/customer-auth/accounts
+customerAuthRoutes.post('/accounts', async (c) => {
+  c.header('Cache-Control', 'no-store');
+  const ctx = getCtx(c);
+  if (!canWriteCustomerAuth(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permiso para crear cuentas de clientes.');
+  }
+
+  const rawBody = await c.req.json().catch(() => null);
+  const parsed = createAccountBodySchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message ?? 'Datos inválidos para crear la cuenta.',
+      },
+      422,
+    );
+  }
+
+  const {
+    email,
+    full_name,
+    crm_client_id,
+    send_activation_email,
+    generate_activation_link,
+    activation_origin,
+  } = parsed.data;
+
+  const trimmedCrmId = crm_client_id && crm_client_id.length > 0 ? crm_client_id : undefined;
+  if (trimmedCrmId) {
+    if (!isValidUuid(trimmedCrmId)) {
+      return c.json(
+        {
+          success: false,
+          code: 'VALIDATION_ERROR',
+          message: 'crm_client_id debe ser un UUID válido.',
+        },
+        422,
+      );
+    }
+
+    if (!hasFeature(ctx.features, 'crm')) {
+      return c.json(
+        {
+          success: false,
+          code: 'VALIDATION_ERROR',
+          message:
+            'No se puede vincular una ficha de CRM porque el módulo CRM no está activo en este negocio.',
+        },
+        422,
+      );
+    }
+
+    // Anti-IDOR: verify that the CRM client exists inside the caller's tenant
+    try {
+      await crmClient.getClient(trimmedCrmId, ctx);
+    } catch (err) {
+      if (err instanceof UpstreamApiError && err.status === 404) {
+        return c.json(
+          {
+            success: false,
+            code: 'CLIENT_NOT_FOUND',
+            message: 'La ficha de CRM indicada no existe en este negocio.',
+          },
+          404,
+        );
+      }
+      throw err;
+    }
+  }
+
+  if (send_activation_email) {
+    if (!hasFeature(ctx.features, 'notifications')) {
+      return moduleDisabledResponse(c, 'notifications');
+    }
+    if (!canSendNotifications(ctx.roles)) {
+      return forbiddenResponse(
+        c,
+        'No tienes permiso para enviar correos de activación (se requiere notifications:send).',
+      );
+    }
+  }
+
+  const wantsActivation = send_activation_email || generate_activation_link;
+  let validatedOrigin: string | undefined;
+  if (wantsActivation) {
+    const authCfg = await identityClient.getCustomerAuthConfig(ctx);
+    const originCheck = resolveValidatedActivationOrigin(
+      activation_origin,
+      authCfg.allowed_redirect_origins,
+    );
+    if (!originCheck.ok) {
+      return c.json(
+        {
+          success: false,
+          code: 'VALIDATION_ERROR',
+          message: originCheck.message,
+        },
+        422,
+      );
+    }
+    validatedOrigin = originCheck.origin;
+  }
+
+  const created = await identityClient.createCustomerAuthAccount(
+    {
+      email,
+      ...(full_name ? { full_name } : {}),
+      ...(trimmedCrmId ? { crm_client_id: trimmedCrmId } : {}),
+      mark_email_verified: true,
+      issue_activation_token: wantsActivation,
+    },
+    ctx,
+  );
+
+  let emailSent = false;
+  let emailWarning: string | null = null;
+  let returnedActivationUrl: string | undefined;
+  const expiresAt = created.activation?.expires_at;
+
+  if (wantsActivation && created.activation && validatedOrigin) {
+    const activationUrl = buildCustomerActivationUrl(
+      validatedOrigin,
+      created.activation.token,
+      created.account.email,
+    );
+
+    if (send_activation_email) {
+      const branding = await resolveTenantBrandingForEmail(ctx);
+      const dispatch = await dispatchCustomerActivationEmail(
+        {
+          to: created.account.email,
+          accountId: created.account.id,
+          tenantName: branding.tenantName,
+          logoUrl: branding.logoUrl,
+          customerName: created.account.full_name,
+          activationUrl,
+          expiresAt: created.activation.expires_at,
+        },
+        ctx,
+      );
+      emailSent = dispatch.sent;
+      emailWarning = dispatch.warning;
+    }
+
+    // Expose link if explicitly requested OR as a copyable WhatsApp fallback when email failed
+    if (generate_activation_link || (send_activation_email && !emailSent)) {
+      returnedActivationUrl = activationUrl;
+    }
+  }
+
+  telemetryClient.emitAuditEventAsync(
+    {
+      event_name: 'customer_auth.account.created',
+      resource_type: 'customer_account',
+      resource_id: created.account.id,
+      properties: {
+        has_crm_link: Boolean(created.account.crm_client_id),
+        issued_activation_token: wantsActivation,
+        email_sent: emailSent,
+        generated_link: Boolean(returnedActivationUrl),
+      },
+    },
+    ctx,
+  );
+
+  return c.json(
+    {
+      data: {
+        account: created.account,
+        email_sent: emailSent,
+        email_warning: emailWarning,
+        ...(returnedActivationUrl ? { activation_url: returnedActivationUrl } : {}),
+        ...(expiresAt ? { expires_at: expiresAt } : {}),
+      },
+    },
+    201,
+  );
+});
+
+// POST /api/customer-auth/accounts/:id/activation-link
+customerAuthRoutes.post('/accounts/:id/activation-link', async (c) => {
+  c.header('Cache-Control', 'no-store');
+  const ctx = getCtx(c);
+  if (!canWriteCustomerAuth(ctx.roles)) {
+    return forbiddenResponse(c, 'No tienes permiso para emitir enlaces de activación.');
+  }
+
+  const id = c.req.param('id');
+  if (!isValidUuid(id)) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'El ID de cuenta de cliente debe ser un UUID válido.',
+      },
+      422,
+    );
+  }
+
+  const rawBody = await c.req.json().catch(() => null);
+  const parsed = issueActivationLinkBodySchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message ?? 'Datos inválidos para generar activación.',
+      },
+      422,
+    );
+  }
+
+  const { send_email, generate_link, activation_origin } = parsed.data;
+
+  if (send_email) {
+    if (!hasFeature(ctx.features, 'notifications')) {
+      return moduleDisabledResponse(c, 'notifications');
+    }
+    if (!canSendNotifications(ctx.roles)) {
+      return forbiddenResponse(
+        c,
+        'No tienes permiso para enviar correos de activación (se requiere notifications:send).',
+      );
+    }
+  }
+
+  const authCfg = await identityClient.getCustomerAuthConfig(ctx);
+  const originCheck = resolveValidatedActivationOrigin(
+    activation_origin,
+    authCfg.allowed_redirect_origins,
+  );
+  if (!originCheck.ok) {
+    return c.json(
+      {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: originCheck.message,
+      },
+      422,
+    );
+  }
+
+  const issued = await identityClient.issueCustomerAuthActivationToken(id, ctx);
+  const activationUrl = buildCustomerActivationUrl(
+    originCheck.origin,
+    issued.token,
+    issued.email,
+  );
+
+  let emailSent = false;
+  let emailWarning: string | null = null;
+  if (send_email) {
+    const branding = await resolveTenantBrandingForEmail(ctx);
+    const dispatch = await dispatchCustomerActivationEmail(
+      {
+        to: issued.email,
+        accountId: id,
+        tenantName: branding.tenantName,
+        logoUrl: branding.logoUrl,
+        customerName: issued.full_name,
+        activationUrl,
+        expiresAt: issued.expires_at,
+      },
+      ctx,
+    );
+    emailSent = dispatch.sent;
+    emailWarning = dispatch.warning;
+  }
+
+  const returnedActivationUrl =
+    generate_link || (send_email && !emailSent) ? activationUrl : undefined;
+
+  telemetryClient.emitAuditEventAsync(
+    {
+      event_name: 'customer_auth.account.activation_issued',
+      resource_type: 'customer_account',
+      resource_id: id,
+      properties: {
+        email_sent: emailSent,
+        generated_link: Boolean(returnedActivationUrl),
+      },
+    },
+    ctx,
+  );
+
+  return c.json({
+    data: {
+      email_sent: emailSent,
+      email_warning: emailWarning,
+      ...(returnedActivationUrl ? { activation_url: returnedActivationUrl } : {}),
+      expires_at: issued.expires_at,
+    },
   });
 });
 

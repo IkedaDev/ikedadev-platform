@@ -10,8 +10,8 @@ use crate::domain::models::{
 };
 use crate::domain::repositories::{
     AdminUpdateCustomerAccountData, CreateCustomerAccountData, CustomerAccountListFilter,
-    CustomerAuthRepository, InsertCustomerOAuthStateData, UpdateCustomerProfileData,
-    UpsertCustomerAuthConfigData, UpsertCustomerOAuthProviderData,
+    CustomerAuthRepository, InitialAuthTokenData, InsertCustomerOAuthStateData,
+    UpdateCustomerProfileData, UpsertCustomerAuthConfigData, UpsertCustomerOAuthProviderData,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -156,6 +156,16 @@ impl CustomerAuthRepository for SqlxCustomerAuthRepository {
         data: CreateCustomerAccountData,
     ) -> Result<CustomerAccount, AppError> {
         self.create_account_impl(tenant_id, data).await
+    }
+
+    async fn create_account_with_optional_token(
+        &self,
+        tenant_id: Uuid,
+        data: CreateCustomerAccountData,
+        initial_token: Option<InitialAuthTokenData>,
+    ) -> Result<CustomerAccount, AppError> {
+        self.create_account_with_optional_token_impl(tenant_id, data, initial_token)
+            .await
     }
 
     async fn find_account_by_id(

@@ -1,5 +1,8 @@
 import { config } from '../config.js';
 import type {
+  AdminCreateCustomerAccountCommand,
+  AdminCreatedCustomerAccountResponse,
+  AdminIssuedActivationTokenResponse,
   AdminListCustomerAccountsQuery,
   AdminUpdateCustomerAccountCommand,
   ApiKeyScopeCatalog,
@@ -328,6 +331,28 @@ export const identityClient = {
         query: query as Record<string, string | number | boolean | undefined | null>,
         ctx,
       },
+    );
+  },
+
+  createCustomerAuthAccount(
+    cmd: AdminCreateCustomerAccountCommand,
+    ctx?: RequestContext,
+  ): Promise<AdminCreatedCustomerAccountResponse> {
+    return http.requestData<AdminCreatedCustomerAccountResponse>(
+      'POST',
+      '/v1/customer-auth/admin/accounts',
+      { body: cmd, ctx },
+    );
+  },
+
+  issueCustomerAuthActivationToken(
+    id: string,
+    ctx?: RequestContext,
+  ): Promise<AdminIssuedActivationTokenResponse> {
+    return http.requestData<AdminIssuedActivationTokenResponse>(
+      'POST',
+      `/v1/customer-auth/admin/accounts/${encodeURIComponent(id)}/activation-token`,
+      { ctx },
     );
   },
 

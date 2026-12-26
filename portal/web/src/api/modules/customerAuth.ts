@@ -1,4 +1,8 @@
 import type {
+  AdminCreateCustomerAccountCommand,
+  AdminCreateCustomerAccountResult,
+  AdminIssueActivationLinkCommand,
+  AdminIssueActivationLinkResult,
   AdminListCustomerAccountsParams,
   AdminUpdateCustomerAccountCommand,
   CustomerAccountView,
@@ -84,6 +88,27 @@ export const customerAuthApi = {
     const res = await request<{ data: CustomerAccountView }>(
       'PATCH',
       `/api/customer-auth/accounts/${encodeURIComponent(id)}`,
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  createCustomerAuthAccount: async (payload: AdminCreateCustomerAccountCommand) => {
+    const res = await request<{ data: AdminCreateCustomerAccountResult }>(
+      'POST',
+      '/api/customer-auth/accounts',
+      { body: payload },
+    );
+    return res.data;
+  },
+
+  issueCustomerAuthActivationLink: async (
+    id: string,
+    payload: AdminIssueActivationLinkCommand,
+  ) => {
+    const res = await request<{ data: AdminIssueActivationLinkResult }>(
+      'POST',
+      `/api/customer-auth/accounts/${encodeURIComponent(id)}/activation-link`,
       { body: payload },
     );
     return res.data;
