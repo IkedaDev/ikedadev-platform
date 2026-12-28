@@ -41,6 +41,9 @@ export const READ_ONLY_POST_ALLOWLIST = new Set<string>([
   '/api/notifications/templates/preview',
   '/api/offers/search',
   '/api/offers/evaluate',
+  '/api/inventory/stock/search',
+  '/api/inventory/movements/search',
+  '/api/inventory/stock/batch',
 ]);
 
 export function readOnlyViewAsResponse(c: Context, targetFullName: string) {

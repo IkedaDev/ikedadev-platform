@@ -8,6 +8,7 @@ export interface EffectiveFeatures extends TenantFeatures {
   billing: boolean;
   notifications: boolean;
   offers: boolean;
+  inventory: boolean;
   customer_auth: boolean;
 }
 
@@ -43,6 +44,7 @@ export function resolveEffectiveFeatures(
     billing: features.billing === true && isModuleMounted(up?.billing),
     notifications: features.notifications === true && isModuleMounted(up?.notifications),
     offers: features.offers === true && isModuleMounted(up?.offers),
+    inventory: features.inventory === true && isModuleMounted(up?.inventory),
     customer_auth: features.customer_auth === true && isModuleMounted(up?.identity),
   };
 }
@@ -78,6 +80,9 @@ export type Permission =
   | 'offers:write'
   | 'offers:webhooks:read'
   | 'offers:webhooks:write'
+  | 'inventory:read'
+  | 'inventory:write'
+  | 'inventory:manage'
   | 'telemetry:read'
   | 'telemetry:write'
   | 'content:read'
@@ -270,6 +275,15 @@ export function can(user: AuthUser | null | undefined, permission: Permission): 
     case 'offers:webhooks:read':
       return admin || hasAny(set, ['offers:webhooks:write', 'offers:webhooks:read']);
 
+    case 'inventory:manage':
+      return admin || hasAny(set, ['inventory:manage']);
+
+    case 'inventory:write':
+      return admin || hasAny(set, ['inventory:manage', 'inventory:write']);
+
+    case 'inventory:read':
+      return admin || hasAny(set, ['inventory:manage', 'inventory:write', 'inventory:read']);
+
     case 'telemetry:read':
       return admin || hasAny(set, ['telemetry:read']);
 
@@ -413,6 +427,8 @@ export function canAccessSection(
       return effective.billing && can(user, 'billing:read');
     case 'offers':
       return effective.offers && can(user, 'offers:read');
+    case 'inventory':
+      return effective.inventory && can(user, 'inventory:read');
     case 'notifications':
       return effective.notifications && can(user, 'notifications:read');
     case 'content':

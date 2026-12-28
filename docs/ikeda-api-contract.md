@@ -19,10 +19,11 @@
 | `billing-api` | `8088` | `/billing` | `lite` (`billing`) | `512 KiB` |
 | `notifications-api` | `8089` | `/notifications` | `lite` (`notifications`) | `256 KiB` |
 | `offers-api` | `8090` | `/offers` | `lite` (`offers`) | `256 KiB` |
+| `inventory-api` | `8091` | `/inventory` | `lite` (`inventory`) | `256 KiB` (`512 KiB` `/v1/stock/batch`) |
 
-- **Monolito (`ikeda-monolith`):** `default = ["lite"]` (10 módulos incluyendo `billing`, `notifications` y `offers`, sin `telemetry`); `full = ["lite", "telemetry"]` (todos los 11 módulos). Expone `GET /health` (`ApiResponse<{status,service,version,modules}>`) y `GET /ready` (`200|503`, `{success, data: {status:"ready"|"degraded", service, modules, databases}}`).
-- **Rutas públicas por servicio:** `GET /health` (`ApiResponse<{status,service,version}>`), `GET /openapi.json`, `GET /swagger-ui`. En monolito se prefijan (ej. `/crm/v1/clients`).
-- **Enforcement global de módulos comerciales (`403 MODULE_DISABLED`):** Todos los endpoints protegidos `/v1/*` de los 10 servicios de dominio (`crm`, `catalog`, `events`, `bookings`, `media`, `billing`, `notifications`, `offers`, `telemetry`, y `content` dividido en `blog` / `site_sections` / `gallery`) verifican mediante `ikeda-core` (`require_feature_layer`) que el módulo comercial esté activo en `tenants.config.features` (tanto para JWT como para `X-Api-Key`). Si el módulo está desactivado, devuelven `403 Forbidden` con `{ "success": false, "code": "MODULE_DISABLED", "message": "..." }`.
+- **Monolito (`ikeda-monolith`):** `default = ["lite"]` (11 módulos incluyendo `billing`, `notifications`, `offers` e `inventory`, sin `telemetry`); `full = ["lite", "telemetry"]` (todos los 12 módulos). Expone `GET /health` (`ApiResponse<{status,service,version,modules}>`) y `GET /ready` (`200|503`, `{success, data: {status:"ready"|"degraded", service, modules, databases}}`).
+- **Rutas públicas por servicio:** `GET /health` (`ApiResponse<{status,service,version}>`), `GET /ready` (en `inventory-api` y `ikeda-monolith`), `GET /openapi.json`, `GET /swagger-ui`. En monolito se prefijan (ej. `/crm/v1/clients`).
+- **Enforcement global de módulos comerciales (`403 MODULE_DISABLED`):** Todos los endpoints protegidos `/v1/*` de los 11 servicios de dominio (`crm`, `catalog`, `events`, `bookings`, `media`, `billing`, `notifications`, `offers`, `inventory`, `telemetry`, y `content` dividido en `blog` / `site_sections` / `gallery`) verifican mediante `ikeda-core` (`require_feature_layer`) que el módulo comercial esté activo en `tenants.config.features` (tanto para JWT como para `X-Api-Key`). Si el módulo está desactivado, devuelven `403 Forbidden` con `{ "success": false, "code": "MODULE_DISABLED", "message": "..." }`.
   - **Guía para consumidores SSG/SSR (Astro, Next.js, BFFs externos):** Ante `403` con `code: "MODULE_DISABLED"`, el consumidor **debe omitir silenciosamente la sección/módulo del sitio** (en lugar de abortar el build), de modo que el Deploy Hook disparado al desactivar un módulo reconstruya el sitio limpiamente sin esa funcionalidad.
 
 ---
@@ -57,7 +58,7 @@
   - `429`: header `Retry-After: <secs>`, `data: { retry_after_secs }`.
 
 ### 2.3 Catálogo Completo de Scopes (`GET /v1/api-keys/scopes`)
-El catálogo oficial en `services/identity-api/src/domain/scopes.rs` define **42 scopes granulares** (más 3 legacy de compatibilidad). Wildcard `*` y roles `platform:admin`/`tenant:admin` están **prohibidos** en API Keys (`403`).
+El catálogo oficial en `services/identity-api/src/domain/scopes.rs` define **45 scopes granulares** (más 3 legacy de compatibilidad). Wildcard `*` y roles `platform:admin`/`tenant:admin` están **prohibidos** en API Keys (`403`).
 
 | API | Feature | Scope | Permiso Efectivo |
 | :--- | :--- | :--- | :--- |
@@ -99,6 +100,9 @@ El catálogo oficial en `services/identity-api/src/domain/scopes.rs` define **42
 | `offers` | `general` | `offers:write` | Crear, editar y eliminar promociones, cupones y horarios Happy Hour del negocio. |
 | `offers` | `webhooks` | `offers:webhooks:read` | Listar deploy hooks SSG de ofertas (`offers_webhooks`). |
 | `offers` | `webhooks` | `offers:webhooks:write` | Crear, editar, probar, publicar cambios pendientes y eliminar deploy hooks de ofertas. |
+| `inventory` | `general` | `inventory:read` | Consultar niveles de stock, disponibilidad batch, resumen KPI, bodegas, reservas y Kardex (`features.inventory`, opt-in). |
+| `inventory` | `general` | `inventory:write` | Registrar entradas/salidas operativas (`IN`/`OUT`) y gestionar reservas de stock (`create`, `commit`, `release`). |
+| `inventory` | `general` | `inventory:manage` | Ajustes manuales (`ADJUSTMENT`), transferencias entre bodegas (`TRANSFER`), `reorder_point`/`allow_backorder` y CRUD de bodegas (solo `tenant:admin`/`platform:admin` o API Keys M2M; excluido de roles granulares de colaboradores). |
 | `identity` | `general` | `identity:read` | Leer usuarios, API Keys y catálogo de scopes del tenant. |
 | `identity` | `general` | `identity:write` | Crear/revocar API Keys y crear/eliminar usuarios del tenant (sin escalar admin). |
 | `identity` | `customer_auth` | `customer_auth:read` | Leer configuración B2C, proveedores OAuth (redactados) y cuentas de clientes finales (`features.customer_auth`). |
@@ -163,7 +167,7 @@ Solo **3 endpoints** implementan `ETag` (SHA-256 truncado a 24 hex entre comilla
 
 ---
 
-## 4. Referencia de Endpoints (Los 11 Servicios)
+## 4. Referencia de Endpoints (Los 12 Servicios)
 
 ### 4.1 `identity-api` (`:8082` | `/identity`)
 > **Nota:** Para metadatos completos del tenant se consulta `GET /v1/tenants/{id}` (permitido si `ctx.tenant_id == id` o `platform:admin`). Para chequeo sanitizado de disponibilidad del sitio en builds SSG (incluso cuando el tenant está `SUSPENDED`), usar `GET /v1/tenants/me/status` con `X-Api-Key`.
@@ -622,3 +626,31 @@ Microservicio multi-tenant 100% desacoplado de **Promociones y Cupones** con sop
 | `POST /v1/webhooks/flush` | `offers:webhooks:write` | Publica atómicamente todos los Deploy Hooks con cambios pendientes (`FOR UPDATE`) | `200` `Api<WebhookFlushSummary>` |
 | `POST /v1/webhooks/{id}/flush` | `offers:webhooks:write` | Publica atómicamente un Deploy Hook específico si tiene cambios pendientes | `200` `Api<WebhookFlushSummary>` |
 | `POST /v1/internal/qstash/flush-webhooks` | `Upstash-Signature` | Callback interno firmado por Upstash QStash (fuera de `require_feature_layer`); evalúa sliding debounce y dispara o difiere | `200` `Api<WebhookFlushSummary>` |
+
+---
+
+### 4.12 Inventory API (`:8091` · `/inventory` · `inventory_db` · Feature `inventory`, opt-in `default: false`)
+
+Microservicio de control de inventario multi-bodega 100% agnóstico del catálogo (referencia `catalog_item_id` y `variant_id` como UUIDs opacos). Toda mutación usa enteros exactos `BIGINT`, `INSERT ... ON CONFLICT DO NOTHING` + `SELECT ... FOR UPDATE` (`ORDER BY id ASC` en transferencias para evitar *deadlocks*), expiración perezosa atómica de reservas vencidas (`expires_at <= NOW()`), Kardex estrictamente *append-only* (trigger SQL `BEFORE UPDATE OR DELETE`) e idempotencia obligatoria mediante header `Idempotency-Key`.
+
+| Método y Ruta | Scope | Request / Headers | Response (`2xx`) |
+| :--- | :--- | :--- | :--- |
+| `GET /health` · `GET /ready` | Pública | Probes liveness y readiness (`SELECT 1` con timeout 2s; fuera de `require_feature_layer`) | `200` `Api<HealthStatus>` (`503` si DB degradada) |
+| `GET /v1/warehouses` | `inventory:read` | Lista las bodegas activas/inactivas (no eliminadas) del tenant | `200` `Api<Warehouse[]>` |
+| `POST /v1/warehouses` | `inventory:manage` | `{ name, code (A-Z0-9_-), is_default?, is_active?, metadata? }` | `201` `Api<Warehouse>` |
+| `PATCH /v1/warehouses/{id}` | `inventory:manage` | Actualización parcial de `name`, `code`, `is_default`, `is_active`, `metadata` | `200` `Api<Warehouse>` |
+| `DELETE /v1/warehouses/{id}` | `inventory:manage` | Soft delete (`409 Conflict` si posee stock no nulo o reservas activas) | `204` vacío |
+| `GET /v1/stock` | `inventory:read` | Query `?warehouse_id=&catalog_item_id=&variant_id=&low_stock_only=&out_of_stock_only=&page=1&limit=20` | `200` `Paginated<StockLevel>` |
+| `POST /v1/stock/search` | `inventory:read` | `Criteria` (`id`, `warehouse_id`, `catalog_item_id`, `variant_id`, `on_hand`, `reserved`, `reorder_point`, `allow_backorder`, `updated_at`) + filtros opcionales `warehouse_id`, `catalog_item_id`, `variant_id`, `low_stock_only`, `out_of_stock_only` | `200` `Paginated<StockLevel>` |
+| `POST /v1/stock/batch` | `inventory:read` | `{ warehouse_id?, items: [{ catalog_item_id, variant_id? }] }` (1..=200 ítems); consulta de disponibilidad en vivo para tiendas Astro/BFF | `200` `Api<StockBatchItemResult[]>` |
+| `GET /v1/stock/summary` | `inventory:read` | Query opcional `?warehouse_id=`; KPIs `{ tracked_items, low_stock_count, out_of_stock_count, total_reserved_units }` | `200` `Api<StockSummary>` |
+| `PATCH /v1/stock/{id}/settings` | `inventory:manage` | `{ reorder_point? (>=0), allow_backorder? }` (`409` al desactivar `allow_backorder` si `on_hand < reserved`) | `200` `Api<StockLevel>` |
+| `POST /v1/movements` | `inventory:write` (`IN`/`OUT`) · `inventory:manage` (`ADJUSTMENT`) | Header obligatorio `Idempotency-Key` (`1..=255`); `{ warehouse_id, catalog_item_id, variant_id?, movement_type: IN\|OUT\|ADJUSTMENT, quantity, reason?, reference_type?, reference_id? }` (`409` si saldo insuficiente) | `201` (o `200` replay) `Api<StockMovement>` |
+| `POST /v1/movements/transfer` | `inventory:manage` | Header obligatorio `Idempotency-Key` (`1..=250`, claves internas `<key>:out`/`<key>:in` con replay idempotente); `{ from_warehouse_id, to_warehouse_id, catalog_item_id, variant_id?, quantity (>0), reason?, reference_type?, reference_id? }` | `201` (o `200` replay) `Api<TransferMovementsResult>` |
+| `GET /v1/movements` | `inventory:read` | Query `?warehouse_id=&catalog_item_id=&variant_id=&movement_type=&page=1&limit=20` | `200` `Paginated<StockMovement>` |
+| `POST /v1/movements/search` | `inventory:read` | `Criteria` sobre `stock_movements` | `200` `Paginated<StockMovement>` |
+| `GET /v1/reservations` | `inventory:read` | Query `?warehouse_id=&catalog_item_id=&variant_id=&status=ACTIVE\|COMMITTED\|RELEASED\|EXPIRED&page=1&limit=20` | `200` `Paginated<StockReservation>` |
+| `POST /v1/reservations` | `inventory:write` | Header obligatorio `Idempotency-Key` (`1..=255`); `{ warehouse_id, catalog_item_id, variant_id?, quantity (>0), ttl_seconds? (default 900, max 30d), expires_at?, reference_type?, reference_id? }` | `201` (o `200` replay) `Api<StockReservation>` |
+| `POST /v1/reservations/{id}/commit` | `inventory:write` | Confirma reserva `ACTIVE` no vencida descontando `on_hand` y `reserved` y registrando `COMMIT` (`409` si expiró o ya fue procesada) | `200` `Api<StockReservation>` |
+| `POST /v1/reservations/{id}/release` | `inventory:write` | Body opcional `{ reason? }`; libera reserva `ACTIVE` restaurando `available` y registrando `RELEASE` | `200` `Api<StockReservation>` |
+| `POST /v1/reservations/expire` | `inventory:write` | Limpieza explícita de reservas `ACTIVE` vencidas del tenant | `200` `Api<ExpireReservationsResult>` |

@@ -87,7 +87,8 @@ const DEFAULT_BASE_FEATURES: &[&str] =
 /// - `site_sections = raw.site_sections ?? raw.content ?? true`
 /// - Base modules (`crm`, `catalog`, `events`, `bookings`, `telemetry`, `media`) default to `true`
 ///   when omitted, respecting any explicit `false`.
-/// - Any additional extensible boolean feature key (e.g. `gallery: true`) is included when `true`.
+/// - Opt-in modules (e.g. `gallery`, `billing`, `notifications`, `offers`, `customer_auth`,
+///   `inventory`) default to `false` when omitted and are included only when explicitly `true`.
 #[must_use]
 pub fn resolve_enabled_features_from_json(raw_features: &serde_json::Value) -> HashSet<String> {
     let obj = raw_features.as_object();

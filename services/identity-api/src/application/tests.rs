@@ -936,3 +936,61 @@ fn test_gallery_feature_default_and_granular_scopes() {
     assert_eq!(gallery_feature.feature_flag.as_deref(), Some("gallery"));
     assert_eq!(gallery_feature.scopes.len(), 3);
 }
+
+#[test]
+fn test_inventory_feature_default_and_granular_scopes() {
+    use crate::domain::models::TenantFeatures;
+    use crate::domain::scopes::{
+        api_key_scope_catalog, is_allowed_api_key_scope, is_allowed_user_granular_scope,
+        required_any_feature_for_scope,
+    };
+
+    // Default inventory is opt-in (false)
+    let default_features = TenantFeatures::default();
+    assert!(!default_features.inventory);
+
+    let from_empty = TenantFeatures::from_tenant_config(&serde_json::json!({}));
+    assert!(!from_empty.inventory);
+
+    let from_enabled = TenantFeatures::from_tenant_config(
+        &serde_json::json!({ "features": { "inventory": true } }),
+    );
+    assert!(from_enabled.inventory);
+
+    let enabled_keys = TenantFeatures::enabled_keys_from_config(
+        &serde_json::json!({ "features": { "inventory": true } }),
+    );
+    assert!(enabled_keys.contains(&"inventory".to_string()));
+
+    let default_keys = TenantFeatures::enabled_keys_from_config(&serde_json::json!({}));
+    assert!(!default_keys.contains(&"inventory".to_string()));
+
+    // All three inventory scopes are mintable on API keys and gated by `inventory`
+    for scope in ["inventory:read", "inventory:write", "inventory:manage"] {
+        assert!(is_allowed_api_key_scope(scope));
+        assert_eq!(
+            required_any_feature_for_scope(scope),
+            Some(&["inventory"][..])
+        );
+    }
+
+    // Option A: staff users may be granted read/write, never `inventory:manage`
+    assert!(is_allowed_user_granular_scope("inventory:read"));
+    assert!(is_allowed_user_granular_scope("inventory:write"));
+    assert!(!is_allowed_user_granular_scope("inventory:manage"));
+
+    let catalog = api_key_scope_catalog();
+    let inv_group = catalog
+        .groups
+        .iter()
+        .find(|g| g.api == "inventory")
+        .expect("inventory group must exist");
+    assert_eq!(inv_group.feature_flag.as_deref(), Some("inventory"));
+    let general_feature = inv_group
+        .features
+        .iter()
+        .find(|f| f.id == "general")
+        .expect("inventory general feature subgroup must exist");
+    assert_eq!(general_feature.feature_flag.as_deref(), Some("inventory"));
+    assert_eq!(general_feature.scopes.len(), 3);
+}

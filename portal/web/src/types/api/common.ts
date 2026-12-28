@@ -95,6 +95,7 @@ export interface BffHealth {
     billing?: { ok: boolean; status: number };
     notifications?: { ok: boolean; status: number };
     offers?: { ok: boolean; status: number };
+    inventory?: { ok: boolean; status: number };
   };
 }
 

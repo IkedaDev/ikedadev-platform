@@ -105,6 +105,25 @@ export const USER_SCOPE_GROUPS: UserScopeGroup[] = [
     ],
   },
   {
+    id: 'inventory',
+    label: 'Inventario',
+    featureKey: 'inventory',
+    options: [
+      {
+        scope: 'inventory:read',
+        label: 'Ver inventario',
+        description:
+          'Consultar stock por bodega, KPIs, reservas activas y el historial Kardex.',
+      },
+      {
+        scope: 'inventory:write',
+        label: 'Operar inventario',
+        description:
+          'Registrar entradas/salidas operativas (IN/OUT) y confirmar o liberar reservas (incluye lectura). Ajustes manuales, transferencias y bodegas son exclusivos de administradores.',
+      },
+    ],
+  },
+  {
     id: 'billing',
     label: 'Cobros y Facturación',
     featureKey: 'billing',
@@ -367,6 +386,7 @@ const READ_ONLY_COLLABORATOR_SCOPES: readonly string[] = [
   'events:read',
   'billing:read',
   'offers:read',
+  'inventory:read',
   'notifications:read',
   'content:blog:read',
   'content:sections:read',
@@ -390,6 +410,7 @@ export function isUserScopeGroupInactive(
       group.featureKey === 'billing' ||
       group.featureKey === 'notifications' ||
       group.featureKey === 'offers' ||
+      group.featureKey === 'inventory' ||
       group.featureKey === 'customer_auth'
     ) {
       return features[group.featureKey] !== true;
@@ -490,6 +511,9 @@ export function toggleUserScope(current: string[], scope: string): string[] {
     if (scope === 'offers:webhooks:write') {
       next.add('offers:webhooks:read');
     }
+    if (scope === 'inventory:write') {
+      next.add('inventory:read');
+    }
     if (scope === 'notifications:send') {
       next.add('notifications:read');
     }
@@ -569,6 +593,9 @@ export function toggleUserScope(current: string[], scope: string): string[] {
     }
     if (scope === 'offers:webhooks:read') {
       next.delete('offers:webhooks:write');
+    }
+    if (scope === 'inventory:read') {
+      next.delete('inventory:write');
     }
     if (scope === 'notifications:read') {
       next.delete('notifications:send');

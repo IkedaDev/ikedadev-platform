@@ -1,6 +1,6 @@
 # IkedaDev SaaS Portal (`portal/bff` + `portal/web`)
 
-Portal administrativo multi-tenant promovido como aplicación de primera clase dentro de `ikedadev-platform`. Integra de punta a punta los **11 microservicios en Rust** (`events-api`, `crm-api`, `identity-api`, `catalog-api`, `bookings-api`, `telemetry-api`, `content-api`, `media-api`, `billing-api`, `notifications-api` y `offers-api`) — o su versión **Monolito Modular Lite (`ikeda-monolith`)** — con **Auth Nativo** (Argon2id + RS256 JWKS + Refresh Tokens con rotación en `identity-api`), **Design System Kropy** con personalización dinámica por tenant (`tenants.config`), editor visual **TipTap** para Blog/CMS, Biblioteca de Medios transversal (`media-api`), facturación multi-moneda (`billing-api`), trazabilidad `X-Request-Id` y telemetría/auditoría en tiempo real.
+Portal administrativo multi-tenant promovido como aplicación de primera clase dentro de `ikedadev-platform`. Integra de punta a punta los **12 microservicios en Rust** (`events-api`, `crm-api`, `identity-api`, `catalog-api`, `bookings-api`, `telemetry-api`, `content-api`, `media-api`, `billing-api`, `notifications-api`, `offers-api` e `inventory-api`) — o su versión **Monolito Modular Lite (`ikeda-monolith`)** — con **Auth Nativo** (Argon2id + RS256 JWKS + Refresh Tokens con rotación en `identity-api`), **Design System Kropy** con personalización dinámica por tenant (`tenants.config`), editor visual **TipTap** para Blog/CMS, Biblioteca de Medios transversal (`media-api`), facturación multi-moneda (`billing-api`), inventario multi-bodega (`inventory-api`), trazabilidad `X-Request-Id` y telemetría/auditoría en tiempo real.
 
 ---
 
@@ -27,7 +27,8 @@ Portal BFF (portal/bff — Hono + Zod + Node 22 :4000)
         ├──► media-api         (:8087)  Biblioteca de Medios transversal (Cloudflare R2/BYOS, cuotas, RLS)
         ├──► billing-api       (:8088)  Cobros multi-moneda, planes, suscripciones, plataforma SaaS y webhooks firmados de suspensión (RLS)
         ├──► notifications-api (:8089)  Notificaciones por correo (Resend/Postmark/SMTP), plantillas, idempotencia y secretos AES-256-GCM (RLS)
-        └──► offers-api        (:8090)  Promociones, cupones, horarios Happy Hour, evaluación de descuentos, canjes y Deploy Hooks (RLS)
+        ├──► offers-api        (:8090)  Promociones, cupones, horarios Happy Hour, evaluación de descuentos, canjes y Deploy Hooks (RLS)
+        └──► inventory-api     (:8091)  Stock multi-bodega exacto (BIGINT), Kardex inmutable, reservas TTL y disponibilidad batch (RLS)
 ```
 
 ---
@@ -47,7 +48,7 @@ Cada tenant almacena su configuración en la columna JSONB `tenants.config` de `
 
 - **Branding:** `displayName`, `logoUrl`, `primaryColor` (`#RRGGBB`), `accentColor`, `themeMode` (`light` | `dark` | `system`).
 - **Regionalización:** `currency` (`CLP`, `USD`, `EUR`, `MXN`, `ARS`, `COP`, `PEN`), `timezone` y `language` (`es`, `en`).
-- **Feature Toggles de Módulos Comerciales (`features`):** `crm`, `catalog`, `events`, `bookings`, `billing`, `notifications`, `offers`, `telemetry`, `blog`, `site_sections`, `gallery` (opt-in, default `false`), `media` (editables únicamente por `platform:admin`, con fallback retrocompatible desde el flag legacy `content` solo para `blog`/`site_sections`). Bajo el patrón **1 API técnica : N módulos comerciales**, **Blog** (`features.blog`), **Mi Sitio Web** (`features.site_sections`) y **Galería** (`features.gallery`) operan como módulos independientes sobre `content-api` (con acceso compartido al panel de **Deploy Hooks** filtrado por eventos activos). Desactivar un módulo oculta su navegación en `portal/web`, bloquea el acceso en el BFF (`requireFeature` → `403 MODULE_DISABLED`) y en Rust (`ctx.require_feature` → `403 MODULE_DISABLED`) sin borrar datos en DB. Al guardar cambios de `features` desde `PATCH /api/settings`, el BFF refresca inmediatamente el JWT de la sesión activa.
+- **Feature Toggles de Módulos Comerciales (`features`):** `crm`, `catalog`, `inventory` (opt-in, default `false`), `events`, `bookings`, `billing`, `notifications`, `offers`, `customer_auth` (opt-in, default `false`), `telemetry`, `blog`, `site_sections`, `gallery` (opt-in, default `false`), `media` (editables únicamente por `platform:admin`, con fallback retrocompatible desde el flag legacy `content` solo para `blog`/`site_sections`). Bajo el patrón **1 API técnica : N módulos comerciales**, **Blog** (`features.blog`), **Mi Sitio Web** (`features.site_sections`) y **Galería** (`features.gallery`) operan como módulos independientes sobre `content-api` (con acceso compartido al panel de **Deploy Hooks** filtrado por eventos activos). Desactivar un módulo oculta su navegación en `portal/web`, bloquea el acceso en el BFF (`requireFeature` → `403 MODULE_DISABLED`) y en Rust (`ctx.require_feature` → `403 MODULE_DISABLED`) sin borrar datos en DB. Al guardar cambios de `features` desde `PATCH /api/settings`, el BFF refresca inmediatamente el JWT de la sesión activa.
 
 ### Endpoints de Configuración y Branding en `portal/bff`
 
@@ -96,7 +97,7 @@ La variable de entorno opcional **`PLATFORM_ADMIN_API_KEY`** se utiliza únicame
 
 ## Librería de Componentes UI (`portal/web/src/ui/`)
 
-Todas las vistas del portal (`DashboardView`, `ClientsView`, `CatalogView`, `BookingsView`, `ContentView`, `SiteSectionsView`, `MediaView`, `BillingView`, `MyPlanView`, `PlatformTenantsView`, `PlatformBillingView`, `TelemetryView`, `IdentityView`, `SettingsView` y `LoginView`) están construidas sobre un sistema de componentes reutilizables en `portal/web/src/ui/` y `portal/web/src/components/` con estilos puros en `src/styles/tokens.css` y `src/styles/ui.css`:
+Todas las vistas del portal (`DashboardView`, `ClientsView`, `CatalogView`, `InventoryView`, `BookingsView`, `ContentView`, `SiteSectionsView`, `MediaView`, `BillingView`, `MyPlanView`, `PlatformTenantsView`, `PlatformBillingView`, `TelemetryView`, `IdentityView`, `SettingsView` y `LoginView`) están construidas sobre un sistema de componentes reutilizables en `portal/web/src/ui/` y `portal/web/src/components/` con estilos puros en `src/styles/tokens.css` y `src/styles/ui.css`:
 
 - **`DataTable<T>`:** tabla genérica con búsqueda integrada, ordenamiento, paginación unificada, filas `<Skeleton />` durante carga, `<EmptyState />` cuando no hay resultados y transformación automática a tarjetas apiladas en pantallas `<768px`.
 - **`DrawerProvider` (`useDrawer()`):** panel lateral deslizante (`sm` | `md` | `lg`) con backdrop difuminado, cabecera/pie fijos, cierre con `Escape`/clic exterior y advertencia de cambios sin guardar.

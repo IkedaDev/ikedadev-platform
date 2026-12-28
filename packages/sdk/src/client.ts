@@ -14,6 +14,7 @@ import { CrmModule } from './modules/crm.js';
 import { CustomerAuthModule } from './modules/customer-auth.js';
 import { EventsModule } from './modules/events.js';
 import { IdentityModule } from './modules/identity.js';
+import { InventoryModule } from './modules/inventory.js';
 import { MediaModule } from './modules/media.js';
 import { NotificationsModule } from './modules/notifications.js';
 import { OffersModule } from './modules/offers.js';
@@ -40,6 +41,7 @@ export class IkedaClient {
   public readonly notifications: NotificationsModule;
   public readonly offers: OffersModule;
   public readonly billing: BillingModule;
+  public readonly inventory: InventoryModule;
 
   constructor(config: IkedaClientConfig) {
     this.http = new HttpClient(config);
@@ -54,6 +56,7 @@ export class IkedaClient {
     this.notifications = new NotificationsModule(this.http);
     this.offers = new OffersModule(this.http);
     this.billing = new BillingModule(this.http);
+    this.inventory = new InventoryModule(this.http);
   }
 
   /**

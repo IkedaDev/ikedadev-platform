@@ -4101,3 +4101,155 @@
     min-height: 200px;
   }
 }
+
+
+/* ============================================================================
+   Inventory View (Kropy Design System — Light/Dark, Responsive 375px)
+   ============================================================================ */
+
+.inventory-kpi-btn {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+  border-radius: var(--radius-lg, 12px);
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.inventory-kpi-btn:hover .stat-card {
+  border-color: var(--color-primary);
+}
+
+.inventory-kpi-btn:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.inventory-kpi-btn.is-active .stat-card {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 1px var(--color-primary);
+}
+
+.inventory-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+}
+
+.inventory-warehouse-select {
+  min-width: 190px;
+  max-width: 260px;
+  flex: 1 1 190px;
+}
+
+.inventory-available-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.inventory-available-num {
+  font-size: 0.95rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.inventory-available-num.is-emerald {
+  color: var(--color-success, #059669);
+}
+
+.inventory-available-num.is-amber {
+  color: var(--color-warning, #d97706);
+}
+
+.inventory-available-num.is-red {
+  color: var(--color-danger, #dc2626);
+}
+
+.inventory-delta-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.15rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}
+
+.inventory-delta-chip.is-positive {
+  background: color-mix(in srgb, var(--color-success, #059669) 14%, transparent);
+  color: var(--color-success, #059669);
+}
+
+.inventory-delta-chip.is-negative {
+  background: color-mix(in srgb, var(--color-danger, #dc2626) 14%, transparent);
+  color: var(--color-danger, #dc2626);
+}
+
+.inventory-delta-chip.is-transfer {
+  background: color-mix(in srgb, var(--color-info, #2563eb) 14%, transparent);
+  color: var(--color-info, #2563eb);
+}
+
+.inventory-delta-chip.is-reserve {
+  background: color-mix(in srgb, var(--color-warning, #d97706) 16%, transparent);
+  color: var(--color-warning, #d97706);
+}
+
+.inventory-context-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.75rem 0.9rem;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--border-subtle, var(--color-border));
+  background: var(--bg-subtle, var(--color-surface-subtle));
+}
+
+.inventory-preview-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.85rem 1rem;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--border-subtle, var(--color-border));
+  background: var(--bg-subtle, var(--color-surface-subtle));
+}
+
+.inventory-preview-box.is-positive {
+  border-color: color-mix(in srgb, var(--color-success, #059669) 45%, transparent);
+}
+
+.inventory-preview-box.is-danger {
+  border-color: color-mix(in srgb, var(--color-danger, #dc2626) 55%, transparent);
+  background: color-mix(in srgb, var(--color-danger, #dc2626) 8%, transparent);
+}
+
+.inventory-preview-values {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  font-size: 0.92rem;
+}
+
+.inventory-preview-warning {
+  color: var(--color-danger, #dc2626);
+  font-weight: 500;
+}
+
+@media (max-width: 640px) {
+  .inventory-warehouse-select {
+    max-width: none;
+    width: 100%;
+  }
+}

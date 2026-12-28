@@ -61,6 +61,7 @@ export const envSchema = z
     MEDIA_API_URL: z.string().url().default('http://localhost:8087'),
     BILLING_API_URL: z.string().url().default('http://localhost:8088'),
     OFFERS_API_URL: z.string().url().default('http://localhost:8090'),
+    INVENTORY_API_URL: z.string().url().default('http://localhost:8091'),
 
     // Optional notifications-api URL (when unset, falls back to legacy EMAIL_API_URL or safe no-op)
     NOTIFICATIONS_API_URL: z.preprocess(

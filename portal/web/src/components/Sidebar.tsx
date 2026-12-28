@@ -1,5 +1,6 @@
 import {
   Activity,
+  Boxes,
   Building2,
   CalendarClock,
   CreditCard,
@@ -30,6 +31,7 @@ export type NavSection =
   | 'dashboard'
   | 'clients'
   | 'catalog'
+  | 'inventory'
   | 'bookings'
   | 'billing'
   | 'offers'
@@ -68,6 +70,7 @@ export const NAV_ITEMS: NavItemConfig[] = [
   },
   { id: 'clients', label: 'Clientes', icon: Users, featureKey: 'crm', section: 'main' },
   { id: 'catalog', label: 'Catálogo', icon: Package, featureKey: 'catalog', section: 'main' },
+  { id: 'inventory', label: 'Inventario', icon: Boxes, featureKey: 'inventory', section: 'main' },
   { id: 'offers', label: 'Ofertas', icon: Tag, featureKey: 'offers', section: 'main' },
   {
     id: 'billing',

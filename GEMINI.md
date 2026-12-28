@@ -1,6 +1,6 @@
 # IkedaDev Platform (`ikedadev-platform`)
 
-Plataforma SaaS multi-tenant white-label con **11 microservicios Rust 100% agnósticos**, un **Monolito Modular opcional (`ikeda-monolith`)** ensamblado vía Cargo Features (`lite` | `full`), un **BFF TypeScript/Hono** con Auth Nativo y sesiones `HttpOnly`, y una **SPA React/Vite** (identidad Kropy).
+Plataforma SaaS multi-tenant white-label con **12 microservicios Rust 100% agnósticos**, un **Monolito Modular opcional (`ikeda-monolith`)** ensamblado vía Cargo Features (`lite` | `full`), un **BFF TypeScript/Hono** con Auth Nativo y sesiones `HttpOnly`, y una **SPA React/Vite** (identidad Kropy).
 
 > **Principio rector:** Cero llamadas HTTP y cero dependencias de Cargo entre microservicios Rust (`services/*-api`). Cada API conoce únicamente su dominio y valida API Keys vía `IDENTITY_DATABASE_URL` (`authenticate_api_key`) y JWTs RS256 vía `JwksJwtValidator`. Toda orquestación multi-servicio vive en `portal/bff`.
 
@@ -21,6 +21,7 @@ Plataforma SaaS multi-tenant white-label con **11 microservicios Rust 100% agnó
 | **Billing API** | `services/billing-api` | `8088` | `/billing` | `billing_db` | Cobros multi-moneda (`ikeda_core::money`), facturas inmutables, suscripciones de clientes y SaaS, pasarelas (Mercado Pago Checkout Pro + Preapproval) cifradas AES-256-GCM (`BILLING_ENCRYPTION_KEY`) y webhooks firmados. |
 | **Notifications API** | `services/notifications-api` | `8089` | `/notifications` | `notifications_db` | Notificaciones agnósticas (Email: Resend/Postmark/SMTP), plantillas, idempotencia y secretos cifrados AES-256-GCM (`NOTIFICATIONS_ENCRYPTION_KEY`). |
 | **Offers API** | `services/offers-api` | `8090` | `/offers` | `offers_db` | Promociones, cupones, horarios Happy Hour, evaluación de descuentos, canjes con idempotencia y Deploy Hooks SSG. |
+| **Inventory API** | `services/inventory-api` | `8091` | `/inventory` | `inventory_db` | Stock multi-bodega exacto (`BIGINT`), bloqueo pesimista `FOR UPDATE`, Kardex inmutable *append-only*, reservas temporales con TTL y consulta batch en vivo. |
 | **Modular Monolith** | `services/ikeda-monolith` | `8080` | `/` | Todas las activas | Cáscara delgada que monta módulos vía Cargo features (`lite` / `full`) con validadores compartidos, `--migrate-only` y `MONOLITH_DB_MAX_CONNECTIONS=4`. |
 | **Core Crate** | `crates/ikeda-core` | — | — | — | `ApiResponse`, `AppError`, `Criteria`, `money`, `AesGcmSecretCipher`, `db` (`create_pool`/`begin_tenant_tx`), `etag`, `observability`, `TenantContext`, `SqlxApiKeyValidator`, `CachedApiKeyValidator`, `JwksJwtValidator`, `SharedAuth`, `RouterOptions`, `shutdown_signal`. |
 | **Portal BFF** | `portal/bff` | `4000` | — | — (`SessionStore`) | Hono BFF: Auth Nativo (`/auth/*`), cookie `ikeda_bff_session`, orquestación, proxy autenticado. |
@@ -32,7 +33,7 @@ Plataforma SaaS multi-tenant white-label con **11 microservicios Rust 100% agnó
 ## Modo Dual de Despliegue (Un Solo Repositorio)
 
 - **Microservicios independientes (`docker-compose.yml`, K3s):** Cada servicio corre su propio binario (`services/<mod>-api/Dockerfile`) en su puerto dedicado. Los servicios de dominio validan JWTs contra `JWKS_URI=http://identity-api:8082/.well-known/jwks.json` con `JWT_ISSUER=ikeda-identity`.
-- **Monolito Modular (`docker-compose.lite.yml`, hardware mínimo < 1 GB RAM):** Un único binario `services/ikeda-monolith` compilado con `--build-arg FEATURES="lite"` (`identity,crm,events,catalog,bookings,content,media,billing,notifications,offers`, 10 módulos) o `"full"` (`lite,telemetry`, 11 módulos). Expone `/health`, `/ready` y los prefijos `/<modulo>`. Comparte **una sola instancia** de `CachedApiKeyValidator` y **una sola instancia** de `JwksJwtValidator` (en proceso). `portal/bff` apunta sus `*_API_URL` a `http://ikeda-monolith:8080/<modulo>`.
+- **Monolito Modular (`docker-compose.lite.yml`, hardware mínimo < 1 GB RAM):** Un único binario `services/ikeda-monolith` compilado con `--build-arg FEATURES="lite"` (`identity,crm,events,catalog,bookings,content,media,billing,notifications,offers,inventory`, 11 módulos) o `"full"` (`lite,telemetry`, 12 módulos). Expone `/health`, `/ready` y los prefijos `/<modulo>`. Comparte **una sola instancia** de `CachedApiKeyValidator` y **una sola instancia** de `JwksJwtValidator` (en proceso). `portal/bff` apunta sus `*_API_URL` a `http://ikeda-monolith:8080/<modulo>`.
 
 ---
 
@@ -50,12 +51,12 @@ Plataforma SaaS multi-tenant white-label con **11 microservicios Rust 100% agnó
 ## PROHIBICIONES ESTRICTAS (NO ROMPER ARQUITECTURA)
 
 - **PROHIBIDO acoplar microservicios:** Ningún crate en `services/*-api` puede depender de otro crate en `services/*-api` en `Cargo.toml`, ni realizar llamadas HTTP a otro servicio Rust.
-- **PROHIBIDO poner lógica en `ikeda-monolith`:** `services/ikeda-monolith` es una cáscara delgada de ensamblaje de routers. Cero lógica de negocio, cero repositorios y cero migraciones propias. Si se borra `ikeda-monolith`, los 11 servicios deben compilar y operar al 100%.
+- **PROHIBIDO poner lógica en `ikeda-monolith`:** `services/ikeda-monolith` es una cáscara delgada de ensamblaje de routers. Cero lógica de negocio, cero repositorios y cero migraciones propias. Si se borra `ikeda-monolith`, los 12 servicios deben compilar y operar al 100%.
 - **PROHIBIDO romper compatibilidad Lite:** Todo nuevo servicio en `services/<nombre>-api` DEBE exponer `src/lib.rs` (`Config`, `build`, `build_with_pool`, `build_router` con `RouterOptions`) + `src/main.rs` delgado, y registrarse como feature opcional en `services/ikeda-monolith`.
 - **PROHIBIDO hardcodear rutas raíz** que rompan `Router::nest("/<modulo>", ...)` en el monolito.
 - **PROHIBIDO `.unwrap()`, `.expect()`, `todo!()` o `panic!()`** en Rust fuera de `#[cfg(test)]`. Mantener `dev-auth` desactivado por defecto en producción y Dockerfiles.
 - **PROHIBIDO crear tablas tenant-scoped sin RLS** (`tenant_id UUID NOT NULL` + `ENABLE` + `FORCE ROW LEVEL SECURITY` + política `USING`/`WITH CHECK` con `ikeda_app` `NOBYPASSRLS`).
-- **SINCRONIZACIÓN OBLIGATORIA DEL SDK (`packages/sdk/`):** `packages/sdk/` es el SDK oficial TypeScript (`@ikedadev/sdk`), aislado del Cargo Workspace. Cada vez que cambie un DTO público o ruta de `content-api`, `catalog-api`, `identity-api`, `events-api`, `crm-api`, `bookings-api`, `media-api`, `offers-api` o `ikeda-core` (`ApiResponse`, `Criteria`, `AppError`), debe revisarse y actualizarse `packages/sdk/` en el mismo PR para evitar deriva de contratos.
+- **SINCRONIZACIÓN OBLIGATORIA DEL SDK (`packages/sdk/`):** `packages/sdk/` es el SDK oficial TypeScript (`@ikedadev/sdk`), aislado del Cargo Workspace. Cada vez que cambie un DTO público o ruta de `content-api`, `catalog-api`, `identity-api`, `events-api`, `crm-api`, `bookings-api`, `media-api`, `offers-api`, `inventory-api` o `ikeda-core` (`ApiResponse`, `Criteria`, `AppError`), debe revisarse y actualizarse `packages/sdk/` en el mismo PR para evitar deriva de contratos.
 
 ---
 

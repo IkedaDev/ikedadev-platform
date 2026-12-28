@@ -29,6 +29,7 @@ export const KROPY_DEFAULT_SETTINGS: TenantSettings = {
     billing: false,
     notifications: false,
     offers: false,
+    inventory: false,
     customer_auth: false,
   },
 };
@@ -66,6 +67,7 @@ export function mergeSettings(raw?: Partial<TenantSettings>): TenantSettings {
       billing: rawFeatures?.billing ?? KROPY_DEFAULT_SETTINGS.features.billing,
       notifications: rawFeatures?.notifications ?? KROPY_DEFAULT_SETTINGS.features.notifications,
       offers: rawFeatures?.offers ?? KROPY_DEFAULT_SETTINGS.features.offers,
+      inventory: rawFeatures?.inventory ?? KROPY_DEFAULT_SETTINGS.features.inventory,
       customer_auth: rawFeatures?.customer_auth ?? KROPY_DEFAULT_SETTINGS.features.customer_auth,
     },
   };

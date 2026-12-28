@@ -199,6 +199,18 @@ export function canReadOffersWebhooks(roles: string[] | undefined): boolean {
   return canManageOffersWebhooks(roles) || hasAnyRole(roles, ['offers:webhooks:read']);
 }
 
+export function canManageInventory(roles: string[] | undefined): boolean {
+  return isTenantAdmin(roles) || hasAnyRole(roles, ['inventory:manage']);
+}
+
+export function canWriteInventory(roles: string[] | undefined): boolean {
+  return canManageInventory(roles) || hasAnyRole(roles, ['inventory:write']);
+}
+
+export function canReadInventory(roles: string[] | undefined): boolean {
+  return canWriteInventory(roles) || hasAnyRole(roles, ['inventory:read']);
+}
+
 export function canReadTelemetry(roles: string[] | undefined): boolean {
   return isTenantAdmin(roles) || hasAnyRole(roles, ['telemetry:read']);
 }
@@ -295,7 +307,7 @@ export function canWriteMediaContext(
 }
 
 // Commercial features that are strictly opt-in (default false even if `features` claim is omitted)
-const STRICT_OPT_IN_FEATURES = new Set<string>(['customer_auth']);
+const STRICT_OPT_IN_FEATURES = new Set<string>(['customer_auth', 'inventory']);
 
 // Commercial module entitlement checks (from JWT `features` claim)
 export function hasFeature(features: string[] | undefined, feature: string): boolean {

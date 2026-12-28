@@ -1353,3 +1353,24 @@ async fn test_b2b_b2c_cryptographic_actor_type_isolation() {
         .unwrap_err();
     assert!(matches!(err, AppError::Unauthorized(_)));
 }
+
+#[test]
+fn test_resolve_enabled_features_inventory_is_opt_in() {
+    use super::context::resolve_enabled_features_from_json;
+
+    // Empty or omitted `inventory` -> disabled by default
+    let from_empty = resolve_enabled_features_from_json(&json!({}));
+    assert!(!from_empty.contains("inventory"));
+
+    // Explicitly false -> disabled
+    let from_false = resolve_enabled_features_from_json(&json!({ "inventory": false }));
+    assert!(!from_false.contains("inventory"));
+
+    // Non-boolean value -> disabled (fail closed)
+    let from_non_bool = resolve_enabled_features_from_json(&json!({ "inventory": "true" }));
+    assert!(!from_non_bool.contains("inventory"));
+
+    // Explicitly true -> enabled
+    let from_true = resolve_enabled_features_from_json(&json!({ "inventory": true }));
+    assert!(from_true.contains("inventory"));
+}

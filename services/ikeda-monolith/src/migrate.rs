@@ -132,6 +132,13 @@ pub fn compiled_migration_targets() -> Vec<MigrationTarget> {
             env_url_var: "OFFERS_DATABASE_URL",
             migrator: &offers_api::MIGRATOR,
         },
+        #[cfg(feature = "inventory")]
+        MigrationTarget {
+            module: "inventory",
+            database: "inventory_db",
+            env_url_var: "INVENTORY_DATABASE_URL",
+            migrator: &inventory_api::MIGRATOR,
+        },
         #[cfg(feature = "telemetry")]
         MigrationTarget {
             module: "telemetry",

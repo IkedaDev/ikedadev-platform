@@ -70,6 +70,8 @@ pub fn compiled_modules() -> Vec<&'static str> {
         "notifications",
         #[cfg(feature = "offers")]
         "offers",
+        #[cfg(feature = "inventory")]
+        "inventory",
     ]
 }
 
@@ -449,6 +451,23 @@ pub async fn build_from_env(lazy_pools: bool) -> Result<MonolithApp, AppError> {
         );
         pools.push(("offers", module.pool));
         router = router.nest("/offers", module.router);
+    }
+
+    #[cfg(feature = "inventory")]
+    {
+        let pool = make_pool(
+            &module_db_url("INVENTORY_DATABASE_URL", "inventory_db")?,
+            max_conns,
+            lazy_pools,
+        )
+        .await?;
+        let module = inventory_api::build_with_pool(
+            pool,
+            shared_auth.clone(),
+            RouterOptions::nested("/inventory"),
+        );
+        pools.push(("inventory", module.pool));
+        router = router.nest("/inventory", module.router);
     }
 
     let readiness_state = ReadinessState {

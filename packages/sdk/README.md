@@ -172,6 +172,37 @@ const redeemed = await ikeda.offers.redeem(
 // await ikeda.offers.reverseRedemption(redeemed.redemptions[0].id);
 ```
 
+### Inventory & Live Storefront Availability (`client.inventory`)
+
+```ts
+// 1. Live stock availability lookup in batch (up to 200 items, graceful MODULE_DISABLED fallback)
+const availability = await ikeda.inventory.getStockBatch(
+  {
+    items: [
+      { catalog_item_id: '...', variant_id: null },
+      { catalog_item_id: '...', variant_id: '...' },
+    ],
+  },
+  { onModuleDisabled: 'return-empty' },
+);
+
+// 2. Reserve stock during checkout (mandatory Idempotency-Key) & commit/release
+const hold = await ikeda.inventory.createReservation(
+  {
+    warehouse_id: '...',
+    catalog_item_id: '...',
+    quantity: 1,
+    ttl_seconds: 900,
+    reference_type: 'ORDER',
+    reference_id: '...',
+  },
+  { idempotencyKey: 'checkout-order-2026-0001' },
+);
+await ikeda.inventory.commitReservation(hold.id);
+// Or release on checkout cancellation:
+// await ikeda.inventory.releaseReservation(hold.id, { reason: 'Payment expired' });
+```
+
 ### Astro Content Loaders (Optional)
 
 ```ts

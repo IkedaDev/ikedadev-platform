@@ -38,6 +38,7 @@ import { clientsRoutes } from './routes/clients.js';
 import { contentRoutes } from './routes/content/index.js';
 import { identityRoutes } from './routes/identity.js';
 import { createInternalBillingWebhookRoutes } from './routes/internalBillingWebhook.js';
+import { inventoryRoutes } from './routes/inventory.js';
 import { mediaRoutes } from './routes/media.js';
 import { myPlanRoutes, platformBillingRoutes } from './routes/platformBilling.js';
 import { platformTenantsRoutes } from './routes/platformTenants/index.js';
@@ -6211,5 +6212,316 @@ describe('[BUG-16] GET /auth/me — 200 OK unauthenticated response', () => {
     assert.deepEqual(await invalidCookieRes.json(), { authenticated: false, user: null });
     const setCookie = invalidCookieRes.headers.get('set-cookie') ?? '';
     assert.ok(setCookie.includes(`${config.SESSION_COOKIE_NAME}=`));
+  });
+});
+
+describe('[BFF-INV] Inventory Routes — Opt-in Feature Guard, RBAC, UUID Validation, Bearer-Only & Enrichment', () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  function mountInventoryApp(opts: {
+    roles: string[];
+    features?: string[];
+    viewAs?: { userId: string; email: string; fullName: string; roles: string[]; startedAt: string } | null;
+  }) {
+    const app = new Hono();
+    app.use('/api/inventory/*', async (c, next) => {
+      c.set('tenantId' as never, TENANT_A_ID as never);
+      c.set('roles' as never, opts.roles as never);
+      if (opts.features !== undefined) {
+        c.set('features' as never, opts.features as never);
+      }
+      if (opts.viewAs) {
+        c.set('viewAs' as never, opts.viewAs as never);
+      }
+      c.set('authMethod' as never, 'session' as never);
+      c.set('authorization' as never, 'Bearer user-inventory-jwt' as never);
+      await next();
+    });
+    app.use('/api/inventory/*', enforceReadOnlyViewAs);
+    app.use('/api/inventory', requireFeature('inventory'));
+    app.use('/api/inventory/*', requireFeature('inventory'));
+    app.route('/api/inventory', inventoryRoutes);
+    return app;
+  }
+
+  it('blocks with 403 MODULE_DISABLED when features.inventory is absent OR features claim is omitted (strict opt-in)', async () => {
+    let fetchCalled = false;
+    globalThis.fetch = (async () => {
+      fetchCalled = true;
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch;
+
+    const appDisabled = mountInventoryApp({
+      roles: ['tenant:admin'],
+      features: ['crm', 'catalog'],
+    });
+    const res1 = await appDisabled.request('/api/inventory/stock');
+    assert.equal(res1.status, 403);
+    assert.equal(((await res1.json()) as { code: string }).code, 'MODULE_DISABLED');
+
+    const appLegacyNoFeatures = mountInventoryApp({
+      roles: ['tenant:admin'],
+      features: undefined,
+    });
+    const res2 = await appLegacyNoFeatures.request('/api/inventory/stock');
+    assert.equal(res2.status, 403);
+    assert.equal(((await res2.json()) as { code: string }).code, 'MODULE_DISABLED');
+    assert.equal(fetchCalled, false);
+  });
+
+  it('enforces granular RBAC (inventory:read vs inventory:write vs inventory:manage)', async () => {
+    let fetchCalled = false;
+    globalThis.fetch = (async () => {
+      fetchCalled = true;
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch;
+
+    const appNoScope = mountInventoryApp({
+      roles: ['tenant:member'],
+      features: ['inventory'],
+    });
+    assert.equal((await appNoScope.request('/api/inventory/stock')).status, 403);
+
+    const appReadOnly = mountInventoryApp({
+      roles: ['tenant:member', 'inventory:read'],
+      features: ['inventory'],
+    });
+    const writeAttempt = await appReadOnly.request('/api/inventory/movements', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        warehouse_id: TENANT_A_ID,
+        catalog_item_id: TENANT_B_ID,
+        movement_type: 'IN',
+        quantity: 5,
+      }),
+    });
+    assert.equal(writeAttempt.status, 403);
+
+    const appStaffWrite = mountInventoryApp({
+      roles: ['tenant:member', 'inventory:write'],
+      features: ['inventory'],
+    });
+
+    // Staff with inventory:write is blocked on ADJUSTMENT, transfer, settings, and warehouse CRUD
+    const adjAttempt = await appStaffWrite.request('/api/inventory/movements', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        warehouse_id: TENANT_A_ID,
+        catalog_item_id: TENANT_B_ID,
+        movement_type: 'ADJUSTMENT',
+        quantity: -2,
+      }),
+    });
+    assert.equal(adjAttempt.status, 403);
+
+    const transferAttempt = await appStaffWrite.request('/api/inventory/movements/transfer', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        from_warehouse_id: TENANT_A_ID,
+        to_warehouse_id: TENANT_B_ID,
+        catalog_item_id: TENANT_A_ID,
+        quantity: 2,
+      }),
+    });
+    assert.equal(transferAttempt.status, 403);
+
+    const whAttempt = await appStaffWrite.request('/api/inventory/warehouses', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Bodega', code: 'BOD' }),
+    });
+    assert.equal(whAttempt.status, 403);
+
+    const settingsAttempt = await appStaffWrite.request(`/api/inventory/stock/${TENANT_A_ID}/settings`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reorder_point: 5 }),
+    });
+    assert.equal(settingsAttempt.status, 403);
+    assert.equal(fetchCalled, false);
+  });
+
+  it('rejects non-UUID path and query parameters with 422 before calling inventory-api', async () => {
+    let fetchCalled = false;
+    globalThis.fetch = (async () => {
+      fetchCalled = true;
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch;
+
+    const app = mountInventoryApp({
+      roles: ['tenant:admin'],
+      features: ['inventory'],
+    });
+
+    for (const [method, path] of [
+      ['GET', '/api/inventory/stock?warehouse_id=not-a-uuid'],
+      ['PATCH', '/api/inventory/stock/bad-id/settings'],
+      ['PATCH', '/api/inventory/warehouses/bad-id'],
+      ['DELETE', '/api/inventory/warehouses/bad-id'],
+      ['POST', '/api/inventory/reservations/bad-id/commit'],
+      ['POST', '/api/inventory/reservations/bad-id/release'],
+    ] as const) {
+      const res = await app.request(path, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: method === 'PATCH' ? JSON.stringify({ reorder_point: 1 }) : undefined,
+      });
+      assert.equal(res.status, 422, `Expected 422 on ${method} ${path}`);
+    }
+    assert.equal(fetchCalled, false);
+  });
+
+  it('forwards only Bearer token (never X-Api-Key), enriches stock via single catalog batch call, and degrades cleanly when catalog is disabled', async () => {
+    const calls: Array<{ url: string; headers: Record<string, string> }> = [];
+    const itemId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+    globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+      const urlStr = String(url);
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      calls.push({ url: urlStr, headers });
+
+      if (urlStr.includes('/v1/stock')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: [
+              {
+                id: TENANT_A_ID,
+                tenant_id: TENANT_A_ID,
+                warehouse_id: TENANT_B_ID,
+                catalog_item_id: itemId,
+                variant_id: null,
+                on_hand: 10,
+                reserved: 2,
+                available: 8,
+                reorder_point: 3,
+                allow_backorder: false,
+                in_stock: true,
+                updated_at: '2026-12-28T00:00:00Z',
+              },
+            ],
+            pagination: {
+              page: 1,
+              limit: 20,
+              total_items: 1,
+              total_pages: 1,
+              has_next_page: false,
+              has_prev_page: false,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      if (urlStr.includes('/v1/items/batch')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: [
+              {
+                id: itemId,
+                name: 'Aceite Esencial Lavanda',
+                sku: 'ACE-001',
+                image_url: 'https://cdn.kropy.cl/lavanda.webp',
+                variants: [],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+
+    // 1. With catalog enabled: 1 inventory call + 1 catalog batch call, zero X-Api-Key
+    const appWithCatalog = mountInventoryApp({
+      roles: ['tenant:admin'],
+      features: ['inventory', 'catalog'],
+    });
+    const resEnriched = await appWithCatalog.request('/api/inventory/stock');
+    assert.equal(resEnriched.status, 200);
+    const bodyEnriched = (await resEnriched.json()) as {
+      data: Array<{ catalog_item: { name: string; sku: string } | null }>;
+    };
+    assert.equal(bodyEnriched.data[0]?.catalog_item?.name, 'Aceite Esencial Lavanda');
+    assert.equal(calls.length, 2);
+    for (const call of calls) {
+      const lowerKeys = Object.keys(call.headers).map((k) => k.toLowerCase());
+      assert.equal(call.headers['Authorization'], 'Bearer user-inventory-jwt');
+      assert.equal(lowerKeys.includes('x-api-key'), false);
+    }
+
+    // 2. With catalog disabled: skips catalog call and degrades cleanly
+    calls.length = 0;
+    const appWithoutCatalog = mountInventoryApp({
+      roles: ['tenant:admin'],
+      features: ['inventory'],
+    });
+    const resDegraded = await appWithoutCatalog.request('/api/inventory/stock');
+    assert.equal(resDegraded.status, 200);
+    const bodyDegraded = (await resDegraded.json()) as {
+      data: Array<{ catalog_item: null }>;
+    };
+    assert.equal(bodyDegraded.data[0]?.catalog_item, null);
+    assert.equal(calls.length, 1);
+  });
+
+  it('respects READ_ONLY_VIEW_AS allowlist for stock search while blocking mutations', async () => {
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: [],
+          pagination: {
+            page: 1,
+            limit: 20,
+            total_items: 0,
+            total_pages: 0,
+            has_next_page: false,
+            has_prev_page: false,
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )) as typeof fetch;
+
+    const appViewAs = mountInventoryApp({
+      roles: ['tenant:member', 'inventory:write'],
+      features: ['inventory'],
+      viewAs: {
+        userId: 'user-staff',
+        email: 'staff@demo.cl',
+        fullName: 'Staff Demo',
+        roles: ['tenant:member', 'inventory:write'],
+        startedAt: new Date().toISOString(),
+      },
+    });
+
+    const searchRes = await appViewAs.request('/api/inventory/stock/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pagination: { page: 1, limit: 20 } }),
+    });
+    assert.equal(searchRes.status, 200);
+
+    const mutRes = await appViewAs.request('/api/inventory/movements', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        warehouse_id: TENANT_A_ID,
+        catalog_item_id: TENANT_B_ID,
+        movement_type: 'IN',
+        quantity: 2,
+      }),
+    });
+    assert.equal(mutRes.status, 403);
+    assert.equal(((await mutRes.json()) as { code: string }).code, 'READ_ONLY_VIEW_AS');
   });
 });

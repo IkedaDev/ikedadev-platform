@@ -20,10 +20,10 @@ resolve_databases_from_features() {
         feat="$(printf '%s' "$feat" | tr -d '[:space:]')"
         case "$feat" in
             full)
-                dbs="$dbs events_db crm_db identity_db catalog_db bookings_db content_db media_db billing_db notifications_db offers_db telemetry_db"
+                dbs="$dbs events_db crm_db identity_db catalog_db bookings_db content_db media_db billing_db notifications_db offers_db inventory_db telemetry_db"
                 ;;
             lite)
-                dbs="$dbs events_db crm_db identity_db catalog_db bookings_db content_db media_db billing_db notifications_db offers_db"
+                dbs="$dbs events_db crm_db identity_db catalog_db bookings_db content_db media_db billing_db notifications_db offers_db inventory_db"
                 ;;
             identity)      dbs="$dbs identity_db" ;;
             crm)           dbs="$dbs crm_db" ;;
@@ -36,6 +36,7 @@ resolve_databases_from_features() {
             billing)       dbs="$dbs billing_db" ;;
             notifications) dbs="$dbs notifications_db" ;;
             offers)        dbs="$dbs offers_db" ;;
+            inventory)     dbs="$dbs inventory_db" ;;
         esac
     done
     IFS="$old_ifs"
@@ -49,7 +50,7 @@ if [ -n "${IKEDA_DATABASES:-}" ]; then
 elif [ -n "${IKEDA_FEATURES:-}" ]; then
     TARGET_DATABASES="$(resolve_databases_from_features "$IKEDA_FEATURES")"
 else
-    TARGET_DATABASES="events_db crm_db identity_db catalog_db bookings_db telemetry_db content_db media_db billing_db notifications_db offers_db"
+    TARGET_DATABASES="events_db crm_db identity_db catalog_db bookings_db telemetry_db content_db media_db billing_db notifications_db offers_db inventory_db"
 fi
 
 echo ">>> [init-databases] Ensuring target service databases exist: $TARGET_DATABASES"
@@ -299,6 +300,7 @@ for db_name in $TARGET_DATABASES; do
         billing_db)       apply_migrations "billing_db"       "/migrations/billing" ;;
         notifications_db) apply_migrations "notifications_db" "/migrations/notifications" ;;
         offers_db)        apply_migrations "offers_db"        "/migrations/offers" ;;
+        inventory_db)     apply_migrations "inventory_db"     "/migrations/inventory" ;;
     esac
     grant_app_privileges "$db_name"
 done
