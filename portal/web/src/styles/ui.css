@@ -139,3 +139,47 @@
     align-items: flex-start;
   }
 }
+
+/* ============================================================================
+ * Inventory Stock Table Actions
+ * ========================================================================== */
+
+.inventory-stock-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.inventory-stock-actions .btn-sm {
+  height: 30px;
+  padding: 0 9px;
+  gap: 5px;
+  font-size: 12px;
+}
+
+.inventory-stock-actions .btn-icon.btn-sm {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+}
+
+@media (min-width: 1280px) {
+  .inventory-stock-actions {
+    flex-wrap: nowrap;
+    white-space: nowrap;
+    gap: 4px;
+  }
+
+  .inventory-stock-actions .btn-sm {
+    padding: 0 8px;
+    gap: 4px;
+  }
+
+  .inventory-stock-actions .btn-icon.btn-sm {
+    width: 30px;
+    padding: 0;
+  }
+}

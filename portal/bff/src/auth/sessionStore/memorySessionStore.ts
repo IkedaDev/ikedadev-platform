@@ -57,6 +57,22 @@ export class MemorySessionStore implements SessionStore {
     this.sessions.clear();
   }
 
+  public async markTenantSessionsForRefresh(tenantId: string): Promise<number> {
+    const normalizedTarget = tenantId.trim().toLowerCase();
+    if (!normalizedTarget) return 0;
+
+    let marked = 0;
+    for (const [id, session] of this.sessions.entries()) {
+      const activeTenantId = session.user.tenant_id?.toLowerCase();
+      const impersonatedTenantId = session.impersonatingTenant?.id?.toLowerCase();
+      if (activeTenantId === normalizedTarget || impersonatedTenantId === normalizedTarget) {
+        this.sessions.set(id, { ...session, expiresAt: 0 });
+        marked += 1;
+      }
+    }
+    return marked;
+  }
+
   public getSync(sessionId: string): BffSession | undefined {
     return this.sessions.get(sessionId);
   }

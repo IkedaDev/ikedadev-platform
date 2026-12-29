@@ -7,12 +7,21 @@ import {
   canReadCrm,
   canReadEvents,
 } from './auth/permissions.js';
+import {
+  clearAllSessionsForTest,
+  createSession,
+  markTenantSessionsForRefresh,
+  MemorySessionStore,
+} from './auth/sessionStore.js';
+import { authClient } from './clients/authClient.js';
 import { bookingsClient } from './clients/bookingsClient.js';
 import { catalogClient } from './clients/catalogClient.js';
 import { crmClient } from './clients/crmClient.js';
 import { eventsClient } from './clients/eventsClient.js';
 import { UpstreamApiError } from './clients/http.js';
+import { identityClient } from './clients/identityClient.js';
 import { telemetryClient } from './clients/telemetryClient.js';
+import { config } from './config.js';
 import { requireAuth } from './middleware/auth.js';
 import { bookingsRoutes } from './routes/bookings.js';
 import { calendarsRoutes } from './routes/calendars.js';
@@ -20,6 +29,7 @@ import { categoriesRoutes } from './routes/catalog/categories.js';
 import { clientsRoutes } from './routes/clients.js';
 import { eventsRoutes } from './routes/events.js';
 import { identityRoutes } from './routes/identity.js';
+import { platformTenantsRoutes } from './routes/platformTenants/index.js';
 import { updateTenantSchema } from './routes/platformTenants/schemas.js';
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111';
@@ -307,5 +317,344 @@ describe('[QA-REG] [BUG-09] [BUG-10] [BUG-14] [BUG-15] BFF hardening regressions
       updateTenantSchema.safeParse({ remove_suspension_reason: 'BILLING' }).success,
       true,
     );
+  });
+});
+
+function buildFakeJwt(claims: Record<string, unknown>): string {
+  const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
+  return `${header}.${payload}.fake-sig`;
+}
+
+describe('[QA-REG] [INV-BUG-01] markTenantSessionsForRefresh & PATCH /api/platform/tenants/:id', () => {
+  const OTHER_TENANT_ID = '55555555-5555-4555-8555-555555555555';
+  const origAuthRefresh = authClient.refresh;
+  const origGetTenant = identityClient.getTenant;
+  const origPatchTenant = identityClient.patchTenant;
+  const origEmitAudit = telemetryClient.emitAuditEventAsync;
+
+  afterEach(() => {
+    clearAllSessionsForTest();
+    authClient.refresh = origAuthRefresh;
+    identityClient.getTenant = origGetTenant;
+    identityClient.patchTenant = origPatchTenant;
+    telemetryClient.emitAuditEventAsync = origEmitAudit;
+  });
+
+  it('MemorySessionStore.markTenantSessionsForRefresh marks matching tenant & impersonating sessions and leaves other tenants untouched', async () => {
+    const store = new MemorySessionStore();
+    const futureExp = Date.now() + 10 * 60 * 1000;
+    const sessionExp = Date.now() + 8 * 60 * 60 * 1000;
+
+    await store.set({
+      id: 'sess-t1-a',
+      accessToken: 'tok-a',
+      refreshToken: 'ref-a',
+      expiresAt: futureExp,
+      sessionExpiresAt: sessionExp,
+      user: {
+        id: 'u1',
+        email: 'a@t1.test',
+        name: 'User A',
+        tenant_id: TENANT_ID,
+        roles: ['tenant:admin'],
+        features: ['crm'],
+      },
+    });
+    await store.set({
+      id: 'sess-t1-impersonating',
+      accessToken: 'tok-imp',
+      refreshToken: 'ref-imp',
+      expiresAt: futureExp,
+      sessionExpiresAt: sessionExp,
+      homeTenantId: OTHER_TENANT_ID,
+      impersonatingTenant: { id: TENANT_ID.toUpperCase(), slug: 't1', name: 'Tenant 1' },
+      user: {
+        id: 'u-platform',
+        email: 'admin@platform.test',
+        name: 'Platform Admin',
+        tenant_id: TENANT_ID.toUpperCase(),
+        roles: ['platform:admin'],
+        features: ['crm'],
+      },
+    });
+    await store.set({
+      id: 'sess-t2',
+      accessToken: 'tok-b',
+      refreshToken: 'ref-b',
+      expiresAt: futureExp,
+      sessionExpiresAt: sessionExp,
+      user: {
+        id: 'u2',
+        email: 'b@t2.test',
+        name: 'User B',
+        tenant_id: OTHER_TENANT_ID,
+        roles: ['tenant:admin'],
+        features: ['crm'],
+      },
+    });
+
+    const markedCount = await store.markTenantSessionsForRefresh(TENANT_ID);
+    assert.equal(markedCount, 2);
+
+    const s1 = await store.get('sess-t1-a');
+    const sImp = await store.get('sess-t1-impersonating');
+    const s2 = await store.get('sess-t2');
+    assert.equal(s1?.expiresAt, 0);
+    assert.equal(sImp?.expiresAt, 0);
+    assert.equal(s2?.expiresAt, futureExp);
+  });
+
+  it('requireAuth refreshes marked sessions immediately, propagates new features/status, and revokes unauthorized sessions cleanly', async () => {
+    const initialJwt = buildFakeJwt({
+      sub: 'user-1',
+      tenant_id: TENANT_ID,
+      roles: ['tenant:admin'],
+      features: ['crm'],
+      tenant_status: 'ACTIVE',
+    });
+    const session = await createSession({
+      access_token: initialJwt,
+      refresh_token: 'refresh-1',
+      token_type: 'Bearer',
+      expires_in: 900,
+      refresh_expires_in: 3600,
+      user: {
+        id: 'user-1',
+        tenant_id: TENANT_ID,
+        tenant_status: 'ACTIVE',
+        email: 'admin@t1.test',
+        full_name: 'Admin T1',
+        roles: ['tenant:admin'],
+        features: ['crm'],
+      },
+    });
+
+    const refreshedJwt = buildFakeJwt({
+      sub: 'user-1',
+      tenant_id: TENANT_ID,
+      roles: ['tenant:admin'],
+      features: ['crm', 'inventory'],
+      tenant_status: 'ACTIVE',
+    });
+
+    let refreshCalls = 0;
+    authClient.refresh = async (rt) => {
+      refreshCalls += 1;
+      assert.equal(rt, 'refresh-1');
+      return {
+        access_token: refreshedJwt,
+        refresh_token: 'refresh-2',
+        token_type: 'Bearer',
+        expires_in: 900,
+        refresh_expires_in: 3600,
+        user: {
+          id: 'user-1',
+          tenant_id: TENANT_ID,
+          tenant_status: 'ACTIVE',
+          email: 'admin@t1.test',
+          full_name: 'Admin T1',
+          roles: ['tenant:admin'],
+          features: ['crm', 'inventory'],
+        },
+      };
+    };
+
+    const app = new Hono();
+    app.use('/api/*', requireAuth);
+    app.get('/api/probe', (c) =>
+      c.json({
+        features: c.get('features' as never),
+        tenantStatus: c.get('tenantStatus' as never),
+      }),
+    );
+
+    // Mark tenant sessions for immediate refresh
+    const marked = await markTenantSessionsForRefresh(TENANT_ID);
+    assert.equal(marked, 1);
+
+    const res1 = await app.request('/api/probe', {
+      headers: { Cookie: `${config.SESSION_COOKIE_NAME}=${session.id}` },
+    });
+    assert.equal(res1.status, 200);
+    assert.equal(refreshCalls, 1);
+    const body1 = (await res1.json()) as { features: string[]; tenantStatus: string };
+    assert.deepEqual(body1.features, ['crm', 'inventory']);
+    assert.equal(body1.tenantStatus, 'ACTIVE');
+
+    // Now simulate tenant suspension for a non-admin (identity-api rejects refresh -> returns null)
+    authClient.refresh = async () => null;
+    await markTenantSessionsForRefresh(TENANT_ID);
+
+    const res2 = await app.request('/api/probe', {
+      headers: { Cookie: `${config.SESSION_COOKIE_NAME}=${session.id}` },
+    });
+    assert.equal(res2.status, 401);
+    const body2 = (await res2.json()) as { code: string };
+    assert.equal(body2.code, 'UNAUTHENTICATED');
+  });
+
+  it('PATCH /api/platform/tenants/:id triggers refresh for features or status changes, but not for name-only updates', async () => {
+    const targetJwt = buildFakeJwt({
+      sub: 'target-user',
+      tenant_id: OTHER_TENANT_ID,
+      roles: ['tenant:admin'],
+      features: ['crm'],
+      tenant_status: 'ACTIVE',
+    });
+    const targetSession = await createSession({
+      access_token: targetJwt,
+      refresh_token: 'target-rt-1',
+      token_type: 'Bearer',
+      expires_in: 900,
+      refresh_expires_in: 3600,
+      user: {
+        id: 'target-user',
+        tenant_id: OTHER_TENANT_ID,
+        tenant_status: 'ACTIVE',
+        email: 'target@biz.test',
+        full_name: 'Target Admin',
+        roles: ['tenant:admin'],
+        features: ['crm'],
+      },
+    });
+
+    const callerJwt = buildFakeJwt({
+      sub: 'platform-admin',
+      tenant_id: TENANT_ID,
+      roles: ['platform:admin'],
+      features: ['crm', 'inventory'],
+      tenant_status: 'ACTIVE',
+    });
+    const callerSession = await createSession({
+      access_token: callerJwt,
+      refresh_token: 'caller-rt-1',
+      token_type: 'Bearer',
+      expires_in: 900,
+      refresh_expires_in: 3600,
+      user: {
+        id: 'platform-admin',
+        tenant_id: TENANT_ID,
+        tenant_status: 'ACTIVE',
+        email: 'platform@ikeda.test',
+        full_name: 'Platform Admin',
+        roles: ['platform:admin'],
+        features: ['crm', 'inventory'],
+      },
+    });
+
+    telemetryClient.emitAuditEventAsync = () => undefined;
+    identityClient.getTenant = async (id) =>
+      ({
+        id,
+        name: 'Target Biz',
+        slug: 'target-biz',
+        status: 'ACTIVE',
+        config: { features: { crm: true, inventory: false } },
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      }) as never;
+    identityClient.patchTenant = async (id, cmd) =>
+      ({
+        id,
+        name: cmd.name ?? 'Target Biz',
+        slug: cmd.slug ?? 'target-biz',
+        status: cmd.status ?? 'ACTIVE',
+        config: cmd.config ?? { features: { crm: true, inventory: true } },
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      }) as never;
+
+    const app = new Hono();
+    app.use('/api/*', async (c, next) => {
+      c.set('tenantId' as never, TENANT_ID as never);
+      c.set('actorId' as never, 'platform-admin' as never);
+      c.set('roles' as never, ['platform:admin'] as never);
+      c.set('authMethod' as never, 'session' as never);
+      c.set('authorization' as never, `Bearer ${callerJwt}` as never);
+      await next();
+    });
+    app.route('/api/platform/tenants', platformTenantsRoutes);
+
+    const probeApp = new Hono();
+    probeApp.use('/api/*', requireAuth);
+    probeApp.get('/api/probe', (c) => c.json({ ok: true }));
+
+    let refreshCount = 0;
+    authClient.refresh = async () => {
+      refreshCount += 1;
+      return {
+        access_token: buildFakeJwt({
+          sub: 'target-user',
+          tenant_id: OTHER_TENANT_ID,
+          roles: ['tenant:admin'],
+          features: ['crm', 'inventory'],
+          tenant_status: 'ACTIVE',
+        }),
+        refresh_token: `target-rt-${refreshCount + 1}`,
+        token_type: 'Bearer',
+        expires_in: 900,
+        refresh_expires_in: 3600,
+        user: {
+          id: 'target-user',
+          tenant_id: OTHER_TENANT_ID,
+          tenant_status: 'ACTIVE',
+          email: 'target@biz.test',
+          full_name: 'Target Admin',
+          roles: ['tenant:admin'],
+          features: ['crm', 'inventory'],
+        },
+      };
+    };
+
+    // 1. Name-only PATCH should NOT force refresh on target tenant's session
+    const nameRes = await app.request(`/api/platform/tenants/${OTHER_TENANT_ID}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Target Biz Renamed' }),
+    });
+    assert.equal(nameRes.status, 200);
+
+    const probeAfterName = await probeApp.request('/api/probe', {
+      headers: { Cookie: `${config.SESSION_COOKIE_NAME}=${targetSession.id}` },
+    });
+    assert.equal(probeAfterName.status, 200);
+    assert.equal(refreshCount, 0);
+
+    // 2. Features PATCH MUST force refresh on target tenant's session (not caller's)
+    const featRes = await app.request(`/api/platform/tenants/${OTHER_TENANT_ID}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ features: { inventory: true } }),
+    });
+    assert.equal(featRes.status, 200);
+
+    // Caller's session (different tenant) should NOT be forced to refresh
+    const probeCaller = await probeApp.request('/api/probe', {
+      headers: { Cookie: `${config.SESSION_COOKIE_NAME}=${callerSession.id}` },
+    });
+    assert.equal(probeCaller.status, 200);
+    assert.equal(refreshCount, 0);
+
+    // Target tenant's session MUST refresh on next request
+    const probeAfterFeat = await probeApp.request('/api/probe', {
+      headers: { Cookie: `${config.SESSION_COOKIE_NAME}=${targetSession.id}` },
+    });
+    assert.equal(probeAfterFeat.status, 200);
+    assert.equal(refreshCount, 1);
+
+    // 3. Status PATCH MUST also force refresh on target tenant's session
+    const statusRes = await app.request(`/api/platform/tenants/${OTHER_TENANT_ID}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'SUSPENDED' }),
+    });
+    assert.equal(statusRes.status, 200);
+
+    const probeAfterStatus = await probeApp.request('/api/probe', {
+      headers: { Cookie: `${config.SESSION_COOKIE_NAME}=${targetSession.id}` },
+    });
+    assert.equal(probeAfterStatus.status, 200);
+    assert.equal(refreshCount, 2);
   });
 });

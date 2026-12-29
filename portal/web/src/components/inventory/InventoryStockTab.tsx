@@ -138,7 +138,7 @@ export function InventoryStockTab({
               header: 'Acciones',
               align: 'right' as const,
               render: (row: StockLevel) => (
-                <div className="row-end row-wrap">
+                <div className="inventory-stock-actions">
                   {canWrite && (
                     <>
                       <Button

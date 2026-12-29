@@ -50,4 +50,11 @@ export interface SessionStore {
   count(): Promise<number>;
   prune(now?: number): Promise<number>;
   clear(): Promise<void>;
+  /**
+   * Marks all active sessions belonging to `tenantId` (either as their active
+   * `user.tenant_id` or `impersonatingTenant.id`) for immediate token refresh
+   * on their next authenticated request by resetting `expiresAt = 0`.
+   * Returns the number of sessions marked.
+   */
+  markTenantSessionsForRefresh(tenantId: string): Promise<number>;
 }

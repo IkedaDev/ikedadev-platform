@@ -292,6 +292,8 @@ export async function refreshSessionTokens(session: BffSession): Promise<BffSess
   let activeImpersonating: ImpersonatedTenant | null = null;
   let activeTenantId = baseUser.tenant_id;
   let activeFeatures = baseUser.features;
+  let activeTenantStatus = baseUser.tenant_status;
+  let activeSuspensionReasons = baseUser.suspension_reasons;
 
   // Preserve active platform:admin tenant switch across proactive access token refresh
   if (
@@ -304,10 +306,13 @@ export async function refreshSessionTokens(session: BffSession): Promise<BffSess
       stillExists.impersonatingTenant.id,
     );
     if (switched.kind === 'ok') {
+      const switchedClaims = decodeJwtPayload(switched.data.access_token);
       activeAccessToken = switched.data.access_token;
       activeExpiresAt = now + switched.data.expires_in * 1000;
       activeTenantId = switched.data.tenant_id;
-      activeFeatures = extractFeaturesFromClaims(decodeJwtPayload(switched.data.access_token));
+      activeFeatures = extractFeaturesFromClaims(switchedClaims);
+      activeTenantStatus = extractTenantStatusFromClaims(switchedClaims) ?? 'ACTIVE';
+      activeSuspensionReasons = extractSuspensionReasonsFromClaims(switchedClaims) ?? [];
       activeImpersonating = {
         id: switched.data.tenant_id,
         slug: switched.data.tenant_slug,
@@ -348,6 +353,10 @@ export async function refreshSessionTokens(session: BffSession): Promise<BffSess
       ...baseUser,
       tenant_id: activeTenantId,
       ...(activeFeatures !== undefined ? { features: activeFeatures } : {}),
+      ...(activeTenantStatus !== undefined ? { tenant_status: activeTenantStatus } : {}),
+      ...(activeSuspensionReasons !== undefined
+        ? { suspension_reasons: activeSuspensionReasons }
+        : {}),
       home_tenant_id: homeTenantId,
       impersonating_tenant: activeImpersonating,
     },
@@ -514,4 +523,13 @@ export async function forceRefreshSessionById(
   sessionId: string | undefined,
 ): Promise<BffSession | null> {
   return forceRefreshSessionCore(sessionId, { swallowErrors: true });
+}
+
+/**
+ * Marks all active BFF sessions belonging to `tenantId` for immediate token refresh
+ * on their next authenticated request (e.g. after `features` or `status` changes
+ * on that tenant). Returns the number of sessions marked.
+ */
+export async function markTenantSessionsForRefresh(tenantId: string): Promise<number> {
+  return activeStore.markTenantSessionsForRefresh(tenantId);
 }
