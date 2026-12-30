@@ -5,6 +5,7 @@ import { contentMediaApi } from './modules/contentMedia';
 import { crmCatalogApi } from './modules/crmCatalog';
 import { customerAuthApi } from './modules/customerAuth';
 import { identityTelemetryApi } from './modules/identityTelemetry';
+import { inventoryApi } from './modules/inventory';
 import { notificationsOffersApi } from './modules/notificationsOffers';
 import { platformApi } from './modules/platform';
 import { schedulingApi } from './modules/scheduling';
@@ -28,4 +29,5 @@ export const bffClient = {
   ...platformApi,
   ...notificationsOffersApi,
   ...customerAuthApi,
+  ...inventoryApi,
 };

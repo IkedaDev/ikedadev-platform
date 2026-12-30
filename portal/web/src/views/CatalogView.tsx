@@ -1,4 +1,5 @@
 import {
+  Boxes,
   Folder,
   FolderPlus,
   Image as ImageIcon,
@@ -10,7 +11,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { BffApiError, bffClient } from '../api/bffClient';
-import { usePermissions } from '../auth/permissions';
+import { usePermissions, resolveEffectiveFeatures } from '../auth/permissions';
 import { CatalogItemEditor } from '../components/catalog/CatalogItemEditor';
 import { ExcelImportDrawer } from '../components/shared/ExcelImportDrawer';
 import { ExportMenuButton } from '../components/shared/ExportMenuButton';
@@ -18,6 +19,7 @@ import { usePublishStatus } from '../context/PublishStatusProvider';
 import { useTheme } from '../context/ThemeProvider';
 import type {
   AuthUser,
+  BffHealth,
   BulkCatalogItemInput,
   CatalogItem,
   CatalogItemType,
@@ -197,11 +199,18 @@ function CategoryDrawerForm({
 
 export interface CatalogViewProps {
   user: AuthUser;
+  health?: BffHealth | null;
+  onManageStock?: (item: CatalogItem) => void;
 }
 
-export function CatalogView({ user }: CatalogViewProps) {
+export function CatalogView({ user, health, onManageStock }: CatalogViewProps) {
   const { settings } = useTheme();
   const { can, canWriteMediaContext } = usePermissions(user);
+  const effectiveFeatures = useMemo(
+    () => resolveEffectiveFeatures(settings.features, health),
+    [settings.features, health],
+  );
+  const canOpenInventory = Boolean(onManageStock) && effectiveFeatures.inventory && can('inventory:read');
   const canWrite = can('catalog:write');
   const canRead = can('catalog:read');
   const canExport = settings.features.catalog !== false && canRead;
@@ -563,7 +572,7 @@ export function CatalogView({ user }: CatalogViewProps) {
           <span className="font-semibold">{formatMoney(i.base_price, i.currency)}</span>
         ),
       },
-      ...(canWrite
+      ...(canWrite || canOpenInventory
         ? [
             {
               key: 'actions',
@@ -571,31 +580,46 @@ export function CatalogView({ user }: CatalogViewProps) {
               align: 'right' as const,
               render: (i: CatalogItem) => (
                 <div className="row-end">
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    icon={<Pencil size={13} />}
-                    onClick={() => openItemEditor(i)}
-                    aria-label={`Editar ${i.name}`}
-                    title="Editar"
-                  />
-                  <Button
-                    variant="danger"
-                    size="sm"
-                    icon={<Trash2 size={13} />}
-                    onClick={() => handleDeleteItem(i)}
-                    disabled={busyRowId === i.id}
-                    isLoading={busyRowId === i.id}
-                    aria-label={`Eliminar ${i.name}`}
-                    title="Eliminar"
-                  />
+                  {canOpenInventory && i.item_type === 'PRODUCT' && i.track_inventory && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      icon={<Boxes size={13} />}
+                      onClick={() => onManageStock?.(i)}
+                      title="Gestionar stock en Inventario"
+                    >
+                      Gestionar stock
+                    </Button>
+                  )}
+                  {canWrite && (
+                    <>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        icon={<Pencil size={13} />}
+                        onClick={() => openItemEditor(i)}
+                        aria-label={`Editar ${i.name}`}
+                        title="Editar"
+                      />
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        icon={<Trash2 size={13} />}
+                        onClick={() => handleDeleteItem(i)}
+                        disabled={busyRowId === i.id}
+                        isLoading={busyRowId === i.id}
+                        aria-label={`Eliminar ${i.name}`}
+                        title="Eliminar"
+                      />
+                    </>
+                  )}
                 </div>
               ),
             },
           ]
         : []),
     ],
-    [busyRowId, canWrite, categoryMap, openItemEditor, handleDeleteItem],
+    [busyRowId, canWrite, canOpenInventory, onManageStock, categoryMap, openItemEditor, handleDeleteItem],
   );
 
   const catalogImportFields = useMemo<ImportFieldDefinition[]>(() => {

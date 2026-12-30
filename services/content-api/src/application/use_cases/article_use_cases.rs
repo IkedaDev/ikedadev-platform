@@ -26,6 +26,23 @@ use uuid::Uuid;
 /// Number of historical revisions retained per article.
 pub const MAX_ARTICLE_REVISIONS: i64 = 20;
 
+/// Maximum character length for article `excerpt` (aligned with `bookings.notes`).
+pub const MAX_ARTICLE_EXCERPT_LEN: usize = 4_000;
+
+fn validate_article_excerpt(excerpt: &str) -> Result<(), AppError> {
+    if excerpt.contains('\0') {
+        return Err(AppError::BadRequest(
+            "excerpt cannot contain NUL characters".to_string(),
+        ));
+    }
+    if excerpt.chars().count() > MAX_ARTICLE_EXCERPT_LEN {
+        return Err(AppError::BadRequest(format!(
+            "excerpt cannot exceed {MAX_ARTICLE_EXCERPT_LEN} characters"
+        )));
+    }
+    Ok(())
+}
+
 /// Payload to create a new editorial article (always starts in `DRAFT`).
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CreateArticleCommand {
@@ -156,6 +173,9 @@ pub async fn create_article(
         .excerpt
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    if let Some(ref ex) = excerpt {
+        validate_article_excerpt(ex)?;
+    }
 
     repo.create(CreateArticleData {
         tenant_id: ctx.tenant_id,
@@ -315,6 +335,9 @@ pub async fn update_article(
     let excerpt = cmd
         .excerpt
         .map(|opt| opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()));
+    if let Some(Some(ref ex)) = excerpt {
+        validate_article_excerpt(ex)?;
+    }
 
     // Snapshot previous state before modifying a PUBLISHED article
     if existing.status == ArticleStatus::Published {
@@ -652,4 +675,27 @@ pub async fn handle_qstash_scheduled_publish(
     );
 
     Ok(published)
+}
+
+#[cfg(test)]
+mod excerpt_validation_tests {
+    use super::{validate_article_excerpt, MAX_ARTICLE_EXCERPT_LEN};
+    use ikeda_core::error::AppError;
+
+    #[test]
+    fn rejects_oversized_and_nul_excerpt_with_400() {
+        assert!(matches!(
+            validate_article_excerpt("Bad\0Excerpt"),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            validate_article_excerpt(&"e".repeat(MAX_ARTICLE_EXCERPT_LEN + 1)),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            validate_article_excerpt(&"e".repeat(120_000)),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(validate_article_excerpt(&"á".repeat(MAX_ARTICLE_EXCERPT_LEN)).is_ok());
+    }
 }

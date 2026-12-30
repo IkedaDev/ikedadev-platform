@@ -4,6 +4,17 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+/// Maximum Unicode character length for booking free-text notes.
+pub const MAX_BOOKING_NOTES_LEN: usize = 4_000;
+/// Maximum Unicode character length for booking IANA timezone strings.
+pub const MAX_BOOKING_TIMEZONE_LEN: usize = 64;
+/// Maximum Unicode character length for booking cancellation reasons.
+pub const MAX_BOOKING_CANCELLATION_REASON_LEN: usize = 1_000;
+/// Maximum Unicode character length for a line item's frozen `name_snapshot` (`VARCHAR(255)`).
+pub const MAX_ITEM_NAME_SNAPSHOT_LEN: usize = 255;
+/// Maximum Unicode character length for a line item's frozen `sku_snapshot` (`VARCHAR(100)`).
+pub const MAX_ITEM_SKU_SNAPSHOT_LEN: usize = 100;
+
 /// Input snapshot for a single line item when creating or replacing booking items.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct BookingItemInput {
@@ -119,11 +130,40 @@ pub fn calculate_booking_totals(
 
     let mut errors = Vec::new();
     for (idx, item) in items.iter().enumerate() {
-        if item.name_snapshot.trim().is_empty() {
+        let trimmed_name = item.name_snapshot.trim();
+        if trimmed_name.is_empty() {
             errors.push(ValidationErrorDetail::new(
                 format!("items[{idx}].name_snapshot"),
                 "Item name_snapshot cannot be empty",
             ));
+        } else if trimmed_name.chars().count() > MAX_ITEM_NAME_SNAPSHOT_LEN {
+            errors.push(
+                ValidationErrorDetail::new(
+                    format!("items[{idx}].name_snapshot"),
+                    format!(
+                        "Item name_snapshot must be at most {MAX_ITEM_NAME_SNAPSHOT_LEN} characters"
+                    ),
+                )
+                .with_code("max_length"),
+            );
+        }
+        if let Some(sku) = item
+            .sku_snapshot
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if sku.chars().count() > MAX_ITEM_SKU_SNAPSHOT_LEN {
+                errors.push(
+                    ValidationErrorDetail::new(
+                        format!("items[{idx}].sku_snapshot"),
+                        format!(
+                            "Item sku_snapshot must be at most {MAX_ITEM_SKU_SNAPSHOT_LEN} characters"
+                        ),
+                    )
+                    .with_code("max_length"),
+                );
+            }
         }
         if item.quantity < 1 {
             errors.push(ValidationErrorDetail::new(

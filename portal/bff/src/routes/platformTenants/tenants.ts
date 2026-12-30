@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { getCookie } from 'hono/cookie';
-import { forceRefreshSessionById } from '../../auth/sessionStore.js';
+import { forceRefreshSessionById, markTenantSessionsForRefresh } from '../../auth/sessionStore.js';
 import { billingClient } from '../../clients/billingClient.js';
 import { identityClient } from '../../clients/identityClient.js';
 import { telemetryClient } from '../../clients/telemetryClient.js';
@@ -400,6 +400,17 @@ tenantsRoutes.patch('/:id', async (c) => {
   const updated = await identityClient.patchTenant(id, cmd, { ctx });
   const normalized = mergeTenantConfigWithDefaults(updated.config);
   cacheTenantBranding(updated.slug, normalized.branding);
+
+  const claimsChanged =
+    patch.features !== undefined ||
+    patch.status !== undefined ||
+    patch.suspension_reasons !== undefined ||
+    patch.add_suspension_reason !== undefined ||
+    patch.remove_suspension_reason !== undefined;
+
+  if (claimsChanged) {
+    await markTenantSessionsForRefresh(id);
+  }
 
   if (
     patch.features !== undefined &&

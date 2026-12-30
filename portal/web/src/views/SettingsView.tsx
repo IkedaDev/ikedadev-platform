@@ -72,6 +72,11 @@ const FEATURE_MODULES: Array<{
     description: 'Categorías, servicios agendables, productos y paquetes.',
   },
   {
+    key: 'inventory',
+    label: 'Inventario',
+    description: 'Control de stock multi-bodega, Kardex inmutable y reservas temporales.',
+  },
+  {
     key: 'events',
     label: 'Calendarios',
     description: 'Salas, profesionales y disponibilidad de horarios.',
@@ -260,6 +265,7 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
         key === 'billing' ||
         key === 'notifications' ||
         key === 'offers' ||
+        key === 'inventory' ||
         key === 'customer_auth'
           ? prev[key] === true
           : prev[key] !== false;
@@ -344,6 +350,7 @@ export function SettingsView({ user, onDirtyChange }: SettingsViewProps) {
       key === 'billing' ||
       key === 'notifications' ||
       key === 'offers' ||
+      key === 'inventory' ||
       key === 'customer_auth'
     ) {
       return features[key] === true;

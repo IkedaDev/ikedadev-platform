@@ -50,6 +50,7 @@ export { MediaModule } from './modules/media.js';
 export { NotificationsModule } from './modules/notifications.js';
 export { OffersModule } from './modules/offers.js';
 export { BillingModule } from './modules/billing.js';
+export { InventoryModule } from './modules/inventory.js';
 
 export {
   MONOLITH_SERVICE_PREFIXES,
@@ -249,11 +250,42 @@ export type {
   SubscriptionStatus,
 } from './types/billing.js';
 
+export { SYSTEM_EMAIL_TEMPLATE_KEYS } from './types/notifications.js';
+
 export type {
   DeliveryStatus,
   EmailDelivery,
   EmailProviderType,
   NotificationChannel,
   NotificationScope,
+  SendDirectEmailPayload,
+  SendEmailBasePayload,
   SendEmailPayload,
+  SendSystemTemplateEmailPayload,
+  SendTemplateEmailPayload,
+  SystemEmailTemplateKey,
+  SystemEmailTemplateVariablesMap,
 } from './types/notifications.js';
+
+export type {
+  CreateMovementInput,
+  CreateReservationInput,
+  CreateTransferInput,
+  GetStockBatchInput,
+  GetStockBatchOptions,
+  GetStockSummaryParams,
+  IdempotentInventoryOptions,
+  ListStockParams,
+  MovementType,
+  ReleaseReservationInput,
+  ReservationStatus,
+  SearchStockInput,
+  StockBatchItemQuery,
+  StockBatchItemResult,
+  StockLevel,
+  StockMovement,
+  StockReservation,
+  StockSummary,
+  TransferMovementsResult,
+  Warehouse,
+} from './types/inventory.js';

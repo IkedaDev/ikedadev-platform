@@ -440,6 +440,44 @@ const FALLBACK_SCOPE_GROUPS: ScopeApiGroup[] = [
     ],
   },
   {
+    api: 'inventory',
+    label: 'Inventario',
+    feature_flag: 'inventory',
+    features: [
+      {
+        id: 'general',
+        label: 'Stock, Bodegas, Kardex y Reservas',
+        feature_flag: 'inventory',
+        scopes: [
+          {
+            scope: 'inventory:read',
+            api: 'inventory',
+            feature: 'general',
+            action: 'read',
+            description:
+              'Consultar niveles de stock, disponibilidad batch, resumen KPI, bodegas, reservas y Kardex.',
+          },
+          {
+            scope: 'inventory:write',
+            api: 'inventory',
+            feature: 'general',
+            action: 'write',
+            description:
+              'Registrar entradas y salidas operativas (IN/OUT) y gestionar reservas de stock (crear, confirmar, liberar).',
+          },
+          {
+            scope: 'inventory:manage',
+            api: 'inventory',
+            feature: 'general',
+            action: 'manage',
+            description:
+              'Ejecutar ajustes manuales, transferencias entre bodegas, configuración de umbrales/backorder y CRUD de bodegas.',
+          },
+        ],
+      },
+    ],
+  },
+  {
     api: 'identity',
     label: 'Identidad',
     feature_flag: null,
@@ -503,6 +541,8 @@ function formatActionLabel(action: string): string {
       return 'Eliminar';
     case 'redeem':
       return 'Canjear';
+    case 'manage':
+      return 'Administrar';
     default:
       return action;
   }
@@ -526,6 +566,7 @@ function isFeatureFlagEnabled(
     flag === 'billing' ||
     flag === 'notifications' ||
     flag === 'offers' ||
+    flag === 'inventory' ||
     flag === 'customer_auth'
   ) {
     return features[flag] === true;
@@ -562,6 +603,7 @@ export function isScopeAllowedForFeatures(
   if (scope.startsWith('billing:')) return isFeatureFlagEnabled('billing', features);
   if (scope.startsWith('notifications:')) return isFeatureFlagEnabled('notifications', features);
   if (scope.startsWith('offers:')) return isFeatureFlagEnabled('offers', features);
+  if (scope.startsWith('inventory:')) return isFeatureFlagEnabled('inventory', features);
   if (scope.startsWith('customer_auth:')) return isFeatureFlagEnabled('customer_auth', features);
   if (scope.startsWith('telemetry:')) return isFeatureFlagEnabled('telemetry', features);
   return true;

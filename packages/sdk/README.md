@@ -172,6 +172,37 @@ const redeemed = await ikeda.offers.redeem(
 // await ikeda.offers.reverseRedemption(redeemed.redemptions[0].id);
 ```
 
+### Inventory & Live Storefront Availability (`client.inventory`)
+
+```ts
+// 1. Live stock availability lookup in batch (up to 200 items, graceful MODULE_DISABLED fallback)
+const availability = await ikeda.inventory.getStockBatch(
+  {
+    items: [
+      { catalog_item_id: '...', variant_id: null },
+      { catalog_item_id: '...', variant_id: '...' },
+    ],
+  },
+  { onModuleDisabled: 'return-empty' },
+);
+
+// 2. Reserve stock during checkout (mandatory Idempotency-Key) & commit/release
+const hold = await ikeda.inventory.createReservation(
+  {
+    warehouse_id: '...',
+    catalog_item_id: '...',
+    quantity: 1,
+    ttl_seconds: 900,
+    reference_type: 'ORDER',
+    reference_id: '...',
+  },
+  { idempotencyKey: 'checkout-order-2026-0001' },
+);
+await ikeda.inventory.commitReservation(hold.id);
+// Or release on checkout cancellation:
+// await ikeda.inventory.releaseReservation(hold.id, { reason: 'Payment expired' });
+```
+
 ### Astro Content Loaders (Optional)
 
 ```ts
@@ -248,6 +279,50 @@ const siteStatus = await getAstroSiteStatus(ikeda, {
   <main><h1>Página no encontrada</h1></main>
 )}
 ```
+
+### Notifications (`client.notifications` + `SYSTEM_EMAIL_TEMPLATE_KEYS`)
+
+`ikeda.notifications.sendEmail` supports both **template mode** (resolved server-side as `Tenant Override -> Platform Default`) and **direct mode** (`subject` + `html`/`text`), with automatic `Idempotency-Key` header propagation from either `options.idempotencyKey` or `payload.idempotency_key`:
+
+```ts
+import { SYSTEM_EMAIL_TEMPLATE_KEYS } from '@ikedadev/sdk';
+
+// 1. Reserved system template (typed placeholder variables + Tenant Override -> Platform Default)
+await ikeda.notifications.sendEmail(
+  {
+    to: ['cliente@example.com'],
+    template_key: SYSTEM_EMAIL_TEMPLATE_KEYS.AUTH_CUSTOMER_LOGIN_OTP,
+    variables: {
+      otp_code: '482913',
+      customer_name: 'Camila Rojas',
+      tenant_name: 'Estudio Kropy',
+      expires_in_minutes: 10,
+    },
+    idempotency_key: 'otp-2026-0001',
+  },
+);
+
+// 2. Custom tenant template key
+await ikeda.notifications.sendEmail(
+  {
+    to: ['cliente@example.com'],
+    template_key: 'booking.reminder',
+    variables: { booking_code: 'BK-2026-0042' },
+  },
+  { idempotencyKey: 'reminder-BK-2026-0042' },
+);
+
+// 3. Direct / freeform email (backwards compatible)
+await ikeda.notifications.sendEmail({
+  to: ['cliente@example.com'],
+  subject: 'Confirmación de cita',
+  html: '<p>Tu reserva fue confirmada.</p>',
+  text: 'Tu reserva fue confirmada.',
+});
+```
+
+Available reserved keys in `SYSTEM_EMAIL_TEMPLATE_KEYS`:
+`auth.customer.welcome`, `auth.customer.verify_email`, `auth.customer.login_otp`, `auth.customer.reset_password`, `billing.receipt`.
 
 ---
 

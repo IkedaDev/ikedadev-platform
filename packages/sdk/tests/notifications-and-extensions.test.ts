@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { CriteriaBuilder, createIkedaClient, IkedaValidationError } from '../src/index.js';
+import {
+  CriteriaBuilder,
+  createIkedaClient,
+  IkedaValidationError,
+  SYSTEM_EMAIL_TEMPLATE_KEYS,
+  type SendEmailPayload,
+} from '../src/index.js';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -67,7 +73,7 @@ describe('SDK extensions: notifications, bookings search & billing subscriptions
     expect(headers.get('x-api-key')).toBe('ik_live_test');
   });
 
-  it('rejects empty recipient list in notifications.sendEmail', async () => {
+  it('rejects empty recipient list and incomplete payloads in notifications.sendEmail', async () => {
     const fetchMock = vi.fn<typeof fetch>();
     const client = createIkedaClient({
       routing: { mode: 'monolith', baseUrl: 'https://api.ikeda.dev' },
@@ -78,7 +84,163 @@ describe('SDK extensions: notifications, bookings search & billing subscriptions
     await expect(
       client.notifications.sendEmail({ to: [], subject: 'Test', text: 'Body' }),
     ).rejects.toBeInstanceOf(IkedaValidationError);
+
+    await expect(
+      client.notifications.sendEmail({ to: ['a@b.com'], template_key: '   ' }),
+    ).rejects.toBeInstanceOf(IkedaValidationError);
+
+    await expect(
+      client.notifications.sendEmail({
+        to: ['a@b.com'],
+        subject: '   ',
+        text: 'Body',
+      }),
+    ).rejects.toBeInstanceOf(IkedaValidationError);
+
+    await expect(
+      client.notifications.sendEmail({
+        to: ['a@b.com'],
+        subject: 'Test',
+        html: '   ',
+        text: '   ',
+      }),
+    ).rejects.toBeInstanceOf(IkedaValidationError);
+
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('dispatches template emails using SYSTEM_EMAIL_TEMPLATE_KEYS with typed variables and propagates payload.idempotency_key to Idempotency-Key header', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            success: true,
+            data: {
+              id: '11111111-1111-4111-8111-111111111112',
+              tenant_id: '22222222-2222-4222-8222-222222222222',
+              scope: 'TENANT',
+              channel: 'EMAIL',
+              target_tenant_id: null,
+              provider: 'RESEND',
+              from_email: 'hola@anami.cl',
+              to_emails: ['cliente@anami.cl'],
+              cc_emails: [],
+              bcc_emails: [],
+              reply_to: null,
+              subject: 'Tu código de acceso para Anami Masoterapia: 482913',
+              template_key: 'auth.customer.login_otp',
+              status: 'SENT',
+              provider_message_id: 'msg_otp_1',
+              error_message: null,
+              idempotency_key: 'otp-payload-key-1',
+              metadata: { flow: 'login_otp' },
+              created_at: '2026-12-26T10:00:00Z',
+              sent_at: '2026-12-26T10:00:01Z',
+            },
+            timestamp: '2026-12-26T10:00:01Z',
+          },
+          201,
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            success: true,
+            data: {
+              id: '11111111-1111-4111-8111-111111111113',
+              tenant_id: '22222222-2222-4222-8222-222222222222',
+              scope: 'TENANT',
+              channel: 'EMAIL',
+              target_tenant_id: null,
+              provider: 'RESEND',
+              from_email: 'hola@anami.cl',
+              to_emails: ['cliente@anami.cl'],
+              cc_emails: [],
+              bcc_emails: [],
+              reply_to: null,
+              subject: 'Recordatorio de sesión',
+              template_key: 'custom.booking.reminder',
+              status: 'SENT',
+              provider_message_id: 'msg_custom_1',
+              error_message: null,
+              idempotency_key: 'header-wins-key',
+              metadata: {},
+              created_at: '2026-12-26T10:05:00Z',
+              sent_at: '2026-12-26T10:05:01Z',
+            },
+            timestamp: '2026-12-26T10:05:01Z',
+          },
+          201,
+        ),
+      );
+
+    const client = createIkedaClient({
+      routing: { mode: 'monolith', baseUrl: 'https://api.ikeda.dev' },
+      auth: { type: 'apiKey', apiKey: 'ik_live_test' },
+      fetch: fetchMock,
+    });
+
+    // 1. Reserved system template key with typed variables + payload.idempotency_key propagation
+    const otpDelivery = await client.notifications.sendEmail({
+      to: ['cliente@anami.cl'],
+      template_key: SYSTEM_EMAIL_TEMPLATE_KEYS.AUTH_CUSTOMER_LOGIN_OTP,
+      variables: {
+        otp_code: '482913',
+        customer_name: 'Camila Rojas',
+        tenant_name: 'Anami Masoterapia',
+        expires_in_minutes: 10,
+      },
+      idempotency_key: 'otp-payload-key-1',
+      metadata: { flow: 'login_otp' },
+    });
+
+    expect(otpDelivery.status).toBe('SENT');
+    expect(otpDelivery.template_key).toBe('auth.customer.login_otp');
+
+    const [url1, init1] = fetchMock.mock.calls[0]!;
+    expect(String(url1)).toBe('https://api.ikeda.dev/notifications/v1/email/send');
+    expect(init1?.method).toBe('POST');
+    const headers1 = new Headers(init1?.headers);
+    expect(headers1.get('idempotency-key')).toBe('otp-payload-key-1');
+    expect(headers1.get('x-api-key')).toBe('ik_live_test');
+    expect(JSON.parse(String(init1?.body))).toEqual({
+      to: ['cliente@anami.cl'],
+      template_key: 'auth.customer.login_otp',
+      variables: {
+        otp_code: '482913',
+        customer_name: 'Camila Rojas',
+        tenant_name: 'Anami Masoterapia',
+        expires_in_minutes: 10,
+      },
+      idempotency_key: 'otp-payload-key-1',
+      metadata: { flow: 'login_otp' },
+    });
+
+    // 2. Custom tenant template key + options.idempotencyKey precedence over payload.idempotency_key
+    const customPayload: SendEmailPayload = {
+      to: ['cliente@anami.cl'],
+      template_key: 'custom.booking.reminder',
+      variables: { booking_code: 'BK-2026-0099' },
+      idempotency_key: 'body-fallback-key',
+    };
+    const customDelivery = await client.notifications.sendEmail(customPayload, {
+      idempotencyKey: 'header-wins-key',
+    });
+
+    expect(customDelivery.template_key).toBe('custom.booking.reminder');
+    const [, init2] = fetchMock.mock.calls[1]!;
+    const headers2 = new Headers(init2?.headers);
+    expect(headers2.get('idempotency-key')).toBe('header-wins-key');
+
+    // 3. Verify all 5 reserved system template key constants match backend contract
+    expect(SYSTEM_EMAIL_TEMPLATE_KEYS).toEqual({
+      AUTH_CUSTOMER_WELCOME: 'auth.customer.welcome',
+      AUTH_CUSTOMER_VERIFY_EMAIL: 'auth.customer.verify_email',
+      AUTH_CUSTOMER_LOGIN_OTP: 'auth.customer.login_otp',
+      AUTH_CUSTOMER_RESET_PASSWORD: 'auth.customer.reset_password',
+      BILLING_RECEIPT: 'billing.receipt',
+    });
   });
 
   it('searches and retrieves bookings via ikeda.bookings.searchBookings and getBooking', async () => {

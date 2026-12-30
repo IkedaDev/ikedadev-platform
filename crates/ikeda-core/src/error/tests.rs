@@ -73,3 +73,80 @@ fn test_error_into_response_status() {
     let res = not_found.into_response();
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
+
+#[cfg(feature = "sqlx")]
+mod sqlx_error_mapping_tests {
+    use super::*;
+    use sqlx::error::{DatabaseError, ErrorKind};
+    use std::borrow::Cow;
+    use std::fmt;
+
+    #[derive(Debug)]
+    struct MockPgError {
+        code: &'static str,
+        message: &'static str,
+    }
+
+    impl fmt::Display for MockPgError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(self.message)
+        }
+    }
+
+    impl std::error::Error for MockPgError {}
+
+    impl DatabaseError for MockPgError {
+        fn message(&self) -> &str {
+            self.message
+        }
+
+        fn code(&self) -> Option<Cow<'_, str>> {
+            Some(Cow::Borrowed(self.code))
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+
+        fn kind(&self) -> ErrorKind {
+            ErrorKind::Other
+        }
+    }
+
+    #[test]
+    fn test_sqlx_22021_maps_to_bad_request_without_sql_internals() {
+        let sqlx_err = sqlx::Error::Database(Box::new(MockPgError {
+            code: "22021",
+            message: "invalid byte sequence for encoding \"UTF8\": 0x00",
+        }));
+
+        let app_err = AppError::from(sqlx_err);
+        assert_eq!(app_err.status_code(), StatusCode::BAD_REQUEST);
+        assert!(matches!(app_err, AppError::BadRequest(_)));
+        let msg = app_err.client_message();
+        assert!(!msg.contains("0x00"));
+        assert!(!msg.contains("UTF8"));
+        assert!(!msg.contains("invalid byte sequence"));
+    }
+
+    #[test]
+    fn test_sqlx_other_db_error_maps_to_masked_internal_error() {
+        let sqlx_err = sqlx::Error::Database(Box::new(MockPgError {
+            code: "42P01",
+            message: "relation \"secret_table\" does not exist",
+        }));
+
+        let app_err = AppError::from(sqlx_err);
+        assert_eq!(app_err.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(matches!(app_err, AppError::DatabaseError(_)));
+        assert!(!app_err.client_message().contains("secret_table"));
+    }
+}

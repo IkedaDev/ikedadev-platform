@@ -546,6 +546,40 @@ const OFFICIAL_SCOPE_SPECS: &[ScopeSpec] = &[
         action: "write",
         description: "Crear, editar, probar, publicar cambios pendientes y eliminar webhooks de ofertas.",
     },
+    // 12. Inventory API
+    ScopeSpec {
+        scope: "inventory:read",
+        api: "inventory",
+        api_label: "Inventario",
+        api_feature_flag: Some("inventory"),
+        feature: "general",
+        feature_label: "Stock, Bodegas, Kardex y Reservas",
+        feature_flag: Some("inventory"),
+        action: "read",
+        description: "Consultar niveles de stock, disponibilidad batch, resumen KPI, bodegas, reservas y Kardex.",
+    },
+    ScopeSpec {
+        scope: "inventory:write",
+        api: "inventory",
+        api_label: "Inventario",
+        api_feature_flag: Some("inventory"),
+        feature: "general",
+        feature_label: "Stock, Bodegas, Kardex y Reservas",
+        feature_flag: Some("inventory"),
+        action: "write",
+        description: "Registrar entradas y salidas operativas (IN/OUT) y gestionar reservas de stock (crear, confirmar, liberar).",
+    },
+    ScopeSpec {
+        scope: "inventory:manage",
+        api: "inventory",
+        api_label: "Inventario",
+        api_feature_flag: Some("inventory"),
+        feature: "general",
+        feature_label: "Stock, Bodegas, Kardex y Reservas",
+        feature_flag: Some("inventory"),
+        action: "manage",
+        description: "Ejecutar ajustes manuales, transferencias entre bodegas, configuración de umbrales/backorder y CRUD de bodegas (solo administradores o integraciones M2M autorizadas).",
+    },
 ];
 
 /// Legacy broad content scopes still accepted in API Key creation for backwards compatibility.
@@ -578,10 +612,13 @@ pub fn is_allowed_api_key_scope(scope: &str) -> bool {
 }
 
 /// Returns `true` if the scope is allowed as a granular permission on a `tenant_users` account.
-/// Excludes `identity:*` scopes so collaborators cannot manage users or API keys.
+/// Excludes `identity:*` scopes (user/API key management) and `inventory:manage`
+/// (reserved for `tenant:admin` / `platform:admin` and authorized M2M API Keys).
 #[must_use]
 pub fn is_allowed_user_granular_scope(scope: &str) -> bool {
-    is_allowed_api_key_scope(scope) && !scope.starts_with("identity:")
+    is_allowed_api_key_scope(scope)
+        && !scope.starts_with("identity:")
+        && scope != "inventory:manage"
 }
 
 /// Returns the list of commercial feature keys of which AT LEAST ONE must be active on the tenant
@@ -616,6 +653,8 @@ pub fn required_any_feature_for_scope(scope: &str) -> Option<&'static [&'static 
         Some(&["notifications"])
     } else if scope.starts_with("offers:") {
         Some(&["offers"])
+    } else if scope.starts_with("inventory:") {
+        Some(&["inventory"])
     } else if scope.starts_with("customer_auth:") {
         Some(&["customer_auth"])
     } else {

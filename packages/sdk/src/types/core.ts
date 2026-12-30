@@ -15,7 +15,8 @@ export type IkedaServiceName =
   | 'billing'
   | 'notifications'
   | 'telemetry'
-  | 'offers';
+  | 'offers'
+  | 'inventory';
 
 /**
  * Verified mount prefixes in `services/ikeda-monolith/src/lib.rs`.
@@ -32,6 +33,7 @@ export const MONOLITH_SERVICE_PREFIXES: Readonly<Record<IkedaServiceName, string
   notifications: '/notifications',
   telemetry: '/telemetry',
   offers: '/offers',
+  inventory: '/inventory',
 };
 
 /**

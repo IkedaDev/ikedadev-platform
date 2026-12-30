@@ -6,6 +6,7 @@ import {
   clearSessionViewAs,
   createSession,
   CustomerActorForbiddenError,
+  SessionRefreshTransientError,
   deleteSession,
   forceRefreshSession,
   getValidSession,
@@ -21,7 +22,11 @@ import { authClient } from '../clients/authClient.js';
 import { identityClient } from '../clients/identityClient.js';
 import { telemetryClient } from '../clients/telemetryClient.js';
 import { config, parseAllowedOrigins } from '../config.js';
-import { customerActorForbiddenResponse, readOnlyViewAsResponse } from '../middleware/auth.js';
+import {
+  customerActorForbiddenResponse,
+  readOnlyViewAsResponse,
+  sessionRefreshTransientResponse,
+} from '../middleware/auth.js';
 import { dispatchPasswordResetEmail } from '../notifications/passwordResetEmail.js';
 
 const IS_HTTPS = config.BFF_PUBLIC_URL.startsWith('https://');
@@ -274,6 +279,9 @@ authRoutes.post('/refresh', async (c) => {
       deleteCookie(c, config.SESSION_COOKIE_NAME, { path: '/', secure: IS_HTTPS });
       return customerActorForbiddenResponse(c);
     }
+    if (err instanceof SessionRefreshTransientError) {
+      return sessionRefreshTransientResponse(c, err);
+    }
     throw err;
   }
 
@@ -296,12 +304,15 @@ authRoutes.get('/me', async (c) => {
       deleteCookie(c, config.SESSION_COOKIE_NAME, { path: '/', secure: IS_HTTPS });
       return customerActorForbiddenResponse(c);
     }
+    if (err instanceof SessionRefreshTransientError) {
+      return sessionRefreshTransientResponse(c, err);
+    }
     throw err;
   }
 
   if (!session) {
     deleteCookie(c, config.SESSION_COOKIE_NAME, { path: '/', secure: IS_HTTPS });
-    return c.json({ authenticated: false, user: null }, 401);
+    return c.json({ authenticated: false, user: null }, 200);
   }
 
   return c.json(buildAuthMePayload(session));
@@ -360,7 +371,15 @@ authRoutes.post('/change-password', async (c) => {
   if (headerAuth?.startsWith('Bearer ')) {
     authorization = headerAuth;
   } else {
-    const session = await getValidSession(sessionId);
+    let session;
+    try {
+      session = await getValidSession(sessionId);
+    } catch (err) {
+      if (err instanceof SessionRefreshTransientError) {
+        return sessionRefreshTransientResponse(c, err);
+      }
+      throw err;
+    }
     if (!session) {
       return c.json(
         {
@@ -435,7 +454,15 @@ authRoutes.post('/switch-tenant', async (c) => {
   }
 
   const sessionId = getCookie(c, config.SESSION_COOKIE_NAME);
-  const session = await getValidSession(sessionId);
+  let session;
+  try {
+    session = await getValidSession(sessionId);
+  } catch (err) {
+    if (err instanceof SessionRefreshTransientError) {
+      return sessionRefreshTransientResponse(c, err);
+    }
+    throw err;
+  }
   if (!session) {
     return c.json(
       {
@@ -530,7 +557,15 @@ authRoutes.post('/view-as', async (c) => {
   }
 
   const sessionId = getCookie(c, config.SESSION_COOKIE_NAME);
-  const session = await getValidSession(sessionId);
+  let session;
+  try {
+    session = await getValidSession(sessionId);
+  } catch (err) {
+    if (err instanceof SessionRefreshTransientError) {
+      return sessionRefreshTransientResponse(c, err);
+    }
+    throw err;
+  }
   if (!session) {
     return c.json(
       {
@@ -682,7 +717,15 @@ authRoutes.delete('/view-as', async (c) => {
   }
 
   const sessionId = getCookie(c, config.SESSION_COOKIE_NAME);
-  const session = await getValidSession(sessionId);
+  let session;
+  try {
+    session = await getValidSession(sessionId);
+  } catch (err) {
+    if (err instanceof SessionRefreshTransientError) {
+      return sessionRefreshTransientResponse(c, err);
+    }
+    throw err;
+  }
   if (!session) {
     return c.json(
       {

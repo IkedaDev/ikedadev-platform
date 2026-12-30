@@ -131,6 +131,8 @@ pub struct TenantFeatures {
     pub media: bool,
     #[serde(default)]
     pub customer_auth: bool,
+    #[serde(default)]
+    pub inventory: bool,
 }
 
 impl Default for TenantFeatures {
@@ -146,6 +148,7 @@ impl Default for TenantFeatures {
             gallery: false,
             media: true,
             customer_auth: false,
+            inventory: false,
         }
     }
 }
@@ -171,6 +174,7 @@ impl TenantFeatures {
             gallery: enabled.contains("gallery"),
             media: enabled.contains("media"),
             customer_auth: enabled.contains("customer_auth"),
+            inventory: enabled.contains("inventory"),
         }
     }
 

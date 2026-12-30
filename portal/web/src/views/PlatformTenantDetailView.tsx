@@ -7,6 +7,7 @@ import {
   CreditCard,
   Eye,
   EyeOff,
+  Globe,
   KeyRound,
   Palette,
   PauseCircle,
@@ -24,6 +25,7 @@ import { BffApiError, bffClient } from '../api/bffClient';
 import { ApiKeyScopeSelector, isScopeAllowedForFeatures } from '../components/identity/ApiKeyScopeSelector';
 import { PlatformBillingTab } from '../components/platform/PlatformBillingTab';
 import { PlatformBillingWebhooksPanel } from '../components/platform/PlatformBillingWebhooksPanel';
+import { PlatformDeploymentTab } from '../components/platform/PlatformDeploymentTab';
 import {
   CURRENCY_OPTIONS,
   LANGUAGE_OPTIONS,
@@ -58,7 +60,14 @@ import {
   useToast,
 } from '../ui';
 
-type ManageTab = 'general' | 'modules' | 'users' | 'api-keys' | 'webhooks' | 'billing';
+type ManageTab =
+  | 'general'
+  | 'modules'
+  | 'users'
+  | 'api-keys'
+  | 'webhooks'
+  | 'deployment'
+  | 'billing';
 
 const TENANT_WEBHOOK_EVENTS = ['tenant.features.updated', 'tenant.status.updated'] as const;
 const TENANT_WEBHOOK_MODES = ['DEBOUNCED', 'MANUAL'] as const;
@@ -677,6 +686,11 @@ export function PlatformTenantDetailView({
                 ? webhooks.length + (billingWebhooksCount ?? 0)
                 : undefined,
           },
+          {
+            id: 'deployment',
+            label: 'Sitio Web / Despliegue',
+            icon: <Globe size={15} />,
+          },
           { id: 'billing', label: 'Suscripción y Cobro', icon: <CreditCard size={15} /> },
         ]}
       />
@@ -1287,7 +1301,10 @@ export function PlatformTenantDetailView({
         </div>
       )}
 
-      {/* TAB 6: Platform SaaS Subscription & Suspension Billing Webhooks (platform:admin only) */}
+      {/* TAB 6: Website Provisioning & Deployment (platform:admin only) */}
+      {tab === 'deployment' && <PlatformDeploymentTab tenant={tenant} />}
+
+      {/* TAB 7: Platform SaaS Subscription & Suspension Billing Webhooks (platform:admin only) */}
       {tab === 'billing' && (
         <div className="card">
           <PlatformBillingTab tenant={tenant} onDirtyChange={onDirtyChange} />

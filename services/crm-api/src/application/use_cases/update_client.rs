@@ -1,5 +1,7 @@
 use super::client_tags::canonicalize_client_tags;
-use super::create_client::{normalize_optional_str, normalize_tags, validate_client_text_field};
+use super::create_client::{
+    normalize_optional_str, normalize_tags, validate_client_text_field, MAX_CLIENT_NOTES_LEN,
+};
 use super::custom_fields::validate_required_custom_fields;
 use crate::domain::models::Client;
 use crate::domain::repositories::{ClientRepository, ClientTagRepository, CustomFieldRepository};
@@ -138,7 +140,7 @@ impl UpdateClientUseCase {
         if let Some(notes) = cmd.notes {
             let normalized = normalize_optional_str(Some(notes));
             if let Some(ref v) = normalized {
-                validate_client_text_field(v, "notes", None)?;
+                validate_client_text_field(v, "notes", Some(MAX_CLIENT_NOTES_LEN))?;
             }
             client.notes = normalized;
         }

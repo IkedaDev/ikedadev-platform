@@ -1,6 +1,7 @@
 pub mod api_key_use_cases;
 pub mod auth_use_cases;
 pub mod customer_auth_use_cases;
+pub mod tenant_deployment_use_cases;
 pub mod tenant_use_cases;
 pub mod tenant_webhook_use_cases;
 pub mod user_use_cases;
@@ -24,6 +25,9 @@ pub use customer_auth_use_cases::{
     CustomerPasswordForgotCommand, CustomerPasswordResetCommand, CustomerRefreshCommand,
     CustomerRegisterCommand, UpdateCustomerProfileCommand, UpsertCustomerAuthConfigCommand,
     UpsertCustomerOAuthProviderCommand,
+};
+pub use tenant_deployment_use_cases::{
+    PatchTenantDeploymentCommand, UpsertTenantDeploymentCommand,
 };
 pub use tenant_use_cases::{
     CreateTenantCommand, CreateTenantUseCase, DeleteTenantUseCase, GetTenantUseCase,

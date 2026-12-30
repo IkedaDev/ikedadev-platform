@@ -15,6 +15,9 @@ pub const MAX_CLIENT_TAGS: usize = 30;
 /// Maximum character length for a single client tag.
 pub const MAX_CLIENT_TAG_LEN: usize = 50;
 
+/// Maximum character length for client `notes` (aligned with `bookings.notes`).
+pub const MAX_CLIENT_NOTES_LEN: usize = 4_000;
+
 /// Request payload for creating a new end-customer client.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CreateClientCommand {
@@ -105,7 +108,7 @@ impl CreateClientUseCase {
             validate_client_text_field(v, "address", None)?;
         }
         if let Some(ref v) = notes {
-            validate_client_text_field(v, "notes", None)?;
+            validate_client_text_field(v, "notes", Some(MAX_CLIENT_NOTES_LEN))?;
         }
 
         if let Some(ref e) = email {
@@ -240,7 +243,7 @@ pub(crate) fn normalize_optional_str(input: Option<String>) -> Option<String> {
 
 #[cfg(test)]
 mod input_validation_tests {
-    use super::validate_client_text_field;
+    use super::{validate_client_text_field, MAX_CLIENT_NOTES_LEN};
     use ikeda_core::error::AppError;
 
     #[test]
@@ -251,7 +254,7 @@ mod input_validation_tests {
             Err(AppError::BadRequest(_))
         ));
         assert!(matches!(
-            validate_client_text_field("Note\0Hidden", "notes", None),
+            validate_client_text_field("Note\0Hidden", "notes", Some(MAX_CLIENT_NOTES_LEN)),
             Err(AppError::BadRequest(_))
         ));
         let huge = "a".repeat(256);
@@ -261,5 +264,21 @@ mod input_validation_tests {
         ));
         let exact = "á".repeat(255);
         assert!(validate_client_text_field(&exact, "full_name", Some(255)).is_ok());
+
+        // Regression [QA-BUG-07]: notes exceeding 4_000 chars must return 400 BadRequest
+        let over_notes = "n".repeat(MAX_CLIENT_NOTES_LEN + 1);
+        assert!(matches!(
+            validate_client_text_field(&over_notes, "notes", Some(MAX_CLIENT_NOTES_LEN)),
+            Err(AppError::BadRequest(_))
+        ));
+        let huge_notes = "x".repeat(120_000);
+        assert!(matches!(
+            validate_client_text_field(&huge_notes, "notes", Some(MAX_CLIENT_NOTES_LEN)),
+            Err(AppError::BadRequest(_))
+        ));
+        let exact_notes = "ñ".repeat(MAX_CLIENT_NOTES_LEN);
+        assert!(
+            validate_client_text_field(&exact_notes, "notes", Some(MAX_CLIENT_NOTES_LEN)).is_ok()
+        );
     }
 }

@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import { SessionRefreshTransientError } from './auth/sessionStore.js';
 import { requireFeature } from './auth/permissions.js';
 import { billingClient } from './clients/billingClient.js';
 import { bookingsClient } from './clients/bookingsClient.js';
@@ -12,6 +13,7 @@ import { crmClient } from './clients/crmClient.js';
 import { eventsClient } from './clients/eventsClient.js';
 import { UpstreamApiError } from './clients/http.js';
 import { identityClient } from './clients/identityClient.js';
+import { inventoryClient } from './clients/inventoryClient.js';
 import { mediaClient } from './clients/mediaClient.js';
 import { notificationsClient } from './clients/notificationsClient.js';
 import { offersClient } from './clients/offersClient.js';
@@ -33,10 +35,12 @@ import { gatewayWebhooksRoutes } from './routes/gatewayWebhooks.js';
 import { identityRoutes } from './routes/identity.js';
 import { internalBillingWebhookRoutes } from './routes/internalBillingWebhook.js';
 import { internalCronRoutes } from './routes/internalCron.js';
+import { inventoryRoutes } from './routes/inventory.js';
 import { mediaRoutes } from './routes/media.js';
 import { notificationsRoutes, platformNotificationsRoutes } from './routes/notifications.js';
 import { offersRoutes } from './routes/offers/index.js';
 import { myPlanRoutes, platformBillingRoutes } from './routes/platformBilling.js';
+import { platformDeploymentsRoutes } from './routes/platformDeployments.js';
 import { platformTenantsRoutes } from './routes/platformTenants/index.js';
 import { publishHooksRoutes } from './routes/publishHooks.js';
 import { qstashWebhooksRoutes } from './routes/qstashWebhooks.js';
@@ -74,6 +78,7 @@ app.get('/health', async (c) => {
     billing,
     notifications,
     offers,
+    inventory,
   ] = await Promise.all([
     eventsClient.health(),
     crmClient.health(),
@@ -86,6 +91,7 @@ app.get('/health', async (c) => {
     billingClient.health(),
     notificationsClient.health(),
     offersClient.health(),
+    inventoryClient.health(),
   ]);
 
   const services = {
@@ -100,6 +106,7 @@ app.get('/health', async (c) => {
     billing,
     notifications,
     offers,
+    inventory,
   };
   // Identity must be healthy; any other module returning 404 is an uncompiled optional monolith feature
   const allMountedHealthy =
@@ -162,6 +169,8 @@ app.use('/api/notifications', requireFeature('notifications'));
 app.use('/api/notifications/*', requireFeature('notifications'));
 app.use('/api/offers', requireFeature('offers'));
 app.use('/api/offers/*', requireFeature('offers'));
+app.use('/api/inventory', requireFeature('inventory'));
+app.use('/api/inventory/*', requireFeature('inventory'));
 app.use('/api/customer-auth', requireFeature('customer_auth'));
 app.use('/api/customer-auth/*', requireFeature('customer_auth'));
 
@@ -182,9 +191,11 @@ app.route('/api/content', contentRoutes);
 app.route('/api/media', mediaRoutes);
 app.route('/api/notifications', notificationsRoutes);
 app.route('/api/offers', offersRoutes);
+app.route('/api/inventory', inventoryRoutes);
 app.route('/api/customer-auth', customerAuthRoutes);
 app.route('/api/publish-hooks', publishHooksRoutes);
 app.route('/api/platform/tenants', platformTenantsRoutes);
+app.route('/api/platform', platformDeploymentsRoutes);
 app.route('/api/platform/billing-gateways', platformBillingGatewaysRoutes);
 app.route('/api/platform/billing', platformBillingRoutes);
 app.route('/api/platform/notifications', platformNotificationsRoutes);
@@ -202,6 +213,17 @@ app.notFound((c) =>
 );
 
 app.onError((err, c) => {
+  if (err instanceof SessionRefreshTransientError) {
+    return c.json(
+      {
+        success: false,
+        code: err.code,
+        message: err.message,
+      },
+      (err.status === 429 ? 429 : 503) as ContentfulStatusCode,
+    );
+  }
+
   if (err instanceof UpstreamApiError) {
     const status = (
       err.status >= 400 && err.status <= 599 ? err.status : 502
@@ -265,6 +287,7 @@ serve(
     console.log(`   MEDIA_API_URL:     ${config.MEDIA_API_URL}`);
     console.log(`   BILLING_API_URL:       ${config.BILLING_API_URL}`);
     console.log(`   OFFERS_API_URL:        ${config.OFFERS_API_URL}`);
+    console.log(`   INVENTORY_API_URL:     ${config.INVENTORY_API_URL}`);
     console.log(
       `   NOTIFICATIONS_API_URL: ${config.NOTIFICATIONS_API_URL ?? config.EMAIL_API_URL ?? '(disabled / no-op)'}`,
     );

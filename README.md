@@ -12,7 +12,7 @@ ikedadev-platform/
 ├── docker-compose.yml                   # Entorno local por perfiles (postgres, apis, full, observability)
 ├── docker-compose.lite.yml              # Modo Lite (< 1 GB RAM): Postgres 17 + ikeda-monolith + portal-bff
 ├── crates/
-│   └── ikeda-core/                      # Librería compartida por los 11 microservicios
+│   └── ikeda-core/                      # Librería compartida por los 12 microservicios
 │       ├── response/                    # ApiResponse<T>, PaginatedApiResponse<T>, PaginationMeta
 │       ├── error/                       # AppError mapeado a HTTP con enmascaramiento seguro en 500
 │       ├── tenant/                      # TenantContext, Extractor Axum (JWT JWKS + CachedApiKeyValidator)
@@ -33,15 +33,16 @@ ikedadev-platform/
 │   ├── media-api/                       # Servicio transversal de medios multi-tenant (Cloudflare R2/BYOS, cuotas, RLS)
 │   ├── billing-api/                     # Cobros multi-pasarela (Mercado Pago/Manual), suscripciones, multi-moneda y RLS
 │   ├── notifications-api/               # Notificaciones agnósticas (v1 Email: Resend/Postmark/SMTP), AES-256-GCM, idempotencia y RLS
-│   └── offers-api/                      # Promociones, cupones, horarios Happy Hour, evaluación de descuentos, canjes y Deploy Hooks
+│   ├── offers-api/                      # Promociones, cupones, horarios Happy Hour, evaluación de descuentos, canjes y Deploy Hooks
+│   └── inventory-api/                   # Stock multi-bodega exacto (BIGINT), Kardex append-only, reservas TTL y consulta batch en vivo
 ├── deploy/
 │   └── observability/                   # Stack opcional local/K3s: Grafana Loki, Promtail y Grafana pre-aprovisionado
 ├── scripts/
-│   ├── init-databases.sh                # Crea las 11 DBs, aplica migraciones y siembra tenant/key local
+│   ├── init-databases.sh                # Crea las 12 DBs, aplica migraciones y siembra tenant/key local
 │   ├── test-api.sh / test-api.ps1       # Scripts de smoke test local
 ├── docs/
 │   ├── hosting-k3s-argocd.md            # Guía operativa de hosting en K3s con ArgoCD (multi-stage QA/Prod)
-│   ├── ikeda-api-contract.md            # Contrato oficial de APIs, DTOs y 40 scopes
+│   ├── ikeda-api-contract.md            # Contrato oficial de APIs, DTOs y 45 scopes
 │   ├── monolith-lite-and-custom-builds.md # Guía de builds Lite/Full/Custom del monolito
 │   └── platform-documentation.html      # Documentación técnica interactiva de la plataforma
 ├── packages/
@@ -57,6 +58,7 @@ ikedadev-platform/
     ├── portal-bff-dockerhub.yml         # Build Node 22 Alpine de portal/bff y push a Docker Hub
     ├── platform-billing-cron.yml        # Cron diario de facturación SaaS (process-due + notify-expiring)
     ├── demo-site-ci.yml                 # Validación de ejemplo Astro SSG contra @ikedadev/sdk
+    ├── inventory-api.yml                # Validación dedicada + PostgreSQL 17 RLS/concurrencia para inventory-api
     └── sdk-ts.yml                       # Pipeline del SDK oficial TypeScript (@ikedadev/sdk)
 ```
 
@@ -77,8 +79,9 @@ ikedadev-platform/
 | **`billing-api`** | `8088` | `billing_db` | `http://localhost:8088/swagger-ui` | `http://localhost:8088/openapi.json` | `http://localhost:8088/health` |
 | **`notifications-api`** | `8089` | `notifications_db` | `http://localhost:8089/swagger-ui` | `http://localhost:8089/openapi.json` | `http://localhost:8089/health` |
 | **`offers-api`** | `8090` | `offers_db` | `http://localhost:8090/swagger-ui` | `http://localhost:8090/openapi.json` | `http://localhost:8090/health` |
+| **`inventory-api`** | `8091` | `inventory_db` | `http://localhost:8091/swagger-ui` | `http://localhost:8091/openapi.json` | `http://localhost:8091/health` · `/ready` |
 | **Monolito Lite (`ikeda-monolith`)** | `8080` | Multi-DB (`lite` / `full`) | `/identity/.well-known/jwks.json` | `/<mod>/swagger-ui` | `http://localhost:8080/health` · `/ready` |
-| **PostgreSQL 17** | `5432` | Multi-DB (`events_db`, `crm_db`, `identity_db`, `catalog_db`, `bookings_db`, `telemetry_db`, `content_db`, `media_db`, `billing_db`, `notifications_db`, `offers_db`) | — | — | `pg_isready` |
+| **PostgreSQL 17** | `5432` | Multi-DB (`events_db`, `crm_db`, `identity_db`, `catalog_db`, `bookings_db`, `telemetry_db`, `content_db`, `media_db`, `billing_db`, `notifications_db`, `offers_db`, `inventory_db`) | — | — | `pg_isready` |
 | **Grafana / Loki** *(opcional)* | `3000` / `3100` | Volumen `loki_data` | — | — | `http://localhost:3100/ready` |
 | **Portal SaaS BFF (`portal/bff`)** | `4000` | — (`SessionStore` + Auth Nativo) | — | — | `http://localhost:4000/health` |
 | **Portal SaaS Web (`portal/web`)** | `5173` | — | — | — | `http://localhost:5173` |
@@ -108,7 +111,7 @@ const hero = sections.find((s: { section_key: string }) => s.section_key === 'he
 
 ## 🔒 Aislamiento Multi-Tenant y Seguridad
 
-Todas las tablas de negocio en los 11 servicios aplican **RLS estricto** basado en la variable de sesión transaccional `app.current_tenant`:
+Todas las tablas de negocio en los 12 servicios aplican **RLS estricto** basado en la variable de sesión transaccional `app.current_tenant`:
 
 ```sql
 ALTER TABLE <tabla> ENABLE ROW LEVEL SECURITY;

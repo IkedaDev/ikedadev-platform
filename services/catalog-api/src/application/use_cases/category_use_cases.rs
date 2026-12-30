@@ -1,4 +1,6 @@
-use crate::domain::models::{validate_slug, Category, NewCategoryParams};
+use crate::domain::models::{
+    validate_category_description, validate_slug, Category, NewCategoryParams,
+};
 use crate::domain::repositories::CategoryRepository;
 use ikeda_core::error::AppError;
 use serde::{Deserialize, Serialize};
@@ -160,6 +162,7 @@ impl UpdateCategoryUseCase {
         }
 
         if let Some(description) = cmd.description {
+            validate_category_description(Some(&description))?;
             category.description = Some(description);
         }
 

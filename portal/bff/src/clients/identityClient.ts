@@ -46,6 +46,11 @@ export interface UpdateTenantWebhookCommand {
   cooldown_seconds?: number;
 }
 import { ServiceHttpClient, type RequestContext } from './http.js';
+import type {
+  PatchTenantDeploymentCommand,
+  TenantDeployment,
+  UpsertTenantDeploymentCommand,
+} from '../provisioning/types.js';
 
 const http = new ServiceHttpClient({
   serviceName: 'identity-api',
@@ -164,6 +169,46 @@ export const identityClient = {
     return http.request<void>(
       'DELETE',
       `/v1/tenants/${encodeURIComponent(tenantId)}/api-keys/${encodeURIComponent(keyId)}`,
+      { ctx },
+    );
+  },
+
+  getTenantDeployment(tenantId: string, ctx?: RequestContext): Promise<TenantDeployment> {
+    return http.requestData<TenantDeployment>(
+      'GET',
+      `/v1/tenants/${encodeURIComponent(tenantId)}/deployment`,
+      { ctx },
+    );
+  },
+
+  upsertTenantDeployment(
+    tenantId: string,
+    cmd: UpsertTenantDeploymentCommand,
+    ctx?: RequestContext,
+  ): Promise<TenantDeployment> {
+    return http.requestData<TenantDeployment>(
+      'PUT',
+      `/v1/tenants/${encodeURIComponent(tenantId)}/deployment`,
+      { body: cmd, ctx },
+    );
+  },
+
+  patchTenantDeployment(
+    tenantId: string,
+    cmd: PatchTenantDeploymentCommand,
+    ctx?: RequestContext,
+  ): Promise<TenantDeployment> {
+    return http.requestData<TenantDeployment>(
+      'PATCH',
+      `/v1/tenants/${encodeURIComponent(tenantId)}/deployment`,
+      { body: cmd, ctx },
+    );
+  },
+
+  deleteTenantDeployment(tenantId: string, ctx?: RequestContext): Promise<void> {
+    return http.request<void>(
+      'DELETE',
+      `/v1/tenants/${encodeURIComponent(tenantId)}/deployment`,
       { ctx },
     );
   },

@@ -593,6 +593,7 @@ export interface TenantFeatureFlags {
   billing?: boolean;
   notifications?: boolean;
   offers?: boolean;
+  inventory?: boolean;
   customer_auth?: boolean;
   /** @deprecated Legacy unified flag kept optional for backwards-compatible reads only. */
   content?: boolean;
@@ -2041,4 +2042,151 @@ export interface AdminIssuedActivationTokenResponse {
 
 export interface RevokeCustomerSessionsResult {
   revoked_sessions: number;
+}
+
+// ============================================================================
+// Inventory API (inventory-api)
+// ============================================================================
+
+export type InventoryMovementType =
+  | 'IN'
+  | 'OUT'
+  | 'ADJUSTMENT'
+  | 'TRANSFER_IN'
+  | 'TRANSFER_OUT'
+  | 'RESERVE'
+  | 'RELEASE'
+  | 'COMMIT';
+
+export type InventoryReservationStatus = 'ACTIVE' | 'COMMITTED' | 'RELEASED' | 'EXPIRED';
+
+export interface Warehouse {
+  id: string;
+  tenant_id: string;
+  name: string;
+  code: string;
+  is_default: boolean;
+  is_active: boolean;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+export interface CreateWarehouseCommand {
+  name: string;
+  code: string;
+  is_default?: boolean;
+  is_active?: boolean;
+  metadata?: Record<string, unknown>;
+}
+
+export interface UpdateWarehouseCommand {
+  name?: string;
+  code?: string;
+  is_default?: boolean;
+  is_active?: boolean;
+  metadata?: Record<string, unknown>;
+}
+
+export interface StockLevel {
+  id: string;
+  tenant_id: string;
+  warehouse_id: string;
+  catalog_item_id: string;
+  variant_id: string | null;
+  on_hand: number;
+  reserved: number;
+  available: number;
+  reorder_point: number;
+  allow_backorder: boolean;
+  in_stock: boolean;
+  updated_at: string;
+}
+
+export interface StockSummary {
+  tracked_items: number;
+  low_stock_count: number;
+  out_of_stock_count: number;
+  total_reserved_units: number;
+}
+
+export interface StockBatchItemQuery {
+  catalog_item_id: string;
+  variant_id?: string | null;
+}
+
+export interface StockBatchItemResult {
+  catalog_item_id: string;
+  variant_id: string | null;
+  warehouse_id: string | null;
+  on_hand: number;
+  reserved: number;
+  available: number;
+  allow_backorder: boolean;
+  in_stock: boolean;
+}
+
+export interface StockMovement {
+  id: string;
+  tenant_id: string;
+  warehouse_id: string;
+  catalog_item_id: string;
+  variant_id: string | null;
+  movement_type: InventoryMovementType;
+  quantity_delta: number;
+  balance_after: number;
+  reason: string | null;
+  reference_type: string | null;
+  reference_id: string | null;
+  actor_id: string | null;
+  idempotency_key: string | null;
+  created_at: string;
+}
+
+export interface TransferMovementsResult {
+  out_movement: StockMovement;
+  in_movement: StockMovement;
+}
+
+export interface StockReservation {
+  id: string;
+  tenant_id: string;
+  warehouse_id: string;
+  catalog_item_id: string;
+  variant_id: string | null;
+  quantity: number;
+  status: InventoryReservationStatus;
+  reference_type: string | null;
+  reference_id: string | null;
+  idempotency_key: string | null;
+  expires_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ExpireReservationsResult {
+  expired_count: number;
+  released_units: number;
+}
+
+export interface InventoryCatalogItemSnapshot {
+  name: string;
+  sku: string | null;
+  image_url: string | null;
+  variant_name: string | null;
+  variant_sku: string | null;
+  variant_image_url: string | null;
+}
+
+export interface EnrichedStockLevel extends StockLevel {
+  catalog_item?: InventoryCatalogItemSnapshot | null;
+}
+
+export interface EnrichedStockMovement extends StockMovement {
+  catalog_item?: InventoryCatalogItemSnapshot | null;
+}
+
+export interface EnrichedStockReservation extends StockReservation {
+  catalog_item?: InventoryCatalogItemSnapshot | null;
 }

@@ -15,6 +15,6 @@ pub use oauth::{
 };
 pub use repositories::{
     SqlxApiKeyRepository, SqlxCredentialRepository, SqlxCustomerAuthRepository,
-    SqlxPasswordResetTokenRepository, SqlxRefreshTokenRepository, SqlxTenantRepository,
-    SqlxTenantUserRepository, SqlxTenantWebhookRepository,
+    SqlxPasswordResetTokenRepository, SqlxRefreshTokenRepository, SqlxTenantDeploymentRepository,
+    SqlxTenantRepository, SqlxTenantUserRepository, SqlxTenantWebhookRepository,
 };

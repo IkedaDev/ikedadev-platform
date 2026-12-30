@@ -82,6 +82,7 @@ export interface TenantFeatures {
   billing?: boolean;
   notifications?: boolean;
   offers?: boolean;
+  inventory?: boolean;
   customer_auth?: boolean;
   /** @deprecated Legacy unified flag kept optional for backwards-compatible reads only. */
   content?: boolean;
@@ -305,4 +306,81 @@ export interface UpdatePlatformTenantPayload {
   branding?: Partial<TenantBranding>;
   locale?: Partial<TenantLocale>;
   features?: Partial<TenantFeatures>;
+}
+
+// ============================================================================
+// Site Provisioning & Tenant Deployments (platform:admin only)
+// ============================================================================
+
+export type DeploymentMode = 'DEDICATED_WORKER' | 'SHARED_EDGE_ENGINE';
+export type SiteTier = 'template' | 'semi-custom' | 'enterprise';
+export type RuntimeMode = 'static-only' | 'hybrid-worker';
+export type CustomDomainStatus = 'NONE' | 'PENDING_DNS' | 'ACTIVE' | 'ERROR';
+export type ProvisioningStatus = 'PENDING' | 'PROVISIONING' | 'ACTIVE' | 'FAILED' | 'DEPROVISIONED';
+
+export interface SiteManifestItem {
+  id: string;
+  name: string;
+  description: string;
+  tier: SiteTier;
+  package_path: string;
+  runtime: {
+    mode: RuntimeMode;
+    hybrid_features?: string[];
+  };
+  supported_modules: string[];
+  themes: string[];
+  default_theme: string;
+  blueprint_file?: string | null;
+  preview_url?: string | null;
+}
+
+export interface SiteCatalogManifest {
+  schema_version: 1;
+  generated_at?: string;
+  sites: SiteManifestItem[];
+}
+
+export interface TenantDeployment {
+  id: string;
+  tenant_id: string;
+  deployment_mode: DeploymentMode;
+  template_id: string;
+  site_tier: SiteTier;
+  runtime_mode: RuntimeMode;
+  worker_name: string;
+  site_theme: string;
+  default_domain: string;
+  custom_domain: string | null;
+  custom_domain_status: CustomDomainStatus;
+  custom_hostname_id: string | null;
+  custom_domain_verification: Record<string, unknown> | null;
+  cloudflare_trigger_uuid: string | null;
+  provisioned_api_key_id: string | null;
+  provisioning_status: ProvisioningStatus;
+  last_provisioned_at: string | null;
+  last_error: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+export interface ProvisionSitePayload {
+  template_id: string;
+  worker_name?: string;
+  site_theme?: string;
+  custom_domain?: string | null;
+  deployment_mode?: DeploymentMode;
+}
+
+export interface SyncSitePayload {
+  site_theme?: string;
+  rotate_api_key?: boolean;
+  reimport_blueprint?: boolean;
+}
+
+export interface UpdateCustomDomainPayload {
+  custom_domain: string | null;
+  custom_domain_status?: CustomDomainStatus;
 }

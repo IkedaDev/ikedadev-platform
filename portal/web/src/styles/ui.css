@@ -139,3 +139,163 @@
     align-items: flex-start;
   }
 }
+
+/* ============================================================================
+ * Inventory Stock Table Actions
+ * ========================================================================== */
+
+.inventory-stock-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.inventory-stock-actions .btn-sm {
+  height: 30px;
+  padding: 0 8px;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.inventory-stock-actions .btn-icon.btn-sm {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+@media (min-width: 769px) {
+  .inventory-stock-tab .datatable-table thead th {
+    padding: 11px 12px;
+  }
+
+  .inventory-stock-tab .datatable-table tbody td {
+    padding: 12px 12px;
+  }
+
+  .inventory-stock-tab .catalog-item-cell {
+    max-width: 260px;
+  }
+}
+
+@media (min-width: 1280px) {
+  .inventory-stock-actions {
+    flex-wrap: nowrap;
+    white-space: nowrap;
+    gap: 4px;
+  }
+
+  .inventory-stock-actions .btn-icon.btn-sm {
+    width: 30px;
+    padding: 0;
+  }
+}
+
+
+/* ============================================================================
+ * Platform Website Deployment Tab (Cloudflare Workers Provisioning)
+ * ========================================================================== */
+
+.deployment-empty-catalog {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px;
+  border-radius: var(--radius-panel);
+  border: 1px dashed var(--color-border);
+  background: var(--color-surface-subtle, var(--color-bg));
+  color: var(--color-text-muted);
+}
+
+.deployment-manifest-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: var(--radius-panel);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-subtle, var(--color-bg));
+}
+
+.deployment-modules-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.deployment-preview-box {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: var(--radius-panel);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-subtle, var(--color-bg));
+}
+
+.deployment-preview-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.deployment-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.deployment-summary-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 12px;
+  border-radius: var(--radius-panel);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-subtle, var(--color-bg));
+}
+
+.deployment-domain-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-primary);
+  text-decoration: none;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.deployment-domain-link:hover {
+  text-decoration: underline;
+}
+
+.deployment-cname-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: var(--radius-panel);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-subtle, var(--color-bg));
+}
+
+@media (max-width: 768px) {
+  .deployment-summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .deployment-preview-box,
+  .deployment-summary-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -16,6 +16,7 @@ import { useTheme } from './context/ThemeProvider';
 import type {
   AuthUser,
   BffHealth,
+  CatalogItem,
   Client,
   TenantUser,
   ViewAsSessionState,
@@ -50,6 +51,9 @@ const GalleryView = lazy(() =>
 );
 const IdentityView = lazy(() =>
   import('./views/IdentityView').then((m) => ({ default: m.IdentityView })),
+);
+const InventoryView = lazy(() =>
+  import('./views/InventoryView').then((m) => ({ default: m.InventoryView })),
 );
 const MediaView = lazy(() =>
   import('./views/MediaView').then((m) => ({ default: m.MediaView })),
@@ -133,6 +137,7 @@ export function App() {
   const [health, setHealth] = useState<BffHealth | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
   const [pendingBookingClient, setPendingBookingClient] = useState<Client | null>(null);
+  const [pendingInventoryItem, setPendingInventoryItem] = useState<CatalogItem | null>(null);
   const [resetRoute, setResetRoute] = useState<{ active: boolean; token: string }>(() => {
     try {
       const isResetPath = window.location.pathname.replace(/\/+$/, '') === '/reset-password';
@@ -160,6 +165,7 @@ export function App() {
     platformManageDirtyRef.current = false;
     customerAuthDirtyRef.current = false;
     setPendingBookingClient(null);
+    setPendingInventoryItem(null);
     closeDrawer(true);
     clearModals();
     clearToasts();
@@ -684,8 +690,25 @@ export function App() {
         />
       )}
       {section === 'catalog' && canAccessSection(user, 'catalog', settings.features, health) && (
-        <CatalogView user={user} />
+        <CatalogView
+          user={user}
+          health={health}
+          onManageStock={(item) => {
+            closeDrawer(true);
+            setPendingInventoryItem(item);
+            setSection('inventory');
+          }}
+        />
       )}
+      {section === 'inventory' &&
+        canAccessSection(user, 'inventory', settings.features, health) && (
+          <InventoryView
+            user={user}
+            health={health}
+            initialCatalogItem={pendingInventoryItem}
+            onConsumeInitialCatalogItem={() => setPendingInventoryItem(null)}
+          />
+        )}
       {section === 'bookings' && canAccessSection(user, 'bookings', settings.features, health) && (
         <BookingsView
           user={user}

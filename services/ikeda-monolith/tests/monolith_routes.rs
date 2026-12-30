@@ -281,6 +281,55 @@ async fn test_monolith_lite_health_ready_and_mounted_prefixes() {
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
     }
 
+    #[cfg(feature = "inventory")]
+    {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/inventory/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let spec_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/inventory/openapi.json")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(spec_res.status(), StatusCode::OK);
+        let spec_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(spec_res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(spec_json["servers"][0]["url"], "/inventory");
+    }
+
+    #[cfg(not(feature = "inventory"))]
+    {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/inventory/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    }
+
     // 5. /ready returns 200 (if local Postgres reachable) or 503 (if unreachable), never 500
     let ready_res = app
         .oneshot(

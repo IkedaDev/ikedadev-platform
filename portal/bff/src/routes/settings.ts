@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { getCookie } from 'hono/cookie';
 import { z } from 'zod';
 import { isPlatformAdmin, isTenantAdmin } from '../auth/permissions.js';
-import { forceRefreshSessionById } from '../auth/sessionStore.js';
+import { forceRefreshSessionById, markTenantSessionsForRefresh } from '../auth/sessionStore.js';
 import { identityClient } from '../clients/identityClient.js';
 import { telemetryClient } from '../clients/telemetryClient.js';
 import { config } from '../config.js';
@@ -61,6 +61,7 @@ export const DEFAULT_TENANT_SETTINGS: TenantSettings = {
     billing: false,
     notifications: false,
     offers: false,
+    inventory: false,
     customer_auth: false,
   },
 };
@@ -117,6 +118,7 @@ const featuresPatchSchema = z.object({
   billing: z.boolean().optional(),
   notifications: z.boolean().optional(),
   offers: z.boolean().optional(),
+  inventory: z.boolean().optional(),
   customer_auth: z.boolean().optional(),
 });
 
@@ -257,6 +259,10 @@ export function mergeTenantConfigWithDefaults(rawConfig: unknown): TenantSetting
       typeof rawFeatures.offers === 'boolean'
         ? rawFeatures.offers
         : (DEFAULT_TENANT_SETTINGS.features.offers ?? false),
+    inventory:
+      typeof rawFeatures.inventory === 'boolean'
+        ? rawFeatures.inventory
+        : (DEFAULT_TENANT_SETTINGS.features.inventory ?? false),
     customer_auth:
       typeof rawFeatures.customer_auth === 'boolean'
         ? rawFeatures.customer_auth
@@ -457,11 +463,14 @@ settingsRoutes.patch('/', async (c) => {
   const finalSettings = mergeTenantConfigWithDefaults(updatedTenant.config);
   cacheTenantBranding(updatedTenant.slug, finalSettings.branding);
 
-  // Immediately refresh the active BFF session JWT when platform:admin updates features
-  // on the tenant currently in session so the `features` claim is up to date right away.
-  if (canEditFeatures && patch.features !== undefined && ctx.authMethod === 'session') {
-    const sessionId = getCookie(c, config.SESSION_COOKIE_NAME);
-    await forceRefreshSessionById(sessionId);
+  // Mark all active sessions of this tenant for immediate token refresh when platform:admin
+  // updates commercial `features`, and proactively refresh the caller's own session cookie.
+  if (canEditFeatures && patch.features !== undefined) {
+    await markTenantSessionsForRefresh(ctx.tenantId);
+    if (ctx.authMethod === 'session') {
+      const sessionId = getCookie(c, config.SESSION_COOKIE_NAME);
+      await forceRefreshSessionById(sessionId);
+    }
   }
 
   telemetryClient.emitAuditEventAsync(

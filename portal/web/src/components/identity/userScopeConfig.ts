@@ -88,6 +88,130 @@ export const USER_SCOPE_GROUPS: UserScopeGroup[] = [
     ],
   },
   {
+    id: 'catalog_webhooks',
+    label: 'Deploy Hooks de Catálogo',
+    featureKey: 'catalog',
+    options: [
+      {
+        scope: 'catalog:webhooks:read',
+        label: 'Ver webhooks de catálogo',
+        description: 'Consultar webhooks de reconstrucción asociados a cambios del catálogo.',
+      },
+      {
+        scope: 'catalog:webhooks:write',
+        label: 'Gestionar webhooks de catálogo',
+        description: 'Crear, editar, probar y eliminar webhooks de despliegue del catálogo (incluye lectura).',
+      },
+    ],
+  },
+  {
+    id: 'inventory',
+    label: 'Inventario',
+    featureKey: 'inventory',
+    options: [
+      {
+        scope: 'inventory:read',
+        label: 'Ver inventario',
+        description:
+          'Consultar stock por bodega, KPIs, reservas activas y el historial Kardex.',
+      },
+      {
+        scope: 'inventory:write',
+        label: 'Operar inventario',
+        description:
+          'Registrar entradas/salidas operativas (IN/OUT) y confirmar o liberar reservas (incluye lectura). Ajustes manuales, transferencias y bodegas son exclusivos de administradores.',
+      },
+    ],
+  },
+  {
+    id: 'billing',
+    label: 'Cobros y Facturación',
+    featureKey: 'billing',
+    options: [
+      {
+        scope: 'billing:read',
+        label: 'Ver cobros y facturas',
+        description: 'Consultar cobros, facturas, suscripciones y métricas de ingresos.',
+      },
+      {
+        scope: 'billing:write',
+        label: 'Gestionar cobros y facturas',
+        description: 'Registrar cobros, emitir facturas y gestionar suscripciones de clientes (incluye lectura).',
+      },
+      {
+        scope: 'billing:refund',
+        label: 'Emitir reembolsos',
+        description: 'Procesar reembolsos totales o parciales sobre pagos completados (incluye lectura).',
+      },
+      {
+        scope: 'billing:gateways:write',
+        label: 'Configurar pasarelas de pago',
+        description: 'Configurar y actualizar credenciales de pasarelas de cobro como Mercado Pago (incluye lectura).',
+      },
+    ],
+  },
+  {
+    id: 'offers',
+    label: 'Ofertas y Cupones',
+    featureKey: 'offers',
+    options: [
+      {
+        scope: 'offers:read',
+        label: 'Ver ofertas y cupones',
+        description: 'Consultar promociones, cupones, horarios Happy Hour e historial de canjes.',
+      },
+      {
+        scope: 'offers:redeem',
+        label: 'Canjear cupones',
+        description: 'Evaluar y canjear cupones o promociones para clientes (incluye lectura).',
+      },
+      {
+        scope: 'offers:write',
+        label: 'Gestionar ofertas y cupones',
+        description: 'Crear, editar, activar/pausar y eliminar promociones y cupones (incluye lectura y canje).',
+      },
+    ],
+  },
+  {
+    id: 'offers_webhooks',
+    label: 'Deploy Hooks de Ofertas',
+    featureKey: 'offers',
+    options: [
+      {
+        scope: 'offers:webhooks:read',
+        label: 'Ver webhooks de ofertas',
+        description: 'Consultar webhooks de reconstrucción asociados a promociones y cupones.',
+      },
+      {
+        scope: 'offers:webhooks:write',
+        label: 'Gestionar webhooks de ofertas',
+        description: 'Crear, editar, probar y eliminar webhooks de despliegue de ofertas (incluye lectura).',
+      },
+    ],
+  },
+  {
+    id: 'notifications',
+    label: 'Notificaciones (Email)',
+    featureKey: 'notifications',
+    options: [
+      {
+        scope: 'notifications:read',
+        label: 'Ver notificaciones y plantillas',
+        description: 'Consultar envíos recientes, estado de entregas y plantillas de correo.',
+      },
+      {
+        scope: 'notifications:send',
+        label: 'Enviar correos',
+        description: 'Enviar correos transaccionales, comprobantes y notificaciones a clientes (incluye lectura).',
+      },
+      {
+        scope: 'notifications:config:write',
+        label: 'Configurar correo y plantillas',
+        description: 'Editar proveedor SMTP/Resend/Postmark y personalizar plantillas de correo (incluye lectura y envío).',
+      },
+    ],
+  },
+  {
     id: 'blog',
     label: 'Blog',
     featureKey: 'blog',
@@ -241,6 +365,12 @@ const DEFAULT_COLLABORATOR_SCOPES: readonly string[] = [
   'bookings:write',
   'events:read',
   'events:write',
+  'billing:read',
+  'billing:write',
+  'offers:read',
+  'offers:redeem',
+  'notifications:read',
+  'notifications:send',
   'content:blog:read',
   'content:blog:write',
   'content:sections:read',
@@ -254,6 +384,10 @@ const READ_ONLY_COLLABORATOR_SCOPES: readonly string[] = [
   'catalog:read',
   'bookings:read',
   'events:read',
+  'billing:read',
+  'offers:read',
+  'inventory:read',
+  'notifications:read',
   'content:blog:read',
   'content:sections:read',
   'content:gallery:read',
@@ -276,6 +410,7 @@ export function isUserScopeGroupInactive(
       group.featureKey === 'billing' ||
       group.featureKey === 'notifications' ||
       group.featureKey === 'offers' ||
+      group.featureKey === 'inventory' ||
       group.featureKey === 'customer_auth'
     ) {
       return features[group.featureKey] !== true;
@@ -303,16 +438,30 @@ export function getReadOnlyScopesForFeatures(features?: TenantFeatures): string[
   return READ_ONLY_COLLABORATOR_SCOPES.filter((s) => allowed.has(s));
 }
 
+const BASE_ROLE_TOKENS = new Set([
+  'tenant:member',
+  'staff',
+  'tenant:admin',
+  'platform:admin',
+  '*',
+]);
+
 export function extractGranularScopes(roles: string[]): string[] {
-  return roles.filter(
-    (r) =>
-      r !== 'tenant:member' &&
-      r !== 'staff' &&
-      r !== 'tenant:admin' &&
-      r !== 'platform:admin' &&
-      r !== '*' &&
-      USER_SCOPE_LABELS.has(r),
-  );
+  return roles.filter((r) => !BASE_ROLE_TOKENS.has(r) && USER_SCOPE_LABELS.has(r));
+}
+
+export function extractUncatalogedScopes(roles: string[]): string[] {
+  return roles
+    .map((r) => r.trim())
+    .filter((r) => Boolean(r) && !BASE_ROLE_TOKENS.has(r) && !USER_SCOPE_LABELS.has(r));
+}
+
+export function buildCollaboratorRoles(
+  selectedScopes: string[],
+  existingRoles: readonly string[] = [],
+): string[] {
+  const preservedUncataloged = extractUncatalogedScopes([...existingRoles]);
+  return Array.from(new Set(['tenant:member', ...selectedScopes, ...preservedUncataloged]));
 }
 
 export function toggleUserScope(current: string[], scope: string): string[] {
@@ -327,7 +476,14 @@ export function toggleUserScope(current: string[], scope: string): string[] {
     if (scope === 'catalog:write') {
       next.add('catalog:read');
     }
+    if (scope === 'catalog:webhooks:write') {
+      next.add('catalog:webhooks:read');
+    }
     if (scope === 'events:write') {
+      next.add('events:read');
+    }
+    // Viewing bookings calendar requires reading calendars/events
+    if (scope === 'bookings:read') {
       next.add('events:read');
     }
     // Booking creation requires bookings:read, events:write/read, crm:read (clients), and catalog:read (services)
@@ -337,6 +493,33 @@ export function toggleUserScope(current: string[], scope: string): string[] {
       next.add('events:write');
       next.add('crm:read');
       next.add('catalog:read');
+    }
+    if (
+      scope === 'billing:write' ||
+      scope === 'billing:refund' ||
+      scope === 'billing:gateways:write'
+    ) {
+      next.add('billing:read');
+    }
+    if (scope === 'offers:redeem') {
+      next.add('offers:read');
+    }
+    if (scope === 'offers:write') {
+      next.add('offers:read');
+      next.add('offers:redeem');
+    }
+    if (scope === 'offers:webhooks:write') {
+      next.add('offers:webhooks:read');
+    }
+    if (scope === 'inventory:write') {
+      next.add('inventory:read');
+    }
+    if (scope === 'notifications:send') {
+      next.add('notifications:read');
+    }
+    if (scope === 'notifications:config:write') {
+      next.add('notifications:read');
+      next.add('notifications:send');
     }
     if (scope === 'content:blog:write') {
       next.add('content:blog:read');
@@ -382,15 +565,44 @@ export function toggleUserScope(current: string[], scope: string): string[] {
       next.delete('catalog:write');
       next.delete('bookings:write');
     }
+    if (scope === 'catalog:webhooks:read') {
+      next.delete('catalog:webhooks:write');
+    }
     if (scope === 'bookings:read') {
       next.delete('bookings:write');
     }
     if (scope === 'events:read') {
       next.delete('events:write');
+      next.delete('bookings:read');
       next.delete('bookings:write');
     }
     if (scope === 'events:write') {
       next.delete('bookings:write');
+    }
+    if (scope === 'billing:read') {
+      next.delete('billing:write');
+      next.delete('billing:refund');
+      next.delete('billing:gateways:write');
+    }
+    if (scope === 'offers:read') {
+      next.delete('offers:redeem');
+      next.delete('offers:write');
+    }
+    if (scope === 'offers:redeem') {
+      next.delete('offers:write');
+    }
+    if (scope === 'offers:webhooks:read') {
+      next.delete('offers:webhooks:write');
+    }
+    if (scope === 'inventory:read') {
+      next.delete('inventory:write');
+    }
+    if (scope === 'notifications:read') {
+      next.delete('notifications:send');
+      next.delete('notifications:config:write');
+    }
+    if (scope === 'notifications:send') {
+      next.delete('notifications:config:write');
     }
     if (scope === 'content:blog:read') {
       next.delete('content:blog:write');
