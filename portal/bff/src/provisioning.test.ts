@@ -1447,4 +1447,104 @@ describe('Site Provisioning — Module Intersection, Subdomain Safety & Deprovis
     assert.ok(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/builds/triggers/trig-1')));
     assert.ok(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/workers/scripts/anami-studio')));
   });
+
+  it('uses cf@1.4.0 prebuilt deploy + CLOUDFLARE_WORKER_NAME for hybrid-worker (provision & sync) and wrangler deploy for static-only', async () => {
+    // 1. hybrid-worker (e.g. apps/anami-masoterapia) -> cf deploy + CLOUDFLARE_WORKER_NAME in provision & sync
+    const hybridSpy = createProvisionerSpy();
+    const hybridEnv = createFakeOrchestratorEnv({
+      tenant: makeTenant({ slug: 'kropy-platform-admin' }),
+      provisioner: hybridSpy.port,
+      domainSuffix: '-qa',
+    });
+    const hybridApp = mountAppWithRole(hybridEnv.orchestrator, ['platform:admin']);
+
+    const provHybridRes = await hybridApp.request(
+      `/api/platform/tenants/${TENANT_A_ID}/deployment/provision`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ template_id: 'anami-masoterapia' }),
+      },
+    );
+    assert.equal(provHybridRes.status, 201);
+
+    assert.equal(hybridSpy.triggers.length, 1);
+    assert.equal(hybridSpy.triggers[0]?.buildCommand, 'pnpm --dir apps/anami-masoterapia build');
+    assert.equal(
+      hybridSpy.triggers[0]?.deployCommand,
+      'pnpm --dir apps/anami-masoterapia exec cf deploy --prebuilt --no-provision --force',
+    );
+    assert.deepEqual(
+      hybridSpy.buildVars[0]?.find((v) => v.key === 'CLOUDFLARE_WORKER_NAME'),
+      {
+        key: 'CLOUDFLARE_WORKER_NAME',
+        value: 'kropy-platform-admin-qa',
+        isSecret: false,
+      },
+    );
+
+    // Calling sync updates build_command, deploy_command, and CLOUDFLARE_WORKER_NAME on existing trigger
+    const syncHybridRes = await hybridApp.request(
+      `/api/platform/tenants/${TENANT_A_ID}/deployment/sync`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      },
+    );
+    assert.equal(syncHybridRes.status, 200);
+    assert.equal(hybridSpy.triggers.length, 2);
+    assert.equal(hybridSpy.triggers[1]?.existingTriggerUuid, 'trig-uuid-1');
+    assert.equal(hybridSpy.triggers[1]?.buildCommand, 'pnpm --dir apps/anami-masoterapia build');
+    assert.equal(
+      hybridSpy.triggers[1]?.deployCommand,
+      'pnpm --dir apps/anami-masoterapia exec cf deploy --prebuilt --no-provision --force',
+    );
+    assert.deepEqual(
+      hybridSpy.buildVars[1]?.find((v) => v.key === 'CLOUDFLARE_WORKER_NAME'),
+      {
+        key: 'CLOUDFLARE_WORKER_NAME',
+        value: 'kropy-platform-admin-qa',
+        isSecret: false,
+      },
+    );
+
+    // 2. static-only (e.g. sites/services-meadow with bookings: false) -> wrangler deploy without CLOUDFLARE_WORKER_NAME
+    const staticSpy = createProvisionerSpy();
+    const staticEnv = createFakeOrchestratorEnv({
+      tenant: makeTenant({
+        slug: 'studio-base',
+        config: {
+          features: {
+            site_sections: true,
+            blog: true,
+            catalog: true,
+            bookings: false,
+          },
+        },
+      }),
+      provisioner: staticSpy.port,
+    });
+    const staticApp = mountAppWithRole(staticEnv.orchestrator, ['platform:admin']);
+
+    const provStaticRes = await staticApp.request(
+      `/api/platform/tenants/${TENANT_A_ID}/deployment/provision`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ template_id: 'services-meadow' }),
+      },
+    );
+    assert.equal(provStaticRes.status, 201);
+    assert.equal(staticSpy.triggers.length, 1);
+    assert.equal(staticSpy.triggers[0]?.buildCommand, 'pnpm --dir sites/services-meadow build');
+    assert.equal(
+      staticSpy.triggers[0]?.deployCommand,
+      'npx wrangler deploy --config sites/services-meadow/wrangler.jsonc --name studio-base',
+    );
+    assert.equal(
+      staticSpy.buildVars[0]?.some((v) => v.key === 'CLOUDFLARE_WORKER_NAME'),
+      false,
+    );
+  });
 });

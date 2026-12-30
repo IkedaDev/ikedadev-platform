@@ -178,16 +178,33 @@ export function resolveEffectiveRuntimeMode(
   return 'static-only';
 }
 
-function buildCommandsForManifest(
+export function buildCommandsForManifest(
   manifest: SiteManifestItem,
   workerName: string,
 ): { buildCommand: string; deployCommand: string } {
   const pkgPath = manifest.package_path.replace(/^\/+|\/+$/g, '');
   const buildCommand = manifest.build_command ?? `pnpm --dir ${pkgPath} build`;
-  const deployCommand = manifest.deploy_command_template
-    ? manifest.deploy_command_template.replace(/\{\{worker_name\}\}/g, workerName)
-    : `npx wrangler deploy --config ${pkgPath}/wrangler.jsonc --name ${workerName}`;
-  return { buildCommand, deployCommand };
+
+  if (manifest.deploy_command_template) {
+    return {
+      buildCommand,
+      deployCommand: manifest.deploy_command_template.replace(/\{\{worker_name\}\}/g, workerName),
+    };
+  }
+
+  // Hybrid-worker packages use Astro 7 + cf@1.4.0 (Build Output Spec v1, no wrangler.jsonc)
+  if (manifest.runtime.mode === 'hybrid-worker') {
+    return {
+      buildCommand,
+      deployCommand: `pnpm --dir ${pkgPath} exec cf deploy --prebuilt --no-provision --force`,
+    };
+  }
+
+  // Static-only packages continue deploying via wrangler.jsonc
+  return {
+    buildCommand,
+    deployCommand: `npx wrangler deploy --config ${pkgPath}/wrangler.jsonc --name ${workerName}`,
+  };
 }
 
 export interface ProvisionSiteInput {
@@ -692,6 +709,13 @@ export class SiteOrchestrator {
         { key: 'SITE_THEME', value: siteTheme, isSecret: false },
         { key: 'TENANT_SLUG', value: tenant.slug, isSecret: false },
       ];
+      if (manifest.runtime.mode === 'hybrid-worker' || runtimeMode === 'hybrid-worker') {
+        buildVars.push({
+          key: 'CLOUDFLARE_WORKER_NAME',
+          value: workerName,
+          isSecret: false,
+        });
+      }
       if (this.deps.githubToken) {
         buildVars.push({
           key: 'GITHUB_TOKEN',
@@ -1071,6 +1095,13 @@ export class SiteOrchestrator {
         { key: 'SITE_THEME', value: siteTheme, isSecret: false },
         { key: 'TENANT_SLUG', value: tenant.slug, isSecret: false },
       ];
+      if (manifest.runtime.mode === 'hybrid-worker' || nextRuntimeMode === 'hybrid-worker') {
+        buildVars.push({
+          key: 'CLOUDFLARE_WORKER_NAME',
+          value: existing.worker_name,
+          isSecret: false,
+        });
+      }
       if (mintedRawKey) {
         buildVars.push({ key: 'IKEDA_API_KEY', value: mintedRawKey, isSecret: true });
       }
