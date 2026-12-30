@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import { SessionRefreshTransientError } from './auth/sessionStore.js';
 import { requireFeature } from './auth/permissions.js';
 import { billingClient } from './clients/billingClient.js';
 import { bookingsClient } from './clients/bookingsClient.js';
@@ -210,6 +211,17 @@ app.notFound((c) =>
 );
 
 app.onError((err, c) => {
+  if (err instanceof SessionRefreshTransientError) {
+    return c.json(
+      {
+        success: false,
+        code: err.code,
+        message: err.message,
+      },
+      (err.status === 429 ? 429 : 503) as ContentfulStatusCode,
+    );
+  }
+
   if (err instanceof UpstreamApiError) {
     const status = (
       err.status >= 400 && err.status <= 599 ? err.status : 502

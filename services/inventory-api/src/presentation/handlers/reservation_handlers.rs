@@ -75,7 +75,7 @@ pub async fn list_reservations(
         (status = 400, description = "Missing Idempotency-Key header"),
         (status = 403, description = "Requires inventory:write"),
         (status = 404, description = "Warehouse not found"),
-        (status = 409, description = "Insufficient available stock"),
+        (status = 409, description = "Insufficient available stock or Idempotency-Key payload conflict"),
         (status = 422, description = "Validation error")
     )
 )]

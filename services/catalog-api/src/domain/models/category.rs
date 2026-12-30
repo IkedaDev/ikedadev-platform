@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+/// Maximum character length for category `description`.
+pub const MAX_CATEGORY_DESCRIPTION_LEN: usize = 4_000;
+
 /// Hierarchical catalog category scoped to a single tenant.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Category {
@@ -56,6 +59,8 @@ impl Category {
         let slug = params.slug.trim().to_lowercase();
         validate_slug(&slug)?;
 
+        validate_category_description(params.description.as_deref())?;
+
         let now = Utc::now();
         Ok(Self {
             id: Uuid::new_v4(),
@@ -96,6 +101,23 @@ pub fn validate_slug(slug: &str) -> Result<(), AppError> {
         return Err(AppError::BadRequest(
             "Category 'slug' must be non-empty and contain only lowercase alphanumeric characters or hyphens".to_string(),
         ));
+    }
+    Ok(())
+}
+
+/// Validates an optional category description (no NUL bytes, max 4_000 chars).
+pub fn validate_category_description(description: Option<&str>) -> Result<(), AppError> {
+    if let Some(desc) = description {
+        if desc.contains('\0') {
+            return Err(AppError::BadRequest(
+                "Category 'description' cannot contain NUL characters".to_string(),
+            ));
+        }
+        if desc.chars().count() > MAX_CATEGORY_DESCRIPTION_LEN {
+            return Err(AppError::BadRequest(format!(
+                "Category 'description' cannot exceed {MAX_CATEGORY_DESCRIPTION_LEN} characters"
+            )));
+        }
     }
     Ok(())
 }

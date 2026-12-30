@@ -30,7 +30,19 @@ struct StockMovementRow {
     reference_id: Option<Uuid>,
     actor_id: Option<Uuid>,
     idempotency_key: Option<String>,
+    request_hash: Option<String>,
     created_at: DateTime<Utc>,
+}
+
+fn verify_idempotency_hash(stored: Option<&str>, incoming: &str) -> Result<(), AppError> {
+    if let Some(existing_hash) = stored {
+        if existing_hash != incoming {
+            return Err(AppError::Conflict(
+                "Idempotency-Key already used with a different request payload".to_string(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 impl TryFrom<StockMovementRow> for StockMovement {
@@ -77,9 +89,10 @@ impl MovementRepository for SqlxMovementRepository {
         let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
 
         // Fast-path idempotency replay check before locking
-        if let Some(existing) =
+        if let Some((existing, stored_hash)) =
             find_movement_by_key(&mut tx, tenant_id, &data.idempotency_key).await?
         {
+            verify_idempotency_hash(stored_hash.as_deref(), &data.request_hash)?;
             tx.commit()
                 .await
                 .map_err(|e| AppError::DatabaseError(format!("Transaction commit failed: {e}")))?;
@@ -99,9 +112,10 @@ impl MovementRepository for SqlxMovementRepository {
         .await?;
 
         // Re-check idempotency after acquiring row lock so concurrent identical keys serialize cleanly
-        if let Some(existing) =
+        if let Some((existing, stored_hash)) =
             find_movement_by_key(&mut tx, tenant_id, &data.idempotency_key).await?
         {
+            verify_idempotency_hash(stored_hash.as_deref(), &data.request_hash)?;
             tx.commit()
                 .await
                 .map_err(|e| AppError::DatabaseError(format!("Transaction commit failed: {e}")))?;
@@ -143,12 +157,12 @@ impl MovementRepository for SqlxMovementRepository {
             INSERT INTO stock_movements (
                 tenant_id, warehouse_id, catalog_item_id, variant_id,
                 movement_type, quantity_delta, balance_after, reason,
-                reference_type, reference_id, actor_id, idempotency_key
+                reference_type, reference_id, actor_id, idempotency_key, request_hash
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
             RETURNING id, tenant_id, warehouse_id, catalog_item_id, variant_id,
                       movement_type, quantity_delta, balance_after, reason,
-                      reference_type, reference_id, actor_id, idempotency_key, created_at
+                      reference_type, reference_id, actor_id, idempotency_key, request_hash, created_at
             "#,
         )
         .bind(tenant_id)
@@ -163,6 +177,7 @@ impl MovementRepository for SqlxMovementRepository {
         .bind(data.reference_id)
         .bind(data.actor_id)
         .bind(&data.idempotency_key)
+        .bind(&data.request_hash)
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| map_sqlx_error(e, "Failed to append stock_movement"))?;
@@ -185,7 +200,8 @@ impl MovementRepository for SqlxMovementRepository {
         let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
 
         // Fast-path idempotency replay check for transfer pair
-        if let Some(replayed) = find_transfer_by_keys(&mut tx, tenant_id, &out_key, &in_key).await?
+        if let Some(replayed) =
+            find_transfer_by_keys(&mut tx, tenant_id, &out_key, &in_key, &data.request_hash).await?
         {
             tx.commit()
                 .await
@@ -242,7 +258,8 @@ impl MovementRepository for SqlxMovementRepository {
         })?;
 
         // Re-check idempotency after acquiring deterministic row locks
-        if let Some(replayed) = find_transfer_by_keys(&mut tx, tenant_id, &out_key, &in_key).await?
+        if let Some(replayed) =
+            find_transfer_by_keys(&mut tx, tenant_id, &out_key, &in_key, &data.request_hash).await?
         {
             tx.commit()
                 .await
@@ -323,12 +340,12 @@ impl MovementRepository for SqlxMovementRepository {
             INSERT INTO stock_movements (
                 tenant_id, warehouse_id, catalog_item_id, variant_id,
                 movement_type, quantity_delta, balance_after, reason,
-                reference_type, reference_id, actor_id, idempotency_key
+                reference_type, reference_id, actor_id, idempotency_key, request_hash
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
             RETURNING id, tenant_id, warehouse_id, catalog_item_id, variant_id,
                       movement_type, quantity_delta, balance_after, reason,
-                      reference_type, reference_id, actor_id, idempotency_key, created_at
+                      reference_type, reference_id, actor_id, idempotency_key, request_hash, created_at
             "#,
         )
         .bind(tenant_id)
@@ -343,6 +360,7 @@ impl MovementRepository for SqlxMovementRepository {
         .bind(data.reference_id)
         .bind(data.actor_id)
         .bind(&out_key)
+        .bind(&data.request_hash)
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| map_sqlx_error(e, "Failed to append TRANSFER_OUT movement"))?;
@@ -352,12 +370,12 @@ impl MovementRepository for SqlxMovementRepository {
             INSERT INTO stock_movements (
                 tenant_id, warehouse_id, catalog_item_id, variant_id,
                 movement_type, quantity_delta, balance_after, reason,
-                reference_type, reference_id, actor_id, idempotency_key
+                reference_type, reference_id, actor_id, idempotency_key, request_hash
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
             RETURNING id, tenant_id, warehouse_id, catalog_item_id, variant_id,
                       movement_type, quantity_delta, balance_after, reason,
-                      reference_type, reference_id, actor_id, idempotency_key, created_at
+                      reference_type, reference_id, actor_id, idempotency_key, request_hash, created_at
             "#,
         )
         .bind(tenant_id)
@@ -372,6 +390,7 @@ impl MovementRepository for SqlxMovementRepository {
         .bind(data.reference_id)
         .bind(data.actor_id)
         .bind(&in_key)
+        .bind(&data.request_hash)
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| map_sqlx_error(e, "Failed to append TRANSFER_IN movement"))?;
@@ -412,7 +431,7 @@ impl MovementRepository for SqlxMovementRepository {
         let mut data_qb: QueryBuilder<'_, Postgres> = QueryBuilder::new(
             "SELECT id, tenant_id, warehouse_id, catalog_item_id, variant_id, \
              movement_type, quantity_delta, balance_after, reason, \
-             reference_type, reference_id, actor_id, idempotency_key, created_at \
+             reference_type, reference_id, actor_id, idempotency_key, request_hash, created_at \
              FROM stock_movements WHERE tenant_id = ",
         );
         data_qb.push_bind(tenant_id);
@@ -466,7 +485,7 @@ impl MovementRepository for SqlxMovementRepository {
         let mut data_qb: QueryBuilder<'_, Postgres> = QueryBuilder::new(
             "SELECT id, tenant_id, warehouse_id, catalog_item_id, variant_id, \
              movement_type, quantity_delta, balance_after, reason, \
-             reference_type, reference_id, actor_id, idempotency_key, created_at \
+             reference_type, reference_id, actor_id, idempotency_key, request_hash, created_at \
              FROM stock_movements WHERE tenant_id = ",
         );
         data_qb.push_bind(tenant_id);
@@ -509,12 +528,12 @@ async fn find_movement_by_key(
     tx: &mut sqlx::Transaction<'_, Postgres>,
     tenant_id: Uuid,
     idempotency_key: &str,
-) -> Result<Option<StockMovement>, AppError> {
+) -> Result<Option<(StockMovement, Option<String>)>, AppError> {
     let row = sqlx::query_as::<_, StockMovementRow>(
         r#"
         SELECT id, tenant_id, warehouse_id, catalog_item_id, variant_id,
                movement_type, quantity_delta, balance_after, reason,
-               reference_type, reference_id, actor_id, idempotency_key, created_at
+               reference_type, reference_id, actor_id, idempotency_key, request_hash, created_at
         FROM stock_movements
         WHERE tenant_id = $1 AND idempotency_key = $2
         "#,
@@ -525,7 +544,13 @@ async fn find_movement_by_key(
     .await
     .map_err(|e| AppError::DatabaseError(format!("Failed to check movement idempotency: {e}")))?;
 
-    row.map(StockMovement::try_from).transpose()
+    match row {
+        Some(r) => {
+            let stored_hash = r.request_hash.clone();
+            Ok(Some((StockMovement::try_from(r)?, stored_hash)))
+        }
+        None => Ok(None),
+    }
 }
 
 async fn find_transfer_by_keys(
@@ -533,17 +558,22 @@ async fn find_transfer_by_keys(
     tenant_id: Uuid,
     out_key: &str,
     in_key: &str,
+    incoming_hash: &str,
 ) -> Result<Option<TransferMovementsResult>, AppError> {
     let out_opt = find_movement_by_key(tx, tenant_id, out_key).await?;
-    let Some(out_movement) = out_opt else {
+    let Some((out_movement, out_hash)) = out_opt else {
         return Ok(None);
     };
+    verify_idempotency_hash(out_hash.as_deref(), incoming_hash)?;
+
     let in_opt = find_movement_by_key(tx, tenant_id, in_key).await?;
-    let Some(in_movement) = in_opt else {
+    let Some((in_movement, in_hash)) = in_opt else {
         return Err(AppError::InternalServerError(
             "Incomplete transfer idempotency state detected".to_string(),
         ));
     };
+    verify_idempotency_hash(in_hash.as_deref(), incoming_hash)?;
+
     Ok(Some(TransferMovementsResult {
         out_movement,
         in_movement,

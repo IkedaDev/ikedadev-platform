@@ -1057,6 +1057,7 @@
   flex-wrap: nowrap;
   gap: 8px;
   min-width: 0;
+  max-width: 100%;
 }
 
 .bcal-command-right {
@@ -1080,6 +1081,7 @@
   font-size: 0.8125rem;
   font-weight: 600;
   color: var(--color-text);
+  min-width: 0;
   max-width: 240px;
 }
 
@@ -1093,10 +1095,37 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.bcal-cal-select-group > .btn {
+  flex-shrink: 0;
 }
 
 .bcal-cal-select-wrap {
   width: 210px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.bcal-cal-select-wrap .field-inline,
+.bcal-cal-select-wrap .kropy-select-wrap,
+.bcal-cal-select-wrap .kropy-select-trigger,
+.bcal-status-select-wrap .field-inline,
+.bcal-status-select-wrap .kropy-select-wrap,
+.bcal-status-select-wrap .kropy-select-trigger {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.bcal-cal-select-wrap select {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .bcal-status-select-wrap {
@@ -1256,10 +1285,27 @@
     flex: 1 1 100%;
   }
 
-  .bcal-status-select-wrap,
+  .bcal-cal-pill {
+    max-width: 100%;
+  }
+
+  .bcal-cal-select-group {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+
   .bcal-cal-select-wrap {
     width: auto;
+    min-width: 0;
+    max-width: 100%;
+    flex: 1 1 0%;
+  }
+
+  .bcal-status-select-wrap {
+    width: auto;
     min-width: 160px;
+    max-width: 100%;
     flex: 1 1 160px;
   }
 }

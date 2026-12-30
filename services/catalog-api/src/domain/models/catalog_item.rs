@@ -7,6 +7,9 @@ use url::Url;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+/// Maximum character length for catalog item `description` (aligned with `bookings.notes`).
+pub const MAX_CATALOG_DESCRIPTION_LEN: usize = 4_000;
+
 /// Maximum character length allowed for an image URL.
 pub const MAX_IMAGE_URL_LEN: usize = 2048;
 
@@ -403,6 +406,11 @@ impl CatalogItem {
                     "Catalog item 'description' cannot contain NUL characters".to_string(),
                 ));
             }
+            if desc.chars().count() > MAX_CATALOG_DESCRIPTION_LEN {
+                return Err(AppError::BadRequest(format!(
+                    "Catalog item 'description' cannot exceed {MAX_CATALOG_DESCRIPTION_LEN} characters"
+                )));
+            }
         }
         if let Some(ref sku) = self.sku {
             if sku.contains('\0') {
@@ -556,5 +564,25 @@ mod input_validation_tests {
             Err(AppError::BadRequest(_))
         ));
         assert!(sample_item("á".repeat(255), None).validate().is_ok());
+
+        // Regression [QA-BUG-07]: description exceeding 4_000 chars must return 400 BadRequest
+        assert!(matches!(
+            sample_item(
+                "Valid".to_string(),
+                Some("d".repeat(MAX_CATALOG_DESCRIPTION_LEN + 1))
+            )
+            .validate(),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            sample_item("Valid".to_string(), Some("d".repeat(120_000))).validate(),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(sample_item(
+            "Valid".to_string(),
+            Some("é".repeat(MAX_CATALOG_DESCRIPTION_LEN))
+        )
+        .validate()
+        .is_ok());
     }
 }

@@ -149,14 +149,14 @@
   align-items: center;
   justify-content: flex-end;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px;
   max-width: 100%;
 }
 
 .inventory-stock-actions .btn-sm {
   height: 30px;
-  padding: 0 9px;
-  gap: 5px;
+  padding: 0 8px;
+  gap: 4px;
   font-size: 12px;
 }
 
@@ -164,17 +164,27 @@
   width: 30px;
   height: 30px;
   padding: 0;
+  flex-shrink: 0;
+}
+
+@media (min-width: 769px) {
+  .inventory-stock-tab .datatable-table thead th {
+    padding: 11px 12px;
+  }
+
+  .inventory-stock-tab .datatable-table tbody td {
+    padding: 12px 12px;
+  }
+
+  .inventory-stock-tab .catalog-item-cell {
+    max-width: 260px;
+  }
 }
 
 @media (min-width: 1280px) {
   .inventory-stock-actions {
     flex-wrap: nowrap;
     white-space: nowrap;
-    gap: 4px;
-  }
-
-  .inventory-stock-actions .btn-sm {
-    padding: 0 8px;
     gap: 4px;
   }
 

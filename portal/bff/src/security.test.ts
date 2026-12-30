@@ -1768,17 +1768,20 @@ describe('authRoutes — Platform Admin Tenant Switching (/auth/switch-tenant)',
       },
     });
     authClient.refresh = async () => ({
-      access_token: `refreshed-home-jwt`,
-      refresh_token: 'rt-rotated',
-      token_type: 'Bearer',
-      expires_in: 900,
-      refresh_expires_in: 86_400,
-      user: {
-        id: 'admin-1',
-        tenant_id: TENANT_A_ID,
-        email: 'admin@kropy.cl',
-        full_name: 'Platform Admin',
-        roles: ['platform:admin'],
+      ok: true,
+      tokens: {
+        access_token: `refreshed-home-jwt`,
+        refresh_token: 'rt-rotated',
+        token_type: 'Bearer',
+        expires_in: 900,
+        refresh_expires_in: 86_400,
+        user: {
+          id: 'admin-1',
+          tenant_id: TENANT_A_ID,
+          email: 'admin@kropy.cl',
+          full_name: 'Platform Admin',
+          roles: ['platform:admin'],
+        },
       },
     });
     telemetryClient.emitAuditEventAsync = () => {};
@@ -6069,20 +6072,23 @@ describe('sessionStore — forceRefreshSession & forceRefreshSessionById dedupli
       calls += 1;
       await gate;
       return {
-        access_token: refreshedToken,
-        refresh_token: 'refresh-new-1',
-        token_type: 'Bearer',
-        expires_in: 300,
-        refresh_expires_in: 3600,
-        user: {
-          id: 'user-dedup-1',
-          tenant_id: TENANT_A_ID,
-          tenant_status: 'SUSPENDED',
-          suspension_reasons: ['BILLING'],
-          email: 'admin1@demo.cl',
-          full_name: 'Admin 1',
-          roles: ['tenant:admin'],
-          features: ['crm', 'offers'],
+        ok: true,
+        tokens: {
+          access_token: refreshedToken,
+          refresh_token: 'refresh-new-1',
+          token_type: 'Bearer',
+          expires_in: 300,
+          refresh_expires_in: 3600,
+          user: {
+            id: 'user-dedup-1',
+            tenant_id: TENANT_A_ID,
+            tenant_status: 'SUSPENDED',
+            suspension_reasons: ['BILLING'],
+            email: 'admin1@demo.cl',
+            full_name: 'Admin 1',
+            roles: ['tenant:admin'],
+            features: ['crm', 'offers'],
+          },
         },
       };
     };
@@ -6182,7 +6188,7 @@ describe('sessionStore — forceRefreshSession & forceRefreshSessionById dedupli
     let calls = 0;
     authClient.refresh = async () => {
       calls += 1;
-      return null;
+      return { ok: false, reason: 'invalid_token', status: 401 };
     };
 
     const res = await forceRefreshSessionById(session.id);

@@ -144,21 +144,19 @@ export function InventoryStockTab({
                       <Button
                         variant="secondary"
                         size="sm"
-                        icon={<Plus size={13} />}
+                        icon={<Plus size={14} />}
                         onClick={() => onOpenMovement('IN', row)}
+                        aria-label="Registrar entrada"
                         title="Registrar entrada"
-                      >
-                        Entrada
-                      </Button>
+                      />
                       <Button
                         variant="secondary"
                         size="sm"
-                        icon={<Minus size={13} />}
+                        icon={<Minus size={14} />}
                         onClick={() => onOpenMovement('OUT', row)}
+                        aria-label="Registrar salida"
                         title="Registrar salida"
-                      >
-                        Salida
-                      </Button>
+                      />
                     </>
                   )}
                   {canManage && (
@@ -166,17 +164,16 @@ export function InventoryStockTab({
                       <Button
                         variant="ghost"
                         size="sm"
-                        icon={<SlidersHorizontal size={13} />}
+                        icon={<SlidersHorizontal size={14} />}
                         onClick={() => onOpenMovement('ADJUSTMENT', row)}
+                        aria-label="Ajustar saldo manualmente"
                         title="Ajustar saldo manualmente"
-                      >
-                        Ajustar
-                      </Button>
+                      />
                       {activeWarehousesCount >= 2 && (
                         <Button
                           variant="ghost"
                           size="sm"
-                          icon={<ArrowLeftRight size={13} />}
+                          icon={<ArrowLeftRight size={14} />}
                           onClick={() => onOpenMovement('TRANSFER', row)}
                           aria-label="Transferir entre bodegas"
                           title="Transferir a otra bodega"
@@ -185,7 +182,7 @@ export function InventoryStockTab({
                       <Button
                         variant="ghost"
                         size="sm"
-                        icon={<Settings2 size={13} />}
+                        icon={<Settings2 size={14} />}
                         onClick={() => onOpenSettings(row)}
                         aria-label="Configurar punto de reposición y backorder"
                         title="Configurar umbral y backorder"
@@ -209,7 +206,7 @@ export function InventoryStockTab({
   );
 
   return (
-    <div className="stack-md">
+    <div className="stack-md inventory-stock-tab">
       {focusedCatalogItem && (
         <div className="alert-banner alert-banner-info" role="status">
           <div className="alert-banner-body row-between row-wrap">

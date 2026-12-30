@@ -44,7 +44,7 @@ pub struct ListMovementsQuery {
         (status = 400, description = "Missing Idempotency-Key header"),
         (status = 403, description = "Insufficient scope (IN/OUT need inventory:write; ADJUSTMENT needs inventory:manage)"),
         (status = 404, description = "Warehouse not found"),
-        (status = 409, description = "Insufficient available stock"),
+        (status = 409, description = "Insufficient available stock or Idempotency-Key payload conflict"),
         (status = 422, description = "Validation error")
     )
 )]
@@ -85,7 +85,7 @@ pub async fn record_movement(
         (status = 400, description = "Missing Idempotency-Key header"),
         (status = 403, description = "Requires inventory:manage or tenant:admin"),
         (status = 404, description = "Source or destination warehouse not found"),
-        (status = 409, description = "Insufficient available stock in source warehouse"),
+        (status = 409, description = "Insufficient available stock in source warehouse or Idempotency-Key payload conflict"),
         (status = 422, description = "Validation error")
     )
 )]

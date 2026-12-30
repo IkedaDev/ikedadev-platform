@@ -24,6 +24,22 @@ export class CustomerActorForbiddenError extends Error {
   }
 }
 
+export class SessionRefreshTransientError extends Error {
+  readonly code = 'AUTH_UPSTREAM_UNAVAILABLE';
+  readonly status: number;
+  readonly upstreamStatus?: number;
+
+  constructor(
+    upstreamStatus?: number,
+    message = 'Servicio de autenticación temporalmente no disponible. Intenta nuevamente.',
+  ) {
+    super(message);
+    this.name = 'SessionRefreshTransientError';
+    this.upstreamStatus = upstreamStatus;
+    this.status = upstreamStatus === 429 ? 429 : 503;
+  }
+}
+
 export function extractActorTypeFromClaims(
   claims: Record<string, unknown>,
 ): string | undefined {
@@ -261,11 +277,18 @@ export async function refreshSessionTokens(session: BffSession): Promise<BffSess
     return null;
   }
 
-  const tokens = await authClient.refresh(session.refreshToken);
-  if (!tokens) {
-    await activeStore.delete(session.id);
-    return null;
+  const refreshResult = await authClient.refresh(session.refreshToken);
+  if (!refreshResult.ok) {
+    if (refreshResult.reason === 'invalid_token') {
+      await activeStore.delete(session.id);
+      return null;
+    }
+    // Transient upstream failure (429, 5xx, network/timeout): preserve the session intact
+    // so the user is not forcibly logged out due to a temporary identity-api hiccup.
+    throw new SessionRefreshTransientError(refreshResult.status);
   }
+
+  const tokens = refreshResult.tokens;
 
   if (isCustomerActorToken(tokens.access_token)) {
     await activeStore.delete(session.id);
@@ -383,7 +406,16 @@ export async function getValidSession(sessionId: string | undefined): Promise<Bf
 
   // Refresh proactively if access token expires in less than 30 seconds (deduplicated per session)
   if (now >= session.expiresAt - 30_000) {
-    return runDeduplicatedSessionRefresh(session);
+    try {
+      return await runDeduplicatedSessionRefresh(session);
+    } catch (err) {
+      if (err instanceof SessionRefreshTransientError && now < session.expiresAt) {
+        // Access token is still valid within the 30s proactive window; serve with existing session
+        // and retry refresh on a subsequent request without logging the user out.
+        return session;
+      }
+      throw err;
+    }
   }
 
   return session;

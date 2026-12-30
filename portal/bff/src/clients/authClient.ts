@@ -61,6 +61,11 @@ export type PasswordResetRequestUpstreamResult =
   | { kind: 'rate_limited'; retryAfterSecs: number; message: string }
   | { kind: 'error'; status: number; message: string };
 
+export type RefreshTokenUpstreamResult =
+  | { ok: true; tokens: NativeAuthTokenResponse }
+  | { ok: false; reason: 'invalid_token'; status: number }
+  | { ok: false; reason: 'transient'; status?: number };
+
 export type ResetPasswordUpstreamResult =
   | { kind: 'ok'; message: string }
   | { kind: 'invalid_token'; message: string }
@@ -165,23 +170,52 @@ export const authClient = {
   async refresh(
     refreshToken: string,
     meta?: { forwardedFor?: string; userAgent?: string },
-  ): Promise<NativeAuthTokenResponse | null> {
+  ): Promise<RefreshTokenUpstreamResult> {
     const headers = await buildAuthHeaders(meta);
+    let res: Response;
     try {
-      const res = await fetch(`${identityBaseUrl()}/v1/auth/refresh`, {
+      res = await fetch(`${identityBaseUrl()}/v1/auth/refresh`, {
         method: 'POST',
         headers,
         body: JSON.stringify({ refresh_token: refreshToken }),
         signal: AbortSignal.timeout(AUTH_TIMEOUT_MS),
       });
-      if (!res.ok) {
-        return null;
-      }
-      const raw = (await res.json()) as { data?: NativeAuthTokenResponse };
-      return raw.data ?? null;
     } catch {
-      return null;
+      return { ok: false, reason: 'transient' };
     }
+
+    const raw = (await res.json().catch(() => null)) as {
+      error?: string;
+      code?: string;
+      data?: NativeAuthTokenResponse & { code?: string; error?: string };
+    } | null;
+
+    if (res.ok) {
+      if (raw?.data) {
+        return { ok: true, tokens: raw.data };
+      }
+      return { ok: false, reason: 'transient', status: res.status };
+    }
+
+    if (res.status === 401) {
+      return { ok: false, reason: 'invalid_token', status: res.status };
+    }
+
+    if (res.status === 400) {
+      const errCode = (raw?.error ?? raw?.code ?? raw?.data?.error ?? raw?.data?.code ?? '')
+        .toString()
+        .toLowerCase();
+      if (
+        errCode === 'invalid_grant' ||
+        errCode === 'invalid_token' ||
+        errCode === 'invalid_refresh_token' ||
+        errCode === 'token_revoked'
+      ) {
+        return { ok: false, reason: 'invalid_token', status: res.status };
+      }
+    }
+
+    return { ok: false, reason: 'transient', status: res.status };
   },
 
   async logout(refreshToken: string): Promise<void> {

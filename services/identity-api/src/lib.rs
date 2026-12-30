@@ -21,8 +21,8 @@ use infrastructure::{
     GoogleOAuthEndpoints, InMemoryAuthRateLimiter, JwtIssuerConfig, KeyRingConfig,
     NativeIdentityProvider, Rs256TokenIssuer, RsaKeyRing, SqlxApiKeyRepository,
     SqlxCredentialRepository, SqlxCustomerAuthRepository, SqlxPasswordResetTokenRepository,
-    SqlxRefreshTokenRepository, SqlxTenantRepository, SqlxTenantUserRepository,
-    SqlxTenantWebhookRepository,
+    SqlxRefreshTokenRepository, SqlxTenantDeploymentRepository, SqlxTenantRepository,
+    SqlxTenantUserRepository, SqlxTenantWebhookRepository,
 };
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -170,6 +170,7 @@ pub fn build_with_pool(
     let refresh_repo = Arc::new(SqlxRefreshTokenRepository::new(pool.clone()));
     let password_reset_repo = Arc::new(SqlxPasswordResetTokenRepository::new(pool.clone()));
     let webhook_repo = Arc::new(SqlxTenantWebhookRepository::new(pool.clone()));
+    let deployment_repo = Arc::new(SqlxTenantDeploymentRepository::new(pool.clone()));
 
     let webhook_scheduler: Arc<dyn WebhookDelayScheduler> = match (
         cfg.qstash_token.clone(),
@@ -295,6 +296,7 @@ pub fn build_with_pool(
     )
     .with_customer_auth(customer_auth)
     .with_webhooks(webhook_repo, webhook_scheduler)
+    .with_deployments(deployment_repo)
     .with_jwt_validator(jwt_validator.clone())
     .with_trust_forwarded_for(cfg.trust_forwarded_for);
 

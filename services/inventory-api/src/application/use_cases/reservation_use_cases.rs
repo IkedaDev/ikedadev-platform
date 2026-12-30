@@ -1,4 +1,6 @@
-use super::movement_use_cases::{validate_idempotency_key, MAX_IDEMPOTENCY_KEY_LEN};
+use super::movement_use_cases::{
+    compute_canonical_request_hash, validate_idempotency_key, MAX_IDEMPOTENCY_KEY_LEN,
+};
 use crate::domain::models::{ExpireReservationsResult, StockReservation};
 use crate::domain::repositories::{
     CreateReservationData, ListReservationsFilter, ReservationRepository,
@@ -34,6 +36,35 @@ pub struct CreateReservationCommand {
     pub reference_type: Option<String>,
     #[serde(default)]
     pub reference_id: Option<Uuid>,
+}
+
+/// Computes the canonical SHA-256 request hash for `POST /v1/reservations`.
+///
+/// Uses the caller-provided `expires_at` and `ttl_seconds` (rather than the resolved `Utc::now() + ttl`)
+/// so identical retries with a relative `ttl_seconds` remain deterministically idempotent.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_reservation_request_hash(
+    warehouse_id: Uuid,
+    catalog_item_id: Uuid,
+    variant_id: Option<Uuid>,
+    quantity: i64,
+    expires_at: Option<DateTime<Utc>>,
+    ttl_seconds: Option<i64>,
+    reference_type: Option<&str>,
+    reference_id: Option<Uuid>,
+) -> Result<String, AppError> {
+    let canonical = serde_json::json!({
+        "operation": "reservation",
+        "warehouse_id": warehouse_id,
+        "catalog_item_id": catalog_item_id,
+        "variant_id": variant_id,
+        "quantity": quantity,
+        "expires_at": expires_at,
+        "ttl_seconds": ttl_seconds,
+        "reference_type": reference_type,
+        "reference_id": reference_id,
+    });
+    compute_canonical_request_hash(&canonical)
 }
 
 /// Optional request body for `POST /v1/reservations/{id}/release`.
@@ -169,6 +200,17 @@ impl CreateReservationUseCase {
             }
         }
 
+        let request_hash = compute_reservation_request_hash(
+            cmd.warehouse_id,
+            cmd.catalog_item_id,
+            cmd.variant_id,
+            cmd.quantity,
+            cmd.expires_at,
+            cmd.ttl_seconds,
+            reference_type.as_deref(),
+            cmd.reference_id,
+        )?;
+
         self.repo
             .create(
                 tenant_id,
@@ -182,6 +224,7 @@ impl CreateReservationUseCase {
                     reference_id: cmd.reference_id,
                     actor_id,
                     idempotency_key: key,
+                    request_hash,
                 },
             )
             .await

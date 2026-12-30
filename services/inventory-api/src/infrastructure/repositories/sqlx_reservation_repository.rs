@@ -27,9 +27,21 @@ struct StockReservationRow {
     reference_type: Option<String>,
     reference_id: Option<Uuid>,
     idempotency_key: Option<String>,
+    request_hash: Option<String>,
     expires_at: DateTime<Utc>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+}
+
+fn verify_idempotency_hash(stored: Option<&str>, incoming: &str) -> Result<(), AppError> {
+    if let Some(existing_hash) = stored {
+        if existing_hash != incoming {
+            return Err(AppError::Conflict(
+                "Idempotency-Key already used with a different request payload".to_string(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 impl TryFrom<StockReservationRow> for StockReservation {
@@ -90,7 +102,7 @@ impl ReservationRepository for SqlxReservationRepository {
 
         let mut data_qb: QueryBuilder<'_, Postgres> = QueryBuilder::new(
             "SELECT id, tenant_id, warehouse_id, catalog_item_id, variant_id, \
-             quantity, status, reference_type, reference_id, idempotency_key, \
+             quantity, status, reference_type, reference_id, idempotency_key, request_hash, \
              expires_at, created_at, updated_at \
              FROM stock_reservations WHERE tenant_id = ",
         );
@@ -129,9 +141,10 @@ impl ReservationRepository for SqlxReservationRepository {
         let mut tx = begin_tenant_tx(&self.pool, tenant_id).await?;
 
         // Fast-path idempotency check
-        if let Some(existing) =
+        if let Some((existing, stored_hash)) =
             find_reservation_by_key(&mut tx, tenant_id, &data.idempotency_key).await?
         {
+            verify_idempotency_hash(stored_hash.as_deref(), &data.request_hash)?;
             tx.commit()
                 .await
                 .map_err(|e| AppError::DatabaseError(format!("Transaction commit failed: {e}")))?;
@@ -150,9 +163,10 @@ impl ReservationRepository for SqlxReservationRepository {
         .await?;
 
         // Re-check idempotency after acquiring FOR UPDATE lock
-        if let Some(existing) =
+        if let Some((existing, stored_hash)) =
             find_reservation_by_key(&mut tx, tenant_id, &data.idempotency_key).await?
         {
+            verify_idempotency_hash(stored_hash.as_deref(), &data.request_hash)?;
             tx.commit()
                 .await
                 .map_err(|e| AppError::DatabaseError(format!("Transaction commit failed: {e}")))?;
@@ -193,11 +207,11 @@ impl ReservationRepository for SqlxReservationRepository {
             r#"
             INSERT INTO stock_reservations (
                 tenant_id, warehouse_id, catalog_item_id, variant_id,
-                quantity, status, reference_type, reference_id, idempotency_key, expires_at
+                quantity, status, reference_type, reference_id, idempotency_key, request_hash, expires_at
             )
-            VALUES ($1, $2, $3, $4, $5, 'ACTIVE', $6, $7, $8, $9)
+            VALUES ($1, $2, $3, $4, $5, 'ACTIVE', $6, $7, $8, $9, $10)
             RETURNING id, tenant_id, warehouse_id, catalog_item_id, variant_id,
-                      quantity, status, reference_type, reference_id, idempotency_key,
+                      quantity, status, reference_type, reference_id, idempotency_key, request_hash,
                       expires_at, created_at, updated_at
             "#,
         )
@@ -209,6 +223,7 @@ impl ReservationRepository for SqlxReservationRepository {
         .bind(&data.reference_type)
         .bind(data.reference_id)
         .bind(&data.idempotency_key)
+        .bind(&data.request_hash)
         .bind(data.expires_at)
         .fetch_one(&mut *tx)
         .await
@@ -262,7 +277,7 @@ impl ReservationRepository for SqlxReservationRepository {
         let existing = sqlx::query_as::<_, StockReservationRow>(
             r#"
             SELECT id, tenant_id, warehouse_id, catalog_item_id, variant_id,
-                   quantity, status, reference_type, reference_id, idempotency_key,
+                   quantity, status, reference_type, reference_id, idempotency_key, request_hash,
                    expires_at, created_at, updated_at
             FROM stock_reservations
             WHERE tenant_id = $1 AND id = $2
@@ -296,7 +311,7 @@ impl ReservationRepository for SqlxReservationRepository {
         let current = sqlx::query_as::<_, StockReservationRow>(
             r#"
             SELECT id, tenant_id, warehouse_id, catalog_item_id, variant_id,
-                   quantity, status, reference_type, reference_id, idempotency_key,
+                   quantity, status, reference_type, reference_id, idempotency_key, request_hash,
                    expires_at, created_at, updated_at
             FROM stock_reservations
             WHERE tenant_id = $1 AND id = $2
@@ -354,7 +369,7 @@ impl ReservationRepository for SqlxReservationRepository {
             SET status = 'COMMITTED', updated_at = NOW()
             WHERE tenant_id = $1 AND id = $2
             RETURNING id, tenant_id, warehouse_id, catalog_item_id, variant_id,
-                      quantity, status, reference_type, reference_id, idempotency_key,
+                      quantity, status, reference_type, reference_id, idempotency_key, request_hash,
                       expires_at, created_at, updated_at
             "#,
         )
@@ -413,7 +428,7 @@ impl ReservationRepository for SqlxReservationRepository {
         let existing = sqlx::query_as::<_, StockReservationRow>(
             r#"
             SELECT id, tenant_id, warehouse_id, catalog_item_id, variant_id,
-                   quantity, status, reference_type, reference_id, idempotency_key,
+                   quantity, status, reference_type, reference_id, idempotency_key, request_hash,
                    expires_at, created_at, updated_at
             FROM stock_reservations
             WHERE tenant_id = $1 AND id = $2
@@ -445,7 +460,7 @@ impl ReservationRepository for SqlxReservationRepository {
         let current = sqlx::query_as::<_, StockReservationRow>(
             r#"
             SELECT id, tenant_id, warehouse_id, catalog_item_id, variant_id,
-                   quantity, status, reference_type, reference_id, idempotency_key,
+                   quantity, status, reference_type, reference_id, idempotency_key, request_hash,
                    expires_at, created_at, updated_at
             FROM stock_reservations
             WHERE tenant_id = $1 AND id = $2
@@ -490,7 +505,7 @@ impl ReservationRepository for SqlxReservationRepository {
             SET status = 'RELEASED', updated_at = NOW()
             WHERE tenant_id = $1 AND id = $2
             RETURNING id, tenant_id, warehouse_id, catalog_item_id, variant_id,
-                      quantity, status, reference_type, reference_id, idempotency_key,
+                      quantity, status, reference_type, reference_id, idempotency_key, request_hash,
                       expires_at, created_at, updated_at
             "#,
         )
@@ -550,11 +565,11 @@ async fn find_reservation_by_key(
     tx: &mut sqlx::Transaction<'_, Postgres>,
     tenant_id: Uuid,
     idempotency_key: &str,
-) -> Result<Option<StockReservation>, AppError> {
+) -> Result<Option<(StockReservation, Option<String>)>, AppError> {
     let row = sqlx::query_as::<_, StockReservationRow>(
         r#"
         SELECT id, tenant_id, warehouse_id, catalog_item_id, variant_id,
-               quantity, status, reference_type, reference_id, idempotency_key,
+               quantity, status, reference_type, reference_id, idempotency_key, request_hash,
                expires_at, created_at, updated_at
         FROM stock_reservations
         WHERE tenant_id = $1 AND idempotency_key = $2
@@ -568,7 +583,13 @@ async fn find_reservation_by_key(
         AppError::DatabaseError(format!("Failed to check reservation idempotency: {e}"))
     })?;
 
-    row.map(StockReservation::try_from).transpose()
+    match row {
+        Some(r) => {
+            let stored_hash = r.request_hash.clone();
+            Ok(Some((StockReservation::try_from(r)?, stored_hash)))
+        }
+        None => Ok(None),
+    }
 }
 
 fn apply_reservation_filters(qb: &mut QueryBuilder<'_, Postgres>, filter: &ListReservationsFilter) {

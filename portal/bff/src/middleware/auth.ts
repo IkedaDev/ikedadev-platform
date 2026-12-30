@@ -2,6 +2,7 @@ import type { Context, Next } from 'hono';
 import { getCookie } from 'hono/cookie';
 import {
   CustomerActorForbiddenError,
+  SessionRefreshTransientError,
   decodeJwtPayload,
   deleteSession,
   extractActorTypeFromClaims,
@@ -119,6 +120,20 @@ export function customerActorForbiddenResponse(c: Context) {
   );
 }
 
+export function sessionRefreshTransientResponse(
+  c: Context,
+  err: SessionRefreshTransientError,
+) {
+  return c.json(
+    {
+      success: false,
+      code: err.code,
+      message: err.message,
+    },
+    (err.status === 429 ? 429 : 503) as 429 | 503,
+  );
+}
+
 /**
  * Production BFF authentication middleware for `/api/*`.
  * - Accepts a valid HttpOnly session cookie (auto-refreshing expired native RS256 access tokens)
@@ -191,6 +206,9 @@ export async function requireAuth(c: Context, next: Next) {
   } catch (err) {
     if (err instanceof CustomerActorForbiddenError) {
       return customerActorForbiddenResponse(c);
+    }
+    if (err instanceof SessionRefreshTransientError) {
+      return sessionRefreshTransientResponse(c, err);
     }
     throw err;
   }

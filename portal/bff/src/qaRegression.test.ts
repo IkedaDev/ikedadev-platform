@@ -10,8 +10,12 @@ import {
 import {
   clearAllSessionsForTest,
   createSession,
+  getSessionCount,
+  getValidSession,
   markTenantSessionsForRefresh,
   MemorySessionStore,
+  refreshSessionTokens,
+  SessionRefreshTransientError,
 } from './auth/sessionStore.js';
 import { authClient } from './clients/authClient.js';
 import { bookingsClient } from './clients/bookingsClient.js';
@@ -23,6 +27,7 @@ import { identityClient } from './clients/identityClient.js';
 import { telemetryClient } from './clients/telemetryClient.js';
 import { config } from './config.js';
 import { requireAuth } from './middleware/auth.js';
+import { authRoutes } from './routes/auth.js';
 import { bookingsRoutes } from './routes/bookings.js';
 import { calendarsRoutes } from './routes/calendars.js';
 import { categoriesRoutes } from './routes/catalog/categories.js';
@@ -443,19 +448,22 @@ describe('[QA-REG] [INV-BUG-01] markTenantSessionsForRefresh & PATCH /api/platfo
       refreshCalls += 1;
       assert.equal(rt, 'refresh-1');
       return {
-        access_token: refreshedJwt,
-        refresh_token: 'refresh-2',
-        token_type: 'Bearer',
-        expires_in: 900,
-        refresh_expires_in: 3600,
-        user: {
-          id: 'user-1',
-          tenant_id: TENANT_ID,
-          tenant_status: 'ACTIVE',
-          email: 'admin@t1.test',
-          full_name: 'Admin T1',
-          roles: ['tenant:admin'],
-          features: ['crm', 'inventory'],
+        ok: true,
+        tokens: {
+          access_token: refreshedJwt,
+          refresh_token: 'refresh-2',
+          token_type: 'Bearer',
+          expires_in: 900,
+          refresh_expires_in: 3600,
+          user: {
+            id: 'user-1',
+            tenant_id: TENANT_ID,
+            tenant_status: 'ACTIVE',
+            email: 'admin@t1.test',
+            full_name: 'Admin T1',
+            roles: ['tenant:admin'],
+            features: ['crm', 'inventory'],
+          },
         },
       };
     };
@@ -482,8 +490,8 @@ describe('[QA-REG] [INV-BUG-01] markTenantSessionsForRefresh & PATCH /api/platfo
     assert.deepEqual(body1.features, ['crm', 'inventory']);
     assert.equal(body1.tenantStatus, 'ACTIVE');
 
-    // Now simulate tenant suspension for a non-admin (identity-api rejects refresh -> returns null)
-    authClient.refresh = async () => null;
+    // Now simulate tenant suspension for a non-admin (identity-api rejects refresh -> 401 invalid_token)
+    authClient.refresh = async () => ({ ok: false, reason: 'invalid_token', status: 401 });
     await markTenantSessionsForRefresh(TENANT_ID);
 
     const res2 = await app.request('/api/probe', {
@@ -584,25 +592,28 @@ describe('[QA-REG] [INV-BUG-01] markTenantSessionsForRefresh & PATCH /api/platfo
     authClient.refresh = async () => {
       refreshCount += 1;
       return {
-        access_token: buildFakeJwt({
-          sub: 'target-user',
-          tenant_id: OTHER_TENANT_ID,
-          roles: ['tenant:admin'],
-          features: ['crm', 'inventory'],
-          tenant_status: 'ACTIVE',
-        }),
-        refresh_token: `target-rt-${refreshCount + 1}`,
-        token_type: 'Bearer',
-        expires_in: 900,
-        refresh_expires_in: 3600,
-        user: {
-          id: 'target-user',
-          tenant_id: OTHER_TENANT_ID,
-          tenant_status: 'ACTIVE',
-          email: 'target@biz.test',
-          full_name: 'Target Admin',
-          roles: ['tenant:admin'],
-          features: ['crm', 'inventory'],
+        ok: true,
+        tokens: {
+          access_token: buildFakeJwt({
+            sub: 'target-user',
+            tenant_id: OTHER_TENANT_ID,
+            roles: ['tenant:admin'],
+            features: ['crm', 'inventory'],
+            tenant_status: 'ACTIVE',
+          }),
+          refresh_token: `target-rt-${refreshCount + 1}`,
+          token_type: 'Bearer',
+          expires_in: 900,
+          refresh_expires_in: 3600,
+          user: {
+            id: 'target-user',
+            tenant_id: OTHER_TENANT_ID,
+            tenant_status: 'ACTIVE',
+            email: 'target@biz.test',
+            full_name: 'Target Admin',
+            roles: ['tenant:admin'],
+            features: ['crm', 'inventory'],
+          },
         },
       };
     };
@@ -656,5 +667,292 @@ describe('[QA-REG] [INV-BUG-01] markTenantSessionsForRefresh & PATCH /api/platfo
     });
     assert.equal(probeAfterStatus.status, 200);
     assert.equal(refreshCount, 2);
+  });
+});
+
+describe('[QA-REG] [QA-BUG-01] authClient.refresh typed errors & transient-safe session preservation', () => {
+  const origFetch = globalThis.fetch;
+  const origAuthRefresh = authClient.refresh;
+
+  afterEach(() => {
+    globalThis.fetch = origFetch;
+    authClient.refresh = origAuthRefresh;
+    clearAllSessionsForTest();
+  });
+
+  function makeJwt(payload: Record<string, unknown>): string {
+    const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+    const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+    return `${header}.${body}.sig`;
+  }
+
+  function makeTokenResponse(accessToken: string, refreshToken: string) {
+    return {
+      access_token: accessToken,
+      refresh_token: refreshToken,
+      token_type: 'Bearer',
+      expires_in: 900,
+      refresh_expires_in: 3600,
+      user: {
+        id: 'user-qa-bug-01',
+        tenant_id: TENANT_ID,
+        tenant_status: 'ACTIVE',
+        email: 'admin@qa-bug-01.test',
+        full_name: 'Admin QA',
+        roles: ['tenant:admin'],
+        features: ['crm'],
+      },
+    };
+  }
+
+  it('classifies authClient.refresh HTTP/network responses into ok, invalid_token, and transient', async () => {
+    const tokens = makeTokenResponse(
+      makeJwt({ sub: 'user-qa-bug-01', tenant_id: TENANT_ID, roles: ['tenant:admin'] }),
+      'rt-2',
+    );
+
+    // 200 OK
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ success: true, data: tokens }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch;
+    const okRes = await authClient.refresh('rt-1');
+    assert.equal(okRes.ok, true);
+    if (okRes.ok) {
+      assert.equal(okRes.tokens.refresh_token, 'rt-2');
+    }
+
+    // 401 -> invalid_token
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ success: false, message: 'Token revoked' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch;
+    const res401 = await authClient.refresh('rt-1');
+    assert.deepEqual(res401, { ok: false, reason: 'invalid_token', status: 401 });
+
+    // 400 invalid_grant -> invalid_token
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: 'invalid_grant' }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch;
+    const res400 = await authClient.refresh('rt-1');
+    assert.deepEqual(res400, { ok: false, reason: 'invalid_token', status: 400 });
+
+    // 429 -> transient
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ message: 'Rate limited' }), {
+        status: 429,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch;
+    const res429 = await authClient.refresh('rt-1');
+    assert.deepEqual(res429, { ok: false, reason: 'transient', status: 429 });
+
+    // 500 / 503 -> transient
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ message: 'Internal Server Error' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch;
+    const res500 = await authClient.refresh('rt-1');
+    assert.deepEqual(res500, { ok: false, reason: 'transient', status: 500 });
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ message: 'Service Unavailable' }), {
+        status: 503,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch;
+    const res503 = await authClient.refresh('rt-1');
+    assert.deepEqual(res503, { ok: false, reason: 'transient', status: 503 });
+
+    // Network error -> transient without status
+    globalThis.fetch = (async () => {
+      throw new TypeError('fetch failed: ECONNREFUSED');
+    }) as typeof fetch;
+    const resNet = await authClient.refresh('rt-1');
+    assert.deepEqual(resNet, { ok: false, reason: 'transient' });
+  });
+
+  it('updates tokens and preserves session on successful refresh', async () => {
+    const initialJwt = makeJwt({
+      sub: 'user-qa-bug-01',
+      tenant_id: TENANT_ID,
+      roles: ['tenant:admin'],
+      features: ['crm'],
+    });
+    const nextJwt = makeJwt({
+      sub: 'user-qa-bug-01',
+      tenant_id: TENANT_ID,
+      roles: ['tenant:admin'],
+      features: ['crm', 'bookings'],
+    });
+
+    const session = await createSession(makeTokenResponse(initialJwt, 'rt-initial'));
+    assert.equal(getSessionCount(), 1);
+
+    authClient.refresh = async () => ({
+      ok: true,
+      tokens: makeTokenResponse(nextJwt, 'rt-rotated'),
+    });
+
+    const updated = await refreshSessionTokens(session);
+    assert.ok(updated);
+    assert.equal(updated.id, session.id);
+    assert.equal(updated.accessToken, nextJwt);
+    assert.equal(updated.refreshToken, 'rt-rotated');
+    assert.equal(getSessionCount(), 1);
+  });
+
+  it('deletes session from store on 401 invalid_token', async () => {
+    const initialJwt = makeJwt({
+      sub: 'user-qa-bug-01',
+      tenant_id: TENANT_ID,
+      roles: ['tenant:admin'],
+    });
+    const session = await createSession(makeTokenResponse(initialJwt, 'rt-revoked'));
+    assert.equal(getSessionCount(), 1);
+
+    authClient.refresh = async () => ({
+      ok: false,
+      reason: 'invalid_token',
+      status: 401,
+    });
+
+    const result = await refreshSessionTokens(session);
+    assert.equal(result, null);
+    assert.equal(getSessionCount(), 0);
+  });
+
+  it('preserves session intact on 429 transient error and recovers on retry without deleting cookie', async () => {
+    const initialJwt = makeJwt({
+      sub: 'user-qa-bug-01',
+      tenant_id: TENANT_ID,
+      roles: ['tenant:admin'],
+    });
+    const recoveredJwt = makeJwt({
+      sub: 'user-qa-bug-01',
+      tenant_id: TENANT_ID,
+      roles: ['tenant:admin'],
+      features: ['crm', 'inventory'],
+    });
+
+    const session = await createSession(makeTokenResponse(initialJwt, 'rt-429'));
+    assert.equal(getSessionCount(), 1);
+
+    // Force immediate refresh (expired access token)
+    await markTenantSessionsForRefresh(TENANT_ID);
+
+    authClient.refresh = async () => ({
+      ok: false,
+      reason: 'transient',
+      status: 429,
+    });
+
+    await assert.rejects(
+      () => refreshSessionTokens(session),
+      (err: unknown) =>
+        err instanceof SessionRefreshTransientError &&
+        err.status === 429 &&
+        err.code === 'AUTH_UPSTREAM_UNAVAILABLE',
+    );
+    // Session MUST still be intact in the store
+    assert.equal(getSessionCount(), 1);
+
+    // requireAuth and /auth/refresh return 429 without deleting the session or cookie
+    const app = new Hono();
+    app.route('/auth', authRoutes);
+    app.use('/api/*', requireAuth);
+    app.get('/api/probe', (c) => c.json({ ok: true }));
+
+    const apiRes = await app.request('/api/probe', {
+      headers: { Cookie: `${config.SESSION_COOKIE_NAME}=${session.id}` },
+    });
+    assert.equal(apiRes.status, 429);
+    assert.equal(getSessionCount(), 1);
+
+    const refreshRes = await app.request('/auth/refresh', {
+      method: 'POST',
+      headers: { Cookie: `${config.SESSION_COOKIE_NAME}=${session.id}` },
+    });
+    assert.equal(refreshRes.status, 429);
+    assert.equal(refreshRes.headers.get('set-cookie'), null);
+    assert.equal(getSessionCount(), 1);
+
+    // Once identity-api recovers, the preserved session refreshes cleanly
+    authClient.refresh = async () => ({
+      ok: true,
+      tokens: makeTokenResponse(recoveredJwt, 'rt-recovered'),
+    });
+
+    const recoveredRes = await app.request('/api/probe', {
+      headers: { Cookie: `${config.SESSION_COOKIE_NAME}=${session.id}` },
+    });
+    assert.equal(recoveredRes.status, 200);
+    assert.equal(getSessionCount(), 1);
+  });
+
+  it('preserves session intact on 500, 503, and network errors (transient) and keeps proactive-window requests alive', async () => {
+    const initialJwt = makeJwt({
+      sub: 'user-qa-bug-01',
+      tenant_id: TENANT_ID,
+      roles: ['tenant:admin'],
+    });
+    const session = await createSession(makeTokenResponse(initialJwt, 'rt-5xx'));
+    assert.equal(getSessionCount(), 1);
+
+    // 500 Internal Server Error
+    authClient.refresh = async () => ({
+      ok: false,
+      reason: 'transient',
+      status: 500,
+    });
+    await assert.rejects(
+      () => refreshSessionTokens(session),
+      (err: unknown) => err instanceof SessionRefreshTransientError && err.status === 503,
+    );
+    assert.equal(getSessionCount(), 1);
+
+    // 503 Service Unavailable
+    authClient.refresh = async () => ({
+      ok: false,
+      reason: 'transient',
+      status: 503,
+    });
+    await assert.rejects(
+      () => refreshSessionTokens(session),
+      (err: unknown) => err instanceof SessionRefreshTransientError && err.status === 503,
+    );
+    assert.equal(getSessionCount(), 1);
+
+    // Network error (status undefined)
+    authClient.refresh = async () => ({
+      ok: false,
+      reason: 'transient',
+    });
+    await assert.rejects(
+      () => refreshSessionTokens(session),
+      (err: unknown) => err instanceof SessionRefreshTransientError && err.status === 503,
+    );
+    assert.equal(getSessionCount(), 1);
+
+    // Proactive refresh window (token still has 15s left): getValidSession serves existing session
+    session.expiresAt = Date.now() + 15_000;
+    const validDuringProactive = await getValidSession(session.id);
+    assert.ok(validDuringProactive);
+    assert.equal(validDuringProactive.accessToken, initialJwt);
+    assert.equal(getSessionCount(), 1);
+
+    // After token truly expires: GET /auth/me returns 503 without clearing cookie or session
+    session.expiresAt = Date.now() - 1_000;
+    const app = new Hono();
+    app.route('/auth', authRoutes);
+    const meRes = await app.request('/auth/me', {
+      headers: { Cookie: `${config.SESSION_COOKIE_NAME}=${session.id}` },
+    });
+    assert.equal(meRes.status, 503);
+    assert.equal(meRes.headers.get('set-cookie'), null);
+    assert.equal(getSessionCount(), 1);
   });
 });

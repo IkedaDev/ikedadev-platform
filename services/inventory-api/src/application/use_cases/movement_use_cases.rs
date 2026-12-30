@@ -6,6 +6,7 @@ use ikeda_core::criteria::Criteria;
 use ikeda_core::error::{AppError, ValidationErrorDetail};
 use ikeda_core::response::{PaginatedApiResponse, PaginationMeta};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -58,6 +59,72 @@ pub fn validate_idempotency_key(raw: &str, max_len: usize) -> Result<String, App
         )));
     }
     Ok(trimmed.to_string())
+}
+
+/// Computes a deterministic SHA-256 hex digest over a canonical JSON value.
+pub(crate) fn compute_canonical_request_hash(
+    canonical: &serde_json::Value,
+) -> Result<String, AppError> {
+    let bytes = serde_json::to_vec(canonical).map_err(|e| {
+        AppError::InternalServerError(format!(
+            "Failed to serialize canonical idempotency payload: {e}"
+        ))
+    })?;
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    Ok(hex::encode(hasher.finalize()))
+}
+
+/// Computes the canonical SHA-256 request hash for `POST /v1/movements`.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_movement_request_hash(
+    warehouse_id: Uuid,
+    catalog_item_id: Uuid,
+    variant_id: Option<Uuid>,
+    movement_type: MovementType,
+    quantity_delta: i64,
+    reason: Option<&str>,
+    reference_type: Option<&str>,
+    reference_id: Option<Uuid>,
+) -> Result<String, AppError> {
+    let canonical = serde_json::json!({
+        "operation": "movement",
+        "warehouse_id": warehouse_id,
+        "catalog_item_id": catalog_item_id,
+        "variant_id": variant_id,
+        "movement_type": movement_type.as_str(),
+        "quantity_delta": quantity_delta,
+        "reason": reason,
+        "reference_type": reference_type,
+        "reference_id": reference_id,
+    });
+    compute_canonical_request_hash(&canonical)
+}
+
+/// Computes the canonical SHA-256 request hash for `POST /v1/movements/transfer`.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_transfer_request_hash(
+    from_warehouse_id: Uuid,
+    to_warehouse_id: Uuid,
+    catalog_item_id: Uuid,
+    variant_id: Option<Uuid>,
+    quantity: i64,
+    reason: Option<&str>,
+    reference_type: Option<&str>,
+    reference_id: Option<Uuid>,
+) -> Result<String, AppError> {
+    let canonical = serde_json::json!({
+        "operation": "transfer",
+        "from_warehouse_id": from_warehouse_id,
+        "to_warehouse_id": to_warehouse_id,
+        "catalog_item_id": catalog_item_id,
+        "variant_id": variant_id,
+        "quantity": quantity,
+        "reason": reason,
+        "reference_type": reference_type,
+        "reference_id": reference_id,
+    });
+    compute_canonical_request_hash(&canonical)
 }
 
 fn validate_optional_text(
@@ -174,6 +241,16 @@ impl RecordMovementUseCase {
 
         let reason = validate_optional_text(cmd.reason, "reason", 255)?;
         let reference_type = validate_optional_text(cmd.reference_type, "reference_type", 64)?;
+        let request_hash = compute_movement_request_hash(
+            cmd.warehouse_id,
+            cmd.catalog_item_id,
+            cmd.variant_id,
+            cmd.movement_type,
+            quantity_delta,
+            reason.as_deref(),
+            reference_type.as_deref(),
+            cmd.reference_id,
+        )?;
 
         self.repo
             .record_movement(
@@ -189,6 +266,7 @@ impl RecordMovementUseCase {
                     reference_id: cmd.reference_id,
                     actor_id,
                     idempotency_key: key,
+                    request_hash,
                 },
             )
             .await
@@ -254,6 +332,16 @@ impl RecordTransferUseCase {
 
         let reason = validate_optional_text(cmd.reason, "reason", 255)?;
         let reference_type = validate_optional_text(cmd.reference_type, "reference_type", 64)?;
+        let request_hash = compute_transfer_request_hash(
+            cmd.from_warehouse_id,
+            cmd.to_warehouse_id,
+            cmd.catalog_item_id,
+            cmd.variant_id,
+            cmd.quantity,
+            reason.as_deref(),
+            reference_type.as_deref(),
+            cmd.reference_id,
+        )?;
 
         self.repo
             .record_transfer(
@@ -269,6 +357,7 @@ impl RecordTransferUseCase {
                     reference_id: cmd.reference_id,
                     actor_id,
                     idempotency_key: key,
+                    request_hash,
                 },
             )
             .await

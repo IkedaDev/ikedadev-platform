@@ -3,6 +3,7 @@ use super::auth_handlers::{self, *};
 use super::customer_auth_admin_handlers::{self, *};
 use super::customer_auth_handlers::{self, *};
 use super::state::AppState;
+use super::tenant_deployment_handlers::{self, *};
 use super::tenant_handlers::{self, *};
 use super::tenant_webhook_handlers::{self, *};
 use super::user_handlers::{self, *};
@@ -15,19 +16,21 @@ use crate::application::use_cases::{
     CustomerLogoutCommand, CustomerOAuthExchangeCommand, CustomerOAuthStartCommand,
     CustomerOtpRequestCommand, CustomerOtpVerifyCommand, CustomerPasswordForgotCommand,
     CustomerPasswordResetCommand, CustomerRefreshCommand, CustomerRegisterCommand, LoginCommand,
-    LogoutCommand, RefreshCommand, RequestPasswordResetCommand, ResetPasswordCommand,
-    SwitchTenantCommand, SwitchTenantTokenResponse, UpdateCustomerProfileCommand,
-    UpdateTenantCommand, UpdateTenantUserRolesCommand, UpdateTenantWebhookCommand,
-    UpsertCustomerAuthConfigCommand, UpsertCustomerOAuthProviderCommand,
+    LogoutCommand, PatchTenantDeploymentCommand, RefreshCommand, RequestPasswordResetCommand,
+    ResetPasswordCommand, SwitchTenantCommand, SwitchTenantTokenResponse,
+    UpdateCustomerProfileCommand, UpdateTenantCommand, UpdateTenantUserRolesCommand,
+    UpdateTenantWebhookCommand, UpsertCustomerAuthConfigCommand,
+    UpsertCustomerOAuthProviderCommand, UpsertTenantDeploymentCommand,
 };
 use crate::domain::models::{
     ApiKeySummary, AuthTokenResponse, AuthUserInfo, CreatedApiKey, CreatedTenantUser,
-    CustomerAccountView, CustomerAuthCodeRequestResponse, CustomerAuthConfig,
+    CustomDomainStatus, CustomerAccountView, CustomerAuthCodeRequestResponse, CustomerAuthConfig,
     CustomerAuthPublicConfig, CustomerAuthTokenPurpose, CustomerAuthTokenResponse,
-    CustomerIdentity, CustomerOAuthProviderAdminView, CustomerOAuthStartResponse,
+    CustomerIdentity, CustomerOAuthProviderAdminView, CustomerOAuthStartResponse, DeploymentMode,
     IssuedCustomerAuthDelivery, IssuedPasswordResetToken, PasswordResetRequestResponse,
-    PublicOAuthProviderInfo, Tenant, TenantSelectionOption, TenantSiteStatus, TenantUser,
-    TenantWebhook, TenantWebhookEvent, FEATURE_CUSTOMER_AUTH,
+    ProvisioningStatus, PublicOAuthProviderInfo, RuntimeMode, SiteTier, Tenant, TenantDeployment,
+    TenantSelectionOption, TenantSiteStatus, TenantUser, TenantWebhook, TenantWebhookEvent,
+    FEATURE_CUSTOMER_AUTH,
 };
 use crate::domain::scopes::{
     ApiKeyScopeCatalog, ScopeApiGroup, ScopeDefinition, ScopeFeatureGroup,
@@ -79,6 +82,10 @@ pub struct HealthStatus {
         tenant_handlers::list_tenant_api_keys,
         tenant_handlers::create_tenant_api_key,
         tenant_handlers::revoke_tenant_api_key,
+        tenant_deployment_handlers::get_tenant_deployment,
+        tenant_deployment_handlers::upsert_tenant_deployment,
+        tenant_deployment_handlers::patch_tenant_deployment,
+        tenant_deployment_handlers::delete_tenant_deployment,
         tenant_webhook_handlers::list_tenant_webhooks,
         tenant_webhook_handlers::create_tenant_webhook,
         tenant_webhook_handlers::update_tenant_webhook,
@@ -153,6 +160,15 @@ pub struct HealthStatus {
             ApiResponse<Vec<TenantUser>>,
             ApiResponse<TenantWebhook>,
             ApiResponse<Vec<TenantWebhook>>,
+            ApiResponse<TenantDeployment>,
+            TenantDeployment,
+            DeploymentMode,
+            SiteTier,
+            RuntimeMode,
+            CustomDomainStatus,
+            ProvisioningStatus,
+            UpsertTenantDeploymentCommand,
+            PatchTenantDeploymentCommand,
             ApiResponse<WebhookTestResult>,
             ApiResponse<WebhookFlushSummary>,
             TenantWebhook,
@@ -232,6 +248,7 @@ pub struct HealthStatus {
         (name = "Customer Auth (B2C)", description = "Isolated end-customer B2C authentication (password, OTP, social OAuth PKCE, refresh rotation, /me)"),
         (name = "Customer Auth Admin", description = "Per-tenant B2C customer auth configuration, OAuth providers, and customer account management"),
         (name = "Tenants", description = "Platform tenant provisioning (requires platform:admin)"),
+        (name = "Tenant Deployments", description = "Platform-managed website deployment metadata, domains, and provisioning status (requires platform:admin)"),
         (name = "Tenant Webhooks", description = "Platform-managed site rebuild Deploy Hooks triggered on tenant feature/status changes (DEBOUNCED >= 70s or MANUAL)"),
         (name = "Internal", description = "Signed Upstash QStash internal callbacks"),
         (name = "API Keys", description = "Per-tenant M2M API key lifecycle (requires tenant:admin or platform:admin)"),
@@ -345,6 +362,14 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
         .route(
             "/v1/tenants/{id}/api-keys/{key_id}",
             delete(revoke_tenant_api_key),
+        )
+        // Tenant Website Deployments (platform:admin only, RLS-scoped to target tenant)
+        .route(
+            "/v1/tenants/{id}/deployment",
+            get(get_tenant_deployment)
+                .put(upsert_tenant_deployment)
+                .patch(patch_tenant_deployment)
+                .delete(delete_tenant_deployment),
         )
         // Tenant Lifecycle Deploy Hooks (platform:admin only, RLS-scoped to target tenant)
         .route(

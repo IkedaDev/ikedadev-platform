@@ -17,6 +17,7 @@ pub struct RecordMovementData {
     pub reference_id: Option<Uuid>,
     pub actor_id: Option<Uuid>,
     pub idempotency_key: String,
+    pub request_hash: String,
 }
 
 #[derive(Debug, Clone)]
@@ -31,6 +32,7 @@ pub struct RecordTransferData {
     pub reference_id: Option<Uuid>,
     pub actor_id: Option<Uuid>,
     pub idempotency_key: String,
+    pub request_hash: String,
 }
 
 #[derive(Debug, Clone, Default)]

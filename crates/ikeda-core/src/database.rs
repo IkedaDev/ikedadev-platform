@@ -143,4 +143,49 @@ mod tests {
         assert_eq!(cfg.min_connections, 1);
         assert_eq!(cfg.max_connections, 10);
     }
+
+    #[test]
+    fn map_sqlx_error_maps_22021_to_bad_request() {
+        use axum::http::StatusCode;
+        use sqlx::error::{DatabaseError, ErrorKind};
+        use std::borrow::Cow;
+
+        #[derive(Debug)]
+        struct FakePgErr(&'static str, &'static str);
+        impl fmt::Display for FakePgErr {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(self.1)
+            }
+        }
+        impl std::error::Error for FakePgErr {}
+        impl DatabaseError for FakePgErr {
+            fn message(&self) -> &str {
+                self.1
+            }
+            fn code(&self) -> Option<Cow<'_, str>> {
+                Some(Cow::Borrowed(self.0))
+            }
+            fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+                self
+            }
+            fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+                self
+            }
+            fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+                self
+            }
+            fn kind(&self) -> ErrorKind {
+                ErrorKind::Other
+            }
+        }
+
+        let err = sqlx::Error::Database(Box::new(FakePgErr(
+            "22021",
+            "invalid byte sequence for encoding \"UTF8\": 0x00",
+        )));
+        let mapped = map_sqlx_error(err, "Failed to persist record");
+        assert_eq!(mapped.status_code(), StatusCode::BAD_REQUEST);
+        assert!(matches!(mapped, AppError::BadRequest(_)));
+        assert!(!mapped.client_message().contains("0x00"));
+    }
 }

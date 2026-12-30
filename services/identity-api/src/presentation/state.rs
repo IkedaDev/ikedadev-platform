@@ -1,7 +1,7 @@
 use crate::application::use_cases::CustomerAuthService;
 use crate::domain::repositories::{
-    ApiKeyRepository, NoopTenantWebhookRepository, TenantRepository, TenantUserRepository,
-    TenantWebhookRepository,
+    ApiKeyRepository, NoopTenantDeploymentRepository, NoopTenantWebhookRepository,
+    TenantDeploymentRepository, TenantRepository, TenantUserRepository, TenantWebhookRepository,
 };
 use crate::domain::services::IdentityProviderPort;
 use axum::extract::FromRef;
@@ -17,6 +17,7 @@ pub struct AppState {
     pub api_key_repo: Arc<dyn ApiKeyRepository>,
     pub webhook_repo: Arc<dyn TenantWebhookRepository>,
     pub webhook_scheduler: Arc<dyn WebhookDelayScheduler>,
+    pub deployment_repo: Arc<dyn TenantDeploymentRepository>,
     pub idp: Arc<dyn IdentityProviderPort>,
     pub customer_auth: Option<Arc<CustomerAuthService>>,
     pub api_key_validator: Arc<dyn ApiKeyValidator>,
@@ -41,6 +42,7 @@ impl AppState {
             api_key_repo,
             webhook_repo: Arc::new(NoopTenantWebhookRepository),
             webhook_scheduler: Arc::new(InMemoryWebhookScheduler::noop(None)),
+            deployment_repo: Arc::new(NoopTenantDeploymentRepository),
             idp,
             customer_auth: None,
             api_key_validator,
@@ -58,6 +60,16 @@ impl AppState {
     ) -> Self {
         self.webhook_repo = webhook_repo;
         self.webhook_scheduler = webhook_scheduler;
+        self
+    }
+
+    /// Attaches tenant website deployment persistence.
+    #[must_use]
+    pub fn with_deployments(
+        mut self,
+        deployment_repo: Arc<dyn TenantDeploymentRepository>,
+    ) -> Self {
+        self.deployment_repo = deployment_repo;
         self
     }
 

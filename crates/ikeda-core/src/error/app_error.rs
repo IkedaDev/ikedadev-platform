@@ -208,3 +208,19 @@ impl IntoResponse for AppError {
         (status, Json(body)).into_response()
     }
 }
+
+#[cfg(feature = "sqlx")]
+impl From<sqlx::Error> for AppError {
+    fn from(err: sqlx::Error) -> Self {
+        if let sqlx::Error::Database(ref db_err) = err {
+            if let Some(code) = db_err.code() {
+                if code == "22021" {
+                    return Self::BadRequest(
+                        "Invalid character encoding or NUL byte in input".to_string(),
+                    );
+                }
+            }
+        }
+        Self::DatabaseError(err.to_string())
+    }
+}

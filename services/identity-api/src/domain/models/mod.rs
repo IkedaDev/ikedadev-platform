@@ -2,6 +2,7 @@ pub mod api_key;
 pub mod auth;
 pub mod customer_auth;
 pub mod tenant;
+pub mod tenant_deployment;
 pub mod tenant_user;
 pub mod tenant_webhook;
 
@@ -26,6 +27,11 @@ pub use tenant::{
     normalize_suspension_reasons, resolve_primary_suspension_reason, validate_suspension_reason,
     Tenant, TenantFeatures, TenantSiteStatus, MAX_SUSPENSION_REASONS, SUSPENSION_REASON_ABUSE,
     SUSPENSION_REASON_ADMIN, SUSPENSION_REASON_BILLING, SUSPENSION_REASON_MAINTENANCE,
+};
+pub use tenant_deployment::{
+    is_reserved_subdomain, is_valid_dns_label, validate_domain_hostname, validate_site_theme,
+    validate_template_id, validate_worker_name, CustomDomainStatus, DeploymentMode,
+    ProvisioningStatus, RuntimeMode, SiteTier, TenantDeployment, RESERVED_SUBDOMAINS,
 };
 pub use tenant_user::{CreatedTenantUser, TenantUser};
 pub use tenant_webhook::{

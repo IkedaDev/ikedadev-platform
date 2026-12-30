@@ -814,6 +814,7 @@ async fn test_postgres_concurrency_idempotency_reservations_transfers_and_rls() 
                 reference_id: None,
                 actor_id: Some(actor_a),
                 idempotency_key: format!("seed-race-{}", Uuid::new_v4()),
+                request_hash: "seed-race-hash".to_string(),
             },
         )
         .await
@@ -839,6 +840,7 @@ async fn test_postgres_concurrency_idempotency_reservations_transfers_and_rls() 
                     reference_id: None,
                     actor_id: Some(actor_a),
                     idempotency_key: format!("race-out-{idx}-{}", Uuid::new_v4()),
+                    request_hash: format!("race-out-hash-{idx}"),
                 },
             )
             .await
@@ -893,6 +895,7 @@ async fn test_postgres_concurrency_idempotency_reservations_transfers_and_rls() 
                 reference_id: None,
                 actor_id: Some(actor_a),
                 idempotency_key: format!("seed-res-race-{}", Uuid::new_v4()),
+                request_hash: "seed-res-race-hash".to_string(),
             },
         )
         .await
@@ -915,6 +918,7 @@ async fn test_postgres_concurrency_idempotency_reservations_transfers_and_rls() 
                     reference_id: Some(Uuid::new_v4()),
                     actor_id: Some(actor_a),
                     idempotency_key: format!("race-res-{idx}-{}", Uuid::new_v4()),
+                    request_hash: format!("race-res-hash-{idx}"),
                 },
             )
             .await
@@ -970,6 +974,7 @@ async fn test_postgres_concurrency_idempotency_reservations_transfers_and_rls() 
                 reference_id: None,
                 actor_id: Some(actor_a),
                 idempotency_key: mov_key.clone(),
+                request_hash: "idem-mov-hash-v1".to_string(),
             },
         )
         .await
@@ -987,7 +992,8 @@ async fn test_postgres_concurrency_idempotency_reservations_transfers_and_rls() 
                 reference_type: None,
                 reference_id: None,
                 actor_id: Some(actor_a),
-                idempotency_key: mov_key,
+                idempotency_key: mov_key.clone(),
+                request_hash: "idem-mov-hash-v1".to_string(),
             },
         )
         .await
@@ -996,6 +1002,27 @@ async fn test_postgres_concurrency_idempotency_reservations_transfers_and_rls() 
     assert!(rep2);
     assert_eq!(m1.id, m2.id);
     assert_eq!(m2.balance_after, 20);
+
+    // Same Idempotency-Key with different request_hash must return 409 Conflict
+    let mov_hash_conflict = mov_repo
+        .record_movement(
+            tenant_a,
+            RecordMovementData {
+                warehouse_id: wh_a1.id,
+                catalog_item_id: idem_item,
+                variant_id: None,
+                movement_type: MovementType::In,
+                quantity_delta: 99,
+                reason: Some("Changed payload".into()),
+                reference_type: None,
+                reference_id: None,
+                actor_id: Some(actor_a),
+                idempotency_key: mov_key,
+                request_hash: "idem-mov-hash-v2-different".to_string(),
+            },
+        )
+        .await;
+    assert!(matches!(mov_hash_conflict, Err(AppError::Conflict(_))));
 
     // Reservation idempotency
     let res_key = format!("idem-res-{}", Uuid::new_v4());
@@ -1012,6 +1039,7 @@ async fn test_postgres_concurrency_idempotency_reservations_transfers_and_rls() 
                 reference_id: None,
                 actor_id: Some(actor_a),
                 idempotency_key: res_key.clone(),
+                request_hash: "idem-res-hash-v1".to_string(),
             },
         )
         .await
@@ -1028,7 +1056,8 @@ async fn test_postgres_concurrency_idempotency_reservations_transfers_and_rls() 
                 reference_type: Some("ORDER".into()),
                 reference_id: None,
                 actor_id: Some(actor_a),
-                idempotency_key: res_key,
+                idempotency_key: res_key.clone(),
+                request_hash: "idem-res-hash-v1".to_string(),
             },
         )
         .await
@@ -1036,6 +1065,26 @@ async fn test_postgres_concurrency_idempotency_reservations_transfers_and_rls() 
     assert!(!r_rep1);
     assert!(r_rep2);
     assert_eq!(r1.id, r2.id);
+
+    // Same reservation Idempotency-Key with different request_hash must return 409 Conflict
+    let res_hash_conflict = res_repo
+        .create(
+            tenant_a,
+            CreateReservationData {
+                warehouse_id: wh_a1.id,
+                catalog_item_id: idem_item,
+                variant_id: None,
+                quantity: 8,
+                expires_at: Utc::now() + Duration::minutes(15),
+                reference_type: Some("ORDER".into()),
+                reference_id: None,
+                actor_id: Some(actor_a),
+                idempotency_key: res_key,
+                request_hash: "idem-res-hash-v2-different".to_string(),
+            },
+        )
+        .await;
+    assert!(matches!(res_hash_conflict, Err(AppError::Conflict(_))));
 
     // Verify available = 20 - 4 = 16
     let b_idem = stock_repo
@@ -1089,6 +1138,7 @@ async fn test_postgres_concurrency_idempotency_reservations_transfers_and_rls() 
                 reference_id: None,
                 actor_id: Some(actor_a),
                 idempotency_key: format!("rel-res-{}", Uuid::new_v4()),
+                request_hash: "rel-res-hash".to_string(),
             },
         )
         .await
@@ -1133,6 +1183,7 @@ async fn test_postgres_concurrency_idempotency_reservations_transfers_and_rls() 
                 reference_id: None,
                 actor_id: Some(actor_a),
                 idempotency_key: format!("exp-res-{}", Uuid::new_v4()),
+                request_hash: "exp-res-hash".to_string(),
             },
         )
         .await
@@ -1189,6 +1240,7 @@ async fn test_postgres_concurrency_idempotency_reservations_transfers_and_rls() 
                 reference_id: None,
                 actor_id: Some(actor_a),
                 idempotency_key: tr_key.clone(),
+                request_hash: "idem-tr-hash-v1".to_string(),
             },
         )
         .await
@@ -1211,7 +1263,8 @@ async fn test_postgres_concurrency_idempotency_reservations_transfers_and_rls() 
                 reference_type: None,
                 reference_id: None,
                 actor_id: Some(actor_a),
-                idempotency_key: tr_key,
+                idempotency_key: tr_key.clone(),
+                request_hash: "idem-tr-hash-v1".to_string(),
             },
         )
         .await
@@ -1219,6 +1272,27 @@ async fn test_postgres_concurrency_idempotency_reservations_transfers_and_rls() 
     assert!(tr_rep2);
     assert_eq!(tr1.out_movement.id, tr2.out_movement.id);
     assert_eq!(tr1.in_movement.id, tr2.in_movement.id);
+
+    // Same transfer Idempotency-Key with different request_hash must return 409 Conflict
+    let tr_hash_conflict = mov_repo
+        .record_transfer(
+            tenant_a,
+            RecordTransferData {
+                from_warehouse_id: wh_a1.id,
+                to_warehouse_id: wh_a2.id,
+                catalog_item_id: idem_item,
+                variant_id: None,
+                quantity: 2,
+                reason: Some("Different transfer".into()),
+                reference_type: None,
+                reference_id: None,
+                actor_id: Some(actor_a),
+                idempotency_key: tr_key,
+                request_hash: "idem-tr-hash-v2-different".to_string(),
+            },
+        )
+        .await;
+    assert!(matches!(tr_hash_conflict, Err(AppError::Conflict(_))));
 
     // Transfer exceeding available stock must fail with 409 Conflict
     let over_transfer = mov_repo
@@ -1235,6 +1309,7 @@ async fn test_postgres_concurrency_idempotency_reservations_transfers_and_rls() 
                 reference_id: None,
                 actor_id: Some(actor_a),
                 idempotency_key: format!("over-tr-{}", Uuid::new_v4()),
+                request_hash: "over-tr-hash".to_string(),
             },
         )
         .await;
@@ -1276,6 +1351,7 @@ async fn test_postgres_concurrency_idempotency_reservations_transfers_and_rls() 
                 reference_id: None,
                 actor_id: None,
                 idempotency_key: format!("cross-wh-{}", Uuid::new_v4()),
+                request_hash: "cross-wh-hash".to_string(),
             },
         )
         .await;
@@ -1295,6 +1371,7 @@ async fn test_postgres_concurrency_idempotency_reservations_transfers_and_rls() 
                 reference_id: None,
                 actor_id: Some(actor_a),
                 idempotency_key: format!("cross-res-target-{}", Uuid::new_v4()),
+                request_hash: "cross-res-target-hash".to_string(),
             },
         )
         .await
