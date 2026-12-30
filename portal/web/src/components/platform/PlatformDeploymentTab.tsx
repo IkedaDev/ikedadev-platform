@@ -529,7 +529,18 @@ export function PlatformDeploymentTab({ tenant }: PlatformDeploymentTabProps) {
                   size="sm"
                   icon={<RefreshCw size={14} />}
                   isLoading={syncing}
-                  disabled={!isTenantActive || syncing || retrying}
+                  disabled={
+                    !isTenantActive ||
+                    syncing ||
+                    retrying ||
+                    (deployment.provisioning_status === 'FAILED' &&
+                      !deployment.last_provisioned_at)
+                  }
+                  title={
+                    deployment.provisioning_status === 'FAILED' && !deployment.last_provisioned_at
+                      ? 'Completa primero el aprovisionamiento inicial con "Reintentar aprovisionamiento".'
+                      : undefined
+                  }
                   onClick={() => void handleSync()}
                 >
                   Sincronizar y Reconstruir

@@ -38,6 +38,9 @@ export function resolveEnabledTenantFeatures(tenant: Tenant): Set<string> {
   const raw = (tenant.config?.features ?? {}) as Record<string, unknown>;
   const enabled = new Set<string>();
 
+  // Canonical DEFAULT_BASE_FEATURES from `crates/ikeda-core/src/tenant/context.rs`
+  // Opt-in modules (`gallery`, `billing`, `notifications`, `offers`, `inventory`, `customer_auth`)
+  // default to `false` when omitted so M2M API Key minting never triggers 403 MODULE_DISABLED.
   const defaultOn = [
     'crm',
     'catalog',
@@ -45,9 +48,6 @@ export function resolveEnabledTenantFeatures(tenant: Tenant): Set<string> {
     'bookings',
     'telemetry',
     'media',
-    'billing',
-    'notifications',
-    'offers',
   ] as const;
 
   for (const key of defaultOn) {
@@ -63,8 +63,11 @@ export function resolveEnabledTenantFeatures(tenant: Tenant): Set<string> {
   if (blogEnabled) enabled.add('blog');
   if (sectionsEnabled) enabled.add('site_sections');
 
-  // Strict opt-in modules (default false)
+  // Strict opt-in modules (default false when omitted, matching `ikeda-core`)
   if (raw.gallery === true) enabled.add('gallery');
+  if (raw.billing === true) enabled.add('billing');
+  if (raw.notifications === true) enabled.add('notifications');
+  if (raw.offers === true) enabled.add('offers');
   if (raw.inventory === true) enabled.add('inventory');
   if (raw.customer_auth === true) enabled.add('customer_auth');
 
@@ -445,6 +448,7 @@ export class SiteOrchestrator {
     const previousApiKeyId = existing?.provisioned_api_key_id ?? null;
     let mintedRawKey: string | null = null;
     let mintedKeyId: string | null = null;
+    let currentStep = 'mint_api_key';
 
     try {
       // 1. Mint tenant-isolated read-only M2M API key (raw_key is NEVER stored in DB or returned)
@@ -460,9 +464,11 @@ export class SiteOrchestrator {
       mintedKeyId = createdKey.key.id;
 
       // 2. Ensure Cloudflare Worker script & Git Build Trigger (watch paths without pnpm-lock.yaml)
+      currentStep = 'cloudflare_ensure_worker';
       const { scriptTag } = await provisioner.ensureWorker(workerName);
       steps.worker_ensured = true;
 
+      currentStep = 'cloudflare_upsert_build_trigger';
       const { buildCommand, deployCommand } = buildCommandsForManifest(manifest, workerName);
       const { triggerUuid } = await provisioner.upsertBuildTrigger({
         scriptTag,
@@ -478,6 +484,7 @@ export class SiteOrchestrator {
       steps.trigger_configured = true;
 
       // 3. Inject Build Variables & Secrets
+      currentStep = 'cloudflare_sync_build_variables';
       const buildVars: BuildEnvVarEntry[] = [
         { key: 'IKEDA_API_KEY', value: mintedRawKey, isSecret: true },
         { key: 'IKEDA_API_URL', value: this.deps.publicApiUrl, isSecret: false },
@@ -495,6 +502,7 @@ export class SiteOrchestrator {
       steps.build_vars_synced = true;
 
       // 4. Inject Runtime Secrets ONLY when runtimeMode === 'hybrid-worker'
+      currentStep = 'cloudflare_sync_runtime_secrets';
       await provisioner.syncRuntimeSecrets(
         workerName,
         runtimeMode,
@@ -517,10 +525,12 @@ export class SiteOrchestrator {
       }
 
       // 5. Attach default custom domain (<slug>.<base>) without override_existing_origin
+      currentStep = 'cloudflare_attach_custom_domain';
       await provisioner.attachCustomDomain(workerName, defaultDomain);
       steps.default_domain_attached = true;
 
       // 6. Ensure Cloudflare Deploy Hook
+      currentStep = 'cloudflare_ensure_deploy_hook';
       const { hookUrl } = await provisioner.ensureDeployHook(
         workerName,
         this.deps.gitBranch,
@@ -529,6 +539,7 @@ export class SiteOrchestrator {
       steps.deploy_hook_ensured = true;
 
       // Persist intermediate Cloudflare UUIDs + key reference before cross-service hooks
+      currentStep = 'identity_patch_intermediate_state';
       deployment = await this.deps.identity.patchTenantDeployment(
         tenantId,
         {
@@ -544,6 +555,7 @@ export class SiteOrchestrator {
       );
 
       // 7. Register Deploy Hook in identity-api (tenant_webhooks)
+      currentStep = 'identity_register_webhook';
       await this.ensureIdentityWebhook(tenantId, hookUrl, ctx);
       steps.identity_webhook_registered = true;
 
@@ -554,8 +566,10 @@ export class SiteOrchestrator {
         enabledFeatures.has('gallery');
 
       if (needsContentOps) {
+        currentStep = 'auth_switch_tenant';
         const targetCtx = await this.buildEphemeralTargetContext(tenantId, ctx, enabledFeatures);
 
+        currentStep = 'content_register_webhook';
         const contentHookOk = await this.ensureContentWebhook(hookUrl, enabledFeatures, targetCtx);
         if (contentHookOk) {
           steps.content_webhook_registered = true;
@@ -563,6 +577,7 @@ export class SiteOrchestrator {
 
         // 9. Import Blueprint + site_settings if `site_sections` is enabled and not yet imported
         if (enabledFeatures.has('site_sections') && !steps.blueprint_imported) {
+          currentStep = 'content_import_blueprint';
           const blueprint = await this.deps.catalog.getBlueprint(manifest);
           if (blueprint) {
             await this.deps.content.importSections(
@@ -588,10 +603,12 @@ export class SiteOrchestrator {
       }
 
       // 10. Trigger initial Cloudflare build
+      currentStep = 'cloudflare_trigger_build';
       const { buildUuid } = await provisioner.triggerBuild(triggerUuid, this.deps.gitBranch);
       steps.initial_build_triggered = true;
 
       // 11. Mark ACTIVE
+      currentStep = 'identity_mark_active';
       const finalDeployment = await this.deps.identity.patchTenantDeployment(
         tenantId,
         {
@@ -628,6 +645,30 @@ export class SiteOrchestrator {
     } catch (err) {
       const rawMessage = err instanceof Error ? err.message : String(err);
       const safeMessage = sanitizeSecrets(rawMessage, [mintedRawKey, this.deps.githubToken]);
+      const errorStatus =
+        err instanceof ProvisioningError
+          ? err.status === 502
+            ? 503
+            : err.status
+          : err instanceof UpstreamApiError
+            ? err.status === 502
+              ? 503
+              : err.status
+            : 503;
+      const errorCode =
+        err instanceof ProvisioningError
+          ? err.code
+          : err instanceof UpstreamApiError
+            ? err.upstreamCode ?? 'UPSTREAM_ERROR'
+            : 'PROVISIONING_FAILED';
+
+      console.error('[SiteOrchestrator] provision failed', {
+        tenantId,
+        step: currentStep,
+        status: errorStatus,
+        code: errorCode,
+        message: safeMessage,
+      });
 
       await this.deps.identity
         .patchTenantDeployment(
@@ -639,6 +680,7 @@ export class SiteOrchestrator {
             metadata: {
               ...(deployment.metadata ?? {}),
               package_path: manifest.package_path,
+              failed_step: currentStep,
               steps,
             },
           },
@@ -649,12 +691,18 @@ export class SiteOrchestrator {
         });
 
       if (err instanceof ProvisioningError) {
-        throw new ProvisioningError(err.status, err.code, safeMessage, err.details);
+        throw new ProvisioningError(errorStatus, err.code, safeMessage, err.details);
       }
       if (err instanceof UpstreamApiError) {
-        throw new UpstreamApiError(err.service, err.status, safeMessage, err.details, err.upstreamCode);
+        throw new UpstreamApiError(
+          err.service,
+          errorStatus,
+          safeMessage,
+          err.details,
+          err.upstreamCode,
+        );
       }
-      throw new ProvisioningError(502, 'PROVISIONING_FAILED', safeMessage);
+      throw new ProvisioningError(503, 'PROVISIONING_FAILED', safeMessage, { step: currentStep });
     }
   }
 
@@ -671,6 +719,14 @@ export class SiteOrchestrator {
         404,
         'DEPLOYMENT_NOT_FOUND',
         'Este negocio aún no tiene un sitio web aprovisionado para sincronizar.',
+      );
+    }
+
+    if (!existing.last_provisioned_at || !existing.cloudflare_trigger_uuid) {
+      throw new ProvisioningError(
+        409,
+        'PROVISION_INCOMPLETE',
+        'El aprovisionamiento inicial del sitio no se completó. Utiliza "Reintentar aprovisionamiento" antes de sincronizar.',
       );
     }
 
@@ -725,9 +781,11 @@ export class SiteOrchestrator {
     let mintedRawKey: string | null = null;
     let mintedKeyId: string | null = null;
     const previousApiKeyId = existing.provisioned_api_key_id;
+    let currentStep = 'sync_prepare';
 
     try {
       if (needsNewApiKey) {
+        currentStep = 'mint_api_key';
         const createdKey = await this.deps.identity.createTenantApiKey(
           tenantId,
           {
@@ -740,12 +798,14 @@ export class SiteOrchestrator {
         mintedKeyId = createdKey.key.id;
       }
 
+      currentStep = 'cloudflare_ensure_worker';
       const { scriptTag } = await provisioner.ensureWorker(existing.worker_name);
       const { buildCommand, deployCommand } = buildCommandsForManifest(
         manifest,
         existing.worker_name,
       );
 
+      currentStep = 'cloudflare_upsert_build_trigger';
       const { triggerUuid } = await provisioner.upsertBuildTrigger({
         scriptTag,
         workerName: existing.worker_name,
@@ -758,6 +818,7 @@ export class SiteOrchestrator {
         packagePath: manifest.package_path,
       });
 
+      currentStep = 'cloudflare_sync_build_variables';
       const buildVars: BuildEnvVarEntry[] = [
         { key: 'IKEDA_API_URL', value: this.deps.publicApiUrl, isSecret: false },
         { key: 'SITE_THEME', value: siteTheme, isSecret: false },
@@ -772,6 +833,7 @@ export class SiteOrchestrator {
       await provisioner.syncBuildVariables(triggerUuid, buildVars);
 
       // Sync conditional runtime secrets (inject when hybrid-worker, clean up if downgraded to static-only)
+      currentStep = 'cloudflare_sync_runtime_secrets';
       const runtimeSecrets: Record<string, string> = {
         IKEDA_API_URL: this.deps.publicApiUrl,
         ...(mintedRawKey ? { IKEDA_API_KEY: mintedRawKey } : {}),
@@ -787,11 +849,13 @@ export class SiteOrchestrator {
         });
       }
 
+      currentStep = 'cloudflare_ensure_deploy_hook';
       const { hookUrl } = await provisioner.ensureDeployHook(
         existing.worker_name,
         this.deps.gitBranch,
         `ikeda-rebuild-${existing.worker_name}`,
       );
+      currentStep = 'identity_register_webhook';
       await this.ensureIdentityWebhook(tenantId, hookUrl, ctx);
 
       const needsContentOps =
@@ -799,10 +863,13 @@ export class SiteOrchestrator {
         enabledFeatures.has('site_sections') ||
         enabledFeatures.has('gallery');
       if (needsContentOps) {
+        currentStep = 'auth_switch_tenant';
         const targetCtx = await this.buildEphemeralTargetContext(tenantId, ctx, enabledFeatures);
+        currentStep = 'content_register_webhook';
         await this.ensureContentWebhook(hookUrl, enabledFeatures, targetCtx);
 
         if (input.reimport_blueprint && enabledFeatures.has('site_sections')) {
+          currentStep = 'content_import_blueprint';
           const blueprint = await this.deps.catalog.getBlueprint(manifest);
           if (blueprint) {
             await this.deps.content.importSections(
@@ -826,7 +893,10 @@ export class SiteOrchestrator {
         }
       }
 
+      currentStep = 'cloudflare_trigger_build';
       const { buildUuid } = await provisioner.triggerBuild(triggerUuid, this.deps.gitBranch);
+
+      currentStep = 'identity_mark_active';
 
       const updated = await this.deps.identity.patchTenantDeployment(
         tenantId,
@@ -867,6 +937,30 @@ export class SiteOrchestrator {
     } catch (err) {
       const rawMessage = err instanceof Error ? err.message : String(err);
       const safeMessage = sanitizeSecrets(rawMessage, [mintedRawKey, this.deps.githubToken]);
+      const errorStatus =
+        err instanceof ProvisioningError
+          ? err.status === 502
+            ? 503
+            : err.status
+          : err instanceof UpstreamApiError
+            ? err.status === 502
+              ? 503
+              : err.status
+            : 503;
+      const errorCode =
+        err instanceof ProvisioningError
+          ? err.code
+          : err instanceof UpstreamApiError
+            ? err.upstreamCode ?? 'UPSTREAM_ERROR'
+            : 'SYNC_FAILED';
+
+      console.error('[SiteOrchestrator] sync failed', {
+        tenantId,
+        step: currentStep,
+        status: errorStatus,
+        code: errorCode,
+        message: safeMessage,
+      });
 
       await this.deps.identity
         .patchTenantDeployment(
@@ -881,12 +975,18 @@ export class SiteOrchestrator {
         });
 
       if (err instanceof ProvisioningError) {
-        throw new ProvisioningError(err.status, err.code, safeMessage, err.details);
+        throw new ProvisioningError(errorStatus, err.code, safeMessage, err.details);
       }
       if (err instanceof UpstreamApiError) {
-        throw new UpstreamApiError(err.service, err.status, safeMessage, err.details, err.upstreamCode);
+        throw new UpstreamApiError(
+          err.service,
+          errorStatus,
+          safeMessage,
+          err.details,
+          err.upstreamCode,
+        );
       }
-      throw new ProvisioningError(502, 'SYNC_FAILED', safeMessage);
+      throw new ProvisioningError(503, 'SYNC_FAILED', safeMessage, { step: currentStep });
     }
   }
 

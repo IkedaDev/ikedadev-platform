@@ -578,6 +578,125 @@ describe('Site Provisioning — Watch Paths, Runtime Secrets & Anti-Hijack', () 
     assert.deepEqual(triggerPost.body?.path_excludes, ['pnpm-lock.yaml']);
   });
 
+  it('CloudflareWorkersProvisioner sends exact Cloudflare OpenAPI payloads and maps 4xx to 422 (never 502)', async () => {
+    const calls: Array<{ method: string; url: string; body?: Record<string, unknown> }> = [];
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      let body: Record<string, unknown> | undefined;
+      if (typeof init?.body === 'string') {
+        body = JSON.parse(init.body) as Record<string, unknown>;
+      }
+      calls.push({ method, url, body });
+
+      if (method === 'GET' && url.endsWith('/workers/scripts')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            result: [{ id: 'anami-studio', tag: 'acc557fd95e548509bdc635dde7e420c' }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (method === 'GET' && url.endsWith('/deploy_hooks')) {
+        return new Response(JSON.stringify({ success: true, result: [] }), { status: 200 });
+      }
+      if (method === 'POST' && url.endsWith('/deploy_hooks')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            result: { deploy_hook_uuid: 'dh-uuid-1', deploy_hook_name: body?.deploy_hook_name },
+          }),
+          { status: 200 },
+        );
+      }
+      if (method === 'PATCH' && url.includes('/builds/triggers/trig-existing')) {
+        return new Response(
+          JSON.stringify({ success: true, result: { trigger_uuid: 'trig-existing' } }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          success: false,
+          errors: [{ code: 10001, message: `Invalid request body for ${SECRET_CF_TOKEN}` }],
+        }),
+        { status: 400 },
+      );
+    }) as typeof fetch;
+
+    const cf = new CloudflareWorkersProvisioner({
+      apiToken: SECRET_CF_TOKEN,
+      accountId: 'acc-1',
+      zoneId: 'zone-1',
+      repoConnectionUuid: 'repo-1',
+      buildTokenUuid: 'bt-1',
+    });
+
+    // ensureWorker reads real 32-hex tag from GET /workers/scripts
+    const worker = await cf.ensureWorker('anami-studio');
+    assert.equal(worker.scriptTag, 'acc557fd95e548509bdc635dde7e420c');
+
+    // PATCH /builds/triggers/{uuid} must OMIT immutable fields external_script_id & repo_connection_uuid
+    await cf.upsertBuildTrigger({
+      scriptTag: worker.scriptTag,
+      workerName: 'anami-studio',
+      existingTriggerUuid: 'trig-existing',
+      triggerName: 'kropy-anami-studio-prod',
+      branch: 'main',
+      rootDirectory: '/',
+      buildCommand: 'pnpm build',
+      deployCommand: 'npx wrangler deploy --name anami-studio',
+      packagePath: 'apps/anami-masoterapia',
+    });
+    const patchCall = calls.find((c) => c.method === 'PATCH' && c.url.endsWith('/builds/triggers/trig-existing'));
+    assert.ok(patchCall);
+    assert.equal('external_script_id' in (patchCall.body ?? {}), false);
+    assert.equal('repo_connection_uuid' in (patchCall.body ?? {}), false);
+
+    // POST /deploy_hooks must send `deploy_hook_name` (NOT `name`) and `branch`
+    const hook = await cf.ensureDeployHook('anami-studio', 'main', 'ikeda-rebuild-anami-studio');
+    assert.equal(hook.hookUuid, 'dh-uuid-1');
+    const hookPost = calls.find((c) => c.method === 'POST' && c.url.endsWith('/deploy_hooks'));
+    assert.ok(hookPost);
+    assert.equal(hookPost.body?.deploy_hook_name, 'ikeda-rebuild-anami-studio');
+    assert.equal(hookPost.body?.branch, 'main');
+    assert.equal('name' in (hookPost.body ?? {}), false);
+
+    // Cloudflare 400 must map to 422 CLOUDFLARE_BAD_REQUEST (never 502) with step & sanitized code/message
+    await assert.rejects(
+      () => cf.triggerBuild('trig-bad'),
+      (err: unknown) => {
+        assert.ok(err instanceof ProvisioningError);
+        assert.equal(err.status, 422);
+        assert.equal(err.code, 'CLOUDFLARE_BAD_REQUEST');
+        assert.ok(err.message.includes('[triggerBuild]'));
+        assert.ok(err.message.includes('[10001]'));
+        assert.equal(err.message.includes(SECRET_CF_TOKEN), false);
+        return true;
+      },
+    );
+  });
+
+  it('deriveReadOnlySiteScopes treats offers as opt-in (false when omitted) matching ikeda-core', () => {
+    const scopes = deriveReadOnlySiteScopes(
+      makeTenant({
+        config: {
+          features: {
+            site_sections: true,
+            blog: true,
+            catalog: true,
+            // offers omitted intentionally (defaults to false in ikeda-core)
+          },
+        },
+      }),
+    );
+    assert.equal(scopes.includes('offers:read'), false);
+    assert.ok(scopes.includes('content:sections:read'));
+    assert.ok(scopes.includes('content:blog:read'));
+    assert.ok(scopes.includes('catalog:read'));
+  });
+
   it('CloudflareWorkersProvisioner sanitizes API token from error responses', async () => {
     globalThis.fetch = (async () => {
       return new Response(
@@ -689,7 +808,7 @@ describe('Site Provisioning — Orchestration, Idempotency & Secret Isolation', 
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ template_id: 'anami-masoterapia' }),
     });
-    assert.equal(failRes.status, 502);
+    assert.equal(failRes.status, 503);
     const failBody = await failRes.text();
     assert.equal(failBody.includes(SECRET_RAW_KEY), false);
     assert.equal(failBody.includes(SECRET_GH_TOKEN), false);
@@ -699,6 +818,19 @@ describe('Site Provisioning — Orchestration, Idempotency & Secret Isolation', 
     assert.equal(failedState?.last_error?.includes(SECRET_RAW_KEY), false);
     assert.equal(failedState?.last_error?.includes(SECRET_GH_TOKEN), false);
     assert.equal(env.importedBlueprints.length, 1);
+
+    // Calling sync while initial provision never completed must return 409 PROVISION_INCOMPLETE
+    const incompleteSyncRes = await app.request(
+      `/api/platform/tenants/${TENANT_A_ID}/deployment/sync`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      },
+    );
+    assert.equal(incompleteSyncRes.status, 409);
+    const incompleteSyncJson = (await incompleteSyncRes.json()) as { code: string };
+    assert.equal(incompleteSyncJson.code, 'PROVISION_INCOMPLETE');
 
     // Attempt 2: retry succeeds idempotently
     const okRes = await app.request(`/api/platform/tenants/${TENANT_A_ID}/deployment/provision`, {

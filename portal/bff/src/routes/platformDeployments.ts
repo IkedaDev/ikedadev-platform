@@ -2,6 +2,7 @@ import { Hono, type Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { z } from 'zod';
 import { forbiddenResponse, isPlatformAdmin } from '../auth/permissions.js';
+import { UpstreamApiError } from '../clients/http.js';
 import { config } from '../config.js';
 import { getAuthRequestContext as getCtx } from '../middleware/auth.js';
 import { FileOrGitHubCatalogClient } from '../provisioning/catalogClient.js';
@@ -71,6 +72,7 @@ function buildDefaultOrchestrator(): SiteOrchestrator {
 
 function handleProvisioningError(err: unknown, c: Context) {
   if (err instanceof ProvisioningError) {
+    const status = (err.status === 502 ? 503 : err.status) as ContentfulStatusCode;
     return c.json(
       {
         success: false,
@@ -78,7 +80,33 @@ function handleProvisioningError(err: unknown, c: Context) {
         message: err.message,
         ...(err.details !== undefined ? { details: err.details } : {}),
       },
-      err.status as ContentfulStatusCode,
+      status,
+    );
+  }
+  if (err instanceof UpstreamApiError) {
+    const status = (
+      err.status === 502 ? 503 : err.status >= 400 && err.status <= 599 ? err.status : 503
+    ) as ContentfulStatusCode;
+    const code =
+      err.upstreamCode ??
+      (status === 403
+        ? 'FORBIDDEN'
+        : status === 404
+          ? 'NOT_FOUND'
+          : status === 409
+            ? 'CONFLICT'
+            : status === 422
+              ? 'VALIDATION_ERROR'
+              : 'UPSTREAM_ERROR');
+    return c.json(
+      {
+        success: false,
+        code,
+        service: err.service,
+        message: err.message,
+        ...(err.details !== undefined ? { details: err.details } : {}),
+      },
+      status,
     );
   }
   throw err;
