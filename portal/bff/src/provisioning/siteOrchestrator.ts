@@ -19,6 +19,7 @@ import type { SiteCatalogPort } from './catalogClient.js';
 import type { BuildEnvVarEntry, SiteProvisionerPort } from './cloudflareClient.js';
 import {
   isProtectedWorkerName,
+  normalizeCanonicalModules,
   ProvisioningError,
   sanitizeSecrets,
   suggestSafeSubdomain,
@@ -89,23 +90,22 @@ export interface TemplateModuleBreakdown {
 /**
  * Computes which template `supported_modules` are active vs. disabled for a tenant,
  * generating human-readable Spanish warnings for optional disabled modules without blocking.
+ *
+ * Normalizes via `normalizeCanonicalModules` (single source of truth in `types.ts`) so
+ * both catalog-parsed manifests and programmatic fixtures are evaluated canonically.
  */
 export function resolveTemplateModuleBreakdown(
   manifest: SiteManifestItem,
   tenant: Tenant,
 ): TemplateModuleBreakdown {
   const enabled = resolveEnabledTenantFeatures(tenant);
+  const canonicalModules = normalizeCanonicalModules(manifest.supported_modules);
   const activeModules: string[] = [];
   const skippedModules: string[] = [];
   const warnings: string[] = [];
 
-  for (const mod of manifest.supported_modules) {
-    const canonical = normalizeManifestSupportedModules([mod]);
-    const isModEnabled =
-      canonical.size > 0
-        ? Array.from(canonical).some((k) => enabled.has(k))
-        : enabled.has(mod);
-    if (isModEnabled) {
+  for (const mod of canonicalModules) {
+    if (enabled.has(mod)) {
       activeModules.push(mod);
     } else {
       skippedModules.push(mod);
@@ -116,35 +116,6 @@ export function resolveTemplateModuleBreakdown(
   }
 
   return { activeModules, skippedModules, warnings };
-}
-
-/**
- * Normalizes manifest module identifiers (including legacy/template aliases like
- * `"content"`, `"sections"`, `"site-sections"`, `"galleries"`, `"articles"`, `"customer-auth"`)
- * into canonical `TenantFeatures` keys used by `ikeda-core` and `identity-api`.
- */
-export function normalizeManifestSupportedModules(rawModules: readonly string[]): Set<string> {
-  const normalized = new Set<string>();
-  for (const raw of rawModules) {
-    const key = raw.trim().toLowerCase().replace(/-/g, '_');
-    if (!key) continue;
-    if (key === 'content') {
-      normalized.add('site_sections');
-      normalized.add('blog');
-    } else if (key === 'sections' || key === 'site_sections' || key === 'site_settings') {
-      normalized.add('site_sections');
-    } else if (key === 'articles' || key === 'blog') {
-      normalized.add('blog');
-    } else if (key === 'galleries' || key === 'gallery') {
-      normalized.add('gallery');
-    } else if (key === 'bookings') {
-      normalized.add('bookings');
-      normalized.add('events');
-    } else {
-      normalized.add(key);
-    }
-  }
-  return normalized;
 }
 
 /**
@@ -161,7 +132,7 @@ export function deriveReadOnlySiteScopes(tenant: Tenant, manifest?: SiteManifest
   const enabled = resolveEnabledTenantFeatures(tenant);
   const supportedSet =
     manifest && manifest.supported_modules.length > 0
-      ? normalizeManifestSupportedModules(manifest.supported_modules)
+      ? new Set(normalizeCanonicalModules(manifest.supported_modules))
       : null;
 
   const isAllowed = (mod: string, alwaysIncludeIfEnabled = false): boolean => {
@@ -177,7 +148,15 @@ export function deriveReadOnlySiteScopes(tenant: Tenant, manifest?: SiteManifest
   if (isAllowed('gallery')) scopes.push('content:gallery:read');
   if (isAllowed('catalog')) scopes.push('catalog:read');
   if (isAllowed('offers')) scopes.push('offers:read');
-  if (isAllowed('events')) scopes.push('events:read');
+  // `events:read` is only granted when `events` is enabled on the tenant; templates declaring
+  // `bookings` also need `events:read` for availability lookups when both `bookings` and `events` are enabled.
+  const wantsEvents =
+    !supportedSet ||
+    supportedSet.has('events') ||
+    (supportedSet.has('bookings') && enabled.has('bookings'));
+  if (enabled.has('events') && wantsEvents) {
+    scopes.push('events:read');
+  }
   if (isAllowed('media', true)) scopes.push('media:read');
   if (isAllowed('inventory')) scopes.push('inventory:read');
   if (supportedSet?.has('bookings') && enabled.has('bookings')) {
@@ -209,7 +188,7 @@ export function resolveEffectiveRuntimeMode(
   if (manifest.runtime.mode === 'hybrid-worker') {
     return 'hybrid-worker';
   }
-  const hybridFeatures = manifest.runtime.hybrid_features ?? [];
+  const hybridFeatures = normalizeCanonicalModules(manifest.runtime.hybrid_features ?? []);
   if (hybridFeatures.length > 0) {
     const enabled = resolveEnabledTenantFeatures(tenant);
     if (hybridFeatures.some((f) => enabled.has(f))) {

@@ -31,6 +31,10 @@ import {
   useModal,
   useToast,
 } from '../../ui';
+import {
+  resolveEnabledTenantFeatures,
+  resolveTemplateModuleBreakdown,
+} from './platformHelpers';
 
 export interface PlatformDeploymentTabProps {
   tenant: PlatformTenant;
@@ -122,37 +126,6 @@ function suggestSafeSubdomain(slug: string, tenantId: string, domainSuffix: stri
   const tail = `-${shortId}${suffix}`;
   const maxPrefixLen = Math.max(1, 63 - tail.length);
   return `${safePrefix.slice(0, maxPrefixLen).replace(/-+$/g, '')}${tail}`;
-}
-
-/**
- * Resolves enabled commercial modules from `tenant.config.features`,
- * matching `ikeda_core::tenant::resolve_enabled_features_from_json`.
- */
-function resolveEnabledTenantFeatures(tenant: PlatformTenant): Set<string> {
-  const raw = (tenant.config?.features ?? {}) as Record<string, unknown>;
-  const enabled = new Set<string>();
-
-  const defaultOn = ['crm', 'catalog', 'events', 'bookings', 'telemetry', 'media'] as const;
-  for (const key of defaultOn) {
-    if (raw[key] !== false) {
-      enabled.add(key);
-    }
-  }
-
-  const legacyContent = raw.content !== false;
-  const blogEnabled = typeof raw.blog === 'boolean' ? raw.blog : legacyContent;
-  const sectionsEnabled = typeof raw.site_sections === 'boolean' ? raw.site_sections : legacyContent;
-  if (blogEnabled) enabled.add('blog');
-  if (sectionsEnabled) enabled.add('site_sections');
-
-  if (raw.gallery === true) enabled.add('gallery');
-  if (raw.billing === true) enabled.add('billing');
-  if (raw.notifications === true) enabled.add('notifications');
-  if (raw.offers === true) enabled.add('offers');
-  if (raw.inventory === true) enabled.add('inventory');
-  if (raw.customer_auth === true) enabled.add('customer_auth');
-
-  return enabled;
 }
 
 function provisioningBadge(status: ProvisioningStatus): {
@@ -336,16 +309,7 @@ export function PlatformDeploymentTab({ tenant }: PlatformDeploymentTabProps) {
 
   const templateModulesBreakdown = useMemo(() => {
     if (!selectedTemplate) return { active: [] as string[], skipped: [] as string[] };
-    const active: string[] = [];
-    const skipped: string[] = [];
-    for (const mod of selectedTemplate.supported_modules) {
-      if (enabledFeatures.has(mod)) {
-        active.push(mod);
-      } else {
-        skipped.push(mod);
-      }
-    }
-    return { active, skipped };
+    return resolveTemplateModuleBreakdown(selectedTemplate.supported_modules, enabledFeatures);
   }, [selectedTemplate, enabledFeatures]);
 
   const loadData = useCallback(async () => {

@@ -18,6 +18,7 @@ import {
 } from './provisioning/cloudflareClient.js';
 import {
   deriveReadOnlySiteScopes,
+  resolveTemplateModuleBreakdown,
   SiteOrchestrator,
   type SiteOrchestratorDeps,
 } from './provisioning/siteOrchestrator.js';
@@ -207,6 +208,7 @@ function createProvisionerSpy(): ProvisionerSpy {
 function createFakeOrchestratorEnv(opts?: {
   tenant?: Tenant;
   provisioner?: SiteProvisionerPort | null;
+  catalog?: SiteCatalogPort;
   sites?: SiteManifestItem[];
   domainSuffix?: string;
 }) {
@@ -223,7 +225,7 @@ function createFakeOrchestratorEnv(opts?: {
   let keyCounter = 0;
 
   const deps: SiteOrchestratorDeps = {
-    catalog: createFakeCatalog(opts?.sites),
+    catalog: opts?.catalog ?? createFakeCatalog(opts?.sites),
     provisioner: opts?.provisioner === undefined ? createProvisionerSpy().port : opts.provisioner,
     defaultDomainBase: 'ikedadev.com',
     domainSuffix: opts?.domainSuffix ?? '',
@@ -1720,5 +1722,194 @@ describe('Site Provisioning — Module Intersection, Subdomain Safety & Deprovis
 
     const queuedCheck = await provisioner.hasActiveBuild('tag-1');
     assert.deepEqual(queuedCheck, { queued: true, buildUuid: 'b-queued' });
+  });
+
+  it('normalizes aliased manifest modules to canonical deduplicated keys at the catalog boundary (GET /api/platform/site-catalog)', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kropy-catalog-canonical-'));
+    try {
+      await writeFile(
+        path.join(tmpDir, 'catalog.manifest.json'),
+        JSON.stringify({
+          schema_version: 1,
+          exported_at: '2026-04-20T00:00:00Z',
+          sites: [
+            {
+              id: 'anami-web',
+              name: 'Anami Web',
+              tier: 'enterprise',
+              rel_dir: 'sites/anami-web',
+              runtime: { mode: 'static-only', hybrid_features: ['booking', 'customer-auth'] },
+              modules: {
+                supported: ['catalog', 'offers', 'articles', 'customer-auth', 'sections', 'booking', 'site-sections'],
+              },
+              themes: ['default'],
+            },
+            {
+              id: 'portfolio-darkroom',
+              name: 'Kropy Tpl Portfolio Darkroom',
+              tier: 'template',
+              rel_dir: 'sites/portfolio-darkroom',
+              runtime: { mode: 'static-only' },
+              supported_modules: ['catalog', 'blog', 'galleries', 'sections'],
+              themes: ['darkroom'],
+            },
+          ],
+        }),
+      );
+
+      const client = new FileOrGitHubCatalogClient({ source: tmpDir });
+      const env = createFakeOrchestratorEnv({ catalog: client });
+      const app = mountAppWithRole(env.orchestrator, ['platform:admin']);
+
+      const res = await app.request('/api/platform/site-catalog');
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as { data: SiteCatalogManifest };
+      assert.equal(body.data.sites.length, 2);
+
+      const anami = body.data.sites[0]!;
+      assert.deepEqual(anami.supported_modules, [
+        'catalog',
+        'offers',
+        'blog',
+        'customer_auth',
+        'site_sections',
+        'bookings',
+      ]);
+      assert.deepEqual(anami.runtime.hybrid_features, ['bookings', 'customer_auth']);
+
+      const darkroom = body.data.sites[1]!;
+      assert.deepEqual(darkroom.supported_modules, ['catalog', 'blog', 'gallery', 'site_sections']);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves template module aliases and enforces strict per-module scopes (bookings without events, site_sections without blog)', async () => {
+    const allEnabledFeatures = {
+      crm: true,
+      catalog: true,
+      events: true,
+      bookings: true,
+      blog: true,
+      site_sections: true,
+      gallery: true,
+      media: true,
+      telemetry: true,
+      billing: true,
+      notifications: true,
+      offers: true,
+      inventory: true,
+      customer_auth: true,
+    };
+    const allEnabledTenant = makeTenant({
+      config: {
+        features: allEnabledFeatures,
+      },
+    });
+
+    const aliasedManifest: SiteManifestItem = {
+      ...HYBRID_SITE_MANIFEST,
+      id: 'anami-web',
+      supported_modules: ['catalog', 'offers', 'blog', 'customer_auth', 'sections', 'booking'],
+    };
+
+    const breakdown = resolveTemplateModuleBreakdown(aliasedManifest, allEnabledTenant);
+    assert.deepEqual(breakdown.activeModules, [
+      'catalog',
+      'offers',
+      'blog',
+      'customer_auth',
+      'site_sections',
+      'bookings',
+    ]);
+    assert.deepEqual(breakdown.skippedModules, []);
+    assert.deepEqual(breakdown.warnings, []);
+
+    const fullScopes = deriveReadOnlySiteScopes(allEnabledTenant, aliasedManifest);
+    assert.ok(fullScopes.includes('content:sections:read'));
+    assert.ok(fullScopes.includes('bookings:read'));
+    assert.ok(fullScopes.includes('events:read'));
+    assert.ok(fullScopes.includes('customer_auth:read'));
+    assert.ok(fullScopes.includes('offers:read'));
+
+    // 1. When bookings is false (even if events is true), "bookings" must be skipped
+    const noBookingsTenant = makeTenant({
+      config: {
+        features: {
+          ...allEnabledFeatures,
+          bookings: false,
+          events: true,
+        },
+      },
+    });
+    const noBookingsBreakdown = resolveTemplateModuleBreakdown(aliasedManifest, noBookingsTenant);
+    assert.deepEqual(noBookingsBreakdown.skippedModules, ['bookings']);
+    assert.equal(noBookingsBreakdown.activeModules.includes('bookings'), false);
+
+    // 2. Provisioning with bookings: true, events: false -> requests bookings:read and NEVER events:read
+    const bookingsNoEventsSpy = createProvisionerSpy();
+    const bookingsNoEventsEnv = createFakeOrchestratorEnv({
+      tenant: makeTenant({
+        config: {
+          features: {
+            ...allEnabledFeatures,
+            bookings: true,
+            events: false,
+          },
+        },
+      }),
+      provisioner: bookingsNoEventsSpy.port,
+      sites: [aliasedManifest],
+    });
+    const bookingsNoEventsApp = mountAppWithRole(bookingsNoEventsEnv.orchestrator, ['platform:admin']);
+    const provBookingsRes = await bookingsNoEventsApp.request(
+      `/api/platform/tenants/${TENANT_A_ID}/deployment/provision`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ template_id: 'anami-web' }),
+      },
+    );
+    assert.equal(provBookingsRes.status, 201);
+    const bookingsScopes = bookingsNoEventsEnv.createdApiKeys[0]?.scopes ?? [];
+    assert.ok(bookingsScopes.includes('bookings:read'));
+    assert.equal(bookingsScopes.includes('events:read'), false);
+
+    // 3. Provisioning with legacy "content" alias when site_sections: true, blog: false
+    //    -> requests content:sections:read and NEVER content:blog:read or content:read
+    const legacyContentManifest: SiteManifestItem = {
+      ...STATIC_SITE_MANIFEST,
+      id: 'legacy-content-site',
+      supported_modules: ['content', 'catalog'],
+    };
+    const sectionsOnlySpy = createProvisionerSpy();
+    const sectionsOnlyEnv = createFakeOrchestratorEnv({
+      tenant: makeTenant({
+        config: {
+          features: {
+            ...allEnabledFeatures,
+            site_sections: true,
+            blog: false,
+            bookings: false,
+          },
+        },
+      }),
+      provisioner: sectionsOnlySpy.port,
+      sites: [legacyContentManifest],
+    });
+    const sectionsOnlyApp = mountAppWithRole(sectionsOnlyEnv.orchestrator, ['platform:admin']);
+    const provContentRes = await sectionsOnlyApp.request(
+      `/api/platform/tenants/${TENANT_A_ID}/deployment/provision`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ template_id: 'legacy-content-site' }),
+      },
+    );
+    assert.equal(provContentRes.status, 201);
+    const contentScopes = sectionsOnlyEnv.createdApiKeys[0]?.scopes ?? [];
+    assert.ok(contentScopes.includes('content:sections:read'));
+    assert.equal(contentScopes.includes('content:blog:read'), false);
+    assert.equal(contentScopes.includes('content:read'), false);
   });
 });
