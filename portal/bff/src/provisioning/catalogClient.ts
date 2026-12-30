@@ -136,8 +136,9 @@ export class FileOrGitHubCatalogClient implements SiteCatalogPort {
         const reason = sanitizeSecrets(err instanceof Error ? err.message : String(err), [
           this.githubToken,
         ]);
+        console.error(`[SiteCatalog] Failed to fetch "${relativeFile}": ${reason}`);
         throw new ProvisioningError(
-          502,
+          503,
           'CATALOG_FETCH_FAILED',
           `No se pudo descargar "${relativeFile}" desde el catálogo remoto: ${reason}`,
         );
@@ -148,8 +149,11 @@ export class FileOrGitHubCatalogClient implements SiteCatalogPort {
       }
 
       if (!res.ok) {
+        console.error(
+          `[SiteCatalog] Remote catalog returned HTTP ${res.status} for "${relativeFile}"`,
+        );
         throw new ProvisioningError(
-          502,
+          503,
           'CATALOG_FETCH_FAILED',
           `El catálogo remoto respondió HTTP ${res.status} al leer "${relativeFile}".`,
         );
@@ -158,8 +162,9 @@ export class FileOrGitHubCatalogClient implements SiteCatalogPort {
       try {
         return await res.json();
       } catch {
+        console.error(`[SiteCatalog] Invalid JSON in remote "${relativeFile}"`);
         throw new ProvisioningError(
-          502,
+          422,
           'INVALID_CATALOG_JSON',
           `El archivo "${relativeFile}" del catálogo no contiene JSON válido.`,
         );
@@ -201,8 +206,9 @@ export class FileOrGitHubCatalogClient implements SiteCatalogPort {
 
     const raw = await this.readJsonFromSource('catalog.manifest.json');
     if (raw === null) {
+      console.error('[SiteCatalog] catalog.manifest.json not found in KROPY_CATALOG_SOURCE');
       throw new ProvisioningError(
-        502,
+        503,
         'CATALOG_NOT_FOUND',
         'No se encontró catalog.manifest.json en KROPY_CATALOG_SOURCE.',
       );
@@ -210,8 +216,12 @@ export class FileOrGitHubCatalogClient implements SiteCatalogPort {
 
     const parsed = siteCatalogManifestSchema.safeParse(raw);
     if (!parsed.success) {
+      console.error(
+        '[SiteCatalog] catalog.manifest.json schema validation failed:',
+        JSON.stringify(parsed.error.flatten().fieldErrors),
+      );
       throw new ProvisioningError(
-        502,
+        422,
         'INVALID_CATALOG_SCHEMA',
         'catalog.manifest.json no cumple con el contrato SiteManifest (schema_version: 1).',
         parsed.error.flatten().fieldErrors,
@@ -247,8 +257,12 @@ export class FileOrGitHubCatalogClient implements SiteCatalogPort {
 
     const parsed = siteBlueprintSchema.safeParse(raw);
     if (!parsed.success) {
+      console.error(
+        `[SiteCatalog] Blueprint "${relativeFile}" schema validation failed:`,
+        JSON.stringify(parsed.error.flatten().fieldErrors),
+      );
       throw new ProvisioningError(
-        502,
+        422,
         'INVALID_BLUEPRINT_SCHEMA',
         `El blueprint "${relativeFile}" no cumple con el esquema válido (schema_version: 1).`,
         parsed.error.flatten().fieldErrors,
