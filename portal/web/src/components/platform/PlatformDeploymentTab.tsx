@@ -132,9 +132,11 @@ export function PlatformDeploymentTab({ tenant }: PlatformDeploymentTabProps) {
         setCustomDomainInput(depResult.value?.custom_domain ?? '');
       } else {
         const err = depResult.reason;
-        toast.error(
-          err instanceof Error ? err.message : 'No se pudo cargar el estado del despliegue.',
-        );
+        if (!(err instanceof BffApiError && err.notified)) {
+          toast.error(
+            err instanceof Error ? err.message : 'No se pudo cargar el estado del despliegue.',
+          );
+        }
       }
 
       if (catalogResult.status === 'fulfilled') {
