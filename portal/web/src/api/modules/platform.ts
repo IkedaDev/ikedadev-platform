@@ -20,9 +20,14 @@ import type {
   PlatformSubscriptionCheckoutResult,
   PlatformTenant,
   PlatformTenantsResponse,
+  ProvisionSitePayload,
   PublishWebhook,
   SendEmailPayload,
+  SiteCatalogManifest,
+  SyncSitePayload,
+  TenantDeployment,
   TenantUser,
+  UpdateCustomDomainPayload,
   UpdatePlatformTenantPayload,
   UpsertEmailProviderConfigPayload,
   WebhookFlushSummary,
@@ -134,6 +139,54 @@ export const platformApi = {
       'DELETE',
       `/api/platform/tenants/${encodeURIComponent(tenantId)}/api-keys/${encodeURIComponent(keyId)}`,
     ),
+
+  // Platform Site Provisioning & Tenant Deployments (Cloudflare Workers)
+  listPlatformSiteCatalog: async () => {
+    const res = await request<{ success: boolean; data: SiteCatalogManifest }>(
+      'GET',
+      '/api/platform/site-catalog',
+      { silent: true },
+    );
+    return res.data;
+  },
+
+  getPlatformTenantDeployment: async (tenantId: string) => {
+    const res = await request<{ success: boolean; data: TenantDeployment | null }>(
+      'GET',
+      `/api/platform/tenants/${encodeURIComponent(tenantId)}/deployment`,
+    );
+    return res.data;
+  },
+
+  provisionPlatformTenantSite: async (tenantId: string, payload: ProvisionSitePayload) => {
+    const res = await request<{ success: boolean; data: TenantDeployment }>(
+      'POST',
+      `/api/platform/tenants/${encodeURIComponent(tenantId)}/deployment/provision`,
+      { body: payload, silent: true },
+    );
+    return res.data;
+  },
+
+  syncPlatformTenantSite: async (tenantId: string, payload?: SyncSitePayload) => {
+    const res = await request<{ success: boolean; data: TenantDeployment }>(
+      'POST',
+      `/api/platform/tenants/${encodeURIComponent(tenantId)}/deployment/sync`,
+      { body: payload ?? {}, silent: true },
+    );
+    return res.data;
+  },
+
+  updatePlatformTenantCustomDomain: async (
+    tenantId: string,
+    payload: UpdateCustomDomainPayload,
+  ) => {
+    const res = await request<{ success: boolean; data: TenantDeployment }>(
+      'PATCH',
+      `/api/platform/tenants/${encodeURIComponent(tenantId)}/deployment/domain`,
+      { body: payload },
+    );
+    return res.data;
+  },
 
   // Platform Tenant Lifecycle Deploy Hooks (Site Rebuild on features/status changes)
   listPlatformTenantWebhooks: async (tenantId: string) => {

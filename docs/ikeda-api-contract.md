@@ -186,6 +186,10 @@ Solo **3 endpoints** implementan `ETag` (SHA-256 truncado a 24 hex entre comilla
 | `GET /v1/tenants/{id}/api-keys` | `platform:admin` | — | `200` `Api<ApiKeySummary[]>` |
 | `POST /v1/tenants/{id}/api-keys` | `platform:admin` | `CreateApiKeyCommand` | `201` `Api<CreatedApiKey>` |
 | `DELETE /v1/tenants/{id}/api-keys/{kid}` | `platform:admin` | — | `200` `Api<()>` |
+| `GET /v1/tenants/{id}/deployment` | `platform:admin` | — (RLS sobre `tenant_id` objetivo) | `200` `Api<TenantDeployment>` (`404` si no existe) |
+| `PUT /v1/tenants/{id}/deployment` | `platform:admin` | `UpsertTenantDeploymentCommand` (`template_id`, `worker_name`, `default_domain`, `deployment_mode?`, `site_tier?`, `runtime_mode?`, `site_theme?`, `custom_domain?`, `provisioning_status?`, `metadata?`; rechaza subdominios reservados → `400`, colisión de worker/dominio → `409`) | `200` `Api<TenantDeployment>` |
+| `PATCH /v1/tenants/{id}/deployment` | `platform:admin` | `PatchTenantDeploymentCommand` (actualización parcial con soporte `null` para limpiar `custom_domain`, `last_error`, etc.; `409` en colisión) | `200` `Api<TenantDeployment>` |
+| `DELETE /v1/tenants/{id}/deployment` | `platform:admin` | — (soft delete + `DEPROVISIONED`) | `204` vacío |
 | `GET /v1/tenants/{id}/webhooks` | `platform:admin` | — | `200` `Api<TenantWebhook[]>` |
 | `POST /v1/tenants/{id}/webhooks` | `platform:admin` | `{ name, target_url (anti-SSRF), events?: ["tenant.features.updated"], is_active?: true, trigger_mode?: "DEBOUNCED", cooldown_seconds?: 90 }` | `201` `Api<TenantWebhook>` |
 | `PATCH /v1/tenants/{id}/webhooks/{wid}` | `platform:admin` | `{ name?, target_url?, events?, is_active?, trigger_mode?, cooldown_seconds? }` | `200` `Api<TenantWebhook>` |

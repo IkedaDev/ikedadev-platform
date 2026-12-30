@@ -70,6 +70,17 @@ Cada tenant almacena su configuración en la columna JSONB `tenants.config` de `
 - **Integración de notificaciones vía `notifications-api` (`portal/bff/src/notifications/subscriptionNotifications.ts`):**
   - El puerto `SubscriptionNotificationHook` recibe de forma asíncrona y **no bloqueante** eventos de `expiring_soon`, `PAST_DUE`, `SUSPENDED`, `EXPIRED`, `CANCELED` y `reactivated`, enviándolos a través de `notifications-api` (`NOTIFICATIONS_API_URL`) con idempotencia sin acoplar `billing-api`.
 
+### Orquestador de Aprovisionamiento de Sitios Web (Cloudflare Workers Builds)
+
+Exclusivo de `platform:admin` (`/api/platform/site-catalog` y `/api/platform/tenants/:id/deployment*`), integrado en la pestaña **Sitio Web / Despliegue** de `PlatformTenantDetailView`:
+
+- **Variables de entorno server-side en `portal/bff` (opcionales; si faltan, responde `503 PROVISIONING_NOT_CONFIGURED` sin afectar arranque ni tests):**
+  - `KROPY_CATALOG_SOURCE`: directorio local o URL HTTPS allowlisted (`raw.githubusercontent.com` / `api.github.com`) apuntando a `blueprints/` (`catalog.manifest.json` y `<template_id>.blueprint.json`).
+  - `KROPY_TENANTS_GITHUB_TOKEN` (opcional): token GitHub para leer repositorios privados e inyectar `GITHUB_TOKEN` en builds de Cloudflare.
+  - `CLOUDFLARE_API_TOKEN`: **debe ser un User-owned API Token** (no Account-owned; requerimiento de la API `/builds/*` de Cloudflare) con permisos `Workers Builds Configuration: Edit`, `Workers Scripts: Edit`, `Workers Routes: Edit` y `DNS: Edit`.
+  - `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID`, `CLOUDFLARE_REPO_CONNECTION_UUID`, `CLOUDFLARE_BUILD_TOKEN_UUID`, `CLOUDFLARE_DEFAULT_DOMAIN_BASE` (default `ikedadev.com`), `CLOUDFLARE_GIT_BRANCH` (default `main`) e `IKEDA_PUBLIC_API_URL`.
+- **Seguridad P0:** API Key M2M estrictamente de solo lectura para el tenant objetivo (jamás guardada en DB ni devuelta al frontend), Runtime Secrets inyectados solo en `hybrid-worker`, Watch Paths sin `pnpm-lock.yaml`, Custom Domains sin `override_existing_origin: true`, y `POST /v1/auth/switch-tenant` efímero para operar en `content-api` sin mutar `BffSession`.
+
 ---
 
 ## Autenticación Nativa (`identity-api`) y `PLATFORM_ADMIN_API_KEY`
