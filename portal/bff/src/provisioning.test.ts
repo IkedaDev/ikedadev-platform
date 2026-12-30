@@ -1,0 +1,793 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, it } from 'node:test';
+import { Hono } from 'hono';
+import type { AuthVariables } from './middleware/auth.js';
+import { UpstreamApiError, type RequestContext } from './clients/http.js';
+import { FileOrGitHubCatalogClient, type SiteCatalogPort } from './provisioning/catalogClient.js';
+import {
+  buildSafeWatchPaths,
+  CloudflareWorkersProvisioner,
+  type BuildEnvVarEntry,
+  type SiteProvisionerPort,
+  type SyncRuntimeSecretsOptions,
+  type UpsertBuildTriggerParams,
+} from './provisioning/cloudflareClient.js';
+import {
+  deriveReadOnlySiteScopes,
+  SiteOrchestrator,
+  type SiteOrchestratorDeps,
+} from './provisioning/siteOrchestrator.js';
+import {
+  ProvisioningError,
+  type PatchTenantDeploymentCommand,
+  type RuntimeMode,
+  type SiteBlueprint,
+  type SiteCatalogManifest,
+  type SiteManifestItem,
+  type TenantDeployment,
+  type UpsertTenantDeploymentCommand,
+} from './provisioning/types.js';
+import { createPlatformDeploymentsRoutes } from './routes/platformDeployments.js';
+import { platformTenantsRoutes } from './routes/platformTenants/index.js';
+import type { ApiKeySummary, CreatedApiKey, PublishWebhook, Tenant } from './types/platform.js';
+
+const TENANT_A_ID = '11111111-1111-4111-8111-111111111111';
+const PLATFORM_ADMIN_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const SECRET_RAW_KEY = 'ik_live_super_secret_tenant_key_987654321';
+const SECRET_CF_TOKEN = 'cf_secret_token_do_not_leak_123456789';
+const SECRET_GH_TOKEN = 'ghp_secret_github_token_do_not_leak_999';
+
+const originalFetch = globalThis.fetch;
+
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+});
+
+function makeTenant(overrides?: Partial<Tenant>): Tenant {
+  return {
+    id: TENANT_A_ID,
+    slug: 'anami-studio',
+    name: 'Anami Masoterapia',
+    status: 'ACTIVE',
+    config: {
+      features: {
+        site_sections: true,
+        blog: true,
+        catalog: true,
+        gallery: false,
+        offers: false,
+        events: true,
+        media: true,
+        inventory: false,
+      },
+    },
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z',
+    deleted_at: null,
+    ...overrides,
+  };
+}
+
+const STATIC_SITE_MANIFEST: SiteManifestItem = {
+  id: 'services-meadow',
+  name: 'Services Meadow',
+  description: 'Plantilla de servicios',
+  tier: 'template',
+  package_path: 'sites/services-meadow',
+  runtime: { mode: 'static-only', hybrid_features: ['bookings'] },
+  supported_modules: ['site_sections', 'blog', 'catalog'],
+  themes: ['default', 'meadow'],
+  default_theme: 'meadow',
+  blueprint_file: 'services-meadow.blueprint.json',
+  preview_url: null,
+};
+
+const HYBRID_SITE_MANIFEST: SiteManifestItem = {
+  id: 'anami-masoterapia',
+  name: 'Anami Semi-Custom',
+  description: 'Sitio híbrido con reservas',
+  tier: 'semi-custom',
+  package_path: 'apps/anami-masoterapia',
+  runtime: { mode: 'hybrid-worker', hybrid_features: [] },
+  supported_modules: ['site_sections', 'blog', 'catalog', 'bookings'],
+  themes: ['default', 'botanical'],
+  default_theme: 'botanical',
+  blueprint_file: 'anami-masoterapia.blueprint.json',
+  preview_url: null,
+};
+
+const SAMPLE_BLUEPRINT: SiteBlueprint = {
+  schema_version: 1,
+  template: 'services-meadow',
+  sections: [{ section_key: 'hero', title: 'Hero', fields_schema: [] }],
+};
+
+function createFakeCatalog(sites: SiteManifestItem[] = [STATIC_SITE_MANIFEST, HYBRID_SITE_MANIFEST]): SiteCatalogPort {
+  const manifest: SiteCatalogManifest = { schema_version: 1, sites };
+  return {
+    async listCatalog() {
+      return manifest;
+    },
+    async getSiteById(id: string) {
+      return sites.find((s) => s.id === id) ?? null;
+    },
+    async getBlueprint() {
+      return SAMPLE_BLUEPRINT;
+    },
+    clearCache() {
+      // noop
+    },
+  };
+}
+
+interface ProvisionerSpy {
+  port: SiteProvisionerPort;
+  ensuredWorkers: string[];
+  triggers: UpsertBuildTriggerParams[];
+  buildVars: BuildEnvVarEntry[][];
+  runtimeSecretsCalls: Array<{
+    workerName: string;
+    runtimeMode: RuntimeMode;
+    secrets: Record<string, string>;
+    options?: SyncRuntimeSecretsOptions;
+  }>;
+  attachedDomains: Array<{ workerName: string; hostname: string }>;
+  deployHooks: Array<{ workerName: string; branch: string; hookName: string }>;
+  triggeredBuilds: Array<{ triggerUuid: string; branch?: string }>;
+  failOnTriggerBuildOnce: boolean;
+}
+
+function createProvisionerSpy(): ProvisionerSpy {
+  const spy: ProvisionerSpy = {
+    ensuredWorkers: [],
+    triggers: [],
+    buildVars: [],
+    runtimeSecretsCalls: [],
+    attachedDomains: [],
+    deployHooks: [],
+    triggeredBuilds: [],
+    failOnTriggerBuildOnce: false,
+    port: {
+      async ensureWorker(workerName) {
+        spy.ensuredWorkers.push(workerName);
+        return { scriptTag: `tag-${workerName}` };
+      },
+      async upsertBuildTrigger(params) {
+        spy.triggers.push(params);
+        return { triggerUuid: params.existingTriggerUuid ?? 'trig-uuid-1' };
+      },
+      async syncBuildVariables(_triggerUuid, variables) {
+        spy.buildVars.push(variables);
+      },
+      async syncRuntimeSecrets(workerName, runtimeMode, secrets, options) {
+        spy.runtimeSecretsCalls.push({ workerName, runtimeMode, secrets, options });
+      },
+      async attachCustomDomain(workerName, hostname) {
+        spy.attachedDomains.push({ workerName, hostname });
+        return { domainId: `dom-${hostname}`, hostname };
+      },
+      async ensureDeployHook(workerName, branch, hookName) {
+        spy.deployHooks.push({ workerName, branch, hookName });
+        return {
+          hookUuid: 'hook-uuid-1',
+          hookUrl: 'https://api.cloudflare.com/client/v4/workers/builds/deploy_hooks/hook-uuid-1',
+        };
+      },
+      async triggerBuild(triggerUuid, branch) {
+        spy.triggeredBuilds.push({ triggerUuid, branch });
+        if (spy.failOnTriggerBuildOnce) {
+          spy.failOnTriggerBuildOnce = false;
+          throw new Error(`Cloudflare build failed with ${SECRET_RAW_KEY} and ${SECRET_GH_TOKEN}`);
+        }
+        return { buildUuid: 'build-uuid-1' };
+      },
+    },
+  };
+  return spy;
+}
+
+function createFakeOrchestratorEnv(opts?: {
+  tenant?: Tenant;
+  provisioner?: SiteProvisionerPort | null;
+  sites?: SiteManifestItem[];
+}) {
+  const tenant = opts?.tenant ?? makeTenant();
+  let storedDeployment: TenantDeployment | null = null;
+  const createdApiKeys: Array<{ tenantId: string; name: string; scopes: string[]; id: string }> = [];
+  const revokedApiKeys: string[] = [];
+  const identityWebhooks: PublishWebhook[] = [];
+  const contentWebhooks: PublishWebhook[] = [];
+  const importedBlueprints: Array<{ auth?: string; template?: string }> = [];
+  const auditEvents: Array<{ event_name: string; properties?: Record<string, unknown> }> = [];
+  let keyCounter = 0;
+
+  const deps: SiteOrchestratorDeps = {
+    catalog: createFakeCatalog(opts?.sites),
+    provisioner: opts?.provisioner === undefined ? createProvisionerSpy().port : opts.provisioner,
+    defaultDomainBase: 'ikedadev.com',
+    publicApiUrl: 'https://api.ikedadev.com',
+    gitBranch: 'main',
+    githubToken: SECRET_GH_TOKEN,
+    identity: {
+      async getTenant() {
+        return tenant;
+      },
+      async getTenantDeployment() {
+        if (!storedDeployment) {
+          throw new UpstreamApiError('identity-api', 404, 'Not found');
+        }
+        return structuredClone(storedDeployment);
+      },
+      async upsertTenantDeployment(tenantId, cmd: UpsertTenantDeploymentCommand) {
+        const now = new Date().toISOString();
+        storedDeployment = {
+          id: storedDeployment?.id ?? 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+          tenant_id: tenantId,
+          deployment_mode: cmd.deployment_mode ?? 'DEDICATED_WORKER',
+          template_id: cmd.template_id,
+          site_tier: cmd.site_tier ?? 'template',
+          runtime_mode: cmd.runtime_mode ?? 'static-only',
+          worker_name: cmd.worker_name,
+          site_theme: cmd.site_theme ?? 'default',
+          default_domain: cmd.default_domain,
+          custom_domain: cmd.custom_domain ?? null,
+          custom_domain_status: cmd.custom_domain_status ?? 'NONE',
+          custom_hostname_id: cmd.custom_hostname_id ?? null,
+          custom_domain_verification: cmd.custom_domain_verification ?? null,
+          cloudflare_trigger_uuid: cmd.cloudflare_trigger_uuid ?? null,
+          provisioned_api_key_id: cmd.provisioned_api_key_id ?? null,
+          provisioning_status: cmd.provisioning_status ?? 'PENDING',
+          last_provisioned_at: cmd.last_provisioned_at ?? null,
+          last_error: cmd.last_error ?? null,
+          metadata: cmd.metadata ?? {},
+          created_at: storedDeployment?.created_at ?? now,
+          updated_at: now,
+          deleted_at: null,
+        };
+        return structuredClone(storedDeployment);
+      },
+      async patchTenantDeployment(_tenantId, cmd: PatchTenantDeploymentCommand) {
+        if (!storedDeployment) {
+          throw new UpstreamApiError('identity-api', 404, 'Not found');
+        }
+        storedDeployment = {
+          ...storedDeployment,
+          ...(cmd.deployment_mode !== undefined ? { deployment_mode: cmd.deployment_mode } : {}),
+          ...(cmd.runtime_mode !== undefined ? { runtime_mode: cmd.runtime_mode } : {}),
+          ...(cmd.site_theme !== undefined ? { site_theme: cmd.site_theme } : {}),
+          ...(cmd.custom_domain !== undefined ? { custom_domain: cmd.custom_domain } : {}),
+          ...(cmd.custom_domain_status !== undefined
+            ? { custom_domain_status: cmd.custom_domain_status }
+            : {}),
+          ...(cmd.custom_hostname_id !== undefined
+            ? { custom_hostname_id: cmd.custom_hostname_id }
+            : {}),
+          ...(cmd.custom_domain_verification !== undefined
+            ? { custom_domain_verification: cmd.custom_domain_verification }
+            : {}),
+          ...(cmd.cloudflare_trigger_uuid !== undefined
+            ? { cloudflare_trigger_uuid: cmd.cloudflare_trigger_uuid }
+            : {}),
+          ...(cmd.provisioned_api_key_id !== undefined
+            ? { provisioned_api_key_id: cmd.provisioned_api_key_id }
+            : {}),
+          ...(cmd.provisioning_status !== undefined
+            ? { provisioning_status: cmd.provisioning_status }
+            : {}),
+          ...(cmd.last_provisioned_at !== undefined
+            ? { last_provisioned_at: cmd.last_provisioned_at }
+            : {}),
+          ...(cmd.last_error !== undefined ? { last_error: cmd.last_error } : {}),
+          ...(cmd.metadata !== undefined ? { metadata: cmd.metadata } : {}),
+          updated_at: new Date().toISOString(),
+        };
+        return structuredClone(storedDeployment);
+      },
+      async createTenantApiKey(tenantId, cmd): Promise<CreatedApiKey> {
+        keyCounter += 1;
+        const id = `00000000-0000-4000-8000-00000000000${keyCounter}`;
+        createdApiKeys.push({ tenantId, name: cmd.name, scopes: cmd.scopes, id });
+        return {
+          key: {
+            id,
+            tenant_id: tenantId,
+            name: cmd.name,
+            key_prefix: 'ik_live_1234',
+            scopes: cmd.scopes,
+            is_active: true,
+            expires_at: null,
+            last_used_at: null,
+            created_at: new Date().toISOString(),
+            revoked_at: null,
+          },
+          raw_key: `${SECRET_RAW_KEY}_${keyCounter}`,
+        };
+      },
+      async listTenantApiKeys(): Promise<ApiKeySummary[]> {
+        return createdApiKeys.map((k) => ({
+          id: k.id,
+          tenant_id: k.tenantId,
+          name: k.name,
+          key_prefix: 'ik_live_1234',
+          scopes: k.scopes,
+          is_active: !revokedApiKeys.includes(k.id),
+          expires_at: null,
+          last_used_at: null,
+          created_at: new Date().toISOString(),
+          revoked_at: revokedApiKeys.includes(k.id) ? new Date().toISOString() : null,
+        }));
+      },
+      async revokeTenantApiKey(_tenantId, keyId) {
+        revokedApiKeys.push(keyId);
+      },
+      async listTenantWebhooks() {
+        return identityWebhooks;
+      },
+      async createTenantWebhook(tenantId, cmd) {
+        const hook: PublishWebhook = {
+          id: `id-hook-${identityWebhooks.length + 1}`,
+          tenant_id: tenantId,
+          name: cmd.name,
+          target_url: cmd.target_url,
+          events: cmd.events ?? [],
+          is_active: cmd.is_active ?? true,
+          trigger_mode: cmd.trigger_mode ?? 'DEBOUNCED',
+          cooldown_seconds: cmd.cooldown_seconds ?? 90,
+          pending_changes_count: 0,
+          pending_since: null,
+          last_triggered_at: null,
+          last_status_code: null,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          deleted_at: null,
+        };
+        identityWebhooks.push(hook);
+        return hook;
+      },
+    },
+    auth: {
+      async switchTenant(_authorization, targetTenantId) {
+        return {
+          kind: 'ok',
+          data: {
+            access_token: `ephemeral-switched-jwt-${targetTenantId}`,
+            token_type: 'Bearer',
+            expires_in: 300,
+            tenant_id: targetTenantId,
+            tenant_slug: tenant.slug,
+            tenant_name: tenant.name,
+          },
+        };
+      },
+    },
+    content: {
+      async listWebhooks() {
+        return contentWebhooks;
+      },
+      async createWebhook(payload) {
+        const hook: PublishWebhook = {
+          id: `content-hook-${contentWebhooks.length + 1}`,
+          tenant_id: tenant.id,
+          name: String(payload.name ?? 'Rebuild'),
+          target_url: String(payload.target_url ?? ''),
+          events: [],
+          is_active: true,
+          trigger_mode: 'DEBOUNCED',
+          cooldown_seconds: 60,
+          pending_changes_count: 0,
+          pending_since: null,
+          last_triggered_at: null,
+          last_status_code: null,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          deleted_at: null,
+        };
+        contentWebhooks.push(hook);
+        return hook;
+      },
+      async importSections(payload, ctx?: RequestContext) {
+        importedBlueprints.push({ auth: ctx?.authorization, template: payload.template });
+        return {
+          created: payload.sections.length,
+          updated: 0,
+          skipped: 0,
+          section_keys: payload.sections.map((s) => s.section_key),
+        };
+      },
+    },
+    telemetry: {
+      emitAuditEventAsync(input) {
+        auditEvents.push({ event_name: input.event_name, properties: input.properties });
+      },
+    },
+  };
+
+  return {
+    orchestrator: new SiteOrchestrator(deps),
+    getStoredDeployment: () => storedDeployment,
+    createdApiKeys,
+    revokedApiKeys,
+    identityWebhooks,
+    contentWebhooks,
+    importedBlueprints,
+    auditEvents,
+  };
+}
+
+function mountAppWithRole(orchestrator: SiteOrchestrator, roles: string[]) {
+  const app = new Hono<{ Variables: AuthVariables }>();
+  app.use('*', async (c, next) => {
+    c.set('authorization', 'Bearer platform-admin-jwt-token');
+    c.set('actorId', PLATFORM_ADMIN_ID);
+    c.set('tenantId', '99999999-9999-4999-8999-999999999999');
+    c.set('roles', roles);
+    c.set('authMethod', 'session');
+    await next();
+  });
+  app.route('/api/platform/tenants', platformTenantsRoutes);
+  app.route('/api/platform', createPlatformDeploymentsRoutes(orchestrator));
+  return app;
+}
+
+describe('Site Provisioning — RBAC & Controlled Errors', () => {
+  it('forbids tenant:admin and staff (tenant:member) with 403 on all provisioning routes', async () => {
+    const env = createFakeOrchestratorEnv();
+
+    for (const deniedRoles of [['tenant:admin'], ['tenant:member'], ['content:sections:publish']]) {
+      const app = mountAppWithRole(env.orchestrator, deniedRoles);
+
+      const endpoints: Array<[string, string, unknown?]> = [
+        ['GET', '/api/platform/site-catalog'],
+        ['GET', `/api/platform/tenants/${TENANT_A_ID}/deployment`],
+        ['POST', `/api/platform/tenants/${TENANT_A_ID}/deployment/provision`, { template_id: 'services-meadow' }],
+        ['POST', `/api/platform/tenants/${TENANT_A_ID}/deployment/sync`, {}],
+        ['PATCH', `/api/platform/tenants/${TENANT_A_ID}/deployment/domain`, { custom_domain: 'www.anami.cl' }],
+      ];
+
+      for (const [method, url, body] of endpoints) {
+        const res = await app.request(url, {
+          method,
+          ...(body !== undefined
+            ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+            : {}),
+        });
+        assert.equal(res.status, 403, `Expected 403 for ${deniedRoles.join(',')} on ${method} ${url}`);
+      }
+    }
+  });
+
+  it('returns controlled 503 PROVISIONING_NOT_CONFIGURED when Cloudflare credentials are absent', async () => {
+    const env = createFakeOrchestratorEnv({ provisioner: null });
+    const app = mountAppWithRole(env.orchestrator, ['platform:admin']);
+
+    const res = await app.request(`/api/platform/tenants/${TENANT_A_ID}/deployment/provision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ template_id: 'services-meadow' }),
+    });
+    assert.equal(res.status, 503);
+    const json = (await res.json()) as { code: string };
+    assert.equal(json.code, 'PROVISIONING_NOT_CONFIGURED');
+  });
+
+  it('rejects SUSPENDED tenant early with 409 TENANT_NOT_ACTIVE before touching Cloudflare', async () => {
+    const spy = createProvisionerSpy();
+    const env = createFakeOrchestratorEnv({
+      tenant: makeTenant({ status: 'SUSPENDED' }),
+      provisioner: spy.port,
+    });
+    const app = mountAppWithRole(env.orchestrator, ['platform:admin']);
+
+    const res = await app.request(`/api/platform/tenants/${TENANT_A_ID}/deployment/provision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ template_id: 'services-meadow' }),
+    });
+    assert.equal(res.status, 409);
+    const json = (await res.json()) as { code: string };
+    assert.equal(json.code, 'TENANT_NOT_ACTIVE');
+    assert.equal(spy.ensuredWorkers.length, 0);
+  });
+});
+
+describe('Site Provisioning — Watch Paths, Runtime Secrets & Anti-Hijack', () => {
+  it('buildSafeWatchPaths never includes pnpm-lock.yaml and always excludes it', () => {
+    const paths = buildSafeWatchPaths('sites/services-meadow');
+    assert.deepEqual(paths.pathIncludes, [
+      'sites/services-meadow/**',
+      'packages/**',
+      'pnpm-workspace.yaml',
+    ]);
+    assert.equal(
+      paths.pathIncludes.some((p) => p.includes('pnpm-lock.yaml')),
+      false,
+    );
+    assert.ok(paths.pathExcludes.includes('pnpm-lock.yaml'));
+  });
+
+  it('CloudflareWorkersProvisioner never injects runtime secrets on static-only and never sends override_existing_origin', async () => {
+    const calls: Array<{ method: string; url: string; body?: Record<string, unknown> }> = [];
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      let body: Record<string, unknown> | undefined;
+      if (typeof init?.body === 'string') {
+        body = JSON.parse(init.body) as Record<string, unknown>;
+      }
+      calls.push({ method, url, body });
+
+      if (url.includes('/workers/domains')) {
+        return new Response(JSON.stringify({ success: true, result: { id: 'dom-1', hostname: 'anami.ikedadev.com' } }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ success: true, result: { trigger_uuid: 't-1' } }), {
+        status: 200,
+      });
+    }) as typeof fetch;
+
+    const cf = new CloudflareWorkersProvisioner({
+      apiToken: SECRET_CF_TOKEN,
+      accountId: 'acc-1',
+      zoneId: 'zone-1',
+      repoConnectionUuid: 'repo-1',
+      buildTokenUuid: 'bt-1',
+    });
+
+    // static-only must perform ZERO secret PUT calls
+    await cf.syncRuntimeSecrets('anami-studio', 'static-only', {
+      IKEDA_API_KEY: SECRET_RAW_KEY,
+      IKEDA_API_URL: 'https://api.ikedadev.com',
+    });
+    assert.equal(calls.length, 0);
+
+    // hybrid-worker must PUT both secrets
+    await cf.syncRuntimeSecrets('anami-studio', 'hybrid-worker', {
+      IKEDA_API_KEY: SECRET_RAW_KEY,
+      IKEDA_API_URL: 'https://api.ikedadev.com',
+    });
+    assert.equal(calls.length, 2);
+    assert.ok(calls.every((c) => c.method === 'PUT' && c.url.endsWith('/workers/scripts/anami-studio/secrets')));
+
+    // attachCustomDomain must NEVER pass override_existing_origin
+    await cf.attachCustomDomain('anami-studio', 'anami-studio.ikedadev.com');
+    const domainCall = calls.find((c) => c.url.includes('/workers/domains'));
+    assert.ok(domainCall);
+    assert.equal('override_existing_origin' in (domainCall.body ?? {}), false);
+
+    // upsertBuildTrigger must exclude pnpm-lock.yaml
+    await cf.upsertBuildTrigger({
+      scriptTag: 'tag-1',
+      workerName: 'anami-studio',
+      triggerName: 'kropy-anami-studio-prod',
+      branch: 'main',
+      rootDirectory: '/',
+      buildCommand: 'pnpm build',
+      deployCommand: 'npx wrangler deploy --name anami-studio',
+      packagePath: 'sites/services-meadow',
+    });
+    const triggerPost = calls.find((c) => c.method === 'POST' && c.url.endsWith('/builds/triggers'));
+    assert.ok(triggerPost);
+    assert.equal(
+      (triggerPost.body?.path_includes as string[]).includes('pnpm-lock.yaml'),
+      false,
+    );
+    assert.deepEqual(triggerPost.body?.path_excludes, ['pnpm-lock.yaml']);
+  });
+
+  it('CloudflareWorkersProvisioner sanitizes API token from error responses', async () => {
+    globalThis.fetch = (async () => {
+      return new Response(
+        JSON.stringify({
+          success: false,
+          errors: [{ code: 9999, message: `Bad auth for ${SECRET_CF_TOKEN}` }],
+        }),
+        { status: 500 },
+      );
+    }) as typeof fetch;
+
+    const cf = new CloudflareWorkersProvisioner({
+      apiToken: SECRET_CF_TOKEN,
+      accountId: 'acc-1',
+      zoneId: 'zone-1',
+      repoConnectionUuid: 'repo-1',
+      buildTokenUuid: 'bt-1',
+    });
+
+    await assert.rejects(
+      () => cf.triggerBuild('trig-1'),
+      (err: unknown) => {
+        assert.ok(err instanceof ProvisioningError);
+        assert.equal(err.message.includes(SECRET_CF_TOKEN), false);
+        assert.ok(err.message.includes('[REDACTED]'));
+        return true;
+      },
+    );
+  });
+});
+
+describe('Site Provisioning — Orchestration, Idempotency & Secret Isolation', () => {
+  it('derives strictly read-only M2M scopes matching active modules (never admin or write)', () => {
+    const scopes = deriveReadOnlySiteScopes(makeTenant());
+    assert.deepEqual(scopes.sort(), [
+      'catalog:read',
+      'content:blog:read',
+      'content:sections:read',
+      'events:read',
+      'media:read',
+    ]);
+    for (const scope of scopes) {
+      assert.ok(scope.endsWith(':read'), `Unexpected non-read scope: ${scope}`);
+      assert.notEqual(scope, 'platform:admin');
+      assert.notEqual(scope, 'tenant:admin');
+      assert.notEqual(scope, '*');
+    }
+  });
+
+  it('provisions static-only site, uses ephemeral switch-tenant JWT for content-api, and never leaks secrets', async () => {
+    const spy = createProvisionerSpy();
+    const env = createFakeOrchestratorEnv({
+      tenant: makeTenant({
+        config: {
+          features: {
+            site_sections: true,
+            blog: true,
+            catalog: true,
+            bookings: false, // keeps services-meadow in static-only mode
+          },
+        },
+      }),
+      provisioner: spy.port,
+    });
+    const app = mountAppWithRole(env.orchestrator, ['platform:admin']);
+
+    const res = await app.request(`/api/platform/tenants/${TENANT_A_ID}/deployment/provision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ template_id: 'services-meadow' }),
+    });
+    assert.equal(res.status, 201);
+    const rawBody = await res.text();
+    assert.equal(rawBody.includes(SECRET_RAW_KEY), false, 'API key plaintext must NEVER be returned');
+    assert.equal(rawBody.includes(SECRET_GH_TOKEN), false, 'GitHub token must NEVER be returned');
+
+    const json = JSON.parse(rawBody) as { success: boolean; data: TenantDeployment };
+    assert.equal(json.data.provisioning_status, 'ACTIVE');
+    assert.equal(json.data.runtime_mode, 'static-only');
+    assert.equal(json.data.default_domain, 'anami-studio.ikedadev.com');
+
+    // Runtime secrets call must see static-only
+    assert.equal(spy.runtimeSecretsCalls.length, 1);
+    assert.equal(spy.runtimeSecretsCalls[0]?.runtimeMode, 'static-only');
+
+    // Content blueprint imported using ephemeral switched-tenant JWT (not caller's home JWT)
+    assert.equal(env.importedBlueprints.length, 1);
+    assert.equal(
+      env.importedBlueprints[0]?.auth,
+      `Bearer ephemeral-switched-jwt-${TENANT_A_ID}`,
+    );
+
+    // Webhooks registered in both identity-api and content-api
+    assert.equal(env.identityWebhooks.length, 1);
+    assert.equal(env.contentWebhooks.length, 1);
+    assert.ok(env.auditEvents.some((e) => e.event_name === 'platform.tenant_deployment.provisioned'));
+  });
+
+  it('recovers idempotently after partial failure without duplicating webhooks or blueprint imports and redacts last_error', async () => {
+    const spy = createProvisionerSpy();
+    spy.failOnTriggerBuildOnce = true;
+
+    const env = createFakeOrchestratorEnv({ provisioner: spy.port });
+    const app = mountAppWithRole(env.orchestrator, ['platform:admin']);
+
+    // Attempt 1: fails at final triggerBuild step
+    const failRes = await app.request(`/api/platform/tenants/${TENANT_A_ID}/deployment/provision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ template_id: 'anami-masoterapia' }),
+    });
+    assert.equal(failRes.status, 502);
+    const failBody = await failRes.text();
+    assert.equal(failBody.includes(SECRET_RAW_KEY), false);
+    assert.equal(failBody.includes(SECRET_GH_TOKEN), false);
+
+    const failedState = env.getStoredDeployment();
+    assert.equal(failedState?.provisioning_status, 'FAILED');
+    assert.equal(failedState?.last_error?.includes(SECRET_RAW_KEY), false);
+    assert.equal(failedState?.last_error?.includes(SECRET_GH_TOKEN), false);
+    assert.equal(env.importedBlueprints.length, 1);
+
+    // Attempt 2: retry succeeds idempotently
+    const okRes = await app.request(`/api/platform/tenants/${TENANT_A_ID}/deployment/provision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ template_id: 'anami-masoterapia' }),
+    });
+    assert.equal(okRes.status, 201);
+    const okJson = (await okRes.json()) as { data: TenantDeployment };
+    assert.equal(okJson.data.provisioning_status, 'ACTIVE');
+    assert.equal(okJson.data.runtime_mode, 'hybrid-worker');
+    assert.equal(okJson.data.last_error, null);
+
+    // No duplicate webhooks, no duplicate blueprint import, superseded key revoked
+    assert.equal(env.identityWebhooks.length, 1);
+    assert.equal(env.contentWebhooks.length, 1);
+    assert.equal(env.importedBlueprints.length, 1);
+    assert.equal(env.revokedApiKeys.length, 1);
+  });
+
+  it('supports PATCH /domain to set PENDING_DNS with CNAME metadata and clear back to NONE', async () => {
+    const spy = createProvisionerSpy();
+    const env = createFakeOrchestratorEnv({ provisioner: spy.port });
+    const app = mountAppWithRole(env.orchestrator, ['platform:admin']);
+
+    await app.request(`/api/platform/tenants/${TENANT_A_ID}/deployment/provision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ template_id: 'services-meadow' }),
+    });
+
+    const setRes = await app.request(`/api/platform/tenants/${TENANT_A_ID}/deployment/domain`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ custom_domain: 'www.anami-masoterapia.cl' }),
+    });
+    assert.equal(setRes.status, 200);
+    const setJson = (await setRes.json()) as { data: TenantDeployment };
+    assert.equal(setJson.data.custom_domain, 'www.anami-masoterapia.cl');
+    assert.equal(setJson.data.custom_domain_status, 'PENDING_DNS');
+
+    const clearRes = await app.request(`/api/platform/tenants/${TENANT_A_ID}/deployment/domain`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ custom_domain: null }),
+    });
+    assert.equal(clearRes.status, 200);
+    const clearJson = (await clearRes.json()) as { data: TenantDeployment };
+    assert.equal(clearJson.data.custom_domain, null);
+    assert.equal(clearJson.data.custom_domain_status, 'NONE');
+  });
+});
+
+describe('FileOrGitHubCatalogClient — Local Reads, Zod Validation & SSRF Allowlist', () => {
+  it('reads and caches catalog.manifest.json and blueprint from local directory', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kropy-catalog-test-'));
+    try {
+      await writeFile(
+        path.join(tmpDir, 'catalog.manifest.json'),
+        JSON.stringify({ schema_version: 1, sites: [STATIC_SITE_MANIFEST] }),
+        'utf8',
+      );
+      await writeFile(
+        path.join(tmpDir, 'services-meadow.blueprint.json'),
+        JSON.stringify(SAMPLE_BLUEPRINT),
+        'utf8',
+      );
+
+      const client = new FileOrGitHubCatalogClient({ source: tmpDir, cacheTtlMs: 30_000 });
+      const catalog = await client.listCatalog();
+      assert.equal(catalog.sites.length, 1);
+      assert.equal(catalog.sites[0]?.id, 'services-meadow');
+
+      const site = await client.getSiteById('services-meadow');
+      assert.ok(site);
+      const bp = await client.getBlueprint(site);
+      assert.equal(bp?.sections.length, 1);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects non-allowlisted remote catalog hosts (anti-SSRF)', async () => {
+    const client = new FileOrGitHubCatalogClient({
+      source: 'https://evil.internal.example/blueprints',
+    });
+    await assert.rejects(
+      () => client.listCatalog(),
+      (err: unknown) => err instanceof ProvisioningError && err.code === 'INVALID_CATALOG_SOURCE',
+    );
+  });
+});

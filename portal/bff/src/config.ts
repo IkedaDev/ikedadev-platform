@@ -83,6 +83,42 @@ export const envSchema = z
       (val) => (typeof val === 'string' && val.trim() === '' ? undefined : val),
       z.string().url().optional(),
     ),
+
+    // Site Provisioning Orchestrator (optional; missing Cloudflare creds yield controlled 503)
+    KROPY_CATALOG_SOURCE: z.preprocess(
+      (val) => (typeof val === 'string' && val.trim() === '' ? undefined : val),
+      z.string().min(1).optional(),
+    ),
+    KROPY_TENANTS_GITHUB_TOKEN: z.preprocess(
+      (val) => (typeof val === 'string' && val.trim() === '' ? undefined : val),
+      z.string().min(1).optional(),
+    ),
+    CLOUDFLARE_API_TOKEN: z.preprocess(
+      (val) => (typeof val === 'string' && val.trim() === '' ? undefined : val),
+      z.string().min(1).optional(),
+    ),
+    CLOUDFLARE_ACCOUNT_ID: z.preprocess(
+      (val) => (typeof val === 'string' && val.trim() === '' ? undefined : val),
+      z.string().min(1).optional(),
+    ),
+    CLOUDFLARE_ZONE_ID: z.preprocess(
+      (val) => (typeof val === 'string' && val.trim() === '' ? undefined : val),
+      z.string().min(1).optional(),
+    ),
+    CLOUDFLARE_REPO_CONNECTION_UUID: z.preprocess(
+      (val) => (typeof val === 'string' && val.trim() === '' ? undefined : val),
+      z.string().min(1).optional(),
+    ),
+    CLOUDFLARE_BUILD_TOKEN_UUID: z.preprocess(
+      (val) => (typeof val === 'string' && val.trim() === '' ? undefined : val),
+      z.string().min(1).optional(),
+    ),
+    CLOUDFLARE_DEFAULT_DOMAIN_BASE: z.string().trim().min(3).default('ikedadev.com'),
+    CLOUDFLARE_GIT_BRANCH: z.string().trim().min(1).default('main'),
+    IKEDA_PUBLIC_API_URL: z.preprocess(
+      (val) => (typeof val === 'string' && val.trim() === '' ? undefined : val),
+      z.string().url().optional(),
+    ),
   })
   .superRefine((data, ctx) => {
     const rawOrigins = data.CORS_ORIGIN.split(',')
