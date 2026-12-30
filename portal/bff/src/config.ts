@@ -114,6 +114,18 @@ export const envSchema = z
       z.string().min(1).optional(),
     ),
     CLOUDFLARE_DEFAULT_DOMAIN_BASE: z.string().trim().min(3).default('ikedadev.com'),
+    CLOUDFLARE_DOMAIN_SUFFIX: z
+      .preprocess(
+        (val) => (typeof val === 'string' ? val.trim().toLowerCase() : ''),
+        z
+          .string()
+          .max(20)
+          .regex(
+            /^$|^-[a-z0-9](?:[a-z0-9-]{0,18}[a-z0-9])?$/,
+            'CLOUDFLARE_DOMAIN_SUFFIX must be empty or a hyphen-prefixed DNS suffix like "-qa"',
+          ),
+      )
+      .default(''),
     CLOUDFLARE_GIT_BRANCH: z.string().trim().min(1).default('main'),
     IKEDA_PUBLIC_API_URL: z.preprocess(
       (val) => (typeof val === 'string' && val.trim() === '' ? undefined : val),

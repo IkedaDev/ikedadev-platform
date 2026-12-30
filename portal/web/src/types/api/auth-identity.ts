@@ -339,6 +339,10 @@ export interface SiteCatalogManifest {
   schema_version: 1;
   generated_at?: string;
   sites: SiteManifestItem[];
+  provisioning_config?: {
+    default_domain_base: string;
+    domain_suffix: string;
+  };
 }
 
 export interface TenantDeployment {
@@ -369,9 +373,16 @@ export interface TenantDeployment {
 export interface ProvisionSitePayload {
   template_id: string;
   worker_name?: string;
+  subdomain?: string;
   site_theme?: string;
   custom_domain?: string | null;
   deployment_mode?: DeploymentMode;
+}
+
+export interface ProvisionSiteResponse {
+  deployment: TenantDeployment;
+  warnings: string[];
+  skipped_modules: string[];
 }
 
 export interface SyncSitePayload {

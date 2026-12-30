@@ -21,6 +21,7 @@ import type {
   PlatformTenant,
   PlatformTenantsResponse,
   ProvisionSitePayload,
+  ProvisionSiteResponse,
   PublishWebhook,
   SendEmailPayload,
   SiteCatalogManifest,
@@ -158,23 +159,54 @@ export const platformApi = {
     return res.data;
   },
 
-  provisionPlatformTenantSite: async (tenantId: string, payload: ProvisionSitePayload) => {
-    const res = await request<{ success: boolean; data: TenantDeployment }>(
+  provisionPlatformTenantSite: async (
+    tenantId: string,
+    payload: ProvisionSitePayload,
+  ): Promise<ProvisionSiteResponse> => {
+    const res = await request<{
+      success: boolean;
+      data: TenantDeployment;
+      warnings?: string[];
+      skipped_modules?: string[];
+    }>(
       'POST',
       `/api/platform/tenants/${encodeURIComponent(tenantId)}/deployment/provision`,
       { body: payload, silent: true },
     );
-    return res.data;
+    return {
+      deployment: res.data,
+      warnings: res.warnings ?? [],
+      skipped_modules: res.skipped_modules ?? [],
+    };
   },
 
-  syncPlatformTenantSite: async (tenantId: string, payload?: SyncSitePayload) => {
-    const res = await request<{ success: boolean; data: TenantDeployment }>(
+  syncPlatformTenantSite: async (
+    tenantId: string,
+    payload?: SyncSitePayload,
+  ): Promise<ProvisionSiteResponse> => {
+    const res = await request<{
+      success: boolean;
+      data: TenantDeployment;
+      warnings?: string[];
+      skipped_modules?: string[];
+    }>(
       'POST',
       `/api/platform/tenants/${encodeURIComponent(tenantId)}/deployment/sync`,
       { body: payload ?? {}, silent: true },
     );
-    return res.data;
+    return {
+      deployment: res.data,
+      warnings: res.warnings ?? [],
+      skipped_modules: res.skipped_modules ?? [],
+    };
   },
+
+  deletePlatformTenantDeployment: (tenantId: string) =>
+    request<{ success: boolean; message?: string }>(
+      'DELETE',
+      `/api/platform/tenants/${encodeURIComponent(tenantId)}/deployment`,
+      { silent: true },
+    ),
 
   updatePlatformTenantCustomDomain: async (
     tenantId: string,

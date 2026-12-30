@@ -156,7 +156,7 @@ mod tests {
     use crate::domain::models::{
         validate_domain_hostname, validate_site_theme, validate_template_id, validate_worker_name,
         CustomDomainStatus, DeploymentMode, ProvisioningStatus, RuntimeMode, SiteTier,
-        RESERVED_SUBDOMAINS,
+        RESERVED_SUBDOMAINS, RESERVED_SUBDOMAIN_PREFIXES,
     };
     use crate::domain::repositories::{
         PatchTenantDeploymentData, TenantDeploymentRepository, UpsertTenantDeploymentData,
@@ -402,6 +402,28 @@ mod tests {
                 "Expected reserved worker_name '{reserved}' to be rejected"
             );
         }
+
+        for prefix in RESERVED_SUBDOMAIN_PREFIXES {
+            let candidate = format!("{prefix}tenant-demo");
+            let err = validate_worker_name(&candidate).unwrap_err();
+            assert!(
+                matches!(err, AppError::BadRequest(_)),
+                "Expected reserved-prefix worker_name '{candidate}' to be rejected"
+            );
+        }
+
+        assert!(matches!(
+            validate_worker_name("kropy-platform"),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            validate_domain_hostname("kropy-platform.ikedadev.com", "default_domain", true),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            validate_domain_hostname("platform-demo.ikedadev.com", "default_domain", true),
+            Err(AppError::BadRequest(_))
+        ));
 
         for invalid in [
             "",

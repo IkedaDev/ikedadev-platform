@@ -11,6 +11,7 @@ import {
   buildSafeWatchPaths,
   CloudflareWorkersProvisioner,
   type BuildEnvVarEntry,
+  type DeprovisionWorkerParams,
   type SiteProvisionerPort,
   type SyncRuntimeSecretsOptions,
   type UpsertBuildTriggerParams,
@@ -22,6 +23,8 @@ import {
 } from './provisioning/siteOrchestrator.js';
 import {
   ProvisioningError,
+  suggestSafeSubdomain,
+  validateWorkerName,
   type PatchTenantDeploymentCommand,
   type RuntimeMode,
   type SiteBlueprint,
@@ -32,7 +35,14 @@ import {
 } from './provisioning/types.js';
 import { createPlatformDeploymentsRoutes } from './routes/platformDeployments.js';
 import { platformTenantsRoutes } from './routes/platformTenants/index.js';
-import type { ApiKeySummary, CreatedApiKey, PublishWebhook, Tenant } from './types/platform.js';
+import type {
+  ApiKeySummary,
+  CatalogWebhook,
+  CreatedApiKey,
+  OfferWebhook,
+  PublishWebhook,
+  Tenant,
+} from './types/platform.js';
 
 const TENANT_A_ID = '11111111-1111-4111-8111-111111111111';
 const PLATFORM_ADMIN_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -137,6 +147,7 @@ interface ProvisionerSpy {
   attachedDomains: Array<{ workerName: string; hostname: string }>;
   deployHooks: Array<{ workerName: string; branch: string; hookName: string }>;
   triggeredBuilds: Array<{ triggerUuid: string; branch?: string }>;
+  deprovisionedWorkers: DeprovisionWorkerParams[];
   failOnTriggerBuildOnce: boolean;
 }
 
@@ -149,6 +160,7 @@ function createProvisionerSpy(): ProvisionerSpy {
     attachedDomains: [],
     deployHooks: [],
     triggeredBuilds: [],
+    deprovisionedWorkers: [],
     failOnTriggerBuildOnce: false,
     port: {
       async ensureWorker(workerName) {
@@ -184,6 +196,9 @@ function createProvisionerSpy(): ProvisionerSpy {
         }
         return { buildUuid: 'build-uuid-1' };
       },
+      async deprovisionWorker(params) {
+        spy.deprovisionedWorkers.push(params);
+      },
     },
   };
   return spy;
@@ -193,13 +208,16 @@ function createFakeOrchestratorEnv(opts?: {
   tenant?: Tenant;
   provisioner?: SiteProvisionerPort | null;
   sites?: SiteManifestItem[];
+  domainSuffix?: string;
 }) {
-  const tenant = opts?.tenant ?? makeTenant();
+  let tenant = opts?.tenant ?? makeTenant();
   let storedDeployment: TenantDeployment | null = null;
   const createdApiKeys: Array<{ tenantId: string; name: string; scopes: string[]; id: string }> = [];
   const revokedApiKeys: string[] = [];
   const identityWebhooks: PublishWebhook[] = [];
   const contentWebhooks: PublishWebhook[] = [];
+  const catalogWebhooks: CatalogWebhook[] = [];
+  const offerWebhooks: OfferWebhook[] = [];
   const importedBlueprints: Array<{ auth?: string; template?: string }> = [];
   const auditEvents: Array<{ event_name: string; properties?: Record<string, unknown> }> = [];
   let keyCounter = 0;
@@ -208,6 +226,7 @@ function createFakeOrchestratorEnv(opts?: {
     catalog: createFakeCatalog(opts?.sites),
     provisioner: opts?.provisioner === undefined ? createProvisionerSpy().port : opts.provisioner,
     defaultDomainBase: 'ikedadev.com',
+    domainSuffix: opts?.domainSuffix ?? '',
     publicApiUrl: 'https://api.ikedadev.com',
     gitBranch: 'main',
     githubToken: SECRET_GH_TOKEN,
@@ -286,6 +305,12 @@ function createFakeOrchestratorEnv(opts?: {
         };
         return structuredClone(storedDeployment);
       },
+      async deleteTenantDeployment() {
+        if (!storedDeployment) {
+          throw new UpstreamApiError('identity-api', 404, 'Not found');
+        }
+        storedDeployment = null;
+      },
       async createTenantApiKey(tenantId, cmd): Promise<CreatedApiKey> {
         keyCounter += 1;
         const id = `00000000-0000-4000-8000-00000000000${keyCounter}`;
@@ -324,7 +349,7 @@ function createFakeOrchestratorEnv(opts?: {
         revokedApiKeys.push(keyId);
       },
       async listTenantWebhooks() {
-        return identityWebhooks;
+        return [...identityWebhooks];
       },
       async createTenantWebhook(tenantId, cmd) {
         const hook: PublishWebhook = {
@@ -347,6 +372,10 @@ function createFakeOrchestratorEnv(opts?: {
         identityWebhooks.push(hook);
         return hook;
       },
+      async deleteTenantWebhook(_tenantId, webhookId) {
+        const idx = identityWebhooks.findIndex((h) => h.id === webhookId);
+        if (idx >= 0) identityWebhooks.splice(idx, 1);
+      },
     },
     auth: {
       async switchTenant(_authorization, targetTenantId) {
@@ -365,7 +394,7 @@ function createFakeOrchestratorEnv(opts?: {
     },
     content: {
       async listWebhooks() {
-        return contentWebhooks;
+        return [...contentWebhooks];
       },
       async createWebhook(payload) {
         const hook: PublishWebhook = {
@@ -388,6 +417,10 @@ function createFakeOrchestratorEnv(opts?: {
         contentWebhooks.push(hook);
         return hook;
       },
+      async deleteWebhook(id) {
+        const idx = contentWebhooks.findIndex((h) => h.id === id);
+        if (idx >= 0) contentWebhooks.splice(idx, 1);
+      },
       async importSections(payload, ctx?: RequestContext) {
         importedBlueprints.push({ auth: ctx?.authorization, template: payload.template });
         return {
@@ -396,6 +429,66 @@ function createFakeOrchestratorEnv(opts?: {
           skipped: 0,
           section_keys: payload.sections.map((s) => s.section_key),
         };
+      },
+    },
+    catalogApi: {
+      async listWebhooks() {
+        return [...catalogWebhooks];
+      },
+      async createWebhook(payload) {
+        const hook: CatalogWebhook = {
+          id: `catalog-hook-${catalogWebhooks.length + 1}`,
+          tenant_id: tenant.id,
+          name: String(payload.name ?? 'Catalog Rebuild'),
+          target_url: String(payload.target_url ?? ''),
+          events: [],
+          is_active: true,
+          trigger_mode: 'DEBOUNCED',
+          cooldown_seconds: 60,
+          pending_changes_count: 0,
+          pending_since: null,
+          last_triggered_at: null,
+          last_status_code: null,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          deleted_at: null,
+        };
+        catalogWebhooks.push(hook);
+        return hook;
+      },
+      async deleteWebhook(id) {
+        const idx = catalogWebhooks.findIndex((h) => h.id === id);
+        if (idx >= 0) catalogWebhooks.splice(idx, 1);
+      },
+    },
+    offersApi: {
+      async listWebhooks() {
+        return [...offerWebhooks];
+      },
+      async createWebhook(payload) {
+        const hook: OfferWebhook = {
+          id: `offer-hook-${offerWebhooks.length + 1}`,
+          tenant_id: tenant.id,
+          name: String(payload.name ?? 'Offers Rebuild'),
+          target_url: String(payload.target_url ?? ''),
+          events: [],
+          is_active: true,
+          trigger_mode: 'DEBOUNCED',
+          cooldown_seconds: 60,
+          pending_changes_count: 0,
+          pending_since: null,
+          last_triggered_at: null,
+          last_status_code: null,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          deleted_at: null,
+        };
+        offerWebhooks.push(hook);
+        return hook;
+      },
+      async deleteWebhook(id) {
+        const idx = offerWebhooks.findIndex((h) => h.id === id);
+        if (idx >= 0) offerWebhooks.splice(idx, 1);
       },
     },
     telemetry: {
@@ -407,11 +500,19 @@ function createFakeOrchestratorEnv(opts?: {
 
   return {
     orchestrator: new SiteOrchestrator(deps),
+    setTenant: (next: Tenant) => {
+      tenant = next;
+    },
+    setStoredDeployment: (next: TenantDeployment | null) => {
+      storedDeployment = next;
+    },
     getStoredDeployment: () => storedDeployment,
     createdApiKeys,
     revokedApiKeys,
     identityWebhooks,
     contentWebhooks,
+    catalogWebhooks,
+    offerWebhooks,
     importedBlueprints,
     auditEvents,
   };
@@ -445,6 +546,7 @@ describe('Site Provisioning — RBAC & Controlled Errors', () => {
         ['POST', `/api/platform/tenants/${TENANT_A_ID}/deployment/provision`, { template_id: 'services-meadow' }],
         ['POST', `/api/platform/tenants/${TENANT_A_ID}/deployment/sync`, {}],
         ['PATCH', `/api/platform/tenants/${TENANT_A_ID}/deployment/domain`, { custom_domain: 'www.anami.cl' }],
+        ['DELETE', `/api/platform/tenants/${TENANT_A_ID}/deployment`],
       ];
 
       for (const [method, url, body] of endpoints) {
@@ -578,6 +680,125 @@ describe('Site Provisioning — Watch Paths, Runtime Secrets & Anti-Hijack', () 
     assert.deepEqual(triggerPost.body?.path_excludes, ['pnpm-lock.yaml']);
   });
 
+  it('CloudflareWorkersProvisioner sends exact Cloudflare OpenAPI payloads and maps 4xx to 422 (never 502)', async () => {
+    const calls: Array<{ method: string; url: string; body?: Record<string, unknown> }> = [];
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      let body: Record<string, unknown> | undefined;
+      if (typeof init?.body === 'string') {
+        body = JSON.parse(init.body) as Record<string, unknown>;
+      }
+      calls.push({ method, url, body });
+
+      if (method === 'GET' && url.endsWith('/workers/scripts')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            result: [{ id: 'anami-studio', tag: 'acc557fd95e548509bdc635dde7e420c' }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (method === 'GET' && url.endsWith('/deploy_hooks')) {
+        return new Response(JSON.stringify({ success: true, result: [] }), { status: 200 });
+      }
+      if (method === 'POST' && url.endsWith('/deploy_hooks')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            result: { deploy_hook_uuid: 'dh-uuid-1', deploy_hook_name: body?.deploy_hook_name },
+          }),
+          { status: 200 },
+        );
+      }
+      if (method === 'PATCH' && url.includes('/builds/triggers/trig-existing')) {
+        return new Response(
+          JSON.stringify({ success: true, result: { trigger_uuid: 'trig-existing' } }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          success: false,
+          errors: [{ code: 10001, message: `Invalid request body for ${SECRET_CF_TOKEN}` }],
+        }),
+        { status: 400 },
+      );
+    }) as typeof fetch;
+
+    const cf = new CloudflareWorkersProvisioner({
+      apiToken: SECRET_CF_TOKEN,
+      accountId: 'acc-1',
+      zoneId: 'zone-1',
+      repoConnectionUuid: 'repo-1',
+      buildTokenUuid: 'bt-1',
+    });
+
+    // ensureWorker reads real 32-hex tag from GET /workers/scripts
+    const worker = await cf.ensureWorker('anami-studio');
+    assert.equal(worker.scriptTag, 'acc557fd95e548509bdc635dde7e420c');
+
+    // PATCH /builds/triggers/{uuid} must OMIT immutable fields external_script_id & repo_connection_uuid
+    await cf.upsertBuildTrigger({
+      scriptTag: worker.scriptTag,
+      workerName: 'anami-studio',
+      existingTriggerUuid: 'trig-existing',
+      triggerName: 'kropy-anami-studio-prod',
+      branch: 'main',
+      rootDirectory: '/',
+      buildCommand: 'pnpm build',
+      deployCommand: 'npx wrangler deploy --name anami-studio',
+      packagePath: 'apps/anami-masoterapia',
+    });
+    const patchCall = calls.find((c) => c.method === 'PATCH' && c.url.endsWith('/builds/triggers/trig-existing'));
+    assert.ok(patchCall);
+    assert.equal('external_script_id' in (patchCall.body ?? {}), false);
+    assert.equal('repo_connection_uuid' in (patchCall.body ?? {}), false);
+
+    // POST /deploy_hooks must send `deploy_hook_name` (NOT `name`) and `branch`
+    const hook = await cf.ensureDeployHook('anami-studio', 'main', 'ikeda-rebuild-anami-studio');
+    assert.equal(hook.hookUuid, 'dh-uuid-1');
+    const hookPost = calls.find((c) => c.method === 'POST' && c.url.endsWith('/deploy_hooks'));
+    assert.ok(hookPost);
+    assert.equal(hookPost.body?.deploy_hook_name, 'ikeda-rebuild-anami-studio');
+    assert.equal(hookPost.body?.branch, 'main');
+    assert.equal('name' in (hookPost.body ?? {}), false);
+
+    // Cloudflare 400 must map to 422 CLOUDFLARE_BAD_REQUEST (never 502) with step & sanitized code/message
+    await assert.rejects(
+      () => cf.triggerBuild('trig-bad'),
+      (err: unknown) => {
+        assert.ok(err instanceof ProvisioningError);
+        assert.equal(err.status, 422);
+        assert.equal(err.code, 'CLOUDFLARE_BAD_REQUEST');
+        assert.ok(err.message.includes('[triggerBuild]'));
+        assert.ok(err.message.includes('[10001]'));
+        assert.equal(err.message.includes(SECRET_CF_TOKEN), false);
+        return true;
+      },
+    );
+  });
+
+  it('deriveReadOnlySiteScopes treats offers as opt-in (false when omitted) matching ikeda-core', () => {
+    const scopes = deriveReadOnlySiteScopes(
+      makeTenant({
+        config: {
+          features: {
+            site_sections: true,
+            blog: true,
+            catalog: true,
+            // offers omitted intentionally (defaults to false in ikeda-core)
+          },
+        },
+      }),
+    );
+    assert.equal(scopes.includes('offers:read'), false);
+    assert.ok(scopes.includes('content:sections:read'));
+    assert.ok(scopes.includes('content:blog:read'));
+    assert.ok(scopes.includes('catalog:read'));
+  });
+
   it('CloudflareWorkersProvisioner sanitizes API token from error responses', async () => {
     globalThis.fetch = (async () => {
       return new Response(
@@ -689,7 +910,7 @@ describe('Site Provisioning — Orchestration, Idempotency & Secret Isolation', 
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ template_id: 'anami-masoterapia' }),
     });
-    assert.equal(failRes.status, 502);
+    assert.equal(failRes.status, 503);
     const failBody = await failRes.text();
     assert.equal(failBody.includes(SECRET_RAW_KEY), false);
     assert.equal(failBody.includes(SECRET_GH_TOKEN), false);
@@ -699,6 +920,19 @@ describe('Site Provisioning — Orchestration, Idempotency & Secret Isolation', 
     assert.equal(failedState?.last_error?.includes(SECRET_RAW_KEY), false);
     assert.equal(failedState?.last_error?.includes(SECRET_GH_TOKEN), false);
     assert.equal(env.importedBlueprints.length, 1);
+
+    // Calling sync while initial provision never completed must return 409 PROVISION_INCOMPLETE
+    const incompleteSyncRes = await app.request(
+      `/api/platform/tenants/${TENANT_A_ID}/deployment/sync`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      },
+    );
+    assert.equal(incompleteSyncRes.status, 409);
+    const incompleteSyncJson = (await incompleteSyncRes.json()) as { code: string };
+    assert.equal(incompleteSyncJson.code, 'PROVISION_INCOMPLETE');
 
     // Attempt 2: retry succeeds idempotently
     const okRes = await app.request(`/api/platform/tenants/${TENANT_A_ID}/deployment/provision`, {
@@ -874,5 +1108,343 @@ describe('FileOrGitHubCatalogClient — Local Reads, Zod Validation & SSRF Allow
       () => client.listCatalog(),
       (err: unknown) => err instanceof ProvisioningError && err.code === 'INVALID_CATALOG_SOURCE',
     );
+  });
+});
+
+describe('Site Provisioning — Module Intersection, Subdomain Safety & Deprovisioning', () => {
+  it('provisions services-meadow with offers:false without requesting offers:read, returns warnings/skipped_modules, and rotates key on sync when offers:true', async () => {
+    const meadowWithOffers: SiteManifestItem = {
+      ...STATIC_SITE_MANIFEST,
+      supported_modules: ['site_sections', 'blog', 'catalog', 'offers'],
+    };
+    const spy = createProvisionerSpy();
+    const env = createFakeOrchestratorEnv({
+      tenant: makeTenant({
+        config: {
+          features: {
+            site_sections: true,
+            blog: true,
+            catalog: true,
+            offers: false,
+            bookings: false,
+          },
+        },
+      }),
+      provisioner: spy.port,
+      sites: [meadowWithOffers],
+    });
+    const app = mountAppWithRole(env.orchestrator, ['platform:admin']);
+
+    // 1. Provision with offers disabled
+    const provRes = await app.request(`/api/platform/tenants/${TENANT_A_ID}/deployment/provision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ template_id: 'services-meadow' }),
+    });
+    assert.equal(provRes.status, 201);
+    const provJson = (await provRes.json()) as {
+      data: TenantDeployment;
+      warnings: string[];
+      skipped_modules: string[];
+    };
+    assert.equal(provJson.data.provisioning_status, 'ACTIVE');
+    assert.deepEqual(provJson.skipped_modules, ['offers']);
+    assert.equal(provJson.warnings.length, 1);
+
+    // Must NOT have requested offers:read or registered offer_webhooks
+    assert.equal(env.createdApiKeys.length, 1);
+    assert.equal(env.createdApiKeys[0]?.scopes.includes('offers:read'), false);
+    assert.ok(env.createdApiKeys[0]?.scopes.includes('catalog:read'));
+    assert.equal(env.offerWebhooks.length, 0);
+    assert.equal(env.catalogWebhooks.length, 1);
+
+    // 2. Enable offers on the tenant and call sync -> rotates API Key with offers:read, revokes old key, registers offer webhook
+    env.setTenant(
+      makeTenant({
+        config: {
+          features: {
+            site_sections: true,
+            blog: true,
+            catalog: true,
+            offers: true,
+            bookings: false,
+          },
+        },
+      }),
+    );
+
+    const syncRes = await app.request(`/api/platform/tenants/${TENANT_A_ID}/deployment/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(syncRes.status, 200);
+    const syncJson = (await syncRes.json()) as {
+      data: TenantDeployment;
+      warnings: string[];
+      skipped_modules: string[];
+    };
+    assert.deepEqual(syncJson.skipped_modules, []);
+    assert.equal(syncJson.warnings.length, 0);
+
+    // New key minted with offers:read, previous key revoked, build vars updated, offer webhook registered
+    assert.equal(env.createdApiKeys.length, 2);
+    assert.ok(env.createdApiKeys[1]?.scopes.includes('offers:read'));
+    assert.deepEqual(env.revokedApiKeys, [env.createdApiKeys[0]?.id]);
+    assert.equal(env.offerWebhooks.length, 1);
+    assert.ok(
+      spy.buildVars[1]?.some((v) => v.key === 'IKEDA_API_KEY' && v.isSecret),
+      'Rotated API key must be synced to Cloudflare build variables',
+    );
+    assert.equal(spy.triggeredBuilds.length, 2);
+  });
+
+  it('rejects kropy-platform & reserved prefixes, applies CLOUDFLARE_DOMAIN_SUFFIX="-qa", suggests deterministic suffix, and aligns default_domain to worker_name/subdomain', async () => {
+    for (const blocked of [
+      'kropy-platform',
+      'kropy-bff',
+      'kropy-tenants',
+      'ikeda',
+      'platform-demo',
+      'api-client',
+      'bff-custom',
+      'portal-cliente',
+    ]) {
+      assert.throws(
+        () => validateWorkerName(blocked),
+        (err: unknown) => err instanceof ProvisioningError && err.code === 'RESERVED_SUBDOMAIN',
+        `Expected ${blocked} to be rejected`,
+      );
+    }
+
+    // Deterministic suggestion for reserved slug in QA
+    const suggested = suggestSafeSubdomain('kropy-platform', TENANT_A_ID, '-qa');
+    assert.equal(suggested, 'kropy-platform-1111-qa');
+    assert.equal(
+      suggestSafeSubdomain('kropy-platform', TENANT_A_ID, '-qa'),
+      suggested,
+      'Suggestion must be deterministic across retries',
+    );
+
+    // Provision in QA environment with CLOUDFLARE_DOMAIN_SUFFIX="-qa" and custom worker_name/subdomain
+    const spy = createProvisionerSpy();
+    const env = createFakeOrchestratorEnv({
+      tenant: makeTenant({ slug: 'mi-negocio' }),
+      provisioner: spy.port,
+      domainSuffix: '-qa',
+    });
+    const app = mountAppWithRole(env.orchestrator, ['platform:admin']);
+
+    // Default uses <slug>-qa
+    const res1 = await app.request(`/api/platform/tenants/${TENANT_A_ID}/deployment/provision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ template_id: 'services-meadow' }),
+    });
+    assert.equal(res1.status, 201);
+    const json1 = (await res1.json()) as { data: TenantDeployment };
+    assert.equal(json1.data.worker_name, 'mi-negocio-qa');
+    assert.equal(json1.data.default_domain, 'mi-negocio-qa.ikedadev.com');
+
+    // Changing worker_name aligns default_domain instead of sticking to tenant.slug
+    env.setStoredDeployment(null);
+    const res2 = await app.request(`/api/platform/tenants/${TENANT_A_ID}/deployment/provision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        template_id: 'services-meadow',
+        worker_name: 'mi-negocio-v2-qa',
+      }),
+    });
+    assert.equal(res2.status, 201);
+    const json2 = (await res2.json()) as { data: TenantDeployment };
+    assert.equal(json2.data.worker_name, 'mi-negocio-v2-qa');
+    assert.equal(json2.data.default_domain, 'mi-negocio-v2-qa.ikedadev.com');
+
+    // Explicit subdomain overrides default_domain independently of worker_name
+    env.setStoredDeployment(null);
+    const res3 = await app.request(`/api/platform/tenants/${TENANT_A_ID}/deployment/provision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        template_id: 'services-meadow',
+        worker_name: 'mi-negocio-worker-qa',
+        subdomain: 'tienda-qa',
+      }),
+    });
+    assert.equal(res3.status, 201);
+    const json3 = (await res3.json()) as { data: TenantDeployment };
+    assert.equal(json3.data.worker_name, 'mi-negocio-worker-qa');
+    assert.equal(json3.data.default_domain, 'tienda-qa.ikedadev.com');
+  });
+
+  it('DELETE /deployment performs full idempotent cleanup, preserves manual webhooks, revokes key, soft-deletes record, and emits audit event', async () => {
+    const spy = createProvisionerSpy();
+    const env = createFakeOrchestratorEnv({ provisioner: spy.port });
+    const app = mountAppWithRole(env.orchestrator, ['platform:admin']);
+
+    // Provision first
+    const provRes = await app.request(`/api/platform/tenants/${TENANT_A_ID}/deployment/provision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ template_id: 'services-meadow' }),
+    });
+    assert.equal(provRes.status, 201);
+
+    // Add manual client webhooks that MUST NOT be deleted
+    env.identityWebhooks.push({
+      id: 'manual-id-hook',
+      tenant_id: TENANT_A_ID,
+      name: 'Client Zapier Hook',
+      target_url: 'https://hooks.zapier.com/manual/123',
+      events: ['tenant.status.updated'],
+      is_active: true,
+      trigger_mode: 'MANUAL',
+      cooldown_seconds: 90,
+      pending_changes_count: 0,
+      pending_since: null,
+      last_triggered_at: null,
+      last_status_code: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      deleted_at: null,
+    });
+    env.contentWebhooks.push({
+      id: 'manual-content-hook',
+      tenant_id: TENANT_A_ID,
+      name: 'Client Custom Webhook',
+      target_url: 'https://cliente.ejemplo.cl/webhook',
+      events: [],
+      is_active: true,
+      trigger_mode: 'MANUAL',
+      cooldown_seconds: 60,
+      pending_changes_count: 0,
+      pending_since: null,
+      last_triggered_at: null,
+      last_status_code: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      deleted_at: null,
+    });
+
+    assert.equal(env.identityWebhooks.length, 2);
+    assert.equal(env.contentWebhooks.length, 2);
+
+    // Delete deployment
+    const delRes = await app.request(`/api/platform/tenants/${TENANT_A_ID}/deployment`, {
+      method: 'DELETE',
+    });
+    assert.equal(delRes.status, 200);
+
+    // Cloudflare deprovision invoked with exact worker & domain
+    assert.equal(spy.deprovisionedWorkers.length, 1);
+    assert.equal(spy.deprovisionedWorkers[0]?.workerName, 'anami-studio');
+    assert.equal(spy.deprovisionedWorkers[0]?.defaultDomain, 'anami-studio.ikedadev.com');
+
+    // Orchestrator webhooks deleted, manual webhooks preserved!
+    assert.deepEqual(
+      env.identityWebhooks.map((h) => h.id),
+      ['manual-id-hook'],
+    );
+    assert.deepEqual(
+      env.contentWebhooks.map((h) => h.id),
+      ['manual-content-hook'],
+    );
+    assert.equal(env.catalogWebhooks.length, 0);
+
+    // Provisioned API key revoked, deployment soft-deleted, AUDIT event emitted
+    assert.equal(env.revokedApiKeys.length, 1);
+    assert.equal(env.getStoredDeployment(), null);
+    assert.ok(env.auditEvents.some((e) => e.event_name === 'platform.tenant.deployment.deleted'));
+  });
+
+  it('DELETE /deployment rejects protected platform Workers with 403 PROTECTED_WORKER and CloudflareWorkersProvisioner tolerates 404s idempotently', async () => {
+    const spy = createProvisionerSpy();
+    const env = createFakeOrchestratorEnv({ provisioner: spy.port });
+    env.setStoredDeployment({
+      id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      tenant_id: TENANT_A_ID,
+      deployment_mode: 'DEDICATED_WORKER',
+      template_id: 'services-meadow',
+      site_tier: 'template',
+      runtime_mode: 'static-only',
+      worker_name: 'kropy-templates',
+      site_theme: 'default',
+      default_domain: 'kropy-templates.ikedadev.com',
+      custom_domain: null,
+      custom_domain_status: 'NONE',
+      custom_hostname_id: null,
+      custom_domain_verification: null,
+      cloudflare_trigger_uuid: 'trig-protected',
+      provisioned_api_key_id: null,
+      provisioning_status: 'ACTIVE',
+      last_provisioned_at: new Date().toISOString(),
+      last_error: null,
+      metadata: {},
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      deleted_at: null,
+    });
+
+    const app = mountAppWithRole(env.orchestrator, ['platform:admin']);
+    const res = await app.request(`/api/platform/tenants/${TENANT_A_ID}/deployment`, {
+      method: 'DELETE',
+    });
+    assert.equal(res.status, 403);
+    const json = (await res.json()) as { code: string };
+    assert.equal(json.code, 'PROTECTED_WORKER');
+    assert.equal(spy.deprovisionedWorkers.length, 0);
+    assert.notEqual(env.getStoredDeployment(), null);
+
+    // CloudflareWorkersProvisioner.deprovisionWorker guard & 404 idempotency
+    const calls: Array<{ method: string; url: string }> = [];
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      calls.push({ method, url });
+      if (method === 'GET' && url.endsWith('/workers/domains')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            result: [{ id: 'dom-1', hostname: 'anami-studio.ikedadev.com', service: 'anami-studio' }],
+          }),
+          { status: 200 },
+        );
+      }
+      // Return 404 for deletes/hooks to verify idempotency
+      return new Response(JSON.stringify({ success: false, errors: [{ code: 10007, message: 'Not found' }] }), {
+        status: 404,
+      });
+    }) as typeof fetch;
+
+    const cf = new CloudflareWorkersProvisioner({
+      apiToken: SECRET_CF_TOKEN,
+      accountId: 'acc-1',
+      zoneId: 'zone-1',
+      repoConnectionUuid: 'repo-1',
+      buildTokenUuid: 'bt-1',
+    });
+
+    // Protected worker rejected directly in CloudflareWorkersProvisioner too
+    await assert.rejects(
+      () =>
+        cf.deprovisionWorker({
+          workerName: 'anami-web',
+          expectedWorkerName: 'anami-web',
+        }),
+      (err: unknown) =>
+        err instanceof ProvisioningError && err.status === 403 && err.code === 'PROTECTED_WORKER',
+    );
+
+    // Normal worker succeeds cleanly even when Cloudflare returns 404 on already-removed resources
+    await cf.deprovisionWorker({
+      workerName: 'anami-studio',
+      expectedWorkerName: 'anami-studio',
+      defaultDomain: 'anami-studio.ikedadev.com',
+      triggerUuid: 'trig-1',
+    });
+    assert.ok(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/workers/domains/dom-1')));
+    assert.ok(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/builds/triggers/trig-1')));
+    assert.ok(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/workers/scripts/anami-studio')));
   });
 });

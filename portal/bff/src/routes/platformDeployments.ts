@@ -2,6 +2,7 @@ import { Hono, type Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { z } from 'zod';
 import { forbiddenResponse, isPlatformAdmin } from '../auth/permissions.js';
+import { UpstreamApiError } from '../clients/http.js';
 import { config } from '../config.js';
 import { getAuthRequestContext as getCtx } from '../middleware/auth.js';
 import { FileOrGitHubCatalogClient } from '../provisioning/catalogClient.js';
@@ -16,6 +17,7 @@ import { isValidUuid } from '../utils/validation.js';
 const provisionBodySchema = z.object({
   template_id: z.string().trim().min(1, 'template_id es obligatorio').max(100),
   worker_name: z.string().trim().min(1).max(63).optional(),
+  subdomain: z.string().trim().min(1).max(63).optional(),
   site_theme: z.string().trim().min(1).max(64).optional(),
   custom_domain: z.string().trim().max(253).nullable().optional(),
   deployment_mode: z.enum(['DEDICATED_WORKER', 'SHARED_EDGE_ENGINE']).optional(),
@@ -63,6 +65,7 @@ function buildDefaultOrchestrator(): SiteOrchestrator {
     catalog,
     provisioner,
     defaultDomainBase: config.CLOUDFLARE_DEFAULT_DOMAIN_BASE,
+    domainSuffix: config.CLOUDFLARE_DOMAIN_SUFFIX,
     publicApiUrl: config.IKEDA_PUBLIC_API_URL ?? config.BFF_PUBLIC_URL,
     gitBranch: config.CLOUDFLARE_GIT_BRANCH,
     githubToken: config.KROPY_TENANTS_GITHUB_TOKEN,
@@ -71,6 +74,7 @@ function buildDefaultOrchestrator(): SiteOrchestrator {
 
 function handleProvisioningError(err: unknown, c: Context) {
   if (err instanceof ProvisioningError) {
+    const status = (err.status === 502 ? 503 : err.status) as ContentfulStatusCode;
     return c.json(
       {
         success: false,
@@ -78,7 +82,33 @@ function handleProvisioningError(err: unknown, c: Context) {
         message: err.message,
         ...(err.details !== undefined ? { details: err.details } : {}),
       },
-      err.status as ContentfulStatusCode,
+      status,
+    );
+  }
+  if (err instanceof UpstreamApiError) {
+    const status = (
+      err.status === 502 ? 503 : err.status >= 400 && err.status <= 599 ? err.status : 503
+    ) as ContentfulStatusCode;
+    const code =
+      err.upstreamCode ??
+      (status === 403
+        ? 'FORBIDDEN'
+        : status === 404
+          ? 'NOT_FOUND'
+          : status === 409
+            ? 'CONFLICT'
+            : status === 422
+              ? 'VALIDATION_ERROR'
+              : 'UPSTREAM_ERROR');
+    return c.json(
+      {
+        success: false,
+        code,
+        service: err.service,
+        message: err.message,
+        ...(err.details !== undefined ? { details: err.details } : {}),
+      },
+      status,
     );
   }
   throw err;
@@ -156,8 +186,16 @@ export function createPlatformDeploymentsRoutes(orchestrator: SiteOrchestrator):
     }
 
     try {
-      const deployment = await orchestrator.provision(id, parsed.data, ctx);
-      return c.json({ success: true, data: deployment }, 201);
+      const outcome = await orchestrator.provision(id, parsed.data, ctx);
+      return c.json(
+        {
+          success: true,
+          data: outcome.deployment,
+          warnings: outcome.warnings,
+          skipped_modules: outcome.skipped_modules,
+        },
+        201,
+      );
     } catch (err) {
       return handleProvisioningError(err, c);
     }
@@ -189,8 +227,35 @@ export function createPlatformDeploymentsRoutes(orchestrator: SiteOrchestrator):
     }
 
     try {
-      const deployment = await orchestrator.sync(id, parsed.data, ctx);
-      return c.json({ success: true, data: deployment });
+      const outcome = await orchestrator.sync(id, parsed.data, ctx);
+      return c.json({
+        success: true,
+        data: outcome.deployment,
+        warnings: outcome.warnings,
+        skipped_modules: outcome.skipped_modules,
+      });
+    } catch (err) {
+      return handleProvisioningError(err, c);
+    }
+  });
+
+  // DELETE /api/platform/tenants/:id/deployment
+  routes.delete('/tenants/:id/deployment', async (c) => {
+    const ctx = getCtx(c);
+    const id = c.req.param('id');
+    if (!isValidUuid(id)) {
+      return c.json(
+        { success: false, code: 'VALIDATION_ERROR', message: 'id debe ser un UUID válido' },
+        422,
+      );
+    }
+
+    try {
+      await orchestrator.deleteDeployment(id, ctx);
+      return c.json({
+        success: true,
+        message: 'Aprovisionamiento eliminado correctamente.',
+      });
     } catch (err) {
       return handleProvisioningError(err, c);
     }

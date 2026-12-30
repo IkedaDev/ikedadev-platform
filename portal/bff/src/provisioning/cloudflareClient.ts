@@ -1,7 +1,13 @@
-import { ProvisioningError, sanitizeSecrets, type RuntimeMode } from './types.js';
+import {
+  isProtectedWorkerName,
+  ProvisioningError,
+  sanitizeSecrets,
+  type RuntimeMode,
+} from './types.js';
 
 const DEFAULT_CF_API_BASE = 'https://api.cloudflare.com/client/v4';
 const DEFAULT_CF_TIMEOUT_MS = 15_000;
+const MAX_DEPLOY_HOOK_NAME_LENGTH = 58;
 
 export interface BuildEnvVarEntry {
   key: string;
@@ -24,6 +30,13 @@ export interface UpsertBuildTriggerParams {
 export interface SyncRuntimeSecretsOptions {
   cleanupOnStatic?: boolean;
   secretNamesToClean?: string[];
+}
+
+export interface DeprovisionWorkerParams {
+  workerName: string;
+  expectedWorkerName: string;
+  defaultDomain?: string | null;
+  triggerUuid?: string | null;
 }
 
 /**
@@ -50,6 +63,7 @@ export interface SiteProvisionerPort {
     hookName: string,
   ): Promise<{ hookUuid: string; hookUrl: string }>;
   triggerBuild(triggerUuid: string, branch?: string): Promise<{ buildUuid: string }>;
+  deprovisionWorker(params: DeprovisionWorkerParams): Promise<void>;
 }
 
 /**
@@ -113,6 +127,7 @@ export class CloudflareWorkersProvisioner implements SiteProvisionerPort {
   }
 
   private async cfRequest<T>(
+    step: string,
     method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
     path: string,
     opts?: {
@@ -156,9 +171,10 @@ export class CloudflareWorkersProvisioner implements SiteProvisionerPort {
         redactList,
       );
       throw new ProvisioningError(
-        502,
+        503,
         'CLOUDFLARE_UNREACHABLE',
-        `Error de red comunicando con Cloudflare API: ${safeReason}`,
+        `[${step}] Error de red comunicando con Cloudflare API (${method} ${path}): ${safeReason}`,
+        { step, endpoint: `${method} ${path}` },
       );
     }
 
@@ -177,25 +193,57 @@ export class CloudflareWorkersProvisioner implements SiteProvisionerPort {
     }
 
     if (!res.ok || (parsed && parsed.success === false)) {
-      const firstErr = parsed?.errors?.[0];
-      const errCode = firstErr?.code;
-      const rawMsg =
-        firstErr?.message ??
-        (text ? text.slice(0, 300) : `Cloudflare API respondió HTTP ${res.status}`);
-      const safeMsg = sanitizeSecrets(rawMsg, redactList);
+      const cfErrors = Array.isArray(parsed?.errors)
+        ? parsed.errors.map((e) => ({
+            code: e.code,
+            message: sanitizeSecrets(e.message ?? '', redactList),
+          }))
+        : [];
+      const firstErr = cfErrors[0];
+      const formattedErrors =
+        cfErrors.length > 0
+          ? cfErrors
+              .map((e) => (e.code !== undefined ? `[${e.code}] ${e.message}` : e.message))
+              .join('; ')
+          : sanitizeSecrets(
+              text ? text.slice(0, 300) : `Cloudflare API respondió HTTP ${res.status}`,
+              redactList,
+            );
 
-      if (res.status === 409 || errCode === 100116) {
+      const details = {
+        step,
+        endpoint: `${method} ${path}`,
+        cloudflare_status: res.status,
+        cloudflare_errors: cfErrors,
+      };
+
+      console.error('[CloudflareProvisioner] API error', details);
+
+      if (res.status === 409 || firstErr?.code === 100116) {
         throw new ProvisioningError(
           409,
           'CLOUDFLARE_CONFLICT',
-          `Conflicto en Cloudflare: ${safeMsg}`,
+          `[${step}] Conflicto en Cloudflare: ${formattedErrors}`,
+          details,
         );
       }
 
+      // Map Cloudflare 4xx to 422 (never 502) so Cloudflare Proxy never strips CORS or body
+      if (res.status >= 400 && res.status < 500) {
+        throw new ProvisioningError(
+          422,
+          'CLOUDFLARE_BAD_REQUEST',
+          `[${step}] Cloudflare rechazó la solicitud (HTTP ${res.status}): ${formattedErrors}`,
+          details,
+        );
+      }
+
+      // Map Cloudflare 5xx to 503 (never 502) so Cloudflare Proxy passes JSON + CORS cleanly
       throw new ProvisioningError(
-        502,
+        503,
         'CLOUDFLARE_API_ERROR',
-        `Cloudflare API error (HTTP ${res.status}): ${safeMsg}`,
+        `[${step}] Error de Cloudflare API (HTTP ${res.status}): ${formattedErrors}`,
+        details,
       );
     }
 
@@ -203,15 +251,18 @@ export class CloudflareWorkersProvisioner implements SiteProvisionerPort {
   }
 
   public async ensureWorker(workerName: string): Promise<{ scriptTag: string }> {
-    const existing = await this.cfRequest<{ id?: string; tag?: string }>(
+    // List scripts to locate an existing Worker and obtain its immutable 32-hex `tag`
+    // (`GET /workers/scripts/{name}` returns raw JS source rather than JSON metadata).
+    const listRes = await this.cfRequest<Array<{ id?: string; tag?: string }>>(
+      'ensureWorker.list',
       'GET',
-      `/accounts/${encodeURIComponent(this.accountId)}/workers/scripts/${encodeURIComponent(workerName)}`,
-      { allowNotFound: true },
+      `/accounts/${encodeURIComponent(this.accountId)}/workers/scripts`,
     );
 
-    if (existing.status === 200) {
-      const scriptTag = existing.data?.result?.tag ?? existing.data?.result?.id ?? workerName;
-      return { scriptTag };
+    const scripts = Array.isArray(listRes.data?.result) ? listRes.data.result : [];
+    const existing = scripts.find((s) => s.id === workerName);
+    if (existing?.tag) {
+      return { scriptTag: existing.tag };
     }
 
     // Create minimal placeholder ES module Worker so we obtain its immutable `tag` (`external_script_id`)
@@ -226,13 +277,19 @@ export class CloudflareWorkersProvisioner implements SiteProvisionerPort {
     form.append('worker.js', stubModule, 'worker.js');
     form.append(
       'metadata',
-      JSON.stringify({
-        main_module: 'worker.js',
-        compatibility_date: '2025-01-01',
-      }),
+      new Blob(
+        [
+          JSON.stringify({
+            main_module: 'worker.js',
+            compatibility_date: '2025-01-01',
+          }),
+        ],
+        { type: 'application/json' },
+      ),
     );
 
     const created = await this.cfRequest<{ id?: string; tag?: string }>(
+      'ensureWorker.create',
       'PUT',
       `/accounts/${encodeURIComponent(this.accountId)}/workers/scripts/${encodeURIComponent(workerName)}`,
       {
@@ -241,7 +298,15 @@ export class CloudflareWorkersProvisioner implements SiteProvisionerPort {
       },
     );
 
-    const scriptTag = created.data?.result?.tag ?? created.data?.result?.id ?? workerName;
+    const scriptTag = created.data?.result?.tag;
+    if (!scriptTag) {
+      throw new ProvisioningError(
+        503,
+        'CLOUDFLARE_API_ERROR',
+        '[ensureWorker.create] Cloudflare no devolvió el script tag (external_script_id) del Worker.',
+        { step: 'ensureWorker.create' },
+      );
+    }
     return { scriptTag };
   }
 
@@ -249,10 +314,8 @@ export class CloudflareWorkersProvisioner implements SiteProvisionerPort {
     params: UpsertBuildTriggerParams,
   ): Promise<{ triggerUuid: string }> {
     const { pathIncludes, pathExcludes } = buildSafeWatchPaths(params.packagePath);
-    const payload = {
-      external_script_id: params.scriptTag,
+    const mutablePayload = {
       trigger_name: params.triggerName,
-      repo_connection_uuid: this.repoConnectionUuid,
       build_token_uuid: this.buildTokenUuid,
       build_command: params.buildCommand,
       deploy_command: params.deployCommand,
@@ -270,6 +333,7 @@ export class CloudflareWorkersProvisioner implements SiteProvisionerPort {
       const listRes = await this.cfRequest<
         Array<{ trigger_uuid?: string; trigger_name?: string }>
       >(
+        'upsertBuildTrigger.list',
         'GET',
         `/accounts/${encodeURIComponent(this.accountId)}/builds/workers/${encodeURIComponent(params.scriptTag)}/triggers`,
         { allowNotFound: true },
@@ -283,28 +347,38 @@ export class CloudflareWorkersProvisioner implements SiteProvisionerPort {
     }
 
     if (triggerUuid) {
+      // PATCH /builds/triggers/{uuid} accepts ONLY mutable fields (omits external_script_id & repo_connection_uuid)
       const updated = await this.cfRequest<{ trigger_uuid?: string }>(
+        'upsertBuildTrigger.update',
         'PATCH',
         `/accounts/${encodeURIComponent(this.accountId)}/builds/triggers/${encodeURIComponent(triggerUuid)}`,
-        { body: payload },
+        { body: mutablePayload },
       );
       return {
         triggerUuid: updated.data?.result?.trigger_uuid ?? triggerUuid,
       };
     }
 
+    const createPayload = {
+      ...mutablePayload,
+      external_script_id: params.scriptTag,
+      repo_connection_uuid: this.repoConnectionUuid,
+    };
+
     const created = await this.cfRequest<{ trigger_uuid?: string }>(
+      'upsertBuildTrigger.create',
       'POST',
       `/accounts/${encodeURIComponent(this.accountId)}/builds/triggers`,
-      { body: payload },
+      { body: createPayload },
     );
 
     const newUuid = created.data?.result?.trigger_uuid;
     if (!newUuid) {
       throw new ProvisioningError(
-        502,
+        503,
         'CLOUDFLARE_API_ERROR',
-        'Cloudflare no devolvió trigger_uuid al crear el Build Trigger.',
+        '[upsertBuildTrigger.create] Cloudflare no devolvió trigger_uuid al crear el Build Trigger.',
+        { step: 'upsertBuildTrigger.create' },
       );
     }
     return { triggerUuid: newUuid };
@@ -329,6 +403,7 @@ export class CloudflareWorkersProvisioner implements SiteProvisionerPort {
     }
 
     await this.cfRequest<Record<string, unknown>>(
+      'syncBuildVariables',
       'PATCH',
       `/accounts/${encodeURIComponent(this.accountId)}/builds/triggers/${encodeURIComponent(triggerUuid)}/environment_variables`,
       { body, secretsToRedact },
@@ -348,6 +423,7 @@ export class CloudflareWorkersProvisioner implements SiteProvisionerPort {
         const names = options.secretNamesToClean ?? Object.keys(secrets);
         for (const name of names) {
           await this.cfRequest<unknown>(
+            'syncRuntimeSecrets.delete',
             'DELETE',
             `/accounts/${encodeURIComponent(this.accountId)}/workers/scripts/${encodeURIComponent(workerName)}/secrets/${encodeURIComponent(name)}`,
             { allowNotFound: true },
@@ -361,6 +437,7 @@ export class CloudflareWorkersProvisioner implements SiteProvisionerPort {
     for (const [name, text] of Object.entries(secrets)) {
       if (!text) continue;
       await this.cfRequest<unknown>(
+        'syncRuntimeSecrets.put',
         'PUT',
         `/accounts/${encodeURIComponent(this.accountId)}/workers/scripts/${encodeURIComponent(workerName)}/secrets`,
         {
@@ -377,13 +454,13 @@ export class CloudflareWorkersProvisioner implements SiteProvisionerPort {
   ): Promise<{ domainId: string; hostname: string }> {
     // Strictly omit `override_existing_origin: true` so Cloudflare enforces anti-hijack (409 / 100116)
     const res = await this.cfRequest<{ id?: string; hostname?: string }>(
+      'attachCustomDomain',
       'PUT',
       `/accounts/${encodeURIComponent(this.accountId)}/workers/domains`,
       {
         body: {
           hostname,
           service: workerName,
-          environment: 'production',
           zone_id: this.zoneId,
         },
       },
@@ -400,9 +477,19 @@ export class CloudflareWorkersProvisioner implements SiteProvisionerPort {
     branch: string,
     hookName: string,
   ): Promise<{ hookUuid: string; hookUrl: string }> {
+    const safeHookName = hookName.trim().slice(0, MAX_DEPLOY_HOOK_NAME_LENGTH) || 'ikeda-rebuild';
+
     const listRes = await this.cfRequest<
-      Array<{ deploy_hook_uuid?: string; id?: string; name?: string; branch?: string; url?: string }>
+      Array<{
+        deploy_hook_uuid?: string;
+        id?: string;
+        deploy_hook_name?: string;
+        name?: string;
+        branch?: string;
+        url?: string;
+      }>
     >(
+      'ensureDeployHook.list',
       'GET',
       `/accounts/${encodeURIComponent(this.accountId)}/builds/workers/${encodeURIComponent(workerName)}/deploy_hooks`,
       { allowNotFound: true },
@@ -410,7 +497,10 @@ export class CloudflareWorkersProvisioner implements SiteProvisionerPort {
 
     const existingHooks = Array.isArray(listRes.data?.result) ? listRes.data.result : [];
     const matched = existingHooks.find(
-      (h) => h.name === hookName || (h.branch === branch && Boolean(h.deploy_hook_uuid ?? h.id)),
+      (h) =>
+        h.deploy_hook_name === safeHookName ||
+        h.name === safeHookName ||
+        (h.branch === branch && Boolean(h.deploy_hook_uuid ?? h.id)),
     );
 
     if (matched) {
@@ -425,16 +515,18 @@ export class CloudflareWorkersProvisioner implements SiteProvisionerPort {
       }
     }
 
+    // Cloudflare OpenAPI requires `deploy_hook_name` (1..58 chars) and `branch`
     const created = await this.cfRequest<{
       deploy_hook_uuid?: string;
       id?: string;
       url?: string;
     }>(
+      'ensureDeployHook.create',
       'POST',
       `/accounts/${encodeURIComponent(this.accountId)}/builds/workers/${encodeURIComponent(workerName)}/deploy_hooks`,
       {
         body: {
-          name: hookName,
+          deploy_hook_name: safeHookName,
           branch,
         },
       },
@@ -443,9 +535,10 @@ export class CloudflareWorkersProvisioner implements SiteProvisionerPort {
     const hookUuid = created.data?.result?.deploy_hook_uuid ?? created.data?.result?.id;
     if (!hookUuid) {
       throw new ProvisioningError(
-        502,
+        503,
         'CLOUDFLARE_API_ERROR',
-        'Cloudflare no devolvió deploy_hook_uuid al crear el Deploy Hook.',
+        '[ensureDeployHook.create] Cloudflare no devolvió deploy_hook_uuid al crear el Deploy Hook.',
+        { step: 'ensureDeployHook.create' },
       );
     }
 
@@ -462,6 +555,7 @@ export class CloudflareWorkersProvisioner implements SiteProvisionerPort {
     branch = 'main',
   ): Promise<{ buildUuid: string }> {
     const res = await this.cfRequest<{ build_uuid?: string; id?: string }>(
+      'triggerBuild',
       'POST',
       `/accounts/${encodeURIComponent(this.accountId)}/builds/triggers/${encodeURIComponent(triggerUuid)}/builds`,
       {
@@ -472,5 +566,91 @@ export class CloudflareWorkersProvisioner implements SiteProvisionerPort {
     return {
       buildUuid: res.data?.result?.build_uuid ?? res.data?.result?.id ?? 'triggered',
     };
+  }
+
+  public async deprovisionWorker(params: DeprovisionWorkerParams): Promise<void> {
+    const normalizedWorker = params.workerName.trim().toLowerCase();
+    const normalizedExpected = params.expectedWorkerName.trim().toLowerCase();
+
+    // 1. Strict anti-deletion guard against protected platform Workers or mismatched records
+    if (
+      !normalizedWorker ||
+      normalizedWorker !== normalizedExpected ||
+      isProtectedWorkerName(normalizedWorker)
+    ) {
+      throw new ProvisioningError(
+        403,
+        'PROTECTED_WORKER',
+        `Operación rechazada: el Worker "${normalizedWorker || params.workerName}" está protegido o no coincide con el registro del negocio.`,
+        { step: 'deprovisionWorker.guard', worker_name: normalizedWorker },
+      );
+    }
+
+    // 2. Detach Custom Domain matching hostname + service === workerName (tolerate 404)
+    if (params.defaultDomain) {
+      const normalizedHostname = params.defaultDomain.trim().toLowerCase();
+      const domainsRes = await this.cfRequest<
+        Array<{ id?: string; hostname?: string; service?: string }>
+      >(
+        'deprovisionWorker.listDomains',
+        'GET',
+        `/accounts/${encodeURIComponent(this.accountId)}/workers/domains`,
+        { allowNotFound: true },
+      );
+      const domains = Array.isArray(domainsRes.data?.result) ? domainsRes.data.result : [];
+      const matchingDomains = domains.filter(
+        (d) =>
+          d.id &&
+          d.hostname?.toLowerCase() === normalizedHostname &&
+          d.service?.toLowerCase() === normalizedWorker,
+      );
+      for (const dom of matchingDomains) {
+        await this.cfRequest<unknown>(
+          'deprovisionWorker.deleteDomain',
+          'DELETE',
+          `/accounts/${encodeURIComponent(this.accountId)}/workers/domains/${encodeURIComponent(dom.id as string)}`,
+          { allowNotFound: true },
+        );
+      }
+    }
+
+    // 3. Delete Build Trigger & Deploy Hooks associated with the Worker (tolerate 404)
+    if (params.triggerUuid) {
+      await this.cfRequest<unknown>(
+        'deprovisionWorker.deleteBuildTrigger',
+        'DELETE',
+        `/accounts/${encodeURIComponent(this.accountId)}/builds/triggers/${encodeURIComponent(params.triggerUuid)}`,
+        { allowNotFound: true },
+      );
+    }
+
+    const hooksRes = await this.cfRequest<
+      Array<{ deploy_hook_uuid?: string; id?: string }>
+    >(
+      'deprovisionWorker.listDeployHooks',
+      'GET',
+      `/accounts/${encodeURIComponent(this.accountId)}/builds/workers/${encodeURIComponent(normalizedWorker)}/deploy_hooks`,
+      { allowNotFound: true },
+    );
+    const hooks = Array.isArray(hooksRes.data?.result) ? hooksRes.data.result : [];
+    for (const hook of hooks) {
+      const hookUuid = hook.deploy_hook_uuid ?? hook.id;
+      if (hookUuid) {
+        await this.cfRequest<unknown>(
+          'deprovisionWorker.deleteDeployHook',
+          'DELETE',
+          `/accounts/${encodeURIComponent(this.accountId)}/builds/workers/${encodeURIComponent(normalizedWorker)}/deploy_hooks/${encodeURIComponent(hookUuid)}`,
+          { allowNotFound: true },
+        );
+      }
+    }
+
+    // 4. Delete Worker script itself (tolerate 404 if already removed)
+    await this.cfRequest<unknown>(
+      'deprovisionWorker.deleteWorker',
+      'DELETE',
+      `/accounts/${encodeURIComponent(this.accountId)}/workers/scripts/${encodeURIComponent(normalizedWorker)}`,
+      { allowNotFound: true },
+    );
   }
 }

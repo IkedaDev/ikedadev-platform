@@ -18,11 +18,24 @@ pub const RESERVED_SUBDOMAINS: &[&str] = &[
     "auth",
     "cdn",
     "media",
-    "kropy-templates",
     "edge",
     "static",
     "assets",
+    "kropy",
+    "kropy-platform",
+    "kropy-bff",
+    "kropy-portal",
+    "kropy-templates",
+    "kropy-bootstrap",
+    "kropy-tenants",
+    "kropy-qa",
+    "kropy-prod",
+    "platform-bff-qa",
+    "ikeda",
 ];
+
+/// Platform-reserved subdomain / worker name prefixes that tenants must never claim.
+pub const RESERVED_SUBDOMAIN_PREFIXES: &[&str] = &["api-", "bff-", "portal-", "platform-"];
 
 /// Deployment topology for a tenant's public website.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -266,11 +279,15 @@ pub fn is_valid_dns_label(label: &str) -> bool {
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
 }
 
-/// Returns `true` if `label` (case-insensitive) is a platform-reserved subdomain/worker name.
+/// Returns `true` if `label` (case-insensitive) is a platform-reserved subdomain/worker name
+/// or starts with a platform-reserved infrastructure prefix.
 #[must_use]
 pub fn is_reserved_subdomain(label: &str) -> bool {
     let normalized = label.trim().to_ascii_lowercase();
     RESERVED_SUBDOMAINS.contains(&normalized.as_str())
+        || RESERVED_SUBDOMAIN_PREFIXES
+            .iter()
+            .any(|prefix| normalized.starts_with(prefix))
 }
 
 /// Normalizes and validates a Cloudflare Worker name (`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
