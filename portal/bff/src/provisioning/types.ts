@@ -229,50 +229,136 @@ const safePackagePathSchema = z
     message: 'package_path must never reference pnpm-lock.yaml',
   });
 
-export const siteManifestItemSchema = z.object({
-  id: z
-    .string()
+function formatDisplayNameFromSlug(slug: string): string {
+  return slug
     .trim()
-    .min(1)
-    .max(100)
-    .regex(/^[a-z0-9][a-z0-9_-]*$/, 'id must be lowercase alphanumeric with hyphens/underscores'),
-  name: z.string().trim().min(1).max(120),
-  description: z.string().trim().max(500).optional().default(''),
-  tier: z.enum(['template', 'semi-custom', 'enterprise']).default('template'),
-  package_path: safePackagePathSchema,
-  build_command: z.string().trim().min(1).max(300).optional(),
-  deploy_command_template: z.string().trim().min(1).max(300).optional(),
-  runtime: z
-    .object({
-      mode: z.enum(['static-only', 'hybrid-worker']).default('static-only'),
-      hybrid_features: z.array(z.string().trim().min(1)).optional().default([]),
-    })
-    .default({ mode: 'static-only', hybrid_features: [] }),
-  supported_modules: z.array(z.string().trim().min(1)).optional().default([]),
-  themes: z.array(z.string().trim().min(1).max(64)).min(1).optional().default(['default']),
-  default_theme: z.string().trim().min(1).max(64).optional().default('default'),
-  blueprint_file: z
-    .string()
-    .trim()
-    .min(1)
-    .max(200)
-    .refine((val) => !val.includes('..') && !val.startsWith('/') && !val.includes('\\'), {
-      message: 'blueprint_file must be a safe relative filename',
-    })
-    .nullable()
-    .optional(),
-  preview_url: z.string().url().nullable().optional(),
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}
+
+const themesObjectSchema = z.object({
+  default: z.string().trim().min(1).max(64),
+  available: z.array(z.string().trim().min(1).max(64)).min(1),
+  supports_color_mode_toggle: z.boolean().optional(),
 });
 
-export type SiteManifestItem = z.infer<typeof siteManifestItemSchema>;
+const rawSiteManifestItemSchema = z
+  .object({
+    id: z
+      .string()
+      .trim()
+      .min(1)
+      .max(100)
+      .regex(/^[a-z0-9][a-z0-9_-]*$/, 'id must be lowercase alphanumeric with hyphens/underscores'),
+    name: z.string().trim().min(1).max(120).optional(),
+    package_name: z.string().trim().min(1).max(160).optional(),
+    worker_name_default: z.string().trim().min(1).max(63).optional(),
+    description: z.string().trim().max(500).optional().default(''),
+    tier: z.enum(['template', 'semi-custom', 'enterprise']).default('template'),
+    package_path: safePackagePathSchema.optional(),
+    rel_dir: safePackagePathSchema.optional(),
+    build_command: z.string().trim().min(1).max(300).optional(),
+    deploy_command_template: z.string().trim().min(1).max(300).optional(),
+    runtime: z
+      .object({
+        mode: z.enum(['static-only', 'hybrid-worker']).default('static-only'),
+        hybrid_features: z.array(z.string().trim().min(1)).optional().default([]),
+      })
+      .default({ mode: 'static-only', hybrid_features: [] }),
+    supported_modules: z.array(z.string().trim().min(1)).optional(),
+    modules: z
+      .object({
+        supported: z.array(z.string().trim().min(1)).optional().default([]),
+        required: z.array(z.string().trim().min(1)).optional(),
+        optional: z.array(z.string().trim().min(1)).optional(),
+      })
+      .optional(),
+    themes: z.union([z.array(z.string().trim().min(1).max(64)).min(1), themesObjectSchema]).optional(),
+    default_theme: z.string().trim().min(1).max(64).optional(),
+    blueprint_file: z
+      .string()
+      .trim()
+      .min(1)
+      .max(200)
+      .refine((val) => !val.includes('..') && !val.startsWith('/') && !val.includes('\\'), {
+        message: 'blueprint_file must be a safe relative filename',
+      })
+      .nullable()
+      .optional(),
+    preview_url: z.string().url().nullable().optional(),
+  })
+  .refine((item) => Boolean(item.package_path ?? item.rel_dir), {
+    path: ['package_path'],
+    message: 'Either package_path or rel_dir is required',
+  });
 
-export const siteCatalogManifestSchema = z.object({
-  schema_version: z.literal(1),
-  generated_at: z.string().optional(),
-  sites: z.array(siteManifestItemSchema),
+export const siteManifestItemSchema = rawSiteManifestItemSchema.transform((raw) => {
+  const packagePath = (raw.package_path ?? raw.rel_dir) as string;
+  const resolvedName =
+    raw.name ?? formatDisplayNameFromSlug(raw.worker_name_default ?? raw.id);
+
+  let themesList: string[];
+  let defaultTheme: string;
+  let supportsColorModeToggle: boolean | undefined;
+
+  if (Array.isArray(raw.themes)) {
+    themesList = raw.themes;
+    defaultTheme = raw.default_theme ?? raw.themes[0] ?? 'default';
+  } else if (raw.themes && typeof raw.themes === 'object') {
+    themesList = raw.themes.available;
+    defaultTheme = raw.themes.default;
+    supportsColorModeToggle = raw.themes.supports_color_mode_toggle;
+  } else {
+    defaultTheme = raw.default_theme ?? 'default';
+    themesList = [defaultTheme];
+  }
+
+  const supportedModules = raw.supported_modules ?? raw.modules?.supported ?? [];
+
+  return {
+    id: raw.id,
+    name: resolvedName,
+    description: raw.description,
+    tier: raw.tier,
+    package_path: packagePath,
+    ...(raw.package_name ? { package_name: raw.package_name } : {}),
+    ...(raw.worker_name_default ? { worker_name_default: raw.worker_name_default } : {}),
+    ...(raw.build_command ? { build_command: raw.build_command } : {}),
+    ...(raw.deploy_command_template
+      ? { deploy_command_template: raw.deploy_command_template }
+      : {}),
+    runtime: raw.runtime,
+    supported_modules: supportedModules,
+    themes: themesList,
+    default_theme: defaultTheme,
+    ...(supportsColorModeToggle !== undefined
+      ? { supports_color_mode_toggle: supportsColorModeToggle }
+      : {}),
+    ...(raw.blueprint_file !== undefined ? { blueprint_file: raw.blueprint_file } : {}),
+    ...(raw.preview_url !== undefined ? { preview_url: raw.preview_url } : {}),
+  };
 });
 
-export type SiteCatalogManifest = z.infer<typeof siteCatalogManifestSchema>;
+export type SiteManifestItem = z.output<typeof siteManifestItemSchema>;
+
+export const siteCatalogManifestSchema = z
+  .object({
+    schema_version: z.literal(1),
+    generated_at: z.string().optional(),
+    exported_at: z.string().optional(),
+    sites: z.array(siteManifestItemSchema),
+  })
+  .transform((raw) => ({
+    schema_version: raw.schema_version,
+    ...(raw.generated_at ?? raw.exported_at
+      ? { generated_at: raw.generated_at ?? raw.exported_at }
+      : {}),
+    sites: raw.sites,
+  }));
+
+export type SiteCatalogManifest = z.output<typeof siteCatalogManifestSchema>;
 
 export const siteBlueprintSchema = z.object({
   schema_version: z.literal(1),

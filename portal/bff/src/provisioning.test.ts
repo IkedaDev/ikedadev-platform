@@ -781,6 +781,91 @@ describe('FileOrGitHubCatalogClient — Local Reads, Zod Validation & SSRF Allow
     }
   });
 
+  it('parses canonical kropy-tenants catalog.manifest.json format (rel_dir, themes object, modules.supported, exported_at, without name)', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kropy-canonical-catalog-'));
+    try {
+      const canonicalManifest = {
+        schema_version: 1,
+        exported_at: '2026-12-30T02:00:00Z',
+        sites: [
+          {
+            id: 'anami-masoterapia',
+            package_name: '@kropy/anami-masoterapia',
+            worker_name_default: 'anami-masoterapia',
+            tier: 'semi-custom',
+            rel_dir: 'apps/anami-masoterapia',
+            runtime: {
+              mode: 'hybrid-worker',
+              hybrid_features: ['bookings'],
+            },
+            themes: {
+              default: 'botanical',
+              available: ['botanical', 'meadow'],
+              supports_color_mode_toggle: true,
+            },
+            modules: {
+              supported: ['site_sections', 'blog', 'catalog', 'bookings'],
+            },
+            blueprint_file: 'anami-masoterapia.blueprint.json',
+          },
+          {
+            id: 'base',
+            package_name: '@kropy/site-base',
+            worker_name_default: 'kropy-base',
+            tier: 'template',
+            rel_dir: 'templates/base',
+            runtime: {
+              mode: 'static-only',
+            },
+            themes: {
+              default: 'default',
+              available: ['default', 'slate'],
+              supports_color_mode_toggle: false,
+            },
+            modules: {
+              supported: ['site_sections', 'blog'],
+            },
+          },
+        ],
+      };
+
+      await writeFile(
+        path.join(tmpDir, 'catalog.manifest.json'),
+        JSON.stringify(canonicalManifest),
+        'utf8',
+      );
+
+      const client = new FileOrGitHubCatalogClient({ source: tmpDir, cacheTtlMs: 30_000 });
+      const catalog = await client.listCatalog();
+
+      assert.equal(catalog.schema_version, 1);
+      assert.equal(catalog.generated_at, '2026-12-30T02:00:00Z');
+      assert.equal(catalog.sites.length, 2);
+
+      const anami = catalog.sites[0];
+      assert.ok(anami);
+      assert.equal(anami.id, 'anami-masoterapia');
+      assert.equal(anami.name, 'Anami Masoterapia');
+      assert.equal(anami.package_path, 'apps/anami-masoterapia');
+      assert.equal(anami.default_theme, 'botanical');
+      assert.deepEqual(anami.themes, ['botanical', 'meadow']);
+      assert.equal(anami.supports_color_mode_toggle, true);
+      assert.deepEqual(anami.supported_modules, ['site_sections', 'blog', 'catalog', 'bookings']);
+      assert.equal(anami.runtime.mode, 'hybrid-worker');
+
+      const base = catalog.sites[1];
+      assert.ok(base);
+      assert.equal(base.id, 'base');
+      assert.equal(base.name, 'Kropy Base');
+      assert.equal(base.package_path, 'templates/base');
+      assert.equal(base.default_theme, 'default');
+      assert.deepEqual(base.themes, ['default', 'slate']);
+      assert.deepEqual(base.supported_modules, ['site_sections', 'blog']);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it('rejects non-allowlisted remote catalog hosts (anti-SSRF)', async () => {
     const client = new FileOrGitHubCatalogClient({
       source: 'https://evil.internal.example/blueprints',
