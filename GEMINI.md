@@ -71,6 +71,7 @@ Plataforma SaaS multi-tenant white-label con **12 microservicios Rust 100% agnó
 ## Reglas Detalladas y Validación
 
 - Reglas modulares en `.agent/rules/`: `rust-microservices.md`, `security-rls-rbac.md`, `portal-design-system.md`, `deploy-and-ci.md`.
+- Arquitectura Cloudflare (3 cuentas, Workers/Pages, Watch Paths, WAF y flujo del orquestador): `ikedadev-infra/docs/cloudflare-architecture.md`.
 - Validación completa obligatoria: ejecuta `/validate` (`.agent/workflows/validate.md`).
 
 

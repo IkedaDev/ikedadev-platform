@@ -1181,6 +1181,7 @@ export interface ImportSectionsPayload {
   mode?: SectionImportMode;
   include_content?: boolean;
   overwrite_existing_content?: boolean;
+  skip_webhooks?: boolean;
   sections: SiteSectionBlueprintItem[];
   settings?: SiteSettingsBlueprint | null;
 }

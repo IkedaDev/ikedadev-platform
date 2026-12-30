@@ -842,17 +842,8 @@ export class SiteOrchestrator {
         const targetCtx = await this.buildEphemeralTargetContext(tenantId, ctx, enabledFeatures);
 
         if (needsContentOps) {
-          currentStep = 'content_register_webhook';
-          const contentHookOk = await this.ensureContentWebhook(
-            hookUrl,
-            enabledFeatures,
-            targetCtx,
-          );
-          if (contentHookOk) {
-            steps.content_webhook_registered = true;
-          }
-
-          // 9. Import Blueprint + site_settings if `site_sections` is enabled and not yet imported
+          // 8a. Import Blueprint + site_settings BEFORE registering the content webhook
+          // (and with `skip_webhooks: true`) so seeding never schedules a duplicate deploy_hook build.
           if (enabledFeatures.has('site_sections') && !steps.blueprint_imported) {
             currentStep = 'content_import_blueprint';
             const blueprint = await this.deps.catalog.getBlueprint(manifest);
@@ -864,6 +855,7 @@ export class SiteOrchestrator {
                   mode: 'SYNC_SCHEMA',
                   include_content: true,
                   overwrite_existing_content: false,
+                  skip_webhooks: true,
                   sections: blueprint.sections as unknown as ImportSectionsPayload['sections'],
                   ...(blueprint.settings
                     ? {
@@ -876,6 +868,16 @@ export class SiteOrchestrator {
               );
               steps.blueprint_imported = true;
             }
+          }
+
+          currentStep = 'content_register_webhook';
+          const contentHookOk = await this.ensureContentWebhook(
+            hookUrl,
+            enabledFeatures,
+            targetCtx,
+          );
+          if (contentHookOk) {
+            steps.content_webhook_registered = true;
           }
         }
 
@@ -904,9 +906,13 @@ export class SiteOrchestrator {
         }
       }
 
-      // 10. Trigger initial Cloudflare build
+      // 10. Trigger initial Cloudflare build (skip only if a build is already queued)
       currentStep = 'cloudflare_trigger_build';
-      const { buildUuid } = await provisioner.triggerBuild(triggerUuid, this.deps.gitBranch);
+      const queuedInitial = await provisioner.hasActiveBuild?.(scriptTag);
+      const { buildUuid } =
+        queuedInitial?.queued && queuedInitial.buildUuid
+          ? { buildUuid: queuedInitial.buildUuid }
+          : await provisioner.triggerBuild(triggerUuid, this.deps.gitBranch);
       steps.initial_build_triggered = true;
 
       // 11. Mark ACTIVE
@@ -1204,6 +1210,7 @@ export class SiteOrchestrator {
                   mode: 'SYNC_SCHEMA',
                   include_content: true,
                   overwrite_existing_content: false,
+                  skip_webhooks: true,
                   sections: blueprint.sections as unknown as ImportSectionsPayload['sections'],
                   ...(blueprint.settings
                     ? {
@@ -1230,7 +1237,11 @@ export class SiteOrchestrator {
       }
 
       currentStep = 'cloudflare_trigger_build';
-      const { buildUuid } = await provisioner.triggerBuild(triggerUuid, this.deps.gitBranch);
+      const queuedSync = await provisioner.hasActiveBuild?.(scriptTag);
+      const { buildUuid } =
+        queuedSync?.queued && queuedSync.buildUuid
+          ? { buildUuid: queuedSync.buildUuid }
+          : await provisioner.triggerBuild(triggerUuid, this.deps.gitBranch);
 
       currentStep = 'identity_mark_active';
 

@@ -62,6 +62,12 @@ export interface SiteProvisionerPort {
     branch: string,
     hookName: string,
   ): Promise<{ hookUuid: string; hookUrl: string }>;
+  /**
+   * Checks whether the Worker already has a build in `queued` state (not yet started,
+   * so it will pick up newly updated env vars / secrets). Returns `queued: false` if
+   * the active build is already `running` so callers enqueue a fresh build.
+   */
+  hasActiveBuild?(scriptTag: string): Promise<{ queued: boolean; buildUuid?: string }>;
   triggerBuild(triggerUuid: string, branch?: string): Promise<{ buildUuid: string }>;
   deprovisionWorker(params: DeprovisionWorkerParams): Promise<void>;
 }
@@ -548,6 +554,26 @@ export class CloudflareWorkersProvisioner implements SiteProvisionerPort {
         created.data?.result?.url ??
         `${this.apiBaseUrl}/workers/builds/deploy_hooks/${encodeURIComponent(hookUuid)}`,
     };
+  }
+
+  public async hasActiveBuild(
+    scriptTag: string,
+  ): Promise<{ queued: boolean; buildUuid?: string }> {
+    const res = await this.cfRequest<Array<{ build_uuid?: string; status?: string }>>(
+      'hasActiveBuild',
+      'GET',
+      `/accounts/${encodeURIComponent(this.accountId)}/builds/workers/${encodeURIComponent(scriptTag)}/builds?per_page=3`,
+      { allowNotFound: true },
+    );
+
+    const builds = Array.isArray(res.data?.result) ? res.data.result : [];
+    const queuedBuild = builds.find(
+      (b) => typeof b.status === 'string' && b.status.toLowerCase() === 'queued',
+    );
+    if (queuedBuild?.build_uuid) {
+      return { queued: true, buildUuid: queuedBuild.build_uuid };
+    }
+    return { queued: false };
   }
 
   public async triggerBuild(

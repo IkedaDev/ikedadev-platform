@@ -499,6 +499,7 @@ function createFakeOrchestratorEnv(opts?: {
   };
 
   return {
+    deps,
     orchestrator: new SiteOrchestrator(deps),
     setTenant: (next: Tenant) => {
       tenant = next;
@@ -1615,5 +1616,109 @@ describe('Site Provisioning — Module Intersection, Subdomain Safety & Deprovis
       Boolean(spy.runtimeSecretsCalls[1]?.secrets.IKEDA_API_KEY),
       'Rotated IKEDA_API_KEY must be synced to Cloudflare runtime secrets for hybrid-worker',
     );
+  });
+
+  it('prevents double deploys: provision imports blueprint before registering content webhook with skip_webhooks=true, and sync skips triggerBuild only when queued (not running)', async () => {
+    const callOrder: string[] = [];
+    const importedPayloads: Array<{ skip_webhooks?: boolean }> = [];
+    let queuedState: { queued: boolean; buildUuid?: string } = { queued: false };
+
+    const spy = createProvisionerSpy();
+    spy.port.hasActiveBuild = async () => queuedState;
+
+    const env = createFakeOrchestratorEnv({ provisioner: spy.port });
+    // Instrument ordering between importSections and createWebhook on the fake orchestrator deps
+    const originalCreateWebhook = env.deps.content.createWebhook;
+    env.deps.content.createWebhook = async (payload, ctx) => {
+      callOrder.push('content.createWebhook');
+      return originalCreateWebhook(payload, ctx);
+    };
+    const originalImportSections = env.deps.content.importSections;
+    env.deps.content.importSections = async (payload, ctx) => {
+      callOrder.push('content.importSections');
+      importedPayloads.push({ skip_webhooks: payload.skip_webhooks });
+      return originalImportSections(payload, ctx);
+    };
+
+    const app = mountAppWithRole(env.orchestrator, ['platform:admin']);
+
+    // 1. Provision: importSections must run BEFORE createWebhook, with skip_webhooks=true, and trigger exactly 1 build
+    const provRes = await app.request(`/api/platform/tenants/${TENANT_A_ID}/deployment/provision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ template_id: 'services-meadow' }),
+    });
+    assert.equal(provRes.status, 201);
+    assert.deepEqual(callOrder, ['content.importSections', 'content.createWebhook']);
+    assert.equal(importedPayloads[0]?.skip_webhooks, true);
+    assert.equal(spy.triggeredBuilds.length, 1);
+
+    // 2. Sync with reimport_blueprint=true when NO build is queued (or a build is already running -> queued: false):
+    // must pass skip_webhooks=true and trigger exactly 1 new build
+    queuedState = { queued: false };
+    const syncRunningRes = await app.request(
+      `/api/platform/tenants/${TENANT_A_ID}/deployment/sync`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reimport_blueprint: true }),
+      },
+    );
+    assert.equal(syncRunningRes.status, 200);
+    assert.equal(importedPayloads[1]?.skip_webhooks, true);
+    assert.equal(spy.triggeredBuilds.length, 2);
+
+    // 3. Sync when a build is already in `queued` state: must NOT enqueue a duplicate build
+    queuedState = { queued: true, buildUuid: 'already-queued-uuid' };
+    const syncQueuedRes = await app.request(
+      `/api/platform/tenants/${TENANT_A_ID}/deployment/sync`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      },
+    );
+    assert.equal(syncQueuedRes.status, 200);
+    assert.equal(spy.triggeredBuilds.length, 2);
+    const syncQueuedBody = (await syncQueuedRes.json()) as {
+      data: { metadata?: { last_build_uuid?: string } };
+    };
+    assert.equal(syncQueuedBody.data.metadata?.last_build_uuid, 'already-queued-uuid');
+  });
+
+  it('CloudflareWorkersProvisioner.hasActiveBuild returns queued=true only for queued builds and false for running builds', async () => {
+    const provisioner = new CloudflareWorkersProvisioner({
+      apiToken: SECRET_CF_TOKEN,
+      accountId: 'acc-123',
+      zoneId: 'zone-123',
+      repoConnectionUuid: 'repo-123',
+      buildTokenUuid: 'tok-123',
+    });
+
+    // Running build -> queued: false (so sync will still enqueue a fresh build)
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          success: true,
+          result: [{ build_uuid: 'b-running', status: 'running' }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )) as typeof fetch;
+
+    const runningCheck = await provisioner.hasActiveBuild('tag-1');
+    assert.deepEqual(runningCheck, { queued: false });
+
+    // Queued build -> queued: true with buildUuid
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          success: true,
+          result: [{ build_uuid: 'b-queued', status: 'queued' }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )) as typeof fetch;
+
+    const queuedCheck = await provisioner.hasActiveBuild('tag-1');
+    assert.deepEqual(queuedCheck, { queued: true, buildUuid: 'b-queued' });
   });
 });
