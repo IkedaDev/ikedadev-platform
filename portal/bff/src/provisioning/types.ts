@@ -402,7 +402,15 @@ export const siteManifestItemSchema = rawSiteManifestItemSchema.transform((raw) 
     themesList = [defaultTheme];
   }
 
-  const supportedModules = raw.supported_modules ?? raw.modules?.supported ?? [];
+  const mergedModules = raw.supported_modules
+    ? raw.supported_modules
+    : Array.from(
+        new Set([
+          ...(raw.modules?.supported ?? []),
+          ...(raw.modules?.required ?? []),
+          ...(raw.modules?.optional ?? []),
+        ]),
+      );
 
   return {
     id: raw.id,
@@ -417,7 +425,7 @@ export const siteManifestItemSchema = rawSiteManifestItemSchema.transform((raw) 
       ? { deploy_command_template: raw.deploy_command_template }
       : {}),
     runtime: raw.runtime,
-    supported_modules: supportedModules,
+    supported_modules: mergedModules,
     themes: themesList,
     default_theme: defaultTheme,
     ...(supportsColorModeToggle !== undefined

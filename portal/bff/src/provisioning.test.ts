@@ -1547,4 +1547,73 @@ describe('Site Provisioning — Module Intersection, Subdomain Safety & Deprovis
       false,
     );
   });
+
+  it('always grants content:sections:read when site_sections is enabled (even with aliased/omitted manifest modules) and rotates stale keys on sync', async () => {
+    const aliasedEnterpriseManifest: SiteManifestItem = {
+      ...HYBRID_SITE_MANIFEST,
+      id: 'anami-masoterapia',
+      // Manifest omits explicit "site_sections" and uses aliases like "sections" / "catalog" / "bookings"
+      supported_modules: ['catalog', 'bookings', 'customer-auth'],
+    };
+    const spy = createProvisionerSpy();
+    const env = createFakeOrchestratorEnv({
+      tenant: makeTenant({
+        config: {
+          features: {
+            site_sections: true,
+            blog: true,
+            catalog: true,
+            bookings: true,
+            events: true,
+            media: true,
+            customer_auth: true,
+            offers: false,
+          },
+        },
+      }),
+      provisioner: spy.port,
+      sites: [aliasedEnterpriseManifest],
+    });
+    const app = mountAppWithRole(env.orchestrator, ['platform:admin']);
+
+    // 1. Provision must include content:sections:read, catalog:read, bookings:read, events:read, media:read, customer_auth:read (and NOT offers:read)
+    const provRes = await app.request(`/api/platform/tenants/${TENANT_A_ID}/deployment/provision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ template_id: 'anami-masoterapia' }),
+    });
+    assert.equal(provRes.status, 201);
+    assert.equal(env.createdApiKeys.length, 1);
+    const mintedScopes = env.createdApiKeys[0]?.scopes ?? [];
+    assert.ok(mintedScopes.includes('content:sections:read'));
+    assert.ok(mintedScopes.includes('catalog:read'));
+    assert.ok(mintedScopes.includes('bookings:read'));
+    assert.ok(mintedScopes.includes('events:read'));
+    assert.ok(mintedScopes.includes('media:read'));
+    assert.ok(mintedScopes.includes('customer_auth:read'));
+    assert.equal(mintedScopes.includes('offers:read'), false);
+
+    // 2. Simulate an older QA API key missing content:sections:read (without changing tenant feature toggles)
+    env.createdApiKeys[0]!.scopes = ['catalog:read', 'media:read'];
+
+    const syncRes = await app.request(`/api/platform/tenants/${TENANT_A_ID}/deployment/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(syncRes.status, 200);
+
+    // Sync must detect scope drift, mint a new key with content:sections:read, revoke old key, and push IKEDA_API_KEY to Cloudflare
+    assert.equal(env.createdApiKeys.length, 2);
+    assert.ok(env.createdApiKeys[1]?.scopes.includes('content:sections:read'));
+    assert.deepEqual(env.revokedApiKeys, [env.createdApiKeys[0]?.id]);
+    assert.ok(
+      spy.buildVars[1]?.some((v) => v.key === 'IKEDA_API_KEY' && v.isSecret),
+      'Rotated IKEDA_API_KEY must be synced to Cloudflare build variables',
+    );
+    assert.ok(
+      Boolean(spy.runtimeSecretsCalls[1]?.secrets.IKEDA_API_KEY),
+      'Rotated IKEDA_API_KEY must be synced to Cloudflare runtime secrets for hybrid-worker',
+    );
+  });
 });

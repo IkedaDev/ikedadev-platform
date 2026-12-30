@@ -100,7 +100,12 @@ export function resolveTemplateModuleBreakdown(
   const warnings: string[] = [];
 
   for (const mod of manifest.supported_modules) {
-    if (enabled.has(mod)) {
+    const canonical = normalizeManifestSupportedModules([mod]);
+    const isModEnabled =
+      canonical.size > 0
+        ? Array.from(canonical).some((k) => enabled.has(k))
+        : enabled.has(mod);
+    if (isModEnabled) {
       activeModules.push(mod);
     } else {
       skippedModules.push(mod);
@@ -114,16 +119,49 @@ export function resolveTemplateModuleBreakdown(
 }
 
 /**
+ * Normalizes manifest module identifiers (including legacy/template aliases like
+ * `"content"`, `"sections"`, `"site-sections"`, `"galleries"`, `"articles"`, `"customer-auth"`)
+ * into canonical `TenantFeatures` keys used by `ikeda-core` and `identity-api`.
+ */
+export function normalizeManifestSupportedModules(rawModules: readonly string[]): Set<string> {
+  const normalized = new Set<string>();
+  for (const raw of rawModules) {
+    const key = raw.trim().toLowerCase().replace(/-/g, '_');
+    if (!key) continue;
+    if (key === 'content') {
+      normalized.add('site_sections');
+      normalized.add('blog');
+    } else if (key === 'sections' || key === 'site_sections' || key === 'site_settings') {
+      normalized.add('site_sections');
+    } else if (key === 'articles' || key === 'blog') {
+      normalized.add('blog');
+    } else if (key === 'galleries' || key === 'gallery') {
+      normalized.add('gallery');
+    } else if (key === 'bookings') {
+      normalized.add('bookings');
+      normalized.add('events');
+    } else {
+      normalized.add(key);
+    }
+  }
+  return normalized;
+}
+
+/**
  * Derives the minimal strictly read-only M2M API Key scopes for a tenant's website
  * based on its enabled commercial modules (and optionally intersected with the template's
  * `supported_modules`). NEVER includes `platform:admin`, `tenant:admin`, `*`, or any
  * write/publish/delete/manage scope, and NEVER requests a scope for a disabled module.
+ *
+ * Core build-time capabilities (`site_sections` -> `content:sections:read` for sections &
+ * site_settings, and `media` -> `media:read`) are always included whenever enabled on the
+ * tenant so templates or enterprise apps with custom/aliased manifests never fail prerender.
  */
 export function deriveReadOnlySiteScopes(tenant: Tenant, manifest?: SiteManifestItem): string[] {
   const enabled = resolveEnabledTenantFeatures(tenant);
   const supportedSet =
     manifest && manifest.supported_modules.length > 0
-      ? new Set<string>(manifest.supported_modules)
+      ? normalizeManifestSupportedModules(manifest.supported_modules)
       : null;
 
   const isAllowed = (mod: string, alwaysIncludeIfEnabled = false): boolean => {
@@ -134,7 +172,7 @@ export function deriveReadOnlySiteScopes(tenant: Tenant, manifest?: SiteManifest
 
   const scopes: string[] = [];
 
-  if (isAllowed('site_sections')) scopes.push('content:sections:read');
+  if (isAllowed('site_sections', true)) scopes.push('content:sections:read');
   if (isAllowed('blog')) scopes.push('content:blog:read');
   if (isAllowed('gallery')) scopes.push('content:gallery:read');
   if (isAllowed('catalog')) scopes.push('catalog:read');
@@ -144,6 +182,9 @@ export function deriveReadOnlySiteScopes(tenant: Tenant, manifest?: SiteManifest
   if (isAllowed('inventory')) scopes.push('inventory:read');
   if (supportedSet?.has('bookings') && enabled.has('bookings')) {
     scopes.push('bookings:read');
+  }
+  if (supportedSet?.has('customer_auth') && enabled.has('customer_auth')) {
+    scopes.push('customer_auth:read');
   }
 
   if (scopes.length === 0) {
@@ -881,6 +922,7 @@ export class SiteOrchestrator {
             package_path: manifest.package_path,
             orchestrator_deploy_hook_uuid: hookUuid,
             orchestrator_deploy_hook_url: hookUrl,
+            provisioned_scopes: [...readOnlyScopes].sort(),
             skipped_modules: skippedModules,
             warnings,
             last_build_uuid: buildUuid,
@@ -1206,6 +1248,7 @@ export class SiteOrchestrator {
             ...(existing.metadata ?? {}),
             orchestrator_deploy_hook_uuid: hookUuid,
             orchestrator_deploy_hook_url: hookUrl,
+            provisioned_scopes: [...readOnlyScopes].sort(),
             skipped_modules: skippedModules,
             warnings,
             last_build_uuid: buildUuid,
