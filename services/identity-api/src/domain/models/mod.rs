@@ -32,6 +32,7 @@ pub use tenant_deployment::{
     is_reserved_subdomain, is_valid_dns_label, validate_domain_hostname, validate_site_theme,
     validate_template_id, validate_worker_name, CustomDomainStatus, DeploymentMode,
     ProvisioningStatus, RuntimeMode, SiteTier, TenantDeployment, RESERVED_SUBDOMAINS,
+    RESERVED_SUBDOMAIN_PREFIXES,
 };
 pub use tenant_user::{CreatedTenantUser, TenantUser};
 pub use tenant_webhook::{

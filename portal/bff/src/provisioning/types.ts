@@ -88,10 +88,42 @@ export const RESERVED_SUBDOMAINS = new Set<string>([
   'auth',
   'cdn',
   'media',
-  'kropy-templates',
   'edge',
   'static',
   'assets',
+  'kropy',
+  'kropy-platform',
+  'kropy-bff',
+  'kropy-portal',
+  'kropy-templates',
+  'kropy-bootstrap',
+  'kropy-tenants',
+  'kropy-qa',
+  'kropy-prod',
+  'platform-bff-qa',
+  'ikeda',
+]);
+
+/**
+ * Platform-reserved subdomain and Worker name prefixes that tenants must never claim.
+ * Mirrors `RESERVED_SUBDOMAIN_PREFIXES` in `services/identity-api`.
+ */
+export const RESERVED_SUBDOMAIN_PREFIXES: readonly string[] = [
+  'api-',
+  'bff-',
+  'portal-',
+  'platform-',
+];
+
+/**
+ * Critical platform Workers that the deprovisioning flow must NEVER delete.
+ */
+export const PROTECTED_WORKER_NAMES = new Set<string>([
+  'kropy-templates',
+  'kropy-bootstrap',
+  'kropy-tenants',
+  'ikedadev-platform',
+  'anami-web',
 ]);
 
 const DNS_LABEL_REGEX = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -101,7 +133,62 @@ export function isValidDnsLabel(label: string): boolean {
 }
 
 export function isReservedSubdomain(label: string): boolean {
-  return RESERVED_SUBDOMAINS.has(label.trim().toLowerCase());
+  const normalized = label.trim().toLowerCase();
+  return (
+    RESERVED_SUBDOMAINS.has(normalized) ||
+    RESERVED_SUBDOMAIN_PREFIXES.some((prefix) => normalized.startsWith(prefix))
+  );
+}
+
+export function isProtectedWorkerName(workerName: string): boolean {
+  return PROTECTED_WORKER_NAMES.has(workerName.trim().toLowerCase());
+}
+
+/**
+ * Builds a deterministic, collision-safe single-level DNS label / Worker name from a tenant's
+ * slug, UUID, and optional environment suffix (e.g. `""` in Prod, `"-qa"` in QA).
+ *
+ * When `<slug><suffix>` is reserved or invalid, appends the first 4 hex characters of `tenantId`
+ * (and prefixes `site-` if it starts with a reserved prefix like `api-` or `platform-`), keeping
+ * retries 100% idempotent.
+ */
+export function suggestSafeSubdomain(slug: string, tenantId: string, domainSuffix = ''): string {
+  const suffix = domainSuffix.trim().toLowerCase();
+  const shortId = tenantId.replace(/[^a-f0-9]/gi, '').slice(0, 4).toLowerCase() || '0000';
+  const cleanBase = slug
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '');
+
+  const maxBaseLen = Math.max(1, 63 - suffix.length);
+  const baseWithSuffix = `${cleanBase.slice(0, maxBaseLen).replace(/-+$/g, '')}${suffix}`;
+
+  if (
+    cleanBase &&
+    isValidDnsLabel(baseWithSuffix) &&
+    !isReservedSubdomain(cleanBase) &&
+    !isProtectedWorkerName(cleanBase) &&
+    !isReservedSubdomain(baseWithSuffix) &&
+    !isProtectedWorkerName(baseWithSuffix)
+  ) {
+    return baseWithSuffix;
+  }
+
+  // Needs deterministic disambiguation
+  const startsWithReservedPrefix = RESERVED_SUBDOMAIN_PREFIXES.some((p) =>
+    cleanBase.startsWith(p),
+  );
+  const safePrefix = !cleanBase
+    ? 'site'
+    : startsWithReservedPrefix
+      ? `site-${cleanBase}`
+      : cleanBase;
+  const tail = `-${shortId}${suffix}`;
+  const maxPrefixLen = Math.max(1, 63 - tail.length);
+  const disambiguated = `${safePrefix.slice(0, maxPrefixLen).replace(/-+$/g, '')}${tail}`;
+  return disambiguated;
 }
 
 export function validateWorkerName(raw: string): string {

@@ -1,4 +1,9 @@
-import { ProvisioningError, sanitizeSecrets, type RuntimeMode } from './types.js';
+import {
+  isProtectedWorkerName,
+  ProvisioningError,
+  sanitizeSecrets,
+  type RuntimeMode,
+} from './types.js';
 
 const DEFAULT_CF_API_BASE = 'https://api.cloudflare.com/client/v4';
 const DEFAULT_CF_TIMEOUT_MS = 15_000;
@@ -27,6 +32,13 @@ export interface SyncRuntimeSecretsOptions {
   secretNamesToClean?: string[];
 }
 
+export interface DeprovisionWorkerParams {
+  workerName: string;
+  expectedWorkerName: string;
+  defaultDomain?: string | null;
+  triggerUuid?: string | null;
+}
+
 /**
  * Clean port encapsulating Cloudflare Workers Builds, Secrets, Deploy Hooks, and Domains.
  * Designed for deterministic mocks in tests and future Cloudflare for SaaS / SHARED_EDGE_ENGINE extensions.
@@ -51,6 +63,7 @@ export interface SiteProvisionerPort {
     hookName: string,
   ): Promise<{ hookUuid: string; hookUrl: string }>;
   triggerBuild(triggerUuid: string, branch?: string): Promise<{ buildUuid: string }>;
+  deprovisionWorker(params: DeprovisionWorkerParams): Promise<void>;
 }
 
 /**
@@ -203,6 +216,8 @@ export class CloudflareWorkersProvisioner implements SiteProvisionerPort {
         cloudflare_status: res.status,
         cloudflare_errors: cfErrors,
       };
+
+      console.error('[CloudflareProvisioner] API error', details);
 
       if (res.status === 409 || firstErr?.code === 100116) {
         throw new ProvisioningError(
@@ -551,5 +566,91 @@ export class CloudflareWorkersProvisioner implements SiteProvisionerPort {
     return {
       buildUuid: res.data?.result?.build_uuid ?? res.data?.result?.id ?? 'triggered',
     };
+  }
+
+  public async deprovisionWorker(params: DeprovisionWorkerParams): Promise<void> {
+    const normalizedWorker = params.workerName.trim().toLowerCase();
+    const normalizedExpected = params.expectedWorkerName.trim().toLowerCase();
+
+    // 1. Strict anti-deletion guard against protected platform Workers or mismatched records
+    if (
+      !normalizedWorker ||
+      normalizedWorker !== normalizedExpected ||
+      isProtectedWorkerName(normalizedWorker)
+    ) {
+      throw new ProvisioningError(
+        403,
+        'PROTECTED_WORKER',
+        `Operación rechazada: el Worker "${normalizedWorker || params.workerName}" está protegido o no coincide con el registro del negocio.`,
+        { step: 'deprovisionWorker.guard', worker_name: normalizedWorker },
+      );
+    }
+
+    // 2. Detach Custom Domain matching hostname + service === workerName (tolerate 404)
+    if (params.defaultDomain) {
+      const normalizedHostname = params.defaultDomain.trim().toLowerCase();
+      const domainsRes = await this.cfRequest<
+        Array<{ id?: string; hostname?: string; service?: string }>
+      >(
+        'deprovisionWorker.listDomains',
+        'GET',
+        `/accounts/${encodeURIComponent(this.accountId)}/workers/domains`,
+        { allowNotFound: true },
+      );
+      const domains = Array.isArray(domainsRes.data?.result) ? domainsRes.data.result : [];
+      const matchingDomains = domains.filter(
+        (d) =>
+          d.id &&
+          d.hostname?.toLowerCase() === normalizedHostname &&
+          d.service?.toLowerCase() === normalizedWorker,
+      );
+      for (const dom of matchingDomains) {
+        await this.cfRequest<unknown>(
+          'deprovisionWorker.deleteDomain',
+          'DELETE',
+          `/accounts/${encodeURIComponent(this.accountId)}/workers/domains/${encodeURIComponent(dom.id as string)}`,
+          { allowNotFound: true },
+        );
+      }
+    }
+
+    // 3. Delete Build Trigger & Deploy Hooks associated with the Worker (tolerate 404)
+    if (params.triggerUuid) {
+      await this.cfRequest<unknown>(
+        'deprovisionWorker.deleteBuildTrigger',
+        'DELETE',
+        `/accounts/${encodeURIComponent(this.accountId)}/builds/triggers/${encodeURIComponent(params.triggerUuid)}`,
+        { allowNotFound: true },
+      );
+    }
+
+    const hooksRes = await this.cfRequest<
+      Array<{ deploy_hook_uuid?: string; id?: string }>
+    >(
+      'deprovisionWorker.listDeployHooks',
+      'GET',
+      `/accounts/${encodeURIComponent(this.accountId)}/builds/workers/${encodeURIComponent(normalizedWorker)}/deploy_hooks`,
+      { allowNotFound: true },
+    );
+    const hooks = Array.isArray(hooksRes.data?.result) ? hooksRes.data.result : [];
+    for (const hook of hooks) {
+      const hookUuid = hook.deploy_hook_uuid ?? hook.id;
+      if (hookUuid) {
+        await this.cfRequest<unknown>(
+          'deprovisionWorker.deleteDeployHook',
+          'DELETE',
+          `/accounts/${encodeURIComponent(this.accountId)}/builds/workers/${encodeURIComponent(normalizedWorker)}/deploy_hooks/${encodeURIComponent(hookUuid)}`,
+          { allowNotFound: true },
+        );
+      }
+    }
+
+    // 4. Delete Worker script itself (tolerate 404 if already removed)
+    await this.cfRequest<unknown>(
+      'deprovisionWorker.deleteWorker',
+      'DELETE',
+      `/accounts/${encodeURIComponent(this.accountId)}/workers/scripts/${encodeURIComponent(normalizedWorker)}`,
+      { allowNotFound: true },
+    );
   }
 }

@@ -17,6 +17,7 @@ import { isValidUuid } from '../utils/validation.js';
 const provisionBodySchema = z.object({
   template_id: z.string().trim().min(1, 'template_id es obligatorio').max(100),
   worker_name: z.string().trim().min(1).max(63).optional(),
+  subdomain: z.string().trim().min(1).max(63).optional(),
   site_theme: z.string().trim().min(1).max(64).optional(),
   custom_domain: z.string().trim().max(253).nullable().optional(),
   deployment_mode: z.enum(['DEDICATED_WORKER', 'SHARED_EDGE_ENGINE']).optional(),
@@ -64,6 +65,7 @@ function buildDefaultOrchestrator(): SiteOrchestrator {
     catalog,
     provisioner,
     defaultDomainBase: config.CLOUDFLARE_DEFAULT_DOMAIN_BASE,
+    domainSuffix: config.CLOUDFLARE_DOMAIN_SUFFIX,
     publicApiUrl: config.IKEDA_PUBLIC_API_URL ?? config.BFF_PUBLIC_URL,
     gitBranch: config.CLOUDFLARE_GIT_BRANCH,
     githubToken: config.KROPY_TENANTS_GITHUB_TOKEN,
@@ -184,8 +186,16 @@ export function createPlatformDeploymentsRoutes(orchestrator: SiteOrchestrator):
     }
 
     try {
-      const deployment = await orchestrator.provision(id, parsed.data, ctx);
-      return c.json({ success: true, data: deployment }, 201);
+      const outcome = await orchestrator.provision(id, parsed.data, ctx);
+      return c.json(
+        {
+          success: true,
+          data: outcome.deployment,
+          warnings: outcome.warnings,
+          skipped_modules: outcome.skipped_modules,
+        },
+        201,
+      );
     } catch (err) {
       return handleProvisioningError(err, c);
     }
@@ -217,8 +227,35 @@ export function createPlatformDeploymentsRoutes(orchestrator: SiteOrchestrator):
     }
 
     try {
-      const deployment = await orchestrator.sync(id, parsed.data, ctx);
-      return c.json({ success: true, data: deployment });
+      const outcome = await orchestrator.sync(id, parsed.data, ctx);
+      return c.json({
+        success: true,
+        data: outcome.deployment,
+        warnings: outcome.warnings,
+        skipped_modules: outcome.skipped_modules,
+      });
+    } catch (err) {
+      return handleProvisioningError(err, c);
+    }
+  });
+
+  // DELETE /api/platform/tenants/:id/deployment
+  routes.delete('/tenants/:id/deployment', async (c) => {
+    const ctx = getCtx(c);
+    const id = c.req.param('id');
+    if (!isValidUuid(id)) {
+      return c.json(
+        { success: false, code: 'VALIDATION_ERROR', message: 'id debe ser un UUID válido' },
+        422,
+      );
+    }
+
+    try {
+      await orchestrator.deleteDeployment(id, ctx);
+      return c.json({
+        success: true,
+        message: 'Aprovisionamiento eliminado correctamente.',
+      });
     } catch (err) {
       return handleProvisioningError(err, c);
     }

@@ -1,13 +1,16 @@
 import {
   AlertTriangle,
+  CheckCircle2,
   ExternalLink,
   Globe,
   Layers,
+  MinusCircle,
   RefreshCw,
   Rocket,
   RotateCcw,
   Server,
   ShieldCheck,
+  Trash2,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { BffApiError, bffClient } from '../../api/bffClient';
@@ -31,6 +34,125 @@ import {
 
 export interface PlatformDeploymentTabProps {
   tenant: PlatformTenant;
+}
+
+const RESERVED_SUBDOMAINS = new Set<string>([
+  'portal',
+  'portal-qa',
+  'api',
+  'api-qa',
+  'bff',
+  'bff-qa',
+  'www',
+  'mail',
+  'admin',
+  'auth',
+  'cdn',
+  'media',
+  'edge',
+  'static',
+  'assets',
+  'kropy',
+  'kropy-platform',
+  'kropy-bff',
+  'kropy-portal',
+  'kropy-templates',
+  'kropy-bootstrap',
+  'kropy-tenants',
+  'kropy-qa',
+  'kropy-prod',
+  'platform-bff-qa',
+  'ikeda',
+]);
+
+const RESERVED_SUBDOMAIN_PREFIXES = ['api-', 'bff-', 'portal-', 'platform-'] as const;
+
+const PROTECTED_WORKER_NAMES = new Set<string>([
+  'kropy-templates',
+  'kropy-bootstrap',
+  'kropy-tenants',
+  'ikedadev-platform',
+  'anami-web',
+]);
+
+const DNS_LABEL_REGEX = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+
+function isReservedLabel(label: string): boolean {
+  const normalized = label.trim().toLowerCase();
+  return (
+    RESERVED_SUBDOMAINS.has(normalized) ||
+    RESERVED_SUBDOMAIN_PREFIXES.some((prefix) => normalized.startsWith(prefix)) ||
+    PROTECTED_WORKER_NAMES.has(normalized)
+  );
+}
+
+/**
+ * Deterministic collision-safe subdomain/worker suggestion matching `portal/bff`.
+ */
+function suggestSafeSubdomain(slug: string, tenantId: string, domainSuffix: string): string {
+  const suffix = domainSuffix.trim().toLowerCase();
+  const shortId = tenantId.replace(/[^a-f0-9]/gi, '').slice(0, 4).toLowerCase() || '0000';
+  const cleanBase = slug
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '');
+
+  const maxBaseLen = Math.max(1, 63 - suffix.length);
+  const baseWithSuffix = `${cleanBase.slice(0, maxBaseLen).replace(/-+$/g, '')}${suffix}`;
+
+  if (
+    cleanBase &&
+    DNS_LABEL_REGEX.test(baseWithSuffix) &&
+    !isReservedLabel(cleanBase) &&
+    !isReservedLabel(baseWithSuffix)
+  ) {
+    return baseWithSuffix;
+  }
+
+  const startsWithReservedPrefix = RESERVED_SUBDOMAIN_PREFIXES.some((p) =>
+    cleanBase.startsWith(p),
+  );
+  const safePrefix = !cleanBase
+    ? 'site'
+    : startsWithReservedPrefix
+      ? `site-${cleanBase}`
+      : cleanBase;
+  const tail = `-${shortId}${suffix}`;
+  const maxPrefixLen = Math.max(1, 63 - tail.length);
+  return `${safePrefix.slice(0, maxPrefixLen).replace(/-+$/g, '')}${tail}`;
+}
+
+/**
+ * Resolves enabled commercial modules from `tenant.config.features`,
+ * matching `ikeda_core::tenant::resolve_enabled_features_from_json`.
+ */
+function resolveEnabledTenantFeatures(tenant: PlatformTenant): Set<string> {
+  const raw = (tenant.config?.features ?? {}) as Record<string, unknown>;
+  const enabled = new Set<string>();
+
+  const defaultOn = ['crm', 'catalog', 'events', 'bookings', 'telemetry', 'media'] as const;
+  for (const key of defaultOn) {
+    if (raw[key] !== false) {
+      enabled.add(key);
+    }
+  }
+
+  const legacyContent = raw.content !== false;
+  const blogEnabled = typeof raw.blog === 'boolean' ? raw.blog : legacyContent;
+  const sectionsEnabled = typeof raw.site_sections === 'boolean' ? raw.site_sections : legacyContent;
+  if (blogEnabled) enabled.add('blog');
+  if (sectionsEnabled) enabled.add('site_sections');
+
+  if (raw.gallery === true) enabled.add('gallery');
+  if (raw.billing === true) enabled.add('billing');
+  if (raw.notifications === true) enabled.add('notifications');
+  if (raw.offers === true) enabled.add('offers');
+  if (raw.inventory === true) enabled.add('inventory');
+  if (raw.customer_auth === true) enabled.add('customer_auth');
+
+  return enabled;
 }
 
 function provisioningBadge(status: ProvisioningStatus): {
@@ -88,20 +210,114 @@ function deploymentModeLabel(mode: string): string {
   return mode === 'SHARED_EDGE_ENGINE' ? 'Motor Edge Compartido' : 'Worker Dedicado';
 }
 
+interface DeleteDeploymentModalContentProps {
+  deployment: TenantDeployment;
+  onConfirmDelete: () => Promise<void>;
+  onCancel: () => void;
+}
+
+function DeleteDeploymentModalContent({
+  deployment,
+  onConfirmDelete,
+  onCancel,
+}: DeleteDeploymentModalContentProps) {
+  const [typedName, setTypedName] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const matches = typedName.trim().toLowerCase() === deployment.worker_name.toLowerCase();
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!matches || submitting) return;
+    setSubmitting(true);
+    try {
+      await onConfirmDelete();
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <form className="stack-md" onSubmit={(e) => void handleSubmit(e)}>
+      <div className="alert-banner alert-banner-danger" role="alert">
+        <AlertTriangle size={16} aria-hidden="true" />
+        <div className="alert-banner-body">
+          Esta acción eliminará la infraestructura web desplegada en Cloudflare y liberará el
+          subdominio automático para volver a aprovisionar desde cero.
+        </div>
+      </div>
+
+      <div className="stack-xs">
+        <strong className="text-sm">Qué se eliminará:</strong>
+        <ul className="deployment-delete-list text-xs text-muted">
+          <li>
+            Worker de Cloudflare{' '}
+            <code className="platform-slug-code">{deployment.worker_name}</code>, sus Build
+            Triggers y Deploy Hooks.
+          </li>
+          <li>
+            Dominio automático{' '}
+            <code className="platform-slug-code">{deployment.default_domain}</code>.
+          </li>
+          <li>API Key M2M del sitio y webhooks creados automáticamente por el orquestador.</li>
+        </ul>
+      </div>
+
+      <div className="stack-xs">
+        <strong className="text-sm">Qué se conservará intacto:</strong>
+        <p className="text-xs text-muted">
+          Todos los datos del negocio (clientes, catálogo, ofertas, reservas, secciones web,
+          artículos, galería y archivos multimedia en R2) permanecen intactos. Los webhooks
+          manuales configurados por el cliente tampoco se eliminan.
+        </p>
+      </div>
+
+      <Input
+        label={`Escribe "${deployment.worker_name}" para confirmar`}
+        placeholder={deployment.worker_name}
+        value={typedName}
+        onChange={(e) => setTypedName(e.target.value)}
+        disabled={submitting}
+        autoComplete="off"
+      />
+
+      <div className="row-end row-xs">
+        <Button type="button" variant="secondary" onClick={onCancel} disabled={submitting}>
+          Cancelar
+        </Button>
+        <Button
+          type="submit"
+          variant="danger"
+          icon={<Trash2 size={14} />}
+          isLoading={submitting}
+          disabled={!matches || submitting}
+        >
+          Eliminar aprovisionamiento
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 export function PlatformDeploymentTab({ tenant }: PlatformDeploymentTabProps) {
   const { toast } = useToast();
-  const { confirm } = useModal();
+  const { confirm, openModal, closeModal } = useModal();
 
   const [loading, setLoading] = useState(true);
   const [deployment, setDeployment] = useState<TenantDeployment | null>(null);
   const [catalogSites, setCatalogSites] = useState<SiteManifestItem[]>([]);
+  const [domainBase, setDomainBase] = useState('ikedadev.com');
+  const [domainSuffix, setDomainSuffix] = useState('');
   const [catalogNotConfigured, setCatalogNotConfigured] = useState(false);
   const [provisioningBanner, setProvisioningBanner] = useState<string | null>(null);
+  const [provisioningWarnings, setProvisioningWarnings] = useState<string[]>([]);
 
   // Provisioning form state (when no deployment exists yet)
   const [selectedTemplateId, setSelectedTemplateId] = useState('');
   const [selectedTheme, setSelectedTheme] = useState('default');
-  const [workerName, setWorkerName] = useState(tenant.slug);
+  const [workerName, setWorkerName] = useState('');
+  const [subdomainInput, setSubdomainInput] = useState('');
+  const [subdomainTouched, setSubdomainTouched] = useState(false);
   const [initialCustomDomain, setInitialCustomDomain] = useState('');
   const [provisioning, setProvisioning] = useState(false);
 
@@ -115,6 +331,22 @@ export function PlatformDeploymentTab({ tenant }: PlatformDeploymentTabProps) {
     () => catalogSites.find((s) => s.id === selectedTemplateId) ?? null,
     [catalogSites, selectedTemplateId],
   );
+
+  const enabledFeatures = useMemo(() => resolveEnabledTenantFeatures(tenant), [tenant]);
+
+  const templateModulesBreakdown = useMemo(() => {
+    if (!selectedTemplate) return { active: [] as string[], skipped: [] as string[] };
+    const active: string[] = [];
+    const skipped: string[] = [];
+    for (const mod of selectedTemplate.supported_modules) {
+      if (enabledFeatures.has(mod)) {
+        active.push(mod);
+      } else {
+        skipped.push(mod);
+      }
+    }
+    return { active, skipped };
+  }, [selectedTemplate, enabledFeatures]);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -130,6 +362,12 @@ export function PlatformDeploymentTab({ tenant }: PlatformDeploymentTabProps) {
       if (depResult.status === 'fulfilled') {
         setDeployment(depResult.value);
         setCustomDomainInput(depResult.value?.custom_domain ?? '');
+        const storedWarnings = Array.isArray(depResult.value?.metadata?.warnings)
+          ? (depResult.value?.metadata?.warnings as unknown[]).filter(
+              (w): w is string => typeof w === 'string',
+            )
+          : [];
+        setProvisioningWarnings(storedWarnings);
       } else {
         const err = depResult.reason;
         if (!(err instanceof BffApiError && err.notified)) {
@@ -141,12 +379,28 @@ export function PlatformDeploymentTab({ tenant }: PlatformDeploymentTabProps) {
 
       if (catalogResult.status === 'fulfilled') {
         const sites = catalogResult.value.sites;
+        const cfg = catalogResult.value.provisioning_config;
+        const resolvedBase = cfg?.default_domain_base || 'ikedadev.com';
+        const resolvedSuffix = cfg?.domain_suffix ?? '';
+        setDomainBase(resolvedBase);
+        setDomainSuffix(resolvedSuffix);
         setCatalogSites(sites);
+
+        const suggested = suggestSafeSubdomain(tenant.slug, tenant.id, resolvedSuffix);
+        setWorkerName(suggested);
+        setSubdomainInput(suggested);
+        setSubdomainTouched(false);
+
         if (sites.length > 0) {
           setSelectedTemplateId((prev) => prev || sites[0].id);
           setSelectedTheme((prev) => prev || sites[0].default_theme || 'default');
         }
       } else {
+        const suggested = suggestSafeSubdomain(tenant.slug, tenant.id, '');
+        setWorkerName(suggested);
+        setSubdomainInput(suggested);
+        setSubdomainTouched(false);
+
         const err = catalogResult.reason;
         if (err instanceof BffApiError && err.code === 'PROVISIONING_NOT_CONFIGURED') {
           setCatalogNotConfigured(true);
@@ -161,12 +415,11 @@ export function PlatformDeploymentTab({ tenant }: PlatformDeploymentTabProps) {
     } finally {
       setLoading(false);
     }
-  }, [tenant.id, toast]);
+  }, [tenant.id, tenant.slug, toast]);
 
   useEffect(() => {
-    setWorkerName(tenant.slug);
     void loadData();
-  }, [loadData, tenant.slug]);
+  }, [loadData]);
 
   useEffect(() => {
     if (!selectedTemplate) return;
@@ -175,6 +428,19 @@ export function PlatformDeploymentTab({ tenant }: PlatformDeploymentTabProps) {
     }
   }, [selectedTemplate, selectedTheme]);
 
+  const handleWorkerNameChange = (value: string) => {
+    const normalized = value.toLowerCase();
+    setWorkerName(normalized);
+    if (!subdomainTouched) {
+      setSubdomainInput(normalized);
+    }
+  };
+
+  const handleSubdomainChange = (value: string) => {
+    setSubdomainTouched(true);
+    setSubdomainInput(value.toLowerCase());
+  };
+
   const handleProvision = async (e: FormEvent) => {
     e.preventDefault();
     if (!selectedTemplateId) {
@@ -182,18 +448,27 @@ export function PlatformDeploymentTab({ tenant }: PlatformDeploymentTabProps) {
       return;
     }
 
+    const suggested = suggestSafeSubdomain(tenant.slug, tenant.id, domainSuffix);
+    const effectiveWorker = workerName.trim().toLowerCase() || suggested;
+    const effectiveSubdomain = subdomainInput.trim().toLowerCase() || effectiveWorker;
+
     setProvisioning(true);
     setProvisioningBanner(null);
+    setProvisioningWarnings([]);
     try {
-      const created = await bffClient.provisionPlatformTenantSite(tenant.id, {
+      const result = await bffClient.provisionPlatformTenantSite(tenant.id, {
         template_id: selectedTemplateId,
-        worker_name: workerName.trim().toLowerCase() || tenant.slug,
+        worker_name: effectiveWorker,
+        subdomain: effectiveSubdomain,
         site_theme: selectedTheme,
         custom_domain: initialCustomDomain.trim() || null,
       });
-      setDeployment(created);
-      setCustomDomainInput(created.custom_domain ?? '');
-      toast.success(`Sitio web "${created.default_domain}" aprovisionado y build inicial iniciado.`);
+      setDeployment(result.deployment);
+      setCustomDomainInput(result.deployment.custom_domain ?? '');
+      setProvisioningWarnings(result.warnings);
+      toast.success(
+        `Sitio web "${result.deployment.default_domain}" aprovisionado y build inicial iniciado.`,
+      );
     } catch (err) {
       if (err instanceof BffApiError && err.code === 'PROVISIONING_NOT_CONFIGURED') {
         setProvisioningBanner(
@@ -228,7 +503,7 @@ export function PlatformDeploymentTab({ tenant }: PlatformDeploymentTabProps) {
     if (!deployment) return;
     const ok = await confirm({
       title: 'Sincronizar y reconstruir sitio',
-      message: `Se resincronizarán variables, secretos condicionales y webhooks de "${deployment.default_domain}", y se disparará una nueva compilación en Cloudflare Workers. ¿Deseas continuar?`,
+      message: `Se resincronizarán variables, secretos condicionales, permisos de API Key y webhooks de "${deployment.default_domain}", y se disparará una nueva compilación en Cloudflare Workers. ¿Deseas continuar?`,
       variant: 'primary',
       confirmLabel: 'Sincronizar y reconstruir',
       cancelLabel: 'Cancelar',
@@ -238,8 +513,9 @@ export function PlatformDeploymentTab({ tenant }: PlatformDeploymentTabProps) {
     setSyncing(true);
     setProvisioningBanner(null);
     try {
-      const updated = await bffClient.syncPlatformTenantSite(tenant.id);
-      setDeployment(updated);
+      const result = await bffClient.syncPlatformTenantSite(tenant.id);
+      setDeployment(result.deployment);
+      setProvisioningWarnings(result.warnings);
       toast.success('Sitio sincronizado y reconstrucción iniciada en Cloudflare.');
     } catch (err) {
       if (err instanceof BffApiError && err.code === 'PROVISIONING_NOT_CONFIGURED') {
@@ -271,13 +547,14 @@ export function PlatformDeploymentTab({ tenant }: PlatformDeploymentTabProps) {
     setRetrying(true);
     setProvisioningBanner(null);
     try {
-      const updated = await bffClient.provisionPlatformTenantSite(tenant.id, {
+      const result = await bffClient.provisionPlatformTenantSite(tenant.id, {
         template_id: deployment.template_id,
         worker_name: deployment.worker_name,
         site_theme: deployment.site_theme,
         custom_domain: deployment.custom_domain,
       });
-      setDeployment(updated);
+      setDeployment(result.deployment);
+      setProvisioningWarnings(result.warnings);
       toast.success('Aprovisionamiento completado correctamente.');
     } catch (err) {
       const msg =
@@ -293,6 +570,53 @@ export function PlatformDeploymentTab({ tenant }: PlatformDeploymentTabProps) {
     } finally {
       setRetrying(false);
     }
+  };
+
+  const handleOpenDeleteModal = () => {
+    if (!deployment) return;
+    const currentDeployment = deployment;
+    const modalId = openModal({
+      title: 'Eliminar aprovisionamiento',
+      subtitle: `Worker ${currentDeployment.worker_name}`,
+      size: 'md',
+      content: (
+        <DeleteDeploymentModalContent
+          deployment={currentDeployment}
+          onCancel={() => closeModal(modalId)}
+          onConfirmDelete={async () => {
+            setProvisioningBanner(null);
+            try {
+              await bffClient.deletePlatformTenantDeployment(tenant.id);
+              closeModal(modalId);
+              setDeployment(null);
+              setCustomDomainInput('');
+              setProvisioningWarnings([]);
+              const suggested = suggestSafeSubdomain(tenant.slug, tenant.id, domainSuffix);
+              setWorkerName(suggested);
+              setSubdomainInput(suggested);
+              setSubdomainTouched(false);
+              toast.success(
+                `Aprovisionamiento "${currentDeployment.worker_name}" eliminado correctamente.`,
+              );
+            } catch (err) {
+              const msg =
+                err instanceof Error
+                  ? err.message
+                  : 'No se pudo eliminar el aprovisionamiento.';
+              setProvisioningBanner(msg);
+              toast.error(msg);
+              closeModal(modalId);
+              void bffClient
+                .getPlatformTenantDeployment(tenant.id)
+                .then((latest) => {
+                  if (latest) setDeployment(latest);
+                })
+                .catch(() => {});
+            }
+          }}
+        />
+      ),
+    });
   };
 
   const handleSaveCustomDomain = async (e: FormEvent) => {
@@ -333,7 +657,13 @@ export function PlatformDeploymentTab({ tenant }: PlatformDeploymentTabProps) {
   }
 
   const isTenantActive = tenant.status.toUpperCase() === 'ACTIVE';
-  const defaultDomainPreview = `${(workerName.trim().toLowerCase() || tenant.slug)}.ikedadev.com`;
+  const suggestedFallback = suggestSafeSubdomain(tenant.slug, tenant.id, domainSuffix);
+  const effectiveWorkerPreview = workerName.trim().toLowerCase() || suggestedFallback;
+  const effectiveSubdomainPreview = subdomainInput.trim().toLowerCase() || effectiveWorkerPreview;
+  const defaultDomainPreview = `${effectiveSubdomainPreview}.${domainBase}`;
+  const isProvisionIncomplete = Boolean(
+    deployment && (!deployment.last_provisioned_at || !deployment.cloudflare_trigger_uuid),
+  );
 
   return (
     <div className="stack-lg">
@@ -353,6 +683,20 @@ export function PlatformDeploymentTab({ tenant }: PlatformDeploymentTabProps) {
           <div className="alert-banner-body">
             {provisioningBanner ??
               'El catálogo de sitios (KROPY_CATALOG_SOURCE) o las credenciales de Cloudflare Workers no están configuradas en este entorno. Configúralas en portal/bff para habilitar el aprovisionamiento en 1 clic.'}
+          </div>
+        </div>
+      )}
+
+      {provisioningWarnings.length > 0 && (
+        <div className="alert-banner alert-banner-warning" role="status">
+          <AlertTriangle size={16} aria-hidden="true" />
+          <div className="alert-banner-body stack-xs">
+            <strong>Módulos opcionales omitidos en este aprovisionamiento:</strong>
+            <ul className="deployment-delete-list text-xs">
+              {provisioningWarnings.map((warning) => (
+                <li key={warning}>{warning}</li>
+              ))}
+            </ul>
           </div>
         </div>
       )}
@@ -431,12 +775,27 @@ export function PlatformDeploymentTab({ tenant }: PlatformDeploymentTabProps) {
 
                   {selectedTemplate.supported_modules.length > 0 && (
                     <div className="deployment-modules-row">
-                      <span className="text-xs text-muted">Módulos soportados:</span>
+                      <span className="text-xs text-muted">Módulos de la plantilla:</span>
                       <div className="row-xs row-wrap">
-                        {selectedTemplate.supported_modules.map((mod) => (
-                          <code key={mod} className="platform-slug-code">
-                            {mod}
-                          </code>
+                        {templateModulesBreakdown.active.map((mod) => (
+                          <span
+                            key={mod}
+                            className="deployment-module-pill is-active"
+                            title="Módulo activo en este negocio"
+                          >
+                            <CheckCircle2 size={12} aria-hidden="true" />
+                            <span>{mod}</span>
+                          </span>
+                        ))}
+                        {templateModulesBreakdown.skipped.map((mod) => (
+                          <span
+                            key={mod}
+                            className="deployment-module-pill is-skipped"
+                            title="Módulo desactivado en este negocio: se omitirá sin bloquear el aprovisionamiento"
+                          >
+                            <MinusCircle size={12} aria-hidden="true" />
+                            <span>{mod} (inactivo · se omitirá)</span>
+                          </span>
                         ))}
                       </div>
                     </div>
@@ -449,27 +808,38 @@ export function PlatformDeploymentTab({ tenant }: PlatformDeploymentTabProps) {
                   label="Nombre del Worker (Cloudflare)"
                   required
                   value={workerName}
-                  onChange={(e) => setWorkerName(e.target.value.toLowerCase())}
-                  hint="Solo minúsculas, números y guiones (sin nombres reservados)."
+                  onChange={(e) => handleWorkerNameChange(e.target.value)}
+                  hint={
+                    domainSuffix
+                      ? `Sugerencia automática con sufijo de entorno "${domainSuffix}". Solo minúsculas, números y guiones.`
+                      : 'Solo minúsculas, números y guiones (sin nombres reservados).'
+                  }
                   disabled={provisioning}
                 />
 
                 <Input
-                  label="Dominio personalizado (opcional)"
-                  placeholder="www.mi-negocio.cl"
-                  value={initialCustomDomain}
-                  onChange={(e) => setInitialCustomDomain(e.target.value.toLowerCase())}
-                  hint="Preparado para Cloudflare for SaaS (se registra en estado Pendiente DNS)."
+                  label="Subdominio automático"
+                  required
+                  value={subdomainInput}
+                  onChange={(e) => handleSubdomainChange(e.target.value)}
+                  hint={`Un solo nivel bajo .${domainBase} (compatible con Universal SSL).`}
                   disabled={provisioning}
                 />
               </div>
 
+              <Input
+                label="Dominio personalizado (opcional)"
+                placeholder="www.mi-negocio.cl"
+                value={initialCustomDomain}
+                onChange={(e) => setInitialCustomDomain(e.target.value.toLowerCase())}
+                hint="Preparado para Cloudflare for SaaS (se registra en estado Pendiente DNS)."
+                disabled={provisioning}
+              />
+
               <div className="deployment-preview-box">
                 <div className="deployment-preview-item">
                   <span className="text-xs text-muted">Worker objetivo</span>
-                  <code className="platform-slug-code">
-                    {workerName.trim().toLowerCase() || tenant.slug}
-                  </code>
+                  <code className="platform-slug-code">{effectiveWorkerPreview}</code>
                 </div>
                 <div className="deployment-preview-item">
                   <span className="text-xs text-muted">Dominio automático</span>
@@ -529,15 +899,9 @@ export function PlatformDeploymentTab({ tenant }: PlatformDeploymentTabProps) {
                   size="sm"
                   icon={<RefreshCw size={14} />}
                   isLoading={syncing}
-                  disabled={
-                    !isTenantActive ||
-                    syncing ||
-                    retrying ||
-                    (deployment.provisioning_status === 'FAILED' &&
-                      !deployment.last_provisioned_at)
-                  }
+                  disabled={!isTenantActive || syncing || retrying || isProvisionIncomplete}
                   title={
-                    deployment.provisioning_status === 'FAILED' && !deployment.last_provisioned_at
+                    isProvisionIncomplete
                       ? 'Completa primero el aprovisionamiento inicial con "Reintentar aprovisionamiento".'
                       : undefined
                   }
@@ -659,6 +1023,29 @@ export function PlatformDeploymentTab({ tenant }: PlatformDeploymentTabProps) {
               </div>
             )}
           </form>
+
+          <div className="card deployment-danger-zone stack-md">
+            <div className="row-between row-wrap">
+              <div className="stack-xs min-w-0">
+                <h3 className="card-title">Zona de peligro</h3>
+                <p className="card-subtitle">
+                  Elimina el Worker en Cloudflare, desvincula el dominio automático, revoca la API
+                  Key del sitio y libera el registro para aprovisionar desde cero. Los datos del
+                  negocio no se eliminan.
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                icon={<Trash2 size={14} />}
+                disabled={syncing || retrying}
+                onClick={handleOpenDeleteModal}
+              >
+                Eliminar aprovisionamiento
+              </Button>
+            </div>
+          </div>
         </>
       )}
     </div>

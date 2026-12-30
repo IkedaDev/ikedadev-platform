@@ -1,21 +1,27 @@
 import { authClient, type SwitchTenantUpstreamResult } from '../clients/authClient.js';
+import { catalogClient } from '../clients/catalogClient.js';
 import { contentClient } from '../clients/contentClient.js';
 import { UpstreamApiError, type RequestContext } from '../clients/http.js';
 import { identityClient } from '../clients/identityClient.js';
+import { offersClient } from '../clients/offersClient.js';
 import { telemetryClient, type AuditEventInput } from '../clients/telemetryClient.js';
 import type {
   ApiKeySummary,
+  CatalogWebhook,
   CreatedApiKey,
   ImportSectionsPayload,
   ImportSectionsResult,
+  OfferWebhook,
   PublishWebhook,
   Tenant,
 } from '../types/platform.js';
 import type { SiteCatalogPort } from './catalogClient.js';
 import type { BuildEnvVarEntry, SiteProvisionerPort } from './cloudflareClient.js';
 import {
+  isProtectedWorkerName,
   ProvisioningError,
   sanitizeSecrets,
+  suggestSafeSubdomain,
   validateDomainHostname,
   validateWorkerName,
   type CustomDomainStatus,
@@ -74,23 +80,71 @@ export function resolveEnabledTenantFeatures(tenant: Tenant): Set<string> {
   return enabled;
 }
 
+export interface TemplateModuleBreakdown {
+  activeModules: string[];
+  skippedModules: string[];
+  warnings: string[];
+}
+
+/**
+ * Computes which template `supported_modules` are active vs. disabled for a tenant,
+ * generating human-readable Spanish warnings for optional disabled modules without blocking.
+ */
+export function resolveTemplateModuleBreakdown(
+  manifest: SiteManifestItem,
+  tenant: Tenant,
+): TemplateModuleBreakdown {
+  const enabled = resolveEnabledTenantFeatures(tenant);
+  const activeModules: string[] = [];
+  const skippedModules: string[] = [];
+  const warnings: string[] = [];
+
+  for (const mod of manifest.supported_modules) {
+    if (enabled.has(mod)) {
+      activeModules.push(mod);
+    } else {
+      skippedModules.push(mod);
+      warnings.push(
+        `El módulo opcional "${mod}" está desactivado en este negocio y se omitió del aprovisionamiento.`,
+      );
+    }
+  }
+
+  return { activeModules, skippedModules, warnings };
+}
+
 /**
  * Derives the minimal strictly read-only M2M API Key scopes for a tenant's website
- * based on its enabled commercial modules. NEVER includes `platform:admin`, `tenant:admin`,
- * `*`, or any write/publish/delete/manage scope.
+ * based on its enabled commercial modules (and optionally intersected with the template's
+ * `supported_modules`). NEVER includes `platform:admin`, `tenant:admin`, `*`, or any
+ * write/publish/delete/manage scope, and NEVER requests a scope for a disabled module.
  */
-export function deriveReadOnlySiteScopes(tenant: Tenant): string[] {
+export function deriveReadOnlySiteScopes(tenant: Tenant, manifest?: SiteManifestItem): string[] {
   const enabled = resolveEnabledTenantFeatures(tenant);
+  const supportedSet =
+    manifest && manifest.supported_modules.length > 0
+      ? new Set<string>(manifest.supported_modules)
+      : null;
+
+  const isAllowed = (mod: string, alwaysIncludeIfEnabled = false): boolean => {
+    if (!enabled.has(mod)) return false;
+    if (!supportedSet) return true;
+    return alwaysIncludeIfEnabled || supportedSet.has(mod);
+  };
+
   const scopes: string[] = [];
 
-  if (enabled.has('site_sections')) scopes.push('content:sections:read');
-  if (enabled.has('blog')) scopes.push('content:blog:read');
-  if (enabled.has('gallery')) scopes.push('content:gallery:read');
-  if (enabled.has('catalog')) scopes.push('catalog:read');
-  if (enabled.has('offers')) scopes.push('offers:read');
-  if (enabled.has('events')) scopes.push('events:read');
-  if (enabled.has('media')) scopes.push('media:read');
-  if (enabled.has('inventory')) scopes.push('inventory:read');
+  if (isAllowed('site_sections')) scopes.push('content:sections:read');
+  if (isAllowed('blog')) scopes.push('content:blog:read');
+  if (isAllowed('gallery')) scopes.push('content:gallery:read');
+  if (isAllowed('catalog')) scopes.push('catalog:read');
+  if (isAllowed('offers')) scopes.push('offers:read');
+  if (isAllowed('events')) scopes.push('events:read');
+  if (isAllowed('media', true)) scopes.push('media:read');
+  if (isAllowed('inventory')) scopes.push('inventory:read');
+  if (supportedSet?.has('bookings') && enabled.has('bookings')) {
+    scopes.push('bookings:read');
+  }
 
   if (scopes.length === 0) {
     throw new ProvisioningError(
@@ -139,6 +193,7 @@ function buildCommandsForManifest(
 export interface ProvisionSiteInput {
   template_id: string;
   worker_name?: string;
+  subdomain?: string;
   site_theme?: string;
   custom_domain?: string | null;
   deployment_mode?: DeploymentMode;
@@ -155,10 +210,17 @@ export interface UpdateCustomDomainInput {
   custom_domain_status?: CustomDomainStatus;
 }
 
+export interface ProvisioningOutcome {
+  deployment: TenantDeployment;
+  warnings: string[];
+  skipped_modules: string[];
+}
+
 export interface SiteOrchestratorDeps {
   catalog: SiteCatalogPort;
   provisioner: SiteProvisionerPort | null;
   defaultDomainBase: string;
+  domainSuffix?: string;
   publicApiUrl: string;
   gitBranch: string;
   githubToken?: string;
@@ -175,6 +237,7 @@ export interface SiteOrchestratorDeps {
       cmd: PatchTenantDeploymentCommand,
       ctx?: RequestContext,
     ): Promise<TenantDeployment>;
+    deleteTenantDeployment?(tenantId: string, ctx?: RequestContext): Promise<void>;
     createTenantApiKey(
       tenantId: string,
       cmd: { name: string; scopes: string[] },
@@ -195,6 +258,7 @@ export interface SiteOrchestratorDeps {
       },
       ctx?: RequestContext,
     ): Promise<PublishWebhook>;
+    deleteTenantWebhook?(tenantId: string, webhookId: string, ctx?: RequestContext): Promise<void>;
   };
   auth: {
     switchTenant(authorization: string, targetTenantId: string): Promise<SwitchTenantUpstreamResult>;
@@ -202,10 +266,21 @@ export interface SiteOrchestratorDeps {
   content: {
     listWebhooks(ctx?: RequestContext): Promise<PublishWebhook[]>;
     createWebhook(payload: Record<string, unknown>, ctx?: RequestContext): Promise<PublishWebhook>;
+    deleteWebhook?(id: string, ctx?: RequestContext): Promise<void>;
     importSections(
       payload: ImportSectionsPayload,
       ctx?: RequestContext,
     ): Promise<ImportSectionsResult>;
+  };
+  catalogApi?: {
+    listWebhooks(ctx?: RequestContext): Promise<CatalogWebhook[]>;
+    createWebhook(payload: Record<string, unknown>, ctx?: RequestContext): Promise<CatalogWebhook>;
+    deleteWebhook(id: string, ctx?: RequestContext): Promise<void>;
+  };
+  offersApi?: {
+    listWebhooks(ctx?: RequestContext): Promise<OfferWebhook[]>;
+    createWebhook(payload: Record<string, unknown>, ctx?: RequestContext): Promise<OfferWebhook>;
+    deleteWebhook(id: string, ctx?: RequestContext): Promise<void>;
   };
   telemetry: {
     emitAuditEventAsync(input: AuditEventInput, ctx?: RequestContext): void;
@@ -221,6 +296,8 @@ interface ProvisioningStepsState {
   deploy_hook_ensured?: boolean;
   identity_webhook_registered?: boolean;
   content_webhook_registered?: boolean;
+  catalog_webhook_registered?: boolean;
+  offers_webhook_registered?: boolean;
   blueprint_imported?: boolean;
   initial_build_triggered?: boolean;
 }
@@ -355,8 +432,116 @@ export class SiteOrchestrator {
     return true;
   }
 
-  public async listCatalog(): Promise<SiteCatalogManifest> {
-    return this.deps.catalog.listCatalog();
+  private async ensureCatalogWebhook(
+    hookUrl: string,
+    enabledFeatures: Set<string>,
+    targetCtx: RequestContext,
+  ): Promise<boolean> {
+    if (!enabledFeatures.has('catalog') || !this.deps.catalogApi) {
+      return false;
+    }
+
+    const existing = await this.deps.catalogApi.listWebhooks(targetCtx);
+    const alreadyRegistered = existing.some(
+      (h) => h.is_active && h.target_url.trim() === hookUrl.trim(),
+    );
+    if (alreadyRegistered) return true;
+
+    await this.deps.catalogApi.createWebhook(
+      {
+        name: 'Cloudflare Workers Catalog Rebuild',
+        target_url: hookUrl,
+        is_active: true,
+        trigger_mode: 'DEBOUNCED',
+        cooldown_seconds: 60,
+      },
+      targetCtx,
+    );
+    return true;
+  }
+
+  private async ensureOffersWebhook(
+    hookUrl: string,
+    enabledFeatures: Set<string>,
+    targetCtx: RequestContext,
+  ): Promise<boolean> {
+    if (!enabledFeatures.has('offers') || !this.deps.offersApi) {
+      return false;
+    }
+
+    const existing = await this.deps.offersApi.listWebhooks(targetCtx);
+    const alreadyRegistered = existing.some(
+      (h) => h.is_active && h.target_url.trim() === hookUrl.trim(),
+    );
+    if (alreadyRegistered) return true;
+
+    await this.deps.offersApi.createWebhook(
+      {
+        name: 'Cloudflare Workers Offers Rebuild',
+        target_url: hookUrl,
+        is_active: true,
+        trigger_mode: 'DEBOUNCED',
+        cooldown_seconds: 60,
+      },
+      targetCtx,
+    );
+    return true;
+  }
+
+  private isOrchestratorManagedWebhook(
+    hook: { name?: string; target_url?: string },
+    deployment: TenantDeployment,
+  ): boolean {
+    const url = (hook.target_url ?? '').trim();
+    const name = (hook.name ?? '').trim();
+    if (!url) return false;
+
+    const meta = deployment.metadata ?? {};
+    const storedHookUrl =
+      typeof meta.orchestrator_deploy_hook_url === 'string'
+        ? meta.orchestrator_deploy_hook_url.trim()
+        : '';
+    const storedHookUuid =
+      typeof meta.orchestrator_deploy_hook_uuid === 'string'
+        ? meta.orchestrator_deploy_hook_uuid.trim()
+        : '';
+
+    if (storedHookUrl && url === storedHookUrl) {
+      return true;
+    }
+    if (
+      storedHookUuid &&
+      url.includes('/workers/builds/deploy_hooks/') &&
+      url.includes(storedHookUuid)
+    ) {
+      return true;
+    }
+    if (
+      url.includes('/workers/builds/deploy_hooks/') &&
+      name.startsWith('Cloudflare Workers')
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  public getProvisioningConfig(): { default_domain_base: string; domain_suffix: string } {
+    return {
+      default_domain_base: this.deps.defaultDomainBase,
+      domain_suffix: this.deps.domainSuffix ?? '',
+    };
+  }
+
+  public async listCatalog(): Promise<
+    SiteCatalogManifest & {
+      provisioning_config: { default_domain_base: string; domain_suffix: string };
+    }
+  > {
+    const manifest = await this.deps.catalog.listCatalog();
+    return {
+      ...manifest,
+      provisioning_config: this.getProvisioningConfig(),
+    };
   }
 
   public async getDeployment(tenantId: string, ctx: RequestContext): Promise<TenantDeployment | null> {
@@ -367,7 +552,7 @@ export class SiteOrchestrator {
     tenantId: string,
     input: ProvisionSiteInput,
     ctx: RequestContext,
-  ): Promise<TenantDeployment> {
+  ): Promise<ProvisioningOutcome> {
     const provisioner = this.requireProvisioner();
 
     const tenant = await this.deps.identity.getTenant(tenantId, { ctx });
@@ -391,11 +576,26 @@ export class SiteOrchestrator {
     const existing = await this.getExistingDeploymentOrNull(tenantId, ctx);
     const steps: ProvisioningStepsState = readStepsFromMetadata(existing?.metadata);
 
-    const workerName = validateWorkerName(
-      input.worker_name ?? existing?.worker_name ?? tenant.slug,
+    const suggestedLabel = suggestSafeSubdomain(
+      tenant.slug,
+      tenant.id,
+      this.deps.domainSuffix ?? '',
     );
+    const workerName = validateWorkerName(
+      input.worker_name ?? existing?.worker_name ?? suggestedLabel,
+    );
+
+    const explicitSubdomain = input.subdomain?.trim()
+      ? validateWorkerName(input.subdomain)
+      : null;
+    const defaultDomainCandidate = explicitSubdomain
+      ? `${explicitSubdomain}.${this.deps.defaultDomainBase}`
+      : input.worker_name?.trim()
+        ? `${workerName}.${this.deps.defaultDomainBase}`
+        : existing?.default_domain ?? `${workerName}.${this.deps.defaultDomainBase}`;
+
     const defaultDomain = validateDomainHostname(
-      existing?.default_domain ?? `${tenant.slug}.${this.deps.defaultDomainBase}`,
+      defaultDomainCandidate,
       'default_domain',
       true,
     );
@@ -409,7 +609,8 @@ export class SiteOrchestrator {
       .toLowerCase();
     const runtimeMode = resolveEffectiveRuntimeMode(manifest, tenant);
     const enabledFeatures = resolveEnabledTenantFeatures(tenant);
-    const readOnlyScopes = deriveReadOnlySiteScopes(tenant);
+    const { skippedModules, warnings } = resolveTemplateModuleBreakdown(manifest, tenant);
+    const readOnlyScopes = deriveReadOnlySiteScopes(tenant, manifest);
 
     // Persist PROVISIONING state first — PostgreSQL anti-hijack unique indexes fail fast with 409
     // before touching any external Cloudflare resource.
@@ -531,7 +732,7 @@ export class SiteOrchestrator {
 
       // 6. Ensure Cloudflare Deploy Hook
       currentStep = 'cloudflare_ensure_deploy_hook';
-      const { hookUrl } = await provisioner.ensureDeployHook(
+      const { hookUuid, hookUrl } = await provisioner.ensureDeployHook(
         workerName,
         this.deps.gitBranch,
         `ikeda-rebuild-${workerName}`,
@@ -548,6 +749,10 @@ export class SiteOrchestrator {
           metadata: {
             ...(deployment.metadata ?? {}),
             package_path: manifest.package_path,
+            orchestrator_deploy_hook_uuid: hookUuid,
+            orchestrator_deploy_hook_url: hookUrl,
+            skipped_modules: skippedModules,
+            warnings,
             steps,
           },
         },
@@ -559,45 +764,77 @@ export class SiteOrchestrator {
       await this.ensureIdentityWebhook(tenantId, hookUrl, ctx);
       steps.identity_webhook_registered = true;
 
-      // 8. Ephemeral switched-tenant JWT for content-api (strictly local, never mutates BffSession)
+      // 8. Ephemeral switched-tenant JWT for active domain modules (strictly local, never mutates BffSession)
       const needsContentOps =
         enabledFeatures.has('blog') ||
         enabledFeatures.has('site_sections') ||
         enabledFeatures.has('gallery');
+      const needsCatalogHook = enabledFeatures.has('catalog') && Boolean(this.deps.catalogApi);
+      const needsOffersHook = enabledFeatures.has('offers') && Boolean(this.deps.offersApi);
 
-      if (needsContentOps) {
+      if (needsContentOps || needsCatalogHook || needsOffersHook) {
         currentStep = 'auth_switch_tenant';
         const targetCtx = await this.buildEphemeralTargetContext(tenantId, ctx, enabledFeatures);
 
-        currentStep = 'content_register_webhook';
-        const contentHookOk = await this.ensureContentWebhook(hookUrl, enabledFeatures, targetCtx);
-        if (contentHookOk) {
-          steps.content_webhook_registered = true;
+        if (needsContentOps) {
+          currentStep = 'content_register_webhook';
+          const contentHookOk = await this.ensureContentWebhook(
+            hookUrl,
+            enabledFeatures,
+            targetCtx,
+          );
+          if (contentHookOk) {
+            steps.content_webhook_registered = true;
+          }
+
+          // 9. Import Blueprint + site_settings if `site_sections` is enabled and not yet imported
+          if (enabledFeatures.has('site_sections') && !steps.blueprint_imported) {
+            currentStep = 'content_import_blueprint';
+            const blueprint = await this.deps.catalog.getBlueprint(manifest);
+            if (blueprint) {
+              await this.deps.content.importSections(
+                {
+                  schema_version: 1,
+                  template: blueprint.template ?? manifest.id,
+                  mode: 'SYNC_SCHEMA',
+                  include_content: true,
+                  overwrite_existing_content: false,
+                  sections: blueprint.sections as unknown as ImportSectionsPayload['sections'],
+                  ...(blueprint.settings
+                    ? {
+                        settings:
+                          blueprint.settings as unknown as ImportSectionsPayload['settings'],
+                      }
+                    : {}),
+                },
+                targetCtx,
+              );
+              steps.blueprint_imported = true;
+            }
+          }
         }
 
-        // 9. Import Blueprint + site_settings if `site_sections` is enabled and not yet imported
-        if (enabledFeatures.has('site_sections') && !steps.blueprint_imported) {
-          currentStep = 'content_import_blueprint';
-          const blueprint = await this.deps.catalog.getBlueprint(manifest);
-          if (blueprint) {
-            await this.deps.content.importSections(
-              {
-                schema_version: 1,
-                template: blueprint.template ?? manifest.id,
-                mode: 'SYNC_SCHEMA',
-                include_content: true,
-                overwrite_existing_content: false,
-                sections: blueprint.sections as unknown as ImportSectionsPayload['sections'],
-                ...(blueprint.settings
-                  ? {
-                      settings:
-                        blueprint.settings as unknown as ImportSectionsPayload['settings'],
-                    }
-                  : {}),
-              },
-              targetCtx,
-            );
-            steps.blueprint_imported = true;
+        if (needsCatalogHook) {
+          currentStep = 'catalog_register_webhook';
+          const catalogHookOk = await this.ensureCatalogWebhook(
+            hookUrl,
+            enabledFeatures,
+            targetCtx,
+          );
+          if (catalogHookOk) {
+            steps.catalog_webhook_registered = true;
+          }
+        }
+
+        if (needsOffersHook) {
+          currentStep = 'offers_register_webhook';
+          const offersHookOk = await this.ensureOffersWebhook(
+            hookUrl,
+            enabledFeatures,
+            targetCtx,
+          );
+          if (offersHookOk) {
+            steps.offers_webhook_registered = true;
           }
         }
       }
@@ -618,6 +855,10 @@ export class SiteOrchestrator {
           metadata: {
             ...(deployment.metadata ?? {}),
             package_path: manifest.package_path,
+            orchestrator_deploy_hook_uuid: hookUuid,
+            orchestrator_deploy_hook_url: hookUrl,
+            skipped_modules: skippedModules,
+            warnings,
             last_build_uuid: buildUuid,
             steps,
           },
@@ -636,12 +877,17 @@ export class SiteOrchestrator {
             worker_name: finalDeployment.worker_name,
             runtime_mode: finalDeployment.runtime_mode,
             default_domain: finalDeployment.default_domain,
+            skipped_modules: skippedModules,
           },
         },
         ctx,
       );
 
-      return finalDeployment;
+      return {
+        deployment: finalDeployment,
+        warnings,
+        skipped_modules: skippedModules,
+      };
     } catch (err) {
       const rawMessage = err instanceof Error ? err.message : String(err);
       const safeMessage = sanitizeSecrets(rawMessage, [mintedRawKey, this.deps.githubToken]);
@@ -710,7 +956,7 @@ export class SiteOrchestrator {
     tenantId: string,
     input: SyncSiteInput,
     ctx: RequestContext,
-  ): Promise<TenantDeployment> {
+  ): Promise<ProvisioningOutcome> {
     const provisioner = this.requireProvisioner();
 
     const existing = await this.getExistingDeploymentOrNull(tenantId, ctx);
@@ -751,7 +997,8 @@ export class SiteOrchestrator {
     const siteTheme = (input.site_theme ?? existing.site_theme).trim().toLowerCase();
     const nextRuntimeMode = resolveEffectiveRuntimeMode(manifest, tenant);
     const enabledFeatures = resolveEnabledTenantFeatures(tenant);
-    const readOnlyScopes = deriveReadOnlySiteScopes(tenant);
+    const { skippedModules, warnings } = resolveTemplateModuleBreakdown(manifest, tenant);
+    const readOnlyScopes = deriveReadOnlySiteScopes(tenant, manifest);
 
     // Check if we need to mint a new read-only key (rotation requested, upgraded to hybrid-worker, or scopes drifted)
     let needsNewApiKey =
@@ -850,7 +1097,7 @@ export class SiteOrchestrator {
       }
 
       currentStep = 'cloudflare_ensure_deploy_hook';
-      const { hookUrl } = await provisioner.ensureDeployHook(
+      const { hookUuid, hookUrl } = await provisioner.ensureDeployHook(
         existing.worker_name,
         this.deps.gitBranch,
         `ikeda-rebuild-${existing.worker_name}`,
@@ -862,34 +1109,50 @@ export class SiteOrchestrator {
         enabledFeatures.has('blog') ||
         enabledFeatures.has('site_sections') ||
         enabledFeatures.has('gallery');
-      if (needsContentOps) {
+      const needsCatalogHook = enabledFeatures.has('catalog') && Boolean(this.deps.catalogApi);
+      const needsOffersHook = enabledFeatures.has('offers') && Boolean(this.deps.offersApi);
+
+      if (needsContentOps || needsCatalogHook || needsOffersHook) {
         currentStep = 'auth_switch_tenant';
         const targetCtx = await this.buildEphemeralTargetContext(tenantId, ctx, enabledFeatures);
-        currentStep = 'content_register_webhook';
-        await this.ensureContentWebhook(hookUrl, enabledFeatures, targetCtx);
 
-        if (input.reimport_blueprint && enabledFeatures.has('site_sections')) {
-          currentStep = 'content_import_blueprint';
-          const blueprint = await this.deps.catalog.getBlueprint(manifest);
-          if (blueprint) {
-            await this.deps.content.importSections(
-              {
-                schema_version: 1,
-                template: blueprint.template ?? manifest.id,
-                mode: 'SYNC_SCHEMA',
-                include_content: true,
-                overwrite_existing_content: false,
-                sections: blueprint.sections as unknown as ImportSectionsPayload['sections'],
-                ...(blueprint.settings
-                  ? {
-                      settings:
-                        blueprint.settings as unknown as ImportSectionsPayload['settings'],
-                    }
-                  : {}),
-              },
-              targetCtx,
-            );
+        if (needsContentOps) {
+          currentStep = 'content_register_webhook';
+          await this.ensureContentWebhook(hookUrl, enabledFeatures, targetCtx);
+
+          if (input.reimport_blueprint && enabledFeatures.has('site_sections')) {
+            currentStep = 'content_import_blueprint';
+            const blueprint = await this.deps.catalog.getBlueprint(manifest);
+            if (blueprint) {
+              await this.deps.content.importSections(
+                {
+                  schema_version: 1,
+                  template: blueprint.template ?? manifest.id,
+                  mode: 'SYNC_SCHEMA',
+                  include_content: true,
+                  overwrite_existing_content: false,
+                  sections: blueprint.sections as unknown as ImportSectionsPayload['sections'],
+                  ...(blueprint.settings
+                    ? {
+                        settings:
+                          blueprint.settings as unknown as ImportSectionsPayload['settings'],
+                      }
+                    : {}),
+                },
+                targetCtx,
+              );
+            }
           }
+        }
+
+        if (needsCatalogHook) {
+          currentStep = 'catalog_register_webhook';
+          await this.ensureCatalogWebhook(hookUrl, enabledFeatures, targetCtx);
+        }
+
+        if (needsOffersHook) {
+          currentStep = 'offers_register_webhook';
+          await this.ensureOffersWebhook(hookUrl, enabledFeatures, targetCtx);
         }
       }
 
@@ -910,6 +1173,10 @@ export class SiteOrchestrator {
           last_error: null,
           metadata: {
             ...(existing.metadata ?? {}),
+            orchestrator_deploy_hook_uuid: hookUuid,
+            orchestrator_deploy_hook_url: hookUrl,
+            skipped_modules: skippedModules,
+            warnings,
             last_build_uuid: buildUuid,
             last_synced_at: new Date().toISOString(),
           },
@@ -928,12 +1195,17 @@ export class SiteOrchestrator {
             runtime_mode: updated.runtime_mode,
             site_theme: updated.site_theme,
             api_key_rotated: Boolean(mintedKeyId),
+            skipped_modules: skippedModules,
           },
         },
         ctx,
       );
 
-      return updated;
+      return {
+        deployment: updated,
+        warnings,
+        skipped_modules: skippedModules,
+      };
     } catch (err) {
       const rawMessage = err instanceof Error ? err.message : String(err);
       const safeMessage = sanitizeSecrets(rawMessage, [mintedRawKey, this.deps.githubToken]);
@@ -1059,12 +1331,247 @@ export class SiteOrchestrator {
 
     return updated;
   }
+
+  /**
+   * Idempotently deprovisions a tenant's website deployment without ever touching tenant
+   * business data (`tenants`, clients, catalog, bookings, `site_sections`, or R2 media).
+   *
+   * 1. Guards against protected platform Workers (`403 PROTECTED_WORKER`).
+   * 2. Cleans up Cloudflare Custom Domain, Build Triggers, Deploy Hooks, and Worker script (tolerate 404).
+   * 3. Removes ONLY orchestrator-managed webhooks from `identity-api`, `content-api`, `catalog-api`, and `offers-api`.
+   * 4. Revokes ONLY `provisioned_api_key_id` (tolerate 404).
+   * 5. Soft-deletes `tenant_deployments` in `identity-api` (freeing partial unique indexes).
+   * 6. Emits `AUDIT` event `platform.tenant.deployment.deleted`.
+   */
+  public async deleteDeployment(tenantId: string, ctx: RequestContext): Promise<void> {
+    const provisioner = this.requireProvisioner();
+
+    const existing = await this.getExistingDeploymentOrNull(tenantId, ctx);
+    if (!existing) {
+      throw new ProvisioningError(
+        404,
+        'DEPLOYMENT_NOT_FOUND',
+        'Este negocio no tiene un aprovisionamiento activo para eliminar.',
+      );
+    }
+
+    if (isProtectedWorkerName(existing.worker_name)) {
+      throw new ProvisioningError(
+        403,
+        'PROTECTED_WORKER',
+        `Operación rechazada: el Worker "${existing.worker_name}" pertenece a la infraestructura protegida de la plataforma y no puede eliminarse.`,
+        { step: 'deprovision_guard', worker_name: existing.worker_name },
+      );
+    }
+
+    let currentStep = 'cloudflare_deprovision';
+    try {
+      // 1. Clean up Cloudflare resources (Custom Domain, Build Trigger, Deploy Hooks, Worker)
+      await provisioner.deprovisionWorker({
+        workerName: existing.worker_name,
+        expectedWorkerName: existing.worker_name,
+        defaultDomain: existing.default_domain,
+        triggerUuid: existing.cloudflare_trigger_uuid,
+      });
+
+      // 2. Delete ONLY orchestrator-managed webhooks in identity-api
+      currentStep = 'identity_cleanup_webhooks';
+      if (this.deps.identity.deleteTenantWebhook) {
+        const identityHooks = await this.deps.identity
+          .listTenantWebhooks(tenantId, ctx)
+          .catch(() => [] as PublishWebhook[]);
+        for (const hook of identityHooks) {
+          if (this.isOrchestratorManagedWebhook(hook, existing)) {
+            await this.deps.identity.deleteTenantWebhook(tenantId, hook.id, ctx).catch((err) => {
+              if (!(err instanceof UpstreamApiError && err.status === 404)) {
+                console.error('[SiteOrchestrator] Failed to delete identity webhook during cleanup', {
+                  tenantId,
+                  webhookId: hook.id,
+                  message: err instanceof Error ? err.message : String(err),
+                });
+              }
+            });
+          }
+        }
+      }
+
+      // 3. Delete ONLY orchestrator-managed webhooks in content-api / catalog-api / offers-api
+      currentStep = 'domain_cleanup_webhooks';
+      const tenant = await this.deps.identity.getTenant(tenantId, { ctx }).catch(() => null);
+      if (tenant && tenant.status.toUpperCase() === 'ACTIVE' && !tenant.deleted_at) {
+        const enabledFeatures = resolveEnabledTenantFeatures(tenant);
+        const hasContent =
+          enabledFeatures.has('blog') ||
+          enabledFeatures.has('site_sections') ||
+          enabledFeatures.has('gallery');
+        const hasCatalog = enabledFeatures.has('catalog') && Boolean(this.deps.catalogApi);
+        const hasOffers = enabledFeatures.has('offers') && Boolean(this.deps.offersApi);
+
+        if ((hasContent && this.deps.content.deleteWebhook) || hasCatalog || hasOffers) {
+          const targetCtx = await this.buildEphemeralTargetContext(
+            tenantId,
+            ctx,
+            enabledFeatures,
+          ).catch(() => null);
+
+          if (targetCtx) {
+            if (hasContent && this.deps.content.deleteWebhook) {
+              const contentHooks = await this.deps.content
+                .listWebhooks(targetCtx)
+                .catch(() => [] as PublishWebhook[]);
+              for (const hook of contentHooks) {
+                if (this.isOrchestratorManagedWebhook(hook, existing)) {
+                  await this.deps.content.deleteWebhook(hook.id, targetCtx).catch(() => {
+                    // Best-effort cleanup (tolerate 404/403)
+                  });
+                }
+              }
+            }
+
+            if (hasCatalog && this.deps.catalogApi) {
+              const catalogHooks = await this.deps.catalogApi
+                .listWebhooks(targetCtx)
+                .catch(() => [] as CatalogWebhook[]);
+              for (const hook of catalogHooks) {
+                if (this.isOrchestratorManagedWebhook(hook, existing)) {
+                  await this.deps.catalogApi.deleteWebhook(hook.id, targetCtx).catch(() => {
+                    // Best-effort cleanup (tolerate 404/403)
+                  });
+                }
+              }
+            }
+
+            if (hasOffers && this.deps.offersApi) {
+              const offerHooks = await this.deps.offersApi
+                .listWebhooks(targetCtx)
+                .catch(() => [] as OfferWebhook[]);
+              for (const hook of offerHooks) {
+                if (this.isOrchestratorManagedWebhook(hook, existing)) {
+                  await this.deps.offersApi.deleteWebhook(hook.id, targetCtx).catch(() => {
+                    // Best-effort cleanup (tolerate 404/403)
+                  });
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // 4. Revoke ONLY provisioned_api_key_id (tolerate 404 if already revoked)
+      currentStep = 'identity_revoke_api_key';
+      if (existing.provisioned_api_key_id) {
+        await this.deps.identity
+          .revokeTenantApiKey(tenantId, existing.provisioned_api_key_id, ctx)
+          .catch((err) => {
+            if (!(err instanceof UpstreamApiError && err.status === 404)) {
+              console.error('[SiteOrchestrator] Failed to revoke provisioned API key during cleanup', {
+                tenantId,
+                keyId: existing.provisioned_api_key_id,
+                message: err instanceof Error ? err.message : String(err),
+              });
+            }
+          });
+      }
+
+      // 5. Soft-delete tenant_deployments record in identity-api (frees partial unique indexes)
+      currentStep = 'identity_soft_delete_deployment';
+      if (!this.deps.identity.deleteTenantDeployment) {
+        throw new ProvisioningError(
+          500,
+          'DEPROVISION_UNSUPPORTED',
+          'El cliente de identidad no soporta eliminación de despliegues.',
+        );
+      }
+      await this.deps.identity.deleteTenantDeployment(tenantId, ctx);
+
+      // 6. Emit AUDIT event
+      this.deps.telemetry.emitAuditEventAsync(
+        {
+          event_name: 'platform.tenant.deployment.deleted',
+          resource_type: 'tenant_deployment',
+          resource_id: existing.id,
+          properties: {
+            target_tenant_id: tenantId,
+            worker_name: existing.worker_name,
+            default_domain: existing.default_domain,
+            template_id: existing.template_id,
+          },
+        },
+        ctx,
+      );
+    } catch (err) {
+      if (err instanceof ProvisioningError && err.code === 'PROTECTED_WORKER') {
+        throw err;
+      }
+
+      const rawMessage = err instanceof Error ? err.message : String(err);
+      const safeMessage = sanitizeSecrets(rawMessage, [this.deps.githubToken]);
+      const errorStatus =
+        err instanceof ProvisioningError
+          ? err.status === 502
+            ? 503
+            : err.status
+          : err instanceof UpstreamApiError
+            ? err.status === 502
+              ? 503
+              : err.status
+            : 503;
+      const errorCode =
+        err instanceof ProvisioningError
+          ? err.code
+          : err instanceof UpstreamApiError
+            ? err.upstreamCode ?? 'UPSTREAM_ERROR'
+            : 'DEPROVISION_FAILED';
+
+      console.error('[SiteOrchestrator] deleteDeployment failed', {
+        tenantId,
+        workerName: existing.worker_name,
+        step: currentStep,
+        status: errorStatus,
+        code: errorCode,
+        message: safeMessage,
+      });
+
+      // Preserve FAILED state with clear last_error so admin can retry cleanup
+      await this.deps.identity
+        .patchTenantDeployment(
+          tenantId,
+          {
+            provisioning_status: 'FAILED',
+            last_error: safeMessage.slice(0, 1000),
+            metadata: {
+              ...(existing.metadata ?? {}),
+              failed_step: currentStep,
+            },
+          },
+          ctx,
+        )
+        .catch(() => {
+          // Avoid masking original error
+        });
+
+      if (err instanceof ProvisioningError) {
+        throw new ProvisioningError(errorStatus, err.code, safeMessage, err.details);
+      }
+      if (err instanceof UpstreamApiError) {
+        throw new UpstreamApiError(
+          err.service,
+          errorStatus,
+          safeMessage,
+          err.details,
+          err.upstreamCode,
+        );
+      }
+      throw new ProvisioningError(503, 'DEPROVISION_FAILED', safeMessage, { step: currentStep });
+    }
+  }
 }
 
 export function createSiteOrchestratorWithDefaultClients(params: {
   catalog: SiteCatalogPort;
   provisioner: SiteProvisionerPort | null;
   defaultDomainBase: string;
+  domainSuffix?: string;
   publicApiUrl: string;
   gitBranch: string;
   githubToken?: string;
@@ -1074,6 +1581,8 @@ export function createSiteOrchestratorWithDefaultClients(params: {
     identity: identityClient,
     auth: authClient,
     content: contentClient,
+    catalogApi: catalogClient,
+    offersApi: offersClient,
     telemetry: telemetryClient,
   });
 }
