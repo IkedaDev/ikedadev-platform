@@ -82,6 +82,10 @@ pub struct ImportSectionsCommand {
     pub include_content: bool,
     #[serde(default)]
     pub overwrite_existing_content: bool,
+    /// When `true`, suppresses automatic SSG Deploy Hook webhook dispatching for this import
+    /// (used by the site orchestrator when it triggers a single deterministic build itself).
+    #[serde(default)]
+    pub skip_webhooks: bool,
     pub sections: Vec<SiteSectionBlueprintItem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<SiteSettingsBlueprint>,
@@ -660,22 +664,24 @@ pub async fn import_sections(
         .await?;
 
     let mut dispatched_webhook = false;
-    if let Some((section_id, section_key)) = outcome.published_webhook_target {
-        dispatch_section_webhooks_async(
-            webhook_repo.clone(),
-            webhook_scheduler.clone(),
-            ctx.tenant_id,
-            WebhookEvent::SectionUpdated,
-            section_id,
-            section_key,
-        );
-        dispatched_webhook = true;
+    if !cmd.skip_webhooks {
+        if let Some((section_id, section_key)) = outcome.published_webhook_target {
+            dispatch_section_webhooks_async(
+                webhook_repo.clone(),
+                webhook_scheduler.clone(),
+                ctx.tenant_id,
+                WebhookEvent::SectionUpdated,
+                section_id,
+                section_key,
+            );
+            dispatched_webhook = true;
+        }
     }
 
     if let Some(settings_data) = prepared_settings {
         let template_id = settings_data.template_id.clone();
         site_settings_repo.upsert(settings_data).await?;
-        if !dispatched_webhook {
+        if !cmd.skip_webhooks && !dispatched_webhook {
             dispatch_site_settings_webhooks_async(
                 webhook_repo,
                 webhook_scheduler,

@@ -236,6 +236,39 @@ export function getTenantFeatures(tenant: PlatformTenant): ExplicitTenantFeature
   };
 }
 
+/**
+ * Resolves enabled commercial modules from `tenant.config.features`,
+ * matching `ikeda_core::tenant::resolve_enabled_features_from_json`.
+ */
+export function resolveEnabledTenantFeatures(tenant: PlatformTenant): Set<string> {
+  const features = getTenantFeatures(tenant);
+  const enabled = new Set<string>();
+  for (const [key, value] of Object.entries(features)) {
+    if (value) enabled.add(key);
+  }
+  return enabled;
+}
+
+/**
+ * Splits a template's canonical `supported_modules` (already normalized by `portal/bff`
+ * in `GET /api/platform/site-catalog`) into active vs. skipped lists for a tenant.
+ */
+export function resolveTemplateModuleBreakdown(
+  supportedModules: readonly string[],
+  enabledFeatures: ReadonlySet<string>,
+): { active: string[]; skipped: string[] } {
+  const active: string[] = [];
+  const skipped: string[] = [];
+  for (const mod of supportedModules) {
+    if (enabledFeatures.has(mod)) {
+      active.push(mod);
+    } else {
+      skipped.push(mod);
+    }
+  }
+  return { active, skipped };
+}
+
 export function buildPortalAccessUrl(slug: string): string {
   if (typeof window === 'undefined') return `https://portal.kropy.cl/?tenant=${encodeURIComponent(slug)}`;
   return `${window.location.origin}/?tenant=${encodeURIComponent(slug)}`;

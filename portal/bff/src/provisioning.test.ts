@@ -18,6 +18,7 @@ import {
 } from './provisioning/cloudflareClient.js';
 import {
   deriveReadOnlySiteScopes,
+  resolveTemplateModuleBreakdown,
   SiteOrchestrator,
   type SiteOrchestratorDeps,
 } from './provisioning/siteOrchestrator.js';
@@ -207,6 +208,7 @@ function createProvisionerSpy(): ProvisionerSpy {
 function createFakeOrchestratorEnv(opts?: {
   tenant?: Tenant;
   provisioner?: SiteProvisionerPort | null;
+  catalog?: SiteCatalogPort;
   sites?: SiteManifestItem[];
   domainSuffix?: string;
 }) {
@@ -223,7 +225,7 @@ function createFakeOrchestratorEnv(opts?: {
   let keyCounter = 0;
 
   const deps: SiteOrchestratorDeps = {
-    catalog: createFakeCatalog(opts?.sites),
+    catalog: opts?.catalog ?? createFakeCatalog(opts?.sites),
     provisioner: opts?.provisioner === undefined ? createProvisionerSpy().port : opts.provisioner,
     defaultDomainBase: 'ikedadev.com',
     domainSuffix: opts?.domainSuffix ?? '',
@@ -499,6 +501,7 @@ function createFakeOrchestratorEnv(opts?: {
   };
 
   return {
+    deps,
     orchestrator: new SiteOrchestrator(deps),
     setTenant: (next: Tenant) => {
       tenant = next;
@@ -1446,5 +1449,467 @@ describe('Site Provisioning — Module Intersection, Subdomain Safety & Deprovis
     assert.ok(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/workers/domains/dom-1')));
     assert.ok(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/builds/triggers/trig-1')));
     assert.ok(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/workers/scripts/anami-studio')));
+  });
+
+  it('uses cf@1.4.0 prebuilt deploy + CLOUDFLARE_WORKER_NAME for hybrid-worker (provision & sync) and wrangler deploy for static-only', async () => {
+    // 1. hybrid-worker (e.g. apps/anami-masoterapia) -> cf deploy + CLOUDFLARE_WORKER_NAME in provision & sync
+    const hybridSpy = createProvisionerSpy();
+    const hybridEnv = createFakeOrchestratorEnv({
+      tenant: makeTenant({ slug: 'kropy-platform-admin' }),
+      provisioner: hybridSpy.port,
+      domainSuffix: '-qa',
+    });
+    const hybridApp = mountAppWithRole(hybridEnv.orchestrator, ['platform:admin']);
+
+    const provHybridRes = await hybridApp.request(
+      `/api/platform/tenants/${TENANT_A_ID}/deployment/provision`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ template_id: 'anami-masoterapia' }),
+      },
+    );
+    assert.equal(provHybridRes.status, 201);
+
+    assert.equal(hybridSpy.triggers.length, 1);
+    assert.equal(hybridSpy.triggers[0]?.buildCommand, 'pnpm --dir apps/anami-masoterapia build');
+    assert.equal(
+      hybridSpy.triggers[0]?.deployCommand,
+      'pnpm --dir apps/anami-masoterapia exec cf deploy --prebuilt --no-provision --force',
+    );
+    assert.deepEqual(
+      hybridSpy.buildVars[0]?.find((v) => v.key === 'CLOUDFLARE_WORKER_NAME'),
+      {
+        key: 'CLOUDFLARE_WORKER_NAME',
+        value: 'kropy-platform-admin-qa',
+        isSecret: false,
+      },
+    );
+
+    // Calling sync updates build_command, deploy_command, and CLOUDFLARE_WORKER_NAME on existing trigger
+    const syncHybridRes = await hybridApp.request(
+      `/api/platform/tenants/${TENANT_A_ID}/deployment/sync`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      },
+    );
+    assert.equal(syncHybridRes.status, 200);
+    assert.equal(hybridSpy.triggers.length, 2);
+    assert.equal(hybridSpy.triggers[1]?.existingTriggerUuid, 'trig-uuid-1');
+    assert.equal(hybridSpy.triggers[1]?.buildCommand, 'pnpm --dir apps/anami-masoterapia build');
+    assert.equal(
+      hybridSpy.triggers[1]?.deployCommand,
+      'pnpm --dir apps/anami-masoterapia exec cf deploy --prebuilt --no-provision --force',
+    );
+    assert.deepEqual(
+      hybridSpy.buildVars[1]?.find((v) => v.key === 'CLOUDFLARE_WORKER_NAME'),
+      {
+        key: 'CLOUDFLARE_WORKER_NAME',
+        value: 'kropy-platform-admin-qa',
+        isSecret: false,
+      },
+    );
+
+    // 2. static-only (e.g. sites/services-meadow with bookings: false) -> wrangler deploy without CLOUDFLARE_WORKER_NAME
+    const staticSpy = createProvisionerSpy();
+    const staticEnv = createFakeOrchestratorEnv({
+      tenant: makeTenant({
+        slug: 'studio-base',
+        config: {
+          features: {
+            site_sections: true,
+            blog: true,
+            catalog: true,
+            bookings: false,
+          },
+        },
+      }),
+      provisioner: staticSpy.port,
+    });
+    const staticApp = mountAppWithRole(staticEnv.orchestrator, ['platform:admin']);
+
+    const provStaticRes = await staticApp.request(
+      `/api/platform/tenants/${TENANT_A_ID}/deployment/provision`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ template_id: 'services-meadow' }),
+      },
+    );
+    assert.equal(provStaticRes.status, 201);
+    assert.equal(staticSpy.triggers.length, 1);
+    assert.equal(staticSpy.triggers[0]?.buildCommand, 'pnpm --dir sites/services-meadow build');
+    assert.equal(
+      staticSpy.triggers[0]?.deployCommand,
+      'npx wrangler deploy --config sites/services-meadow/wrangler.jsonc --name studio-base',
+    );
+    assert.equal(
+      staticSpy.buildVars[0]?.some((v) => v.key === 'CLOUDFLARE_WORKER_NAME'),
+      false,
+    );
+  });
+
+  it('always grants content:sections:read when site_sections is enabled (even with aliased/omitted manifest modules) and rotates stale keys on sync', async () => {
+    const aliasedEnterpriseManifest: SiteManifestItem = {
+      ...HYBRID_SITE_MANIFEST,
+      id: 'anami-masoterapia',
+      // Manifest omits explicit "site_sections" and uses aliases like "sections" / "catalog" / "bookings"
+      supported_modules: ['catalog', 'bookings', 'customer-auth'],
+    };
+    const spy = createProvisionerSpy();
+    const env = createFakeOrchestratorEnv({
+      tenant: makeTenant({
+        config: {
+          features: {
+            site_sections: true,
+            blog: true,
+            catalog: true,
+            bookings: true,
+            events: true,
+            media: true,
+            customer_auth: true,
+            offers: false,
+          },
+        },
+      }),
+      provisioner: spy.port,
+      sites: [aliasedEnterpriseManifest],
+    });
+    const app = mountAppWithRole(env.orchestrator, ['platform:admin']);
+
+    // 1. Provision must include content:sections:read, catalog:read, bookings:read, events:read, media:read, customer_auth:read (and NOT offers:read)
+    const provRes = await app.request(`/api/platform/tenants/${TENANT_A_ID}/deployment/provision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ template_id: 'anami-masoterapia' }),
+    });
+    assert.equal(provRes.status, 201);
+    assert.equal(env.createdApiKeys.length, 1);
+    const mintedScopes = env.createdApiKeys[0]?.scopes ?? [];
+    assert.ok(mintedScopes.includes('content:sections:read'));
+    assert.ok(mintedScopes.includes('catalog:read'));
+    assert.ok(mintedScopes.includes('bookings:read'));
+    assert.ok(mintedScopes.includes('events:read'));
+    assert.ok(mintedScopes.includes('media:read'));
+    assert.ok(mintedScopes.includes('customer_auth:read'));
+    assert.equal(mintedScopes.includes('offers:read'), false);
+
+    // 2. Simulate an older QA API key missing content:sections:read (without changing tenant feature toggles)
+    env.createdApiKeys[0]!.scopes = ['catalog:read', 'media:read'];
+
+    const syncRes = await app.request(`/api/platform/tenants/${TENANT_A_ID}/deployment/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(syncRes.status, 200);
+
+    // Sync must detect scope drift, mint a new key with content:sections:read, revoke old key, and push IKEDA_API_KEY to Cloudflare
+    assert.equal(env.createdApiKeys.length, 2);
+    assert.ok(env.createdApiKeys[1]?.scopes.includes('content:sections:read'));
+    assert.deepEqual(env.revokedApiKeys, [env.createdApiKeys[0]?.id]);
+    assert.ok(
+      spy.buildVars[1]?.some((v) => v.key === 'IKEDA_API_KEY' && v.isSecret),
+      'Rotated IKEDA_API_KEY must be synced to Cloudflare build variables',
+    );
+    assert.ok(
+      Boolean(spy.runtimeSecretsCalls[1]?.secrets.IKEDA_API_KEY),
+      'Rotated IKEDA_API_KEY must be synced to Cloudflare runtime secrets for hybrid-worker',
+    );
+  });
+
+  it('prevents double deploys: provision imports blueprint before registering content webhook with skip_webhooks=true, and sync skips triggerBuild only when queued (not running)', async () => {
+    const callOrder: string[] = [];
+    const importedPayloads: Array<{ skip_webhooks?: boolean }> = [];
+    let queuedState: { queued: boolean; buildUuid?: string } = { queued: false };
+
+    const spy = createProvisionerSpy();
+    spy.port.hasActiveBuild = async () => queuedState;
+
+    const env = createFakeOrchestratorEnv({ provisioner: spy.port });
+    // Instrument ordering between importSections and createWebhook on the fake orchestrator deps
+    const originalCreateWebhook = env.deps.content.createWebhook;
+    env.deps.content.createWebhook = async (payload, ctx) => {
+      callOrder.push('content.createWebhook');
+      return originalCreateWebhook(payload, ctx);
+    };
+    const originalImportSections = env.deps.content.importSections;
+    env.deps.content.importSections = async (payload, ctx) => {
+      callOrder.push('content.importSections');
+      importedPayloads.push({ skip_webhooks: payload.skip_webhooks });
+      return originalImportSections(payload, ctx);
+    };
+
+    const app = mountAppWithRole(env.orchestrator, ['platform:admin']);
+
+    // 1. Provision: importSections must run BEFORE createWebhook, with skip_webhooks=true, and trigger exactly 1 build
+    const provRes = await app.request(`/api/platform/tenants/${TENANT_A_ID}/deployment/provision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ template_id: 'services-meadow' }),
+    });
+    assert.equal(provRes.status, 201);
+    assert.deepEqual(callOrder, ['content.importSections', 'content.createWebhook']);
+    assert.equal(importedPayloads[0]?.skip_webhooks, true);
+    assert.equal(spy.triggeredBuilds.length, 1);
+
+    // 2. Sync with reimport_blueprint=true when NO build is queued (or a build is already running -> queued: false):
+    // must pass skip_webhooks=true and trigger exactly 1 new build
+    queuedState = { queued: false };
+    const syncRunningRes = await app.request(
+      `/api/platform/tenants/${TENANT_A_ID}/deployment/sync`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reimport_blueprint: true }),
+      },
+    );
+    assert.equal(syncRunningRes.status, 200);
+    assert.equal(importedPayloads[1]?.skip_webhooks, true);
+    assert.equal(spy.triggeredBuilds.length, 2);
+
+    // 3. Sync when a build is already in `queued` state: must NOT enqueue a duplicate build
+    queuedState = { queued: true, buildUuid: 'already-queued-uuid' };
+    const syncQueuedRes = await app.request(
+      `/api/platform/tenants/${TENANT_A_ID}/deployment/sync`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      },
+    );
+    assert.equal(syncQueuedRes.status, 200);
+    assert.equal(spy.triggeredBuilds.length, 2);
+    const syncQueuedBody = (await syncQueuedRes.json()) as {
+      data: { metadata?: { last_build_uuid?: string } };
+    };
+    assert.equal(syncQueuedBody.data.metadata?.last_build_uuid, 'already-queued-uuid');
+  });
+
+  it('CloudflareWorkersProvisioner.hasActiveBuild returns queued=true only for queued builds and false for running builds', async () => {
+    const provisioner = new CloudflareWorkersProvisioner({
+      apiToken: SECRET_CF_TOKEN,
+      accountId: 'acc-123',
+      zoneId: 'zone-123',
+      repoConnectionUuid: 'repo-123',
+      buildTokenUuid: 'tok-123',
+    });
+
+    // Running build -> queued: false (so sync will still enqueue a fresh build)
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          success: true,
+          result: [{ build_uuid: 'b-running', status: 'running' }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )) as typeof fetch;
+
+    const runningCheck = await provisioner.hasActiveBuild('tag-1');
+    assert.deepEqual(runningCheck, { queued: false });
+
+    // Queued build -> queued: true with buildUuid
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          success: true,
+          result: [{ build_uuid: 'b-queued', status: 'queued' }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )) as typeof fetch;
+
+    const queuedCheck = await provisioner.hasActiveBuild('tag-1');
+    assert.deepEqual(queuedCheck, { queued: true, buildUuid: 'b-queued' });
+  });
+
+  it('normalizes aliased manifest modules to canonical deduplicated keys at the catalog boundary (GET /api/platform/site-catalog)', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kropy-catalog-canonical-'));
+    try {
+      await writeFile(
+        path.join(tmpDir, 'catalog.manifest.json'),
+        JSON.stringify({
+          schema_version: 1,
+          exported_at: '2026-04-20T00:00:00Z',
+          sites: [
+            {
+              id: 'anami-web',
+              name: 'Anami Web',
+              tier: 'enterprise',
+              rel_dir: 'sites/anami-web',
+              runtime: { mode: 'static-only', hybrid_features: ['booking', 'customer-auth'] },
+              modules: {
+                supported: ['catalog', 'offers', 'articles', 'customer-auth', 'sections', 'booking', 'site-sections'],
+              },
+              themes: ['default'],
+            },
+            {
+              id: 'portfolio-darkroom',
+              name: 'Kropy Tpl Portfolio Darkroom',
+              tier: 'template',
+              rel_dir: 'sites/portfolio-darkroom',
+              runtime: { mode: 'static-only' },
+              supported_modules: ['catalog', 'blog', 'galleries', 'sections'],
+              themes: ['darkroom'],
+            },
+          ],
+        }),
+      );
+
+      const client = new FileOrGitHubCatalogClient({ source: tmpDir });
+      const env = createFakeOrchestratorEnv({ catalog: client });
+      const app = mountAppWithRole(env.orchestrator, ['platform:admin']);
+
+      const res = await app.request('/api/platform/site-catalog');
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as { data: SiteCatalogManifest };
+      assert.equal(body.data.sites.length, 2);
+
+      const anami = body.data.sites[0]!;
+      assert.deepEqual(anami.supported_modules, [
+        'catalog',
+        'offers',
+        'blog',
+        'customer_auth',
+        'site_sections',
+        'bookings',
+      ]);
+      assert.deepEqual(anami.runtime.hybrid_features, ['bookings', 'customer_auth']);
+
+      const darkroom = body.data.sites[1]!;
+      assert.deepEqual(darkroom.supported_modules, ['catalog', 'blog', 'gallery', 'site_sections']);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves template module aliases and enforces strict per-module scopes (bookings without events, site_sections without blog)', async () => {
+    const allEnabledFeatures = {
+      crm: true,
+      catalog: true,
+      events: true,
+      bookings: true,
+      blog: true,
+      site_sections: true,
+      gallery: true,
+      media: true,
+      telemetry: true,
+      billing: true,
+      notifications: true,
+      offers: true,
+      inventory: true,
+      customer_auth: true,
+    };
+    const allEnabledTenant = makeTenant({
+      config: {
+        features: allEnabledFeatures,
+      },
+    });
+
+    const aliasedManifest: SiteManifestItem = {
+      ...HYBRID_SITE_MANIFEST,
+      id: 'anami-web',
+      supported_modules: ['catalog', 'offers', 'blog', 'customer_auth', 'sections', 'booking'],
+    };
+
+    const breakdown = resolveTemplateModuleBreakdown(aliasedManifest, allEnabledTenant);
+    assert.deepEqual(breakdown.activeModules, [
+      'catalog',
+      'offers',
+      'blog',
+      'customer_auth',
+      'site_sections',
+      'bookings',
+    ]);
+    assert.deepEqual(breakdown.skippedModules, []);
+    assert.deepEqual(breakdown.warnings, []);
+
+    const fullScopes = deriveReadOnlySiteScopes(allEnabledTenant, aliasedManifest);
+    assert.ok(fullScopes.includes('content:sections:read'));
+    assert.ok(fullScopes.includes('bookings:read'));
+    assert.ok(fullScopes.includes('events:read'));
+    assert.ok(fullScopes.includes('customer_auth:read'));
+    assert.ok(fullScopes.includes('offers:read'));
+
+    // 1. When bookings is false (even if events is true), "bookings" must be skipped
+    const noBookingsTenant = makeTenant({
+      config: {
+        features: {
+          ...allEnabledFeatures,
+          bookings: false,
+          events: true,
+        },
+      },
+    });
+    const noBookingsBreakdown = resolveTemplateModuleBreakdown(aliasedManifest, noBookingsTenant);
+    assert.deepEqual(noBookingsBreakdown.skippedModules, ['bookings']);
+    assert.equal(noBookingsBreakdown.activeModules.includes('bookings'), false);
+
+    // 2. Provisioning with bookings: true, events: false -> requests bookings:read and NEVER events:read
+    const bookingsNoEventsSpy = createProvisionerSpy();
+    const bookingsNoEventsEnv = createFakeOrchestratorEnv({
+      tenant: makeTenant({
+        config: {
+          features: {
+            ...allEnabledFeatures,
+            bookings: true,
+            events: false,
+          },
+        },
+      }),
+      provisioner: bookingsNoEventsSpy.port,
+      sites: [aliasedManifest],
+    });
+    const bookingsNoEventsApp = mountAppWithRole(bookingsNoEventsEnv.orchestrator, ['platform:admin']);
+    const provBookingsRes = await bookingsNoEventsApp.request(
+      `/api/platform/tenants/${TENANT_A_ID}/deployment/provision`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ template_id: 'anami-web' }),
+      },
+    );
+    assert.equal(provBookingsRes.status, 201);
+    const bookingsScopes = bookingsNoEventsEnv.createdApiKeys[0]?.scopes ?? [];
+    assert.ok(bookingsScopes.includes('bookings:read'));
+    assert.equal(bookingsScopes.includes('events:read'), false);
+
+    // 3. Provisioning with legacy "content" alias when site_sections: true, blog: false
+    //    -> requests content:sections:read and NEVER content:blog:read or content:read
+    const legacyContentManifest: SiteManifestItem = {
+      ...STATIC_SITE_MANIFEST,
+      id: 'legacy-content-site',
+      supported_modules: ['content', 'catalog'],
+    };
+    const sectionsOnlySpy = createProvisionerSpy();
+    const sectionsOnlyEnv = createFakeOrchestratorEnv({
+      tenant: makeTenant({
+        config: {
+          features: {
+            ...allEnabledFeatures,
+            site_sections: true,
+            blog: false,
+            bookings: false,
+          },
+        },
+      }),
+      provisioner: sectionsOnlySpy.port,
+      sites: [legacyContentManifest],
+    });
+    const sectionsOnlyApp = mountAppWithRole(sectionsOnlyEnv.orchestrator, ['platform:admin']);
+    const provContentRes = await sectionsOnlyApp.request(
+      `/api/platform/tenants/${TENANT_A_ID}/deployment/provision`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ template_id: 'legacy-content-site' }),
+      },
+    );
+    assert.equal(provContentRes.status, 201);
+    const contentScopes = sectionsOnlyEnv.createdApiKeys[0]?.scopes ?? [];
+    assert.ok(contentScopes.includes('content:sections:read'));
+    assert.equal(contentScopes.includes('content:blog:read'), false);
+    assert.equal(contentScopes.includes('content:read'), false);
   });
 });

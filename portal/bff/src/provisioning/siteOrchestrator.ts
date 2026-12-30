@@ -19,6 +19,7 @@ import type { SiteCatalogPort } from './catalogClient.js';
 import type { BuildEnvVarEntry, SiteProvisionerPort } from './cloudflareClient.js';
 import {
   isProtectedWorkerName,
+  normalizeCanonicalModules,
   ProvisioningError,
   sanitizeSecrets,
   suggestSafeSubdomain,
@@ -89,17 +90,21 @@ export interface TemplateModuleBreakdown {
 /**
  * Computes which template `supported_modules` are active vs. disabled for a tenant,
  * generating human-readable Spanish warnings for optional disabled modules without blocking.
+ *
+ * Normalizes via `normalizeCanonicalModules` (single source of truth in `types.ts`) so
+ * both catalog-parsed manifests and programmatic fixtures are evaluated canonically.
  */
 export function resolveTemplateModuleBreakdown(
   manifest: SiteManifestItem,
   tenant: Tenant,
 ): TemplateModuleBreakdown {
   const enabled = resolveEnabledTenantFeatures(tenant);
+  const canonicalModules = normalizeCanonicalModules(manifest.supported_modules);
   const activeModules: string[] = [];
   const skippedModules: string[] = [];
   const warnings: string[] = [];
 
-  for (const mod of manifest.supported_modules) {
+  for (const mod of canonicalModules) {
     if (enabled.has(mod)) {
       activeModules.push(mod);
     } else {
@@ -118,12 +123,16 @@ export function resolveTemplateModuleBreakdown(
  * based on its enabled commercial modules (and optionally intersected with the template's
  * `supported_modules`). NEVER includes `platform:admin`, `tenant:admin`, `*`, or any
  * write/publish/delete/manage scope, and NEVER requests a scope for a disabled module.
+ *
+ * Core build-time capabilities (`site_sections` -> `content:sections:read` for sections &
+ * site_settings, and `media` -> `media:read`) are always included whenever enabled on the
+ * tenant so templates or enterprise apps with custom/aliased manifests never fail prerender.
  */
 export function deriveReadOnlySiteScopes(tenant: Tenant, manifest?: SiteManifestItem): string[] {
   const enabled = resolveEnabledTenantFeatures(tenant);
   const supportedSet =
     manifest && manifest.supported_modules.length > 0
-      ? new Set<string>(manifest.supported_modules)
+      ? new Set(normalizeCanonicalModules(manifest.supported_modules))
       : null;
 
   const isAllowed = (mod: string, alwaysIncludeIfEnabled = false): boolean => {
@@ -134,16 +143,27 @@ export function deriveReadOnlySiteScopes(tenant: Tenant, manifest?: SiteManifest
 
   const scopes: string[] = [];
 
-  if (isAllowed('site_sections')) scopes.push('content:sections:read');
+  if (isAllowed('site_sections', true)) scopes.push('content:sections:read');
   if (isAllowed('blog')) scopes.push('content:blog:read');
   if (isAllowed('gallery')) scopes.push('content:gallery:read');
   if (isAllowed('catalog')) scopes.push('catalog:read');
   if (isAllowed('offers')) scopes.push('offers:read');
-  if (isAllowed('events')) scopes.push('events:read');
+  // `events:read` is only granted when `events` is enabled on the tenant; templates declaring
+  // `bookings` also need `events:read` for availability lookups when both `bookings` and `events` are enabled.
+  const wantsEvents =
+    !supportedSet ||
+    supportedSet.has('events') ||
+    (supportedSet.has('bookings') && enabled.has('bookings'));
+  if (enabled.has('events') && wantsEvents) {
+    scopes.push('events:read');
+  }
   if (isAllowed('media', true)) scopes.push('media:read');
   if (isAllowed('inventory')) scopes.push('inventory:read');
   if (supportedSet?.has('bookings') && enabled.has('bookings')) {
     scopes.push('bookings:read');
+  }
+  if (supportedSet?.has('customer_auth') && enabled.has('customer_auth')) {
+    scopes.push('customer_auth:read');
   }
 
   if (scopes.length === 0) {
@@ -168,7 +188,7 @@ export function resolveEffectiveRuntimeMode(
   if (manifest.runtime.mode === 'hybrid-worker') {
     return 'hybrid-worker';
   }
-  const hybridFeatures = manifest.runtime.hybrid_features ?? [];
+  const hybridFeatures = normalizeCanonicalModules(manifest.runtime.hybrid_features ?? []);
   if (hybridFeatures.length > 0) {
     const enabled = resolveEnabledTenantFeatures(tenant);
     if (hybridFeatures.some((f) => enabled.has(f))) {
@@ -178,16 +198,33 @@ export function resolveEffectiveRuntimeMode(
   return 'static-only';
 }
 
-function buildCommandsForManifest(
+export function buildCommandsForManifest(
   manifest: SiteManifestItem,
   workerName: string,
 ): { buildCommand: string; deployCommand: string } {
   const pkgPath = manifest.package_path.replace(/^\/+|\/+$/g, '');
   const buildCommand = manifest.build_command ?? `pnpm --dir ${pkgPath} build`;
-  const deployCommand = manifest.deploy_command_template
-    ? manifest.deploy_command_template.replace(/\{\{worker_name\}\}/g, workerName)
-    : `npx wrangler deploy --config ${pkgPath}/wrangler.jsonc --name ${workerName}`;
-  return { buildCommand, deployCommand };
+
+  if (manifest.deploy_command_template) {
+    return {
+      buildCommand,
+      deployCommand: manifest.deploy_command_template.replace(/\{\{worker_name\}\}/g, workerName),
+    };
+  }
+
+  // Hybrid-worker packages use Astro 7 + cf@1.4.0 (Build Output Spec v1, no wrangler.jsonc)
+  if (manifest.runtime.mode === 'hybrid-worker') {
+    return {
+      buildCommand,
+      deployCommand: `pnpm --dir ${pkgPath} exec cf deploy --prebuilt --no-provision --force`,
+    };
+  }
+
+  // Static-only packages continue deploying via wrangler.jsonc
+  return {
+    buildCommand,
+    deployCommand: `npx wrangler deploy --config ${pkgPath}/wrangler.jsonc --name ${workerName}`,
+  };
 }
 
 export interface ProvisionSiteInput {
@@ -692,6 +729,13 @@ export class SiteOrchestrator {
         { key: 'SITE_THEME', value: siteTheme, isSecret: false },
         { key: 'TENANT_SLUG', value: tenant.slug, isSecret: false },
       ];
+      if (manifest.runtime.mode === 'hybrid-worker' || runtimeMode === 'hybrid-worker') {
+        buildVars.push({
+          key: 'CLOUDFLARE_WORKER_NAME',
+          value: workerName,
+          isSecret: false,
+        });
+      }
       if (this.deps.githubToken) {
         buildVars.push({
           key: 'GITHUB_TOKEN',
@@ -777,17 +821,8 @@ export class SiteOrchestrator {
         const targetCtx = await this.buildEphemeralTargetContext(tenantId, ctx, enabledFeatures);
 
         if (needsContentOps) {
-          currentStep = 'content_register_webhook';
-          const contentHookOk = await this.ensureContentWebhook(
-            hookUrl,
-            enabledFeatures,
-            targetCtx,
-          );
-          if (contentHookOk) {
-            steps.content_webhook_registered = true;
-          }
-
-          // 9. Import Blueprint + site_settings if `site_sections` is enabled and not yet imported
+          // 8a. Import Blueprint + site_settings BEFORE registering the content webhook
+          // (and with `skip_webhooks: true`) so seeding never schedules a duplicate deploy_hook build.
           if (enabledFeatures.has('site_sections') && !steps.blueprint_imported) {
             currentStep = 'content_import_blueprint';
             const blueprint = await this.deps.catalog.getBlueprint(manifest);
@@ -799,6 +834,7 @@ export class SiteOrchestrator {
                   mode: 'SYNC_SCHEMA',
                   include_content: true,
                   overwrite_existing_content: false,
+                  skip_webhooks: true,
                   sections: blueprint.sections as unknown as ImportSectionsPayload['sections'],
                   ...(blueprint.settings
                     ? {
@@ -811,6 +847,16 @@ export class SiteOrchestrator {
               );
               steps.blueprint_imported = true;
             }
+          }
+
+          currentStep = 'content_register_webhook';
+          const contentHookOk = await this.ensureContentWebhook(
+            hookUrl,
+            enabledFeatures,
+            targetCtx,
+          );
+          if (contentHookOk) {
+            steps.content_webhook_registered = true;
           }
         }
 
@@ -839,9 +885,13 @@ export class SiteOrchestrator {
         }
       }
 
-      // 10. Trigger initial Cloudflare build
+      // 10. Trigger initial Cloudflare build (skip only if a build is already queued)
       currentStep = 'cloudflare_trigger_build';
-      const { buildUuid } = await provisioner.triggerBuild(triggerUuid, this.deps.gitBranch);
+      const queuedInitial = await provisioner.hasActiveBuild?.(scriptTag);
+      const { buildUuid } =
+        queuedInitial?.queued && queuedInitial.buildUuid
+          ? { buildUuid: queuedInitial.buildUuid }
+          : await provisioner.triggerBuild(triggerUuid, this.deps.gitBranch);
       steps.initial_build_triggered = true;
 
       // 11. Mark ACTIVE
@@ -857,6 +907,7 @@ export class SiteOrchestrator {
             package_path: manifest.package_path,
             orchestrator_deploy_hook_uuid: hookUuid,
             orchestrator_deploy_hook_url: hookUrl,
+            provisioned_scopes: [...readOnlyScopes].sort(),
             skipped_modules: skippedModules,
             warnings,
             last_build_uuid: buildUuid,
@@ -1071,6 +1122,13 @@ export class SiteOrchestrator {
         { key: 'SITE_THEME', value: siteTheme, isSecret: false },
         { key: 'TENANT_SLUG', value: tenant.slug, isSecret: false },
       ];
+      if (manifest.runtime.mode === 'hybrid-worker' || nextRuntimeMode === 'hybrid-worker') {
+        buildVars.push({
+          key: 'CLOUDFLARE_WORKER_NAME',
+          value: existing.worker_name,
+          isSecret: false,
+        });
+      }
       if (mintedRawKey) {
         buildVars.push({ key: 'IKEDA_API_KEY', value: mintedRawKey, isSecret: true });
       }
@@ -1131,6 +1189,7 @@ export class SiteOrchestrator {
                   mode: 'SYNC_SCHEMA',
                   include_content: true,
                   overwrite_existing_content: false,
+                  skip_webhooks: true,
                   sections: blueprint.sections as unknown as ImportSectionsPayload['sections'],
                   ...(blueprint.settings
                     ? {
@@ -1157,7 +1216,11 @@ export class SiteOrchestrator {
       }
 
       currentStep = 'cloudflare_trigger_build';
-      const { buildUuid } = await provisioner.triggerBuild(triggerUuid, this.deps.gitBranch);
+      const queuedSync = await provisioner.hasActiveBuild?.(scriptTag);
+      const { buildUuid } =
+        queuedSync?.queued && queuedSync.buildUuid
+          ? { buildUuid: queuedSync.buildUuid }
+          : await provisioner.triggerBuild(triggerUuid, this.deps.gitBranch);
 
       currentStep = 'identity_mark_active';
 
@@ -1175,6 +1238,7 @@ export class SiteOrchestrator {
             ...(existing.metadata ?? {}),
             orchestrator_deploy_hook_uuid: hookUuid,
             orchestrator_deploy_hook_url: hookUrl,
+            provisioned_scopes: [...readOnlyScopes].sort(),
             skipped_modules: skippedModules,
             warnings,
             last_build_uuid: buildUuid,

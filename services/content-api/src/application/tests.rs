@@ -2973,6 +2973,7 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
             mode: SectionImportMode::CreateOnly,
             include_content: true,
             overwrite_existing_content: false,
+            skip_webhooks: false,
             sections: vec![SiteSectionBlueprintItem {
                 section_key: "about".to_string(),
                 title: "Nosotros".to_string(),
@@ -3032,6 +3033,7 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
             mode: SectionImportMode::CreateOnly,
             include_content: true,
             overwrite_existing_content: false,
+            skip_webhooks: false,
             sections: vec![],
             settings: None,
         },
@@ -3056,6 +3058,7 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
             mode: SectionImportMode::CreateOnly,
             include_content: true,
             overwrite_existing_content: false,
+            skip_webhooks: false,
             sections: vec![
                 SiteSectionBlueprintItem {
                     section_key: "About Us".to_string(),
@@ -3098,6 +3101,7 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
             mode: SectionImportMode::CreateOnly,
             include_content: true,
             overwrite_existing_content: false,
+            skip_webhooks: false,
             sections: vec![SiteSectionBlueprintItem {
                 section_key: "cta".to_string(),
                 title: "CTA".to_string(),
@@ -3136,6 +3140,7 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
             mode: SectionImportMode::CreateOnly,
             include_content: true,
             overwrite_existing_content: false,
+            skip_webhooks: false,
             sections: vec![
                 SiteSectionBlueprintItem {
                     section_key: "hero".to_string(),
@@ -3192,6 +3197,7 @@ async fn site_sections_blueprint_export_import_enforces_platform_admin_merge_and
             mode: SectionImportMode::SyncSchema,
             include_content: true,
             overwrite_existing_content: false,
+            skip_webhooks: false,
             sections: vec![SiteSectionBlueprintItem {
                 section_key: "hero".to_string(),
                 title: "Hero Sincronizado".to_string(),
@@ -3807,6 +3813,7 @@ async fn site_settings_textarea_unicode_max_length_media_context_and_blueprint_r
             mode: SectionImportMode::SyncSchema,
             include_content: true,
             overwrite_existing_content: false,
+            skip_webhooks: false,
             sections: vec![SiteSectionBlueprintItem {
                 section_key: "hero-seo".to_string(),
                 title: "Hero".to_string(),
@@ -3835,5 +3842,197 @@ async fn site_settings_textarea_unicode_max_length_media_context_and_blueprint_r
     assert_eq!(
         after.settings_schema[2].media_context.as_deref(),
         Some("content")
+    );
+}
+
+#[tokio::test]
+async fn import_sections_with_skip_webhooks_suppresses_deploy_hook_dispatch() {
+    use crate::application::use_cases::{section_use_cases, ImportSectionsCommand};
+    use crate::domain::models::{
+        SectionImportMode, SectionStatus, SiteSectionBlueprintItem,
+        SITE_SECTION_BLUEPRINT_SCHEMA_VERSION,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct SpyWebhookRepo {
+        find_calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl WebhookRepository for SpyWebhookRepo {
+        async fn create(&self, data: CreateWebhookData) -> Result<PublishWebhook, AppError> {
+            MockWebhookRepo.create(data).await
+        }
+        async fn list(&self, tenant_id: Uuid) -> Result<Vec<PublishWebhook>, AppError> {
+            MockWebhookRepo.list(tenant_id).await
+        }
+        async fn find_by_id(
+            &self,
+            tenant_id: Uuid,
+            id: Uuid,
+        ) -> Result<Option<PublishWebhook>, AppError> {
+            MockWebhookRepo.find_by_id(tenant_id, id).await
+        }
+        async fn find_active_for_event(
+            &self,
+            _tenant_id: Uuid,
+            _event_name: &str,
+        ) -> Result<Vec<PublishWebhook>, AppError> {
+            self.find_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![])
+        }
+        async fn update(
+            &self,
+            tenant_id: Uuid,
+            id: Uuid,
+            data: UpdateWebhookData,
+        ) -> Result<PublishWebhook, AppError> {
+            MockWebhookRepo.update(tenant_id, id, data).await
+        }
+        async fn record_delivery(
+            &self,
+            tenant_id: Uuid,
+            id: Uuid,
+            status_code: i16,
+        ) -> Result<(), AppError> {
+            MockWebhookRepo
+                .record_delivery(tenant_id, id, status_code)
+                .await
+        }
+        async fn mark_pending(
+            &self,
+            tenant_id: Uuid,
+            id: Uuid,
+        ) -> Result<Option<(bool, i32)>, AppError> {
+            MockWebhookRepo.mark_pending(tenant_id, id).await
+        }
+        async fn claim_or_defer_scheduled_flush(
+            &self,
+            tenant_id: Uuid,
+            id: Uuid,
+        ) -> Result<crate::domain::ports::ScheduledFlushDecision, AppError> {
+            MockWebhookRepo
+                .claim_or_defer_scheduled_flush(tenant_id, id)
+                .await
+        }
+        async fn clear_scheduled_for(
+            &self,
+            tenant_id: Uuid,
+            id: Uuid,
+            expected_scheduled_for: Option<DateTime<Utc>>,
+        ) -> Result<(), AppError> {
+            MockWebhookRepo
+                .clear_scheduled_for(tenant_id, id, expected_scheduled_for)
+                .await
+        }
+        async fn claim_pending_by_id(
+            &self,
+            tenant_id: Uuid,
+            id: Uuid,
+        ) -> Result<Option<(PublishWebhook, i32)>, AppError> {
+            MockWebhookRepo.claim_pending_by_id(tenant_id, id).await
+        }
+        async fn claim_all_pending(
+            &self,
+            tenant_id: Uuid,
+        ) -> Result<Vec<(PublishWebhook, i32)>, AppError> {
+            MockWebhookRepo.claim_all_pending(tenant_id).await
+        }
+        async fn soft_delete(&self, tenant_id: Uuid, id: Uuid) -> Result<(), AppError> {
+            MockWebhookRepo.soft_delete(tenant_id, id).await
+        }
+    }
+
+    let tenant_id = Uuid::new_v4();
+    let platform_ctx = TenantContext::new(tenant_id)
+        .with_scopes(vec!["platform:admin".to_string()])
+        .with_enabled_features(["site_sections"]);
+    let existing = sample_section(tenant_id, SectionStatus::Published, true);
+    let section_repo = MockSectionRepo {
+        section: Mutex::new(existing),
+    };
+    let settings_repo = MockSiteSettingsRepo::default();
+    let find_calls = Arc::new(AtomicUsize::new(0));
+    let webhook_repo = Arc::new(SpyWebhookRepo {
+        find_calls: find_calls.clone(),
+    });
+    let scheduler = Arc::new(ikeda_core::webhooks::InMemoryWebhookScheduler::new(
+        Arc::new(|_| Box::pin(async {})),
+        None,
+    ));
+
+    // 1. skip_webhooks = true -> must NOT dispatch any webhook lookup
+    section_use_cases::import_sections(
+        &section_repo,
+        &settings_repo,
+        webhook_repo.clone(),
+        scheduler.clone(),
+        &platform_ctx,
+        ImportSectionsCommand {
+            schema_version: SITE_SECTION_BLUEPRINT_SCHEMA_VERSION,
+            template: Some("anami-masoterapia".to_string()),
+            mode: SectionImportMode::SyncSchema,
+            include_content: true,
+            overwrite_existing_content: false,
+            skip_webhooks: true,
+            sections: vec![SiteSectionBlueprintItem {
+                section_key: "hero".to_string(),
+                title: "Hero".to_string(),
+                description: None,
+                display_order: 1,
+                fields_schema: vec![],
+                content: Some(serde_json::json!({})),
+                status: SectionStatus::Published,
+                is_structure_locked: true,
+            }],
+            settings: None,
+        },
+        false,
+    )
+    .await
+    .expect("import_sections with skip_webhooks=true should succeed");
+
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    assert_eq!(
+        find_calls.load(Ordering::SeqCst),
+        0,
+        "skip_webhooks=true must NOT dispatch webhooks"
+    );
+
+    // 2. skip_webhooks = false (default) -> dispatches webhook lookup as before
+    section_use_cases::import_sections(
+        &section_repo,
+        &settings_repo,
+        webhook_repo,
+        scheduler,
+        &platform_ctx,
+        ImportSectionsCommand {
+            schema_version: SITE_SECTION_BLUEPRINT_SCHEMA_VERSION,
+            template: Some("anami-masoterapia".to_string()),
+            mode: SectionImportMode::SyncSchema,
+            include_content: true,
+            overwrite_existing_content: false,
+            skip_webhooks: false,
+            sections: vec![SiteSectionBlueprintItem {
+                section_key: "hero".to_string(),
+                title: "Hero".to_string(),
+                description: None,
+                display_order: 1,
+                fields_schema: vec![],
+                content: Some(serde_json::json!({})),
+                status: SectionStatus::Published,
+                is_structure_locked: true,
+            }],
+            settings: None,
+        },
+        false,
+    )
+    .await
+    .expect("import_sections with skip_webhooks=false should succeed");
+
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    assert!(
+        find_calls.load(Ordering::SeqCst) >= 1,
+        "skip_webhooks=false must dispatch webhooks"
     );
 }

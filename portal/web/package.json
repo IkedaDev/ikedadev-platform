@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "test": "node --import tsx --test src/utils/__tests__/spreadsheet.test.ts src/utils/__tests__/mediaProcessor.test.ts src/utils/__tests__/mediaUpload.test.ts src/utils/__tests__/tagMatcher.test.ts src/auth/__tests__/permissions.test.ts src/components/customer-auth/__tests__/customerAuthVisibility.test.ts src/components/identity/__tests__/userScopeConfig.test.ts src/components/bookings/__tests__/bookingsEventsGuard.test.ts"
+    "test": "node --import tsx --test src/utils/__tests__/spreadsheet.test.ts src/utils/__tests__/mediaProcessor.test.ts src/utils/__tests__/mediaUpload.test.ts src/utils/__tests__/tagMatcher.test.ts src/auth/__tests__/permissions.test.ts src/components/customer-auth/__tests__/customerAuthVisibility.test.ts src/components/identity/__tests__/userScopeConfig.test.ts src/components/bookings/__tests__/bookingsEventsGuard.test.ts src/components/platform/__tests__/templateModules.test.ts"
   },
   "dependencies": {
     "@tiptap/extension-image": "^3.35.0",

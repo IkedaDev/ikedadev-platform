@@ -301,6 +301,63 @@ export function sanitizeSecrets(text: string, secrets: ReadonlyArray<string | un
 }
 
 // ============================================================================
+// Canonical Module Normalization (Single Source of Truth at Catalog Boundary)
+// ============================================================================
+
+/**
+ * Normalizes manifest module identifiers (including singular/plural, hyphenated,
+ * and legacy aliases) into deduplicated canonical `TenantFeatures` keys used by
+ * `ikeda-core`, `identity-api`, `siteOrchestrator`, and `portal/web`.
+ *
+ * Legacy `"content"` expands to `["site_sections", "blog"]`, which are then
+ * evaluated independently for UI display and read-only scope derivation.
+ */
+export function normalizeCanonicalModules(rawModules: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  const push = (canonical: string) => {
+    if (!seen.has(canonical)) {
+      seen.add(canonical);
+      result.push(canonical);
+    }
+  };
+
+  for (const raw of rawModules) {
+    const key = raw.trim().toLowerCase().replace(/-/g, '_');
+    if (!key) continue;
+
+    if (key === 'content') {
+      push('site_sections');
+      push('blog');
+    } else if (
+      key === 'sections' ||
+      key === 'section' ||
+      key === 'site_sections' ||
+      key === 'site_settings'
+    ) {
+      push('site_sections');
+    } else if (key === 'articles' || key === 'article' || key === 'blog') {
+      push('blog');
+    } else if (key === 'galleries' || key === 'gallery') {
+      push('gallery');
+    } else if (key === 'booking' || key === 'bookings') {
+      push('bookings');
+    } else if (key === 'event' || key === 'events') {
+      push('events');
+    } else if (key === 'offer' || key === 'offers') {
+      push('offers');
+    } else if (key === 'notification' || key === 'notifications') {
+      push('notifications');
+    } else {
+      push(key);
+    }
+  }
+
+  return result;
+}
+
+// ============================================================================
 // Zod Schemas — `kropy-tenants` Site Catalog Manifest (`schema_version: 1`)
 // ============================================================================
 
@@ -402,7 +459,14 @@ export const siteManifestItemSchema = rawSiteManifestItemSchema.transform((raw) 
     themesList = [defaultTheme];
   }
 
-  const supportedModules = raw.supported_modules ?? raw.modules?.supported ?? [];
+  const rawModules = raw.supported_modules
+    ? raw.supported_modules
+    : [
+        ...(raw.modules?.supported ?? []),
+        ...(raw.modules?.required ?? []),
+        ...(raw.modules?.optional ?? []),
+      ];
+  const mergedModules = normalizeCanonicalModules(rawModules);
 
   return {
     id: raw.id,
@@ -416,8 +480,11 @@ export const siteManifestItemSchema = rawSiteManifestItemSchema.transform((raw) 
     ...(raw.deploy_command_template
       ? { deploy_command_template: raw.deploy_command_template }
       : {}),
-    runtime: raw.runtime,
-    supported_modules: supportedModules,
+    runtime: {
+      mode: raw.runtime.mode,
+      hybrid_features: normalizeCanonicalModules(raw.runtime.hybrid_features),
+    },
+    supported_modules: mergedModules,
     themes: themesList,
     default_theme: defaultTheme,
     ...(supportsColorModeToggle !== undefined
