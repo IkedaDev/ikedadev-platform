@@ -6,13 +6,13 @@ use super::user_handlers::validate_and_authorize_roles;
 use crate::application::use_cases::{
     tenant_webhook_use_cases, CreateApiKeyCommand, CreateApiKeyUseCase, CreateTenantCommand,
     CreateTenantUseCase, CreateTenantUserCommand, CreateTenantUserUseCase, DeleteTenantUseCase,
-    DeleteTenantUserUseCase, GetTenantUseCase, ListApiKeysUseCase, ListTenantUsersUseCase,
-    ListTenantsQuery, ListTenantsUseCase, RevokeApiKeyUseCase, UpdateTenantCommand,
-    UpdateTenantUseCase,
+    DeleteTenantUserUseCase, GetPublicTenantBrandingUseCase, GetTenantUseCase, ListApiKeysUseCase,
+    ListTenantUsersUseCase, ListTenantsQuery, ListTenantsUseCase, RevokeApiKeyUseCase,
+    UpdateTenantCommand, UpdateTenantUseCase,
 };
 use crate::domain::models::{
-    ApiKeySummary, CreatedApiKey, CreatedTenantUser, Tenant, TenantSiteStatus, TenantUser,
-    TenantWebhookEvent,
+    ApiKeySummary, CreatedApiKey, CreatedTenantUser, PublicTenantBranding, Tenant,
+    TenantSiteStatus, TenantUser, TenantWebhookEvent,
 };
 use axum::{
     extract::{Path, Query, State},
@@ -184,6 +184,33 @@ pub async fn get_my_tenant_status(
         .ok_or_else(|| AppError::Unauthorized("Invalid or revoked API key".to_string()))?;
 
     Ok(Json(ApiResponse::ok(site_status)))
+}
+
+/// Returns the sanitized public branding subset (`displayName`, `logoUrl`, `primaryColor`,
+/// `accentColor`, `themeMode`) for an `ACTIVE`, non-deleted tenant identified by `slug`.
+///
+/// Public pre-auth endpoint: uses a minimal `SECURITY DEFINER` DB function and returns the
+/// exact same generic `404` when the slug is invalid, does not exist, is soft-deleted, or
+/// belongs to a non-`ACTIVE` tenant (anti-enumeration).
+#[utoipa::path(
+    get,
+    path = "/v1/tenants/by-slug/{slug}/branding",
+    tag = "Tenants",
+    params(
+        ("slug" = String, Path, description = "Normalized lowercase tenant slug")
+    ),
+    responses(
+        (status = 200, description = "Sanitized public tenant branding", body = ApiResponse<PublicTenantBranding>),
+        (status = 404, description = "Tenant not found", body = ApiResponse<serde_json::Value>)
+    )
+)]
+pub async fn get_public_tenant_branding(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    let use_case = GetPublicTenantBrandingUseCase::new(state.tenant_repo.clone());
+    let branding = use_case.execute(&slug).await?;
+    Ok(Json(ApiResponse::ok(branding)))
 }
 
 /// Retrieves a tenant by ID (`platform:admin` for any tenant, or any authenticated user for their own tenant).

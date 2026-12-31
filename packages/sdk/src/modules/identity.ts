@@ -1,9 +1,33 @@
 import { assertUuid, encodePathSegment, type HttpClient } from '../http.js';
 import type { RequestOptions } from '../types/core.js';
-import type { Tenant, TenantBranding, TenantSiteStatus } from '../types/identity.js';
+import type {
+  PublicTenantBranding,
+  Tenant,
+  TenantBranding,
+  TenantSiteStatus,
+} from '../types/identity.js';
 
 export class IdentityModule {
   constructor(private readonly http: HttpClient) {}
+
+  /**
+   * Retrieves the sanitized public branding subset (`displayName`, `logoUrl`, `primaryColor`,
+   * `accentColor`, `themeMode`) for an `ACTIVE` tenant by slug
+   * (`GET /v1/tenants/by-slug/{slug}/branding`).
+   */
+  public async getPublicBranding(
+    slug: string,
+    options?: RequestOptions,
+  ): Promise<PublicTenantBranding> {
+    const normalized = slug.trim().toLowerCase();
+    const result = await this.http.requestData<PublicTenantBranding>({
+      service: 'identity',
+      method: 'GET',
+      path: `/v1/tenants/by-slug/${encodePathSegment(normalized, 'slug')}/branding`,
+      options,
+    });
+    return result.data;
+  }
 
   /**
    * Retrieves the sanitized availability status (`ACTIVE` or `SUSPENDED` + reasons)

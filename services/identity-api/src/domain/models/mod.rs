@@ -24,9 +24,12 @@ pub use customer_auth::{
     FEATURE_CUSTOMER_AUTH, OAUTH_STATE_TTL_SECS, OTP_CODE_TTL_SECS, PASSWORD_RESET_TTL_SECS,
 };
 pub use tenant::{
-    normalize_suspension_reasons, resolve_primary_suspension_reason, validate_suspension_reason,
-    Tenant, TenantFeatures, TenantSiteStatus, MAX_SUSPENSION_REASONS, SUSPENSION_REASON_ABUSE,
-    SUSPENSION_REASON_ADMIN, SUSPENSION_REASON_BILLING, SUSPENSION_REASON_MAINTENANCE,
+    is_valid_hex_color, is_valid_public_tenant_slug, normalize_suspension_reasons,
+    resolve_primary_suspension_reason, sanitize_public_logo_url, validate_suspension_reason,
+    PublicTenantBranding, Tenant, TenantFeatures, TenantSiteStatus, DEFAULT_BRANDING_ACCENT_COLOR,
+    DEFAULT_BRANDING_DISPLAY_NAME, DEFAULT_BRANDING_PRIMARY_COLOR, DEFAULT_BRANDING_THEME_MODE,
+    MAX_SUSPENSION_REASONS, SUSPENSION_REASON_ABUSE, SUSPENSION_REASON_ADMIN,
+    SUSPENSION_REASON_BILLING, SUSPENSION_REASON_MAINTENANCE,
 };
 pub use tenant_deployment::{
     is_reserved_subdomain, is_valid_dns_label, validate_domain_hostname, validate_site_theme,

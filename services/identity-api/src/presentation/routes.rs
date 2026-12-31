@@ -28,9 +28,9 @@ use crate::domain::models::{
     CustomerAuthPublicConfig, CustomerAuthTokenPurpose, CustomerAuthTokenResponse,
     CustomerIdentity, CustomerOAuthProviderAdminView, CustomerOAuthStartResponse, DeploymentMode,
     IssuedCustomerAuthDelivery, IssuedPasswordResetToken, PasswordResetRequestResponse,
-    ProvisioningStatus, PublicOAuthProviderInfo, RuntimeMode, SiteTier, Tenant, TenantDeployment,
-    TenantSelectionOption, TenantSiteStatus, TenantUser, TenantWebhook, TenantWebhookEvent,
-    FEATURE_CUSTOMER_AUTH,
+    ProvisioningStatus, PublicOAuthProviderInfo, PublicTenantBranding, RuntimeMode, SiteTier,
+    Tenant, TenantDeployment, TenantSelectionOption, TenantSiteStatus, TenantUser, TenantWebhook,
+    TenantWebhookEvent, FEATURE_CUSTOMER_AUTH,
 };
 use crate::domain::scopes::{
     ApiKeyScopeCatalog, ScopeApiGroup, ScopeDefinition, ScopeFeatureGroup,
@@ -73,6 +73,7 @@ pub struct HealthStatus {
         tenant_handlers::list_tenants,
         tenant_handlers::create_tenant,
         tenant_handlers::get_my_tenant_status,
+        tenant_handlers::get_public_tenant_branding,
         tenant_handlers::get_tenant,
         tenant_handlers::patch_tenant,
         tenant_handlers::delete_tenant,
@@ -147,6 +148,8 @@ pub struct HealthStatus {
             ApiResponse<Tenant>,
             ApiResponse<TenantSiteStatus>,
             TenantSiteStatus,
+            ApiResponse<PublicTenantBranding>,
+            PublicTenantBranding,
             PaginatedApiResponse<Tenant>,
             ApiResponse<CreatedApiKey>,
             ApiResponse<Vec<ApiKeySummary>>,
@@ -340,9 +343,13 @@ pub fn build_router(state: AppState, opts: RouterOptions) -> Router {
             post(request_password_reset),
         )
         .route("/v1/auth/reset-password", post(reset_password))
-        // Tenants (platform:admin) + sanitized API-key site status endpoint
+        // Tenants (platform:admin) + sanitized API-key site status & public branding endpoints
         .route("/v1/tenants", get(list_tenants).post(create_tenant))
         .route("/v1/tenants/me/status", get(get_my_tenant_status))
+        .route(
+            "/v1/tenants/by-slug/{slug}/branding",
+            get(get_public_tenant_branding),
+        )
         .route(
             "/v1/tenants/{id}",
             get(get_tenant).patch(patch_tenant).delete(delete_tenant),

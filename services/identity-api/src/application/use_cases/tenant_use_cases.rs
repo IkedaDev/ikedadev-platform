@@ -1,7 +1,8 @@
 use crate::application::use_cases::tenant_webhook_use_cases;
 use crate::domain::models::{
-    normalize_suspension_reasons, validate_suspension_reason, Tenant, TenantWebhookEvent,
-    MAX_SUSPENSION_REASONS, SUSPENSION_REASON_ADMIN,
+    is_valid_public_tenant_slug, normalize_suspension_reasons, validate_suspension_reason,
+    PublicTenantBranding, Tenant, TenantWebhookEvent, MAX_SUSPENSION_REASONS,
+    SUSPENSION_REASON_ADMIN,
 };
 use crate::domain::repositories::{TenantListFilter, TenantRepository, TenantWebhookRepository};
 use chrono::{DateTime, Utc};
@@ -131,6 +132,32 @@ impl GetTenantUseCase {
             .find_by_id(tenant_id)
             .await?
             .ok_or_else(|| AppError::NotFound(format!("Tenant '{tenant_id}' not found")))
+    }
+}
+
+/// Use case: retrieves the sanitized public branding subset for an `ACTIVE` tenant by slug.
+///
+/// Anti-enumeration: invalid slugs, missing tenants, soft-deleted tenants, and non-`ACTIVE`
+/// tenants all yield the exact same generic `AppError::NotFound`.
+pub struct GetPublicTenantBrandingUseCase {
+    tenant_repo: Arc<dyn TenantRepository>,
+}
+
+impl GetPublicTenantBrandingUseCase {
+    pub fn new(tenant_repo: Arc<dyn TenantRepository>) -> Self {
+        Self { tenant_repo }
+    }
+
+    pub async fn execute(&self, raw_slug: &str) -> Result<PublicTenantBranding, AppError> {
+        let slug = raw_slug.trim().to_ascii_lowercase();
+        if !is_valid_public_tenant_slug(&slug) {
+            return Err(AppError::NotFound("Tenant not found".to_string()));
+        }
+
+        self.tenant_repo
+            .find_public_branding_by_slug(&slug)
+            .await?
+            .ok_or_else(|| AppError::NotFound("Tenant not found".to_string()))
     }
 }
 
@@ -537,8 +564,65 @@ impl DeleteTenantUseCase {
 
 #[cfg(test)]
 mod config_validation_tests {
-    use super::validate_tenant_config;
+    use super::{validate_tenant_config, GetPublicTenantBrandingUseCase};
+    use crate::domain::models::{
+        is_valid_hex_color, is_valid_public_tenant_slug, PublicTenantBranding, Tenant,
+        DEFAULT_BRANDING_ACCENT_COLOR, DEFAULT_BRANDING_PRIMARY_COLOR,
+    };
+    use crate::domain::repositories::{TenantListFilter, TenantRepository};
+    use async_trait::async_trait;
+    use ikeda_core::error::AppError;
     use serde_json::json;
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    struct StubPublicBrandingRepo {
+        tenants: Vec<Tenant>,
+    }
+
+    #[async_trait]
+    impl TenantRepository for StubPublicBrandingRepo {
+        async fn create(&self, tenant: &Tenant) -> Result<Tenant, AppError> {
+            Ok(tenant.clone())
+        }
+        async fn find_by_id(&self, _id: Uuid) -> Result<Option<Tenant>, AppError> {
+            Ok(None)
+        }
+        async fn find_by_slug(&self, _slug: &str) -> Result<Option<Tenant>, AppError> {
+            Ok(None)
+        }
+        async fn list(&self, _filter: &TenantListFilter) -> Result<(Vec<Tenant>, u64), AppError> {
+            Ok((vec![], 0))
+        }
+        async fn update(&self, tenant: &Tenant) -> Result<Tenant, AppError> {
+            Ok(tenant.clone())
+        }
+        async fn soft_delete(&self, _id: Uuid) -> Result<bool, AppError> {
+            Ok(false)
+        }
+        async fn find_public_branding_by_slug(
+            &self,
+            slug: &str,
+        ) -> Result<Option<PublicTenantBranding>, AppError> {
+            // Mirrors `public.get_public_tenant_branding_by_slug`: strictly ACTIVE + non-deleted.
+            Ok(self
+                .tenants
+                .iter()
+                .find(|t| {
+                    t.slug.eq_ignore_ascii_case(slug)
+                        && t.status == "ACTIVE"
+                        && t.deleted_at.is_none()
+                })
+                .map(|t| {
+                    let branding = t
+                        .config
+                        .get("branding")
+                        .cloned()
+                        .unwrap_or_else(|| json!({}));
+                    PublicTenantBranding::from_raw(&t.name, &branding)
+                }))
+        }
+    }
 
     #[test]
     fn rejects_dangerous_logo_url_schemes_and_accepts_safe_urls() {
@@ -571,5 +655,155 @@ mod config_validation_tests {
                 "Expected '{good}' to be accepted"
             );
         }
+    }
+
+    #[test]
+    fn public_branding_validates_slug_hex_and_strict_https_logo_without_leaking_fields() {
+        assert!(is_valid_public_tenant_slug("a"));
+        assert!(is_valid_public_tenant_slug("anami-studio-2026"));
+        assert!(!is_valid_public_tenant_slug(""));
+        assert!(!is_valid_public_tenant_slug("-leading"));
+        assert!(!is_valid_public_tenant_slug("trailing-"));
+        assert!(!is_valid_public_tenant_slug("UPPER"));
+        assert!(!is_valid_public_tenant_slug("bad_slug"));
+        assert!(!is_valid_public_tenant_slug(&"a".repeat(64)));
+
+        assert!(is_valid_hex_color("#fff"));
+        assert!(is_valid_hex_color("#059669"));
+        assert!(!is_valid_hex_color("059669"));
+        assert!(!is_valid_hex_color("#12345"));
+        assert!(!is_valid_hex_color(
+            "red; background:url(javascript:alert(1))"
+        ));
+
+        // Non-HTTPS logo URLs and invalid colors must be discarded with safe Kropy fallbacks
+        let sanitized = PublicTenantBranding::from_raw(
+            "Mi Negocio",
+            &json!({
+                "displayName": "Clínica Norte",
+                "logoUrl": "http://insecure.example.com/logo.png",
+                "primaryColor": "expression(alert(1))",
+                "accentColor": "#abc",
+                "themeMode": "dark",
+                "tenant_id": "00000000-0000-0000-0000-000000000001",
+                "status": "ACTIVE",
+                "features": { "billing": true },
+                "billing": { "plan": "pro" }
+            }),
+        );
+        assert_eq!(sanitized.display_name, "Clínica Norte");
+        assert_eq!(sanitized.logo_url, "");
+        assert_eq!(sanitized.primary_color, DEFAULT_BRANDING_PRIMARY_COLOR);
+        assert_eq!(sanitized.accent_color, "#abc");
+        assert_eq!(sanitized.theme_mode, "dark");
+
+        // Serialized JSON must contain ONLY the 5 allowed public keys
+        let serialized = serde_json::to_value(&sanitized).unwrap();
+        let keys: Vec<&str> = serialized
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys.len(), 5);
+        for forbidden in [
+            "tenant_id",
+            "tenantId",
+            "id",
+            "status",
+            "features",
+            "billing",
+        ] {
+            assert!(
+                serialized.get(forbidden).is_none(),
+                "Public branding must never expose '{forbidden}'"
+            );
+        }
+
+        for bad_logo in [
+            "javascript:alert(1)",
+            "data:image/png;base64,AAAA",
+            "http://cdn.example.com/logo.png",
+            "/relative/logo.png",
+            "//protocol-relative.example.com/logo.png",
+        ] {
+            let b = PublicTenantBranding::from_raw("Demo", &json!({ "logoUrl": bad_logo }));
+            assert_eq!(b.logo_url, "", "Expected '{bad_logo}' to be rejected");
+        }
+
+        let valid_https = PublicTenantBranding::from_raw(
+            "Demo",
+            &json!({
+                "logoUrl": "https://cdn.kropy.cl/tenants/demo/logo.webp",
+                "primaryColor": "#1d4ed8",
+                "accentColor": "invalid"
+            }),
+        );
+        assert_eq!(
+            valid_https.logo_url,
+            "https://cdn.kropy.cl/tenants/demo/logo.webp"
+        );
+        assert_eq!(valid_https.primary_color, "#1d4ed8");
+        assert_eq!(valid_https.accent_color, DEFAULT_BRANDING_ACCENT_COLOR);
+    }
+
+    #[tokio::test]
+    async fn public_branding_use_case_returns_identical_404_for_missing_suspended_deleted_and_invalid_slugs(
+    ) {
+        let active = Tenant::new(
+            "anami-studio".to_string(),
+            "Anami Studio".to_string(),
+            json!({
+                "branding": {
+                    "displayName": "Anami Studio",
+                    "logoUrl": "https://cdn.kropy.cl/anami.webp",
+                    "primaryColor": "#7c3aed",
+                    "accentColor": "#1e1b4b",
+                    "themeMode": "dark"
+                },
+                "features": { "billing": true }
+            }),
+        );
+
+        let mut suspended = Tenant::new(
+            "suspended-biz".to_string(),
+            "Suspended Biz".to_string(),
+            json!({ "branding": { "displayName": "Suspended Biz" } }),
+        );
+        suspended.status = "SUSPENDED".to_string();
+
+        let mut deleted = Tenant::new(
+            "deleted-biz".to_string(),
+            "Deleted Biz".to_string(),
+            json!({ "branding": { "displayName": "Deleted Biz" } }),
+        );
+        deleted.deleted_at = Some(chrono::Utc::now());
+
+        let repo = Arc::new(StubPublicBrandingRepo {
+            tenants: vec![active, suspended, deleted],
+        });
+        let uc = GetPublicTenantBrandingUseCase::new(repo);
+
+        // Active tenant returns sanitized public branding
+        let ok = uc.execute("ANAMI-STUDIO").await.unwrap();
+        assert_eq!(ok.display_name, "Anami Studio");
+        assert_eq!(ok.logo_url, "https://cdn.kropy.cl/anami.webp");
+        assert_eq!(ok.primary_color, "#7c3aed");
+
+        // Missing, suspended, deleted, and invalid slugs must return the exact same 404 message
+        let mut messages = Vec::new();
+        for slug in [
+            "non-existent",
+            "suspended-biz",
+            "deleted-biz",
+            "../bad",
+            "-x",
+        ] {
+            match uc.execute(slug).await {
+                Err(AppError::NotFound(msg)) => messages.push(msg),
+                other => panic!("Expected NotFound for '{slug}', got {other:?}"),
+            }
+        }
+        assert!(messages.iter().all(|m| m == "Tenant not found"));
     }
 }

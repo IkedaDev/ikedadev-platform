@@ -15,6 +15,11 @@ import {
   KROPY_DEFAULT_SETTINGS,
   mergeSettings,
 } from './themeSettings';
+import {
+  isValidHexColor,
+  normalizeHexTo6,
+  sanitizePublicBranding,
+} from '../utils/branding';
 import type {
   TenantBranding,
   TenantSettings,
@@ -49,7 +54,6 @@ const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 const LOCAL_THEME_KEY = 'kropy_theme_override';
 const LOCAL_BRANDING_CACHE_KEY = 'kropy_tenant_branding_cache';
-const HEX_REGEX = /^#[0-9a-fA-F]{6}$/;
 
 interface CachedCssPalette {
   primary?: string;
@@ -70,11 +74,11 @@ interface CachedTenantBranding {
 }
 
 function isValidHex(value: string | undefined): value is string {
-  return typeof value === 'string' && HEX_REGEX.test(value);
+  return isValidHexColor(value);
 }
 
 function hexToRgb(hex: string): { r: number; g: number; b: number } {
-  const clean = hex.replace('#', '');
+  const clean = normalizeHexTo6(hex).replace('#', '');
   return {
     r: parseInt(clean.slice(0, 2), 16),
     g: parseInt(clean.slice(2, 4), 16),
@@ -179,10 +183,10 @@ function computeCssPalette(
   const palette: CachedCssPalette = {};
 
   const primary = isValidHex(branding.primaryColor)
-    ? branding.primaryColor
+    ? normalizeHexTo6(branding.primaryColor)
     : KROPY_DEFAULT_BRANDING.primaryColor;
   const accent = isValidHex(branding.accentColor)
-    ? branding.accentColor
+    ? normalizeHexTo6(branding.accentColor)
     : KROPY_DEFAULT_BRANDING.accentColor;
 
   const isDefaultPrimary = primary.toLowerCase() === KROPY_DEFAULT_BRANDING.primaryColor;
@@ -352,7 +356,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         try {
           const pub = await bffClient.getPublicBranding(slug);
           const mergedPublic = mergeSettings({
-            branding: { ...KROPY_DEFAULT_BRANDING, ...pub.branding },
+            branding: sanitizePublicBranding(pub.branding),
           });
           setSettings(mergedPublic);
           writeCachedBranding(mergedPublic.branding, slug);
@@ -376,6 +380,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         skipUnauthorizedHandler: false,
       });
       const merged = mergeSettings(res.settings);
+      setPreviewBranding(null);
       setSettings(merged);
       writeCachedBranding(merged.branding, null);
       setTenantMeta({

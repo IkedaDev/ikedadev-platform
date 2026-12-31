@@ -3,10 +3,12 @@ import { getCookie } from 'hono/cookie';
 import { z } from 'zod';
 import { isPlatformAdmin, isTenantAdmin } from '../auth/permissions.js';
 import { forceRefreshSessionById, markTenantSessionsForRefresh } from '../auth/sessionStore.js';
+import { UpstreamApiError } from '../clients/http.js';
 import { identityClient } from '../clients/identityClient.js';
 import { telemetryClient } from '../clients/telemetryClient.js';
 import { config } from '../config.js';
 import { getAuthRequestContext as getCtx } from '../middleware/auth.js';
+import { createIpRateLimiter } from '../middleware/rateLimit.js';
 import type {
   PublicBrandingPayload,
   TenantBrandingSettings,
@@ -17,11 +19,28 @@ import type {
   ThemeMode,
 } from '../types/platform.js';
 
-const HEX_COLOR_REGEX = /^#[0-9a-fA-F]{6}$/;
+const HEX_COLOR_REGEX = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+const PUBLIC_SLUG_REGEX = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NIL_UUID = '00000000-0000-0000-0000-000000000000';
-const SLUG_BRANDING_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+export const SLUG_BRANDING_CACHE_TTL_MS = 120 * 1000; // 120 seconds
 export const SLUG_BRANDING_CACHE_MAX_SIZE = 1_000;
+
+const publicSlugParamSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(PUBLIC_SLUG_REGEX, 'Slug inválido');
+
+const publicBrandingRateLimiter = createIpRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 30,
+  maxEntries: 5_000,
+});
+
+export function resetPublicBrandingRateLimitForTest(): void {
+  publicBrandingRateLimiter.reset();
+}
 
 export function isSafeLogoUrl(value: string): boolean {
   const trimmed = value.trim();
@@ -29,6 +48,49 @@ export function isSafeLogoUrl(value: string): boolean {
   if (/^https?:\/\/.+/.test(trimmed)) return true;
   if (/^\/(?!\/)/.test(trimmed)) return true;
   return false;
+}
+
+/**
+ * Strict validator for public pre-auth branding `logoUrl`:
+ * accepts ONLY `https://` URLs with a valid hostname (rejects `http://`, `javascript:`, `data:`,
+ * relative paths, and control/whitespace characters).
+ */
+export function isStrictHttpsLogoUrl(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed === '') return false;
+  if (trimmed.length > 2048 || /[\u0000-\u001F\u007F\s]/.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' && parsed.hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Extracts and strictly sanitizes ONLY the 5 allowed public branding fields.
+ * Never leaks `tenant_id`, `status`, `features`, `billing`, or any other field.
+ */
+export function sanitizePublicBranding(raw: unknown): TenantBrandingSettings {
+  const obj = isPlainObject(raw) ? raw : {};
+  const rawName = typeof obj.displayName === 'string' ? obj.displayName.trim() : '';
+  const rawLogo = typeof obj.logoUrl === 'string' ? obj.logoUrl.trim() : '';
+  const rawPrimary = typeof obj.primaryColor === 'string' ? obj.primaryColor.trim() : '';
+  const rawAccent = typeof obj.accentColor === 'string' ? obj.accentColor.trim() : '';
+
+  return {
+    displayName: rawName ? rawName.slice(0, 80) : DEFAULT_TENANT_SETTINGS.branding.displayName,
+    logoUrl: isStrictHttpsLogoUrl(rawLogo) ? new URL(rawLogo).toString() : '',
+    primaryColor: HEX_COLOR_REGEX.test(rawPrimary)
+      ? rawPrimary
+      : DEFAULT_TENANT_SETTINGS.branding.primaryColor,
+    accentColor: HEX_COLOR_REGEX.test(rawAccent)
+      ? rawAccent
+      : DEFAULT_TENANT_SETTINGS.branding.accentColor,
+    themeMode: isThemeMode(obj.themeMode)
+      ? obj.themeMode
+      : DEFAULT_TENANT_SETTINGS.branding.themeMode,
+  };
 }
 
 function isValidTenantUuid(value: string | undefined): value is string {
@@ -146,6 +208,13 @@ const slugBrandingCache = new Map<string, CachedBrandingEntry>();
 
 export function clearSlugBrandingCacheForTest(): void {
   slugBrandingCache.clear();
+}
+
+export function invalidateTenantBrandingCache(slug: string): void {
+  const normalized = normalizeSlug(slug);
+  if (normalized) {
+    slugBrandingCache.delete(normalized);
+  }
 }
 
 export function getSlugBrandingCacheSize(): number {
@@ -305,7 +374,7 @@ export function cacheTenantBranding(
   }
 
   slugBrandingCache.set(normalized, {
-    branding: { ...branding },
+    branding: sanitizePublicBranding(branding),
     expiresAt: now + ttlMs,
   });
 }
@@ -461,6 +530,9 @@ settingsRoutes.patch('/', async (c) => {
   );
 
   const finalSettings = mergeTenantConfigWithDefaults(updatedTenant.config);
+  if (currentTenant.slug && currentTenant.slug !== updatedTenant.slug) {
+    invalidateTenantBrandingCache(currentTenant.slug);
+  }
   cacheTenantBranding(updatedTenant.slug, finalSettings.branding);
 
   // Mark all active sessions of this tenant for immediate token refresh when platform:admin
@@ -505,23 +577,55 @@ settingsRoutes.patch('/', async (c) => {
 
 export const publicBrandingRoutes = new Hono();
 
+const PUBLIC_BRANDING_NOT_FOUND = {
+  success: false,
+  code: 'NOT_FOUND',
+  message: 'Organización no encontrada.',
+} as const;
+
 // GET /api/branding/:slug — PUBLIC route (no authentication required) for white-label login branding
-publicBrandingRoutes.get('/:slug', (c) => {
-  const slug = normalizeSlug(c.req.param('slug'));
-  const entry = slugBrandingCache.get(slug);
-  let cached: TenantBrandingSettings | undefined;
-  if (entry) {
-    if (Date.now() < entry.expiresAt) {
-      cached = entry.branding;
-    } else {
-      slugBrandingCache.delete(slug);
-    }
+// Protected by per-IP rate limiting, strict slug Zod validation, bounded 120s TTL cache,
+// and anti-enumeration generic 404 responses.
+publicBrandingRoutes.get('/:slug', publicBrandingRateLimiter.middleware, async (c) => {
+  const parsedSlug = publicSlugParamSchema.safeParse(c.req.param('slug'));
+  if (!parsedSlug.success) {
+    return c.json(PUBLIC_BRANDING_NOT_FOUND, 404);
   }
 
-  const payload: PublicBrandingPayload = {
-    slug,
-    branding: cached ? { ...cached } : { ...DEFAULT_TENANT_SETTINGS.branding },
-  };
+  const slug = parsedSlug.data;
+  const entry = slugBrandingCache.get(slug);
+  if (entry) {
+    if (Date.now() < entry.expiresAt) {
+      const payload: PublicBrandingPayload = {
+        slug,
+        branding: { ...entry.branding },
+      };
+      return c.json({ success: true, data: payload });
+    }
+    slugBrandingCache.delete(slug);
+  }
 
-  return c.json({ success: true, data: payload });
+  try {
+    const upstream = await identityClient.getPublicTenantBranding(slug);
+    const sanitized = sanitizePublicBranding(upstream);
+    cacheTenantBranding(slug, sanitized);
+
+    const payload: PublicBrandingPayload = {
+      slug,
+      branding: sanitized,
+    };
+    return c.json({ success: true, data: payload });
+  } catch (err) {
+    if (err instanceof UpstreamApiError && err.status === 404) {
+      return c.json(PUBLIC_BRANDING_NOT_FOUND, 404);
+    }
+    return c.json(
+      {
+        success: false,
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'No se pudo obtener el branding en este momento.',
+      },
+      503,
+    );
+  }
 });

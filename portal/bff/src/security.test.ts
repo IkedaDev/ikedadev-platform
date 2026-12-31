@@ -55,13 +55,18 @@ import {
   resetSubscriptionNotificationHook,
   setSubscriptionNotificationHook,
 } from './notifications/subscriptionNotifications.js';
+import { createIpRateLimiter } from './middleware/rateLimit.js';
 import {
   cacheTenantBranding,
   clearSlugBrandingCacheForTest,
   getSlugBrandingCacheSize,
+  invalidateTenantBrandingCache,
   isSafeLogoUrl,
+  isStrictHttpsLogoUrl,
   mergeTenantConfigWithDefaults,
   publicBrandingRoutes,
+  resetPublicBrandingRateLimitForTest,
+  sanitizePublicBranding,
   settingsRoutes,
 } from './routes/settings.js';
 import { telemetryRoutes } from './routes/telemetry.js';
@@ -1015,23 +1020,89 @@ describe('[BFF-08] Booking Orchestration Resilience', () => {
   });
 });
 
-describe('[BFF-09] Public Branding Cache Bounds, TTL & logoUrl Sanitization', () => {
+describe('[BFF-09] Public Branding Cache Bounds, TTL, Rate Limit & Strict Sanitization', () => {
   afterEach(() => {
     clearSlugBrandingCacheForTest();
+    resetPublicBrandingRateLimitForTest();
   });
 
-  it('rejects protocol-relative // and javascript: logoUrls', () => {
+  it('rejects protocol-relative // and javascript: logoUrls in settings, and enforces strict https:// in public branding', () => {
     assert.equal(isSafeLogoUrl(''), true);
     assert.equal(isSafeLogoUrl('/assets/logo.png'), true);
     assert.equal(isSafeLogoUrl('https://cdn.kropy.cl/logo.png'), true);
     assert.equal(isSafeLogoUrl('//evil.example/logo.svg'), false);
     assert.equal(isSafeLogoUrl('javascript:alert(1)'), false);
+
+    assert.equal(isStrictHttpsLogoUrl('https://cdn.kropy.cl/logo.webp'), true);
+    assert.equal(isStrictHttpsLogoUrl('http://cdn.kropy.cl/logo.webp'), false);
+    assert.equal(isStrictHttpsLogoUrl('javascript:alert(1)'), false);
+    assert.equal(isStrictHttpsLogoUrl('data:image/png;base64,AAA'), false);
+    assert.equal(isStrictHttpsLogoUrl('/assets/logo.png'), false);
+
+    const sanitized = sanitizePublicBranding({
+      displayName: 'Clínica Sur',
+      logoUrl: 'http://insecure.example/logo.png',
+      primaryColor: 'red; background:url(javascript:alert(1))',
+      accentColor: '#abc',
+      themeMode: 'dark',
+      tenant_id: 'secret-id',
+      status: 'ACTIVE',
+      features: { billing: true },
+      billing: { plan: 'enterprise' },
+    });
+    assert.deepEqual(Object.keys(sanitized).sort(), [
+      'accentColor',
+      'displayName',
+      'logoUrl',
+      'primaryColor',
+      'themeMode',
+    ]);
+    assert.equal(sanitized.logoUrl, '');
+    assert.equal(sanitized.primaryColor, '#059669');
+    assert.equal(sanitized.accentColor, '#abc');
+    assert.equal(sanitized.themeMode, 'dark');
   });
 
-  it('enforces max size and TTL expiration on slugBrandingCache', async () => {
+  it('returns identical generic 404 for invalid slug, missing tenant, and suspended tenant without leaking data', async () => {
+    let upstreamCalls = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      upstreamCalls += 1;
+      const headers = new Headers(init?.headers);
+      assert.equal(headers.get('authorization'), null);
+      assert.equal(headers.get('x-api-key'), null);
+      assert.ok(String(input).includes('/v1/tenants/by-slug/'));
+      return new Response(
+        JSON.stringify({ success: false, message: 'Tenant not found' }),
+        { status: 404, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const app = new Hono();
+    app.route('/api/branding', publicBrandingRoutes);
+
+    // Invalid slug must 404 immediately without calling identity-api
+    const invalidRes = await app.request('/api/branding/-bad_slug!', {
+      headers: { 'cf-connecting-ip': '203.0.113.10' },
+    });
+    assert.equal(invalidRes.status, 404);
+    assert.equal(upstreamCalls, 0);
+
+    // Missing / suspended tenant returns the exact same generic 404 body
+    const missingRes = await app.request('/api/branding/missing-tenant', {
+      headers: { 'cf-connecting-ip': '203.0.113.10' },
+    });
+    assert.equal(missingRes.status, 404);
+    assert.equal(upstreamCalls, 1);
+
+    const invalidBody = await invalidRes.json();
+    const missingBody = await missingRes.json();
+    assert.deepEqual(invalidBody, missingBody);
+  });
+
+  it('caches active tenant branding for 120s, enforces max cache size, and invalidates on demand', async () => {
     const branding = {
       displayName: 'Test Clinic',
-      logoUrl: '',
+      logoUrl: 'https://cdn.kropy.cl/clinic.webp',
       primaryColor: '#059669',
       accentColor: '#0f172a',
       themeMode: 'light' as const,
@@ -1041,14 +1112,76 @@ describe('[BFF-09] Public Branding Cache Bounds, TTL & logoUrl Sanitization', ()
       cacheTenantBranding(`tenant-${i}`, { ...branding, displayName: `Tenant ${i}` }, { maxSize: 3 });
     }
     assert.equal(getSlugBrandingCacheSize(), 3);
+    clearSlugBrandingCacheForTest();
 
-    // Expired entry should fall back to default branding on public route
-    cacheTenantBranding('expired-slug', { ...branding, displayName: 'Expired' }, { ttlMs: -1 });
+    let upstreamCalls = 0;
+    globalThis.fetch = (async () => {
+      upstreamCalls += 1;
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            displayName: 'Anami Spa',
+            logoUrl: 'https://cdn.kropy.cl/anami.webp',
+            primaryColor: '#7c3aed',
+            accentColor: '#1e1b4b',
+            themeMode: 'dark',
+            tenant_id: 'should-not-leak',
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
     const app = new Hono();
     app.route('/api/branding', publicBrandingRoutes);
-    const res = await app.request('/api/branding/expired-slug');
-    const json = (await res.json()) as { data: { branding: { displayName: string } } };
-    assert.equal(json.data.branding.displayName, 'Kropy');
+
+    const first = await app.request('/api/branding/anami-spa', {
+      headers: { 'x-forwarded-for': '198.51.100.2, 10.0.0.1' },
+    });
+    assert.equal(first.status, 200);
+    assert.equal(upstreamCalls, 1);
+    const firstJson = (await first.json()) as { data: { branding: Record<string, unknown> } };
+    assert.equal(firstJson.data.branding.displayName, 'Anami Spa');
+    assert.equal(firstJson.data.branding.tenant_id, undefined);
+
+    // Second request hits 120s cache without calling identity-api again
+    const second = await app.request('/api/branding/anami-spa', {
+      headers: { 'x-forwarded-for': '198.51.100.2, 10.0.0.1' },
+    });
+    assert.equal(second.status, 200);
+    assert.equal(upstreamCalls, 1);
+
+    // Invalidation forces fresh fetch
+    invalidateTenantBrandingCache('anami-spa');
+    const third = await app.request('/api/branding/anami-spa', {
+      headers: { 'x-forwarded-for': '198.51.100.2, 10.0.0.1' },
+    });
+    assert.equal(third.status, 200);
+    assert.equal(upstreamCalls, 2);
+  });
+
+  it('enforces per-IP rate limiting with 429 + Retry-After and bounded IP map', async () => {
+    const limiter = createIpRateLimiter({
+      windowMs: 60_000,
+      maxRequests: 2,
+      maxEntries: 2,
+    });
+    const app = new Hono();
+    app.get('/test', limiter.middleware, (c) => c.json({ ok: true }));
+
+    const r1 = await app.request('/test', { headers: { 'cf-connecting-ip': '203.0.113.1' } });
+    const r2 = await app.request('/test', { headers: { 'cf-connecting-ip': '203.0.113.1' } });
+    const r3 = await app.request('/test', { headers: { 'cf-connecting-ip': '203.0.113.1' } });
+    assert.equal(r1.status, 200);
+    assert.equal(r2.status, 200);
+    assert.equal(r3.status, 429);
+    assert.ok(Number(r3.headers.get('retry-after')) >= 1);
+
+    // Different IPs respect maxEntries cap
+    await app.request('/test', { headers: { 'x-forwarded-for': '203.0.113.2, 10.0.0.1' } });
+    await app.request('/test', { headers: { 'x-forwarded-for': '203.0.113.3, 10.0.0.1' } });
+    assert.equal(limiter.size(), 2);
   });
 });
 

@@ -1,4 +1,4 @@
-use crate::domain::models::{Tenant, TenantSiteStatus};
+use crate::domain::models::{PublicTenantBranding, Tenant, TenantSiteStatus};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ikeda_core::error::AppError;
@@ -49,6 +49,17 @@ pub trait TenantRepository: Send + Sync {
         &self,
         _key_hash: &str,
     ) -> Result<Option<TenantSiteStatus>, AppError> {
+        Ok(None)
+    }
+
+    /// Resolves ONLY the sanitized public branding subset for an `ACTIVE`, non-deleted
+    /// tenant identified by its normalized slug (via `SECURITY DEFINER` pre-auth lookup).
+    ///
+    /// Returns `Ok(None)` if the tenant does not exist, is soft-deleted, or is not `ACTIVE`.
+    async fn find_public_branding_by_slug(
+        &self,
+        _slug: &str,
+    ) -> Result<Option<PublicTenantBranding>, AppError> {
         Ok(None)
     }
 }

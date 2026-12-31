@@ -84,6 +84,19 @@ export interface TenantSiteStatus {
 }
 
 /**
+ * Sanitized public branding subset returned by `GET /v1/tenants/by-slug/{slug}/branding`.
+ *
+ * Strictly omits internal tenant metadata (`tenant_id`, `status`, `features`, `billing`).
+ */
+export interface PublicTenantBranding {
+  displayName: string;
+  logoUrl: string;
+  primaryColor: string;
+  accentColor: string;
+  themeMode: ThemeMode;
+}
+
+/**
  * Projected branding & locale view derived from `GET /v1/tenants/{id}`.
  */
 export interface TenantBranding {

@@ -9,11 +9,16 @@ import {
   Mail,
   ShieldCheck,
 } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { BffApiError, bffClient } from '../api/bffClient';
 import { useTheme } from '../context/ThemeProvider';
 import type { AuthUser, BffHealth, TenantSelectionOption } from '../types/api';
 import { BrandLogo, Button, Input } from '../ui';
+import {
+  createDebouncedBrandingLookup,
+  extractTenantSlugFromSearch,
+  type DebouncedBrandingLookup,
+} from '../utils/branding';
 
 interface LoginViewProps {
   health: BffHealth | null;
@@ -23,12 +28,8 @@ interface LoginViewProps {
 }
 
 function getInitialTenantSlug(): string {
-  try {
-    const params = new URLSearchParams(window.location.search);
-    return (params.get('tenant') ?? '').trim();
-  } catch {
-    return '';
-  }
+  if (typeof window === 'undefined') return '';
+  return extractTenantSlugFromSearch(window.location.search);
 }
 
 export function LoginView({
@@ -37,20 +38,58 @@ export function LoginView({
   initialMode = 'login',
   onLoginSuccess,
 }: LoginViewProps) {
-  const { settings } = useTheme();
+  const { settings, applyPreview, resetToKropy } = useTheme();
   const { branding } = settings;
   const displayName = branding.displayName?.trim() || 'Kropy';
 
-  const initialSlug = getInitialTenantSlug();
+  const [initialSlug] = useState(() => getInitialTenantSlug());
   const [mode, setMode] = useState<'login' | 'forgot'>(initialMode);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [tenantSlug, setTenantSlug] = useState(initialSlug);
   const [showSlugField, setShowSlugField] = useState(Boolean(initialSlug));
+  const [isCustomBranding, setIsCustomBranding] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [forgotSuccess, setForgotSuccess] = useState<string | null>(null);
   const [tenantChoices, setTenantChoices] = useState<TenantSelectionOption[] | null>(null);
+
+  const brandingLookupRef = useRef<DebouncedBrandingLookup | null>(null);
+  const skipFirstSlugEffectRef = useRef(true);
+
+  useEffect(() => {
+    const lookup = createDebouncedBrandingLookup({
+      delayMs: 400,
+      fetchBranding: (slug, signal) => bffClient.getPublicBranding(slug, { signal }),
+      onBranding: (nextBranding) => {
+        applyPreview(nextBranding);
+        setIsCustomBranding(true);
+      },
+      onReset: () => {
+        resetToKropy();
+        setIsCustomBranding(false);
+      },
+    });
+    brandingLookupRef.current = lookup;
+
+    if (initialSlug) {
+      lookup.trigger(initialSlug, { immediate: true });
+    }
+
+    return () => {
+      lookup.cancel();
+      brandingLookupRef.current = null;
+      applyPreview(null);
+    };
+  }, [initialSlug, applyPreview, resetToKropy]);
+
+  useEffect(() => {
+    if (skipFirstSlugEffectRef.current) {
+      skipFirstSlugEffectRef.current = false;
+      return;
+    }
+    brandingLookupRef.current?.trigger(tenantSlug);
+  }, [tenantSlug]);
 
   const submitLogin = async (slugOverride?: string) => {
     if (submitting) return;
@@ -172,7 +211,12 @@ export function LoginView({
     <div className="login-shell">
       <div className="login-card">
         <div className="login-brand">
-          <BrandLogo logoUrl={branding.logoUrl} name={displayName} className="login-logo" />
+          <BrandLogo
+            logoUrl={branding.logoUrl}
+            name={displayName}
+            className="login-logo"
+            strictHttps
+          />
           <div className="stack-xs">
             <h1 className="page-title">
               {mode === 'forgot' ? 'Recuperar contraseña' : displayName}
@@ -180,7 +224,9 @@ export function LoginView({
             <p className="page-subtitle">
               {mode === 'forgot'
                 ? 'Te enviaremos un enlace de un solo uso a tu correo'
-                : 'Bienvenido a tu portal de gestión'}
+                : isCustomBranding
+                  ? `Accede al portal de ${displayName}`
+                  : 'Bienvenido a tu portal de gestión'}
             </p>
           </div>
         </div>

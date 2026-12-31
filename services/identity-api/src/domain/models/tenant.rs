@@ -77,6 +77,130 @@ pub fn resolve_primary_suspension_reason(reasons: &[String]) -> Option<String> {
     reasons.first().cloned()
 }
 
+/// Default Kropy display name used as fallback for public branding.
+pub const DEFAULT_BRANDING_DISPLAY_NAME: &str = "Kropy";
+/// Default Kropy primary color (`#059669`).
+pub const DEFAULT_BRANDING_PRIMARY_COLOR: &str = "#059669";
+/// Default Kropy accent color (`#0f172a`).
+pub const DEFAULT_BRANDING_ACCENT_COLOR: &str = "#0f172a";
+/// Default Kropy theme mode (`"light"`).
+pub const DEFAULT_BRANDING_THEME_MODE: &str = "light";
+
+/// Validates a public tenant slug against `/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/`.
+#[must_use]
+pub fn is_valid_public_tenant_slug(slug: &str) -> bool {
+    let bytes = slug.as_bytes();
+    if bytes.is_empty() || bytes.len() > 63 {
+        return false;
+    }
+    let is_alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    if !is_alnum(bytes[0]) || !is_alnum(bytes[bytes.len() - 1]) {
+        return false;
+    }
+    bytes.iter().all(|&b| is_alnum(b) || b == b'-')
+}
+
+/// Validates a CSS hex color against `/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/`.
+#[must_use]
+pub fn is_valid_hex_color(raw: &str) -> bool {
+    let Some(hex) = raw.strip_prefix('#') else {
+        return false;
+    };
+    (hex.len() == 3 || hex.len() == 6) && hex.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Sanitizes a public logo URL, accepting strictly `https://` URLs with a valid host.
+///
+/// Rejects `http://`, `javascript:`, `data:`, `vbscript:`, relative paths, and control characters.
+#[must_use]
+pub fn sanitize_public_logo_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 2048
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return String::new();
+    }
+    match url::Url::parse(trimmed) {
+        Ok(parsed) if parsed.scheme() == "https" && parsed.host_str().is_some() => {
+            parsed.to_string()
+        }
+        _ => String::new(),
+    }
+}
+
+/// Sanitized public branding subset returned by `GET /v1/tenants/by-slug/{slug}/branding`.
+///
+/// Strictly omits `tenant_id`, `status`, `features`, `billing`, and any internal metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicTenantBranding {
+    /// Public business display name.
+    pub display_name: String,
+    /// Strictly validated `https://` logo URL, or empty string if absent/invalid.
+    pub logo_url: String,
+    /// Validated `#RGB` or `#RRGGBB` primary color (defaults to Kropy `#059669`).
+    pub primary_color: String,
+    /// Validated `#RGB` or `#RRGGBB` accent color (defaults to Kropy `#0f172a`).
+    pub accent_color: String,
+    /// Theme mode (`"light"`, `"dark"`, or `"system"`).
+    pub theme_mode: String,
+}
+
+impl PublicTenantBranding {
+    /// Builds a sanitized `PublicTenantBranding` from raw `tenants.name` and `tenants.config->'branding'`.
+    #[must_use]
+    pub fn from_raw(tenant_name: &str, branding_config: &serde_json::Value) -> Self {
+        let obj = branding_config.as_object();
+
+        let pick_str = |camel: &str, snake: &str| -> Option<&str> {
+            obj.and_then(|map| map.get(camel).or_else(|| map.get(snake)))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        };
+
+        let raw_name = pick_str("displayName", "display_name")
+            .or_else(|| {
+                let fallback = tenant_name.trim();
+                if fallback.is_empty() {
+                    None
+                } else {
+                    Some(fallback)
+                }
+            })
+            .unwrap_or(DEFAULT_BRANDING_DISPLAY_NAME);
+        let display_name: String = raw_name.chars().take(80).collect();
+
+        let logo_url = pick_str("logoUrl", "logo_url")
+            .map(sanitize_public_logo_url)
+            .unwrap_or_default();
+
+        let primary_color = pick_str("primaryColor", "primary_color")
+            .filter(|c| is_valid_hex_color(c))
+            .unwrap_or(DEFAULT_BRANDING_PRIMARY_COLOR)
+            .to_string();
+
+        let accent_color = pick_str("accentColor", "accent_color")
+            .filter(|c| is_valid_hex_color(c))
+            .unwrap_or(DEFAULT_BRANDING_ACCENT_COLOR)
+            .to_string();
+
+        let theme_mode = pick_str("themeMode", "theme_mode")
+            .filter(|m| matches!(*m, "light" | "dark" | "system"))
+            .unwrap_or(DEFAULT_BRANDING_THEME_MODE)
+            .to_string();
+
+        Self {
+            display_name,
+            logo_url,
+            primary_color,
+            accent_color,
+            theme_mode,
+        }
+    }
+}
+
 /// Sanitized tenant availability status returned by `GET /v1/tenants/me/status`.
 ///
 /// Exposes zero internal notes or cross-tenant metadata.
