@@ -78,11 +78,18 @@ export const authSettingsApi = {
     return unwrapData(res);
   },
 
-  getPublicBranding: async (slug: string): Promise<PublicBrandingResponse> => {
+  getPublicBranding: async (
+    slug: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<PublicBrandingResponse> => {
     const safeSlug = encodeURIComponent(slug.trim().toLowerCase());
     const res = await request<
       PublicBrandingResponse | { success: boolean; data: PublicBrandingResponse }
-    >('GET', `/api/branding/${safeSlug}`, { silent: true });
+    >('GET', `/api/branding/${safeSlug}`, {
+      silent: true,
+      skipUnauthorizedHandler: true,
+      signal: opts?.signal,
+    });
     return unwrapData(res);
   },
 

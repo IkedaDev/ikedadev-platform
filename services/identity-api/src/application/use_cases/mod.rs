@@ -30,8 +30,9 @@ pub use tenant_deployment_use_cases::{
     PatchTenantDeploymentCommand, UpsertTenantDeploymentCommand,
 };
 pub use tenant_use_cases::{
-    CreateTenantCommand, CreateTenantUseCase, DeleteTenantUseCase, GetTenantUseCase,
-    ListTenantsQuery, ListTenantsUseCase, UpdateTenantCommand, UpdateTenantUseCase,
+    CreateTenantCommand, CreateTenantUseCase, DeleteTenantUseCase, GetPublicTenantBrandingUseCase,
+    GetTenantUseCase, ListTenantsQuery, ListTenantsUseCase, UpdateTenantCommand,
+    UpdateTenantUseCase,
 };
 pub use tenant_webhook_use_cases::{CreateTenantWebhookCommand, UpdateTenantWebhookCommand};
 pub use user_use_cases::{

@@ -1,4 +1,4 @@
-use crate::domain::models::{Tenant, TenantSiteStatus};
+use crate::domain::models::{PublicTenantBranding, Tenant, TenantSiteStatus};
 use crate::domain::repositories::{TenantListFilter, TenantRepository};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -57,6 +57,12 @@ struct TenantRow {
 struct TenantSiteStatusRow {
     status: String,
     suspension_reasons: Vec<String>,
+}
+
+#[derive(Debug, FromRow)]
+struct PublicTenantBrandingRow {
+    tenant_name: String,
+    branding_config: serde_json::Value,
 }
 
 impl From<TenantRow> for Tenant {
@@ -255,5 +261,25 @@ impl TenantRepository for SqlxTenantRepository {
         })?;
 
         Ok(row.map(|r| TenantSiteStatus::from_status_and_reasons(r.status, r.suspension_reasons)))
+    }
+
+    async fn find_public_branding_by_slug(
+        &self,
+        slug: &str,
+    ) -> Result<Option<PublicTenantBranding>, AppError> {
+        let row = sqlx::query_as::<_, PublicTenantBrandingRow>(
+            r#"
+            SELECT tenant_name, branding_config
+            FROM public.get_public_tenant_branding_by_slug($1)
+            "#,
+        )
+        .bind(slug)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| {
+            AppError::DatabaseError(format!("Failed to resolve public tenant branding: {e}"))
+        })?;
+
+        Ok(row.map(|r| PublicTenantBranding::from_raw(&r.tenant_name, &r.branding_config)))
     }
 }

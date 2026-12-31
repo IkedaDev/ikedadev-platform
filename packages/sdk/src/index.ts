@@ -123,6 +123,7 @@ export type {
 
 export type {
   GetSiteStatusOptions,
+  PublicTenantBranding,
   SiteStatusProbeConfig,
   SiteStatusResult,
   SiteStatusState,

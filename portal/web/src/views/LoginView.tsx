@@ -9,11 +9,16 @@ import {
   Mail,
   ShieldCheck,
 } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { BffApiError, bffClient } from '../api/bffClient';
 import { useTheme } from '../context/ThemeProvider';
 import type { AuthUser, BffHealth, TenantSelectionOption } from '../types/api';
 import { BrandLogo, Button, Input } from '../ui';
+import {
+  extractTenantSlugFromSearch,
+  isTenantAmbiguityError,
+  loadPublicBrandingOnce,
+} from '../utils/branding';
 
 interface LoginViewProps {
   health: BffHealth | null;
@@ -23,12 +28,8 @@ interface LoginViewProps {
 }
 
 function getInitialTenantSlug(): string {
-  try {
-    const params = new URLSearchParams(window.location.search);
-    return (params.get('tenant') ?? '').trim();
-  } catch {
-    return '';
-  }
+  if (typeof window === 'undefined') return '';
+  return extractTenantSlugFromSearch(window.location.search);
 }
 
 export function LoginView({
@@ -37,20 +38,47 @@ export function LoginView({
   initialMode = 'login',
   onLoginSuccess,
 }: LoginViewProps) {
-  const { settings } = useTheme();
+  const { settings, applyPreview, resetToKropy } = useTheme();
   const { branding } = settings;
   const displayName = branding.displayName?.trim() || 'Kropy';
 
-  const initialSlug = getInitialTenantSlug();
+  const [initialSlug] = useState(() => getInitialTenantSlug());
   const [mode, setMode] = useState<'login' | 'forgot'>(initialMode);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [tenantSlug, setTenantSlug] = useState(initialSlug);
-  const [showSlugField, setShowSlugField] = useState(Boolean(initialSlug));
+  const [showSlugField, setShowSlugField] = useState(false);
+  const [isCustomBranding, setIsCustomBranding] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [forgotSuccess, setForgotSuccess] = useState<string | null>(null);
   const [tenantChoices, setTenantChoices] = useState<TenantSelectionOption[] | null>(null);
+
+  useEffect(() => {
+    if (!initialSlug) {
+      return () => {
+        applyPreview(null);
+      };
+    }
+
+    const cancel = loadPublicBrandingOnce({
+      rawSlug: initialSlug,
+      fetchBranding: (slug, signal) => bffClient.getPublicBranding(slug, { signal }),
+      onBranding: (nextBranding) => {
+        applyPreview(nextBranding);
+        setIsCustomBranding(true);
+      },
+      onReset: () => {
+        resetToKropy();
+        setIsCustomBranding(false);
+      },
+    });
+
+    return () => {
+      cancel();
+      applyPreview(null);
+    };
+  }, [initialSlug, applyPreview, resetToKropy]);
 
   const submitLogin = async (slugOverride?: string) => {
     if (submitting) return;
@@ -81,7 +109,7 @@ export function LoginView({
       }
     } catch (err) {
       if (err instanceof BffApiError) {
-        if (err.status === 409 && err.code === 'TENANT_SELECTION_REQUIRED') {
+        if (isTenantAmbiguityError(err.status, err.code)) {
           const payload = err.details as { tenants?: TenantSelectionOption[] } | undefined;
           const choices = Array.isArray(payload?.tenants) ? payload.tenants : [];
           if (choices.length > 0) {
@@ -89,6 +117,11 @@ export function LoginView({
             setError(null);
             return;
           }
+          setShowSlugField(true);
+          setError(
+            'Tu correo pertenece a más de una organización. Ingresa el código de tu organización para continuar.',
+          );
+          return;
         }
         if (err.status === 429) {
           const payload = err.details as { retry_after_secs?: number } | undefined;
@@ -141,6 +174,13 @@ export function LoginView({
       );
     } catch (err) {
       if (err instanceof BffApiError) {
+        if (isTenantAmbiguityError(err.status, err.code)) {
+          setShowSlugField(true);
+          setError(
+            'Tu correo pertenece a más de una organización. Ingresa el código de tu organización para recibir el enlace de recuperación.',
+          );
+          return;
+        }
         if (err.status === 429) {
           const payload = err.details as { retry_after_secs?: number } | undefined;
           const secs = payload?.retry_after_secs;
@@ -172,7 +212,12 @@ export function LoginView({
     <div className="login-shell">
       <div className="login-card">
         <div className="login-brand">
-          <BrandLogo logoUrl={branding.logoUrl} name={displayName} className="login-logo" />
+          <BrandLogo
+            logoUrl={branding.logoUrl}
+            name={displayName}
+            className="login-logo"
+            strictHttps
+          />
           <div className="stack-xs">
             <h1 className="page-title">
               {mode === 'forgot' ? 'Recuperar contraseña' : displayName}
@@ -180,7 +225,9 @@ export function LoginView({
             <p className="page-subtitle">
               {mode === 'forgot'
                 ? 'Te enviaremos un enlace de un solo uso a tu correo'
-                : 'Bienvenido a tu portal de gestión'}
+                : isCustomBranding
+                  ? `Accede al portal de ${displayName}`
+                  : 'Bienvenido a tu portal de gestión'}
             </p>
           </div>
         </div>
@@ -229,22 +276,15 @@ export function LoginView({
 
               {showSlugField ? (
                 <Input
-                  label="Organización (opcional)"
+                  label="Organización"
                   type="text"
                   placeholder="ej. mi-negocio"
                   value={tenantSlug}
                   onChange={(e) => setTenantSlug(e.target.value)}
                   disabled={submitting}
+                  required
                 />
-              ) : (
-                <button
-                  type="button"
-                  className="login-slug-toggle"
-                  onClick={() => setShowSlugField(true)}
-                >
-                  ¿Tienes un código de organización?
-                </button>
-              )}
+              ) : null}
 
               <Button
                 type="submit"
@@ -338,27 +378,17 @@ export function LoginView({
 
             {showSlugField ? (
               <Input
-                label="Organización (opcional)"
+                label="Organización"
                 type="text"
                 placeholder="ej. mi-negocio"
                 value={tenantSlug}
                 onChange={(e) => setTenantSlug(e.target.value)}
                 disabled={submitting}
+                required
               />
             ) : null}
 
             <div className="login-actions-row">
-              {!showSlugField ? (
-                <button
-                  type="button"
-                  className="login-slug-toggle"
-                  onClick={() => setShowSlugField(true)}
-                >
-                  ¿Tienes un código de organización?
-                </button>
-              ) : (
-                <span />
-              )}
               <button
                 type="button"
                 className="login-forgot-link"

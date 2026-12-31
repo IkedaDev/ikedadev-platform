@@ -177,6 +177,7 @@ Solo **3 endpoints** implementan `ETag` (SHA-256 truncado a 24 hex entre comilla
 | `GET /v1/tenants` | `platform:admin` | Query: `search?, status?(ACTIVE\|SUSPENDED\|INACTIVE), created_after?, page?, limit?` | `200` `Paginated<Tenant>` |
 | `POST /v1/tenants` | `platform:admin` | `{ slug, name, config?: {} }` | `201` `Api<Tenant>` |
 | `GET /v1/tenants/me/status` | `X-Api-Key` válida (tenant `ACTIVE` o `SUSPENDED`, no borrado) | — (sin notas internas ni cruce multi-tenant) | `200` `Api<TenantSiteStatus>` (`401` si key inválida/revocada/expirada) |
+| `GET /v1/tenants/by-slug/{slug}/branding` | Pública (pre-auth, `SECURITY DEFINER`, solo `ACTIVE` y `deleted_at IS NULL`) | Path: `slug` (`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`) | `200` `Api<PublicTenantBranding>` (`{ displayName, logoUrl (solo https://), primaryColor, accentColor, themeMode }`); `404` genérico anti-enumeración si no existe, está eliminado, no está `ACTIVE` o slug inválido |
 | `GET /v1/tenants/{id}` | `platform:admin` \| propio `tenant_id` | — | `200` `Api<Tenant>` |
 | `PATCH /v1/tenants/{id}` | `platform:admin` \| `tenant:admin` propio* | `{ slug?, name?, status?, add_suspension_reason?, remove_suspension_reason?, suspension_reasons?, config? }` | `200` `Api<Tenant>` |
 | `DELETE /v1/tenants/{id}` | `platform:admin` (no propio) | — | `200` `Api<()>` |

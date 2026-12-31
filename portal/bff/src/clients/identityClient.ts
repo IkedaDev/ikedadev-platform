@@ -19,6 +19,7 @@ import type {
   PublishWebhook,
   RevokeCustomerSessionsResult,
   Tenant,
+  TenantBrandingSettings,
   TenantUser,
   UpdateTenantCommand,
   UpsertCustomerAuthConfigCommand,
@@ -95,6 +96,18 @@ export const identityClient = {
       ctx: opts?.ctx,
       apiKeyOverride: opts?.apiKeyOverride,
     });
+  },
+
+  /**
+   * Public pre-auth branding lookup (`GET /v1/tenants/by-slug/{slug}/branding`).
+   * Never sends `Authorization` or `X-Api-Key`.
+   */
+  getPublicTenantBranding(slug: string): Promise<TenantBrandingSettings> {
+    return http.requestData<TenantBrandingSettings>(
+      'GET',
+      `/v1/tenants/by-slug/${encodeURIComponent(slug)}/branding`,
+      { timeoutMs: 5_000 },
+    );
   },
 
   patchTenant(

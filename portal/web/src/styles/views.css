@@ -217,7 +217,7 @@
 .login-actions-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   flex-wrap: wrap;
   gap: 8px;
 }
@@ -832,21 +832,6 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
-}
-
-.login-slug-toggle {
-  align-self: flex-start;
-  background: none;
-  border: none;
-  padding: 0;
-  color: var(--color-primary);
-  font-size: 12.5px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.login-slug-toggle:hover {
-  text-decoration: underline;
 }
 
 .login-tenant-list {
