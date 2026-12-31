@@ -97,84 +97,50 @@ export function extractTenantSlugFromSearch(search: string): string {
   }
 }
 
-export interface DebouncedBrandingLookupOptions {
-  delayMs?: number;
+export function isTenantAmbiguityError(status: number, code?: string): boolean {
+  return status === 409 && code === 'TENANT_SELECTION_REQUIRED';
+}
+
+export interface LoadPublicBrandingOnceOptions {
+  rawSlug: string;
   fetchBranding: (slug: string, signal: AbortSignal) => Promise<PublicBrandingResponse>;
   onBranding: (branding: TenantBranding, slug: string) => void;
   onReset: () => void;
 }
 
-export interface DebouncedBrandingLookup {
-  trigger: (rawSlug: string, opts?: { immediate?: boolean }) => void;
-  cancel: () => void;
-}
-
 /**
- * Debounced (default 400ms) public branding lookup controller with `AbortController`
- * cancellation and silent fallback to Kropy on empty input, invalid slug, 404, or network error.
+ * Loads public branding once on mount for a `?tenant=<slug>` query parameter using `AbortController`.
+ * Silently restores Kropy defaults on invalid slug, 404, or network error.
+ * Returns a cleanup function that aborts any in-flight request.
  */
-export function createDebouncedBrandingLookup(
-  options: DebouncedBrandingLookupOptions,
-): DebouncedBrandingLookup {
-  const delayMs = options.delayMs ?? 400;
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  let controller: AbortController | null = null;
+export function loadPublicBrandingOnce(options: LoadPublicBrandingOnceOptions): () => void {
+  const slug = normalizeTenantSlug(options.rawSlug);
+  if (!slug || !PUBLIC_TENANT_SLUG_REGEX.test(slug)) {
+    options.onReset();
+    return () => {};
+  }
 
-  const cancel = () => {
-    if (timer !== null) {
-      clearTimeout(timer);
-      timer = null;
-    }
-    if (controller !== null) {
-      controller.abort();
-      controller = null;
-    }
-  };
+  const controller = new AbortController();
 
-  const execute = async (slug: string) => {
-    const currentController = new AbortController();
-    controller = currentController;
-
+  void (async () => {
     try {
-      const res = await options.fetchBranding(slug, currentController.signal);
-      if (currentController.signal.aborted) return;
+      const res = await options.fetchBranding(slug, controller.signal);
+      if (controller.signal.aborted) return;
       options.onBranding(sanitizePublicBranding(res?.branding), slug);
     } catch (err) {
       if (
-        currentController.signal.aborted ||
+        controller.signal.aborted ||
         (err instanceof DOMException && err.name === 'AbortError') ||
         (err instanceof Error && err.name === 'AbortError')
       ) {
         return;
       }
-      // Anti-enumeration: silently restore Kropy defaults on 404 or network errors
+      // Anti-enumeration: silently keep/restore Kropy defaults on 404 or network errors
       options.onReset();
-    } finally {
-      if (controller === currentController) {
-        controller = null;
-      }
     }
+  })();
+
+  return () => {
+    controller.abort();
   };
-
-  const trigger = (rawSlug: string, opts?: { immediate?: boolean }) => {
-    cancel();
-
-    const slug = normalizeTenantSlug(rawSlug);
-    if (!slug || !PUBLIC_TENANT_SLUG_REGEX.test(slug)) {
-      options.onReset();
-      return;
-    }
-
-    if (opts?.immediate) {
-      void execute(slug);
-      return;
-    }
-
-    timer = setTimeout(() => {
-      timer = null;
-      void execute(slug);
-    }, delayMs);
-  };
-
-  return { trigger, cancel };
 }

@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
-  createDebouncedBrandingLookup,
   extractTenantSlugFromSearch,
+  isTenantAmbiguityError,
   isValidHexColor,
   isValidPublicTenantSlug,
   KROPY_FALLBACK_BRANDING,
+  loadPublicBrandingOnce,
   normalizeHexTo6,
   sanitizePublicBranding,
   sanitizeStrictHttpsLogoUrl,
@@ -16,7 +17,7 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-describe('Login dynamic branding utilities & debounce controller', () => {
+describe('Login white-label branding utilities & mount loader', () => {
   it('extracts and normalizes ?tenant= query parameter safely', () => {
     assert.equal(extractTenantSlugFromSearch('?tenant=Anami-Studio'), 'anami-studio');
     assert.equal(extractTenantSlugFromSearch('?foo=1&tenant=%20mi-negocio%20'), 'mi-negocio');
@@ -24,7 +25,7 @@ describe('Login dynamic branding utilities & debounce controller', () => {
     assert.equal(extractTenantSlugFromSearch(''), '');
   });
 
-  it('validates slugs, hex colors (#RGB and #RRGGBB), and strictly https:// logo URLs', () => {
+  it('validates slugs, hex colors (#RGB and #RRGGBB), strictly https:// logos, and ambiguity errors', () => {
     assert.equal(isValidPublicTenantSlug('a'), true);
     assert.equal(isValidPublicTenantSlug('anami-studio-2026'), true);
     assert.equal(isValidPublicTenantSlug('-leading'), false);
@@ -62,85 +63,110 @@ describe('Login dynamic branding utilities & debounce controller', () => {
       accentColor: '#369',
       themeMode: 'dark',
     });
+
+    assert.equal(isTenantAmbiguityError(409, 'TENANT_SELECTION_REQUIRED'), true);
+    assert.equal(isTenantAmbiguityError(401, 'UNAUTHORIZED'), false);
+    assert.equal(isTenantAmbiguityError(409, 'CONFLICT'), false);
   });
 
-  it('supports immediate ?tenant= load, debounces typing, aborts in-flight requests, and silently resets on 404/empty', async () => {
+  it('loads branding once on mount for valid ?tenant=, silently resets on invalid/404, and aborts on unmount', async () => {
     const applied: TenantBranding[] = [];
     let resets = 0;
     const requestedSlugs: string[] = [];
     let abortedCount = 0;
 
-    const lookup = createDebouncedBrandingLookup({
-      delayMs: 30,
-      fetchBranding: (slug, signal) => {
-        requestedSlugs.push(slug);
-        return new Promise<PublicBrandingResponse>((resolve, reject) => {
-          signal.addEventListener('abort', () => {
-            abortedCount += 1;
-            const err = new Error('Aborted');
-            err.name = 'AbortError';
-            reject(err);
-          });
-
-          setTimeout(() => {
-            if (signal.aborted) return;
-            if (slug === 'not-found') {
-              reject(new Error('404'));
-              return;
-            }
-            resolve({
-              slug,
-              branding: {
-                displayName: `Negocio ${slug}`,
-                logoUrl: 'https://cdn.kropy.cl/logo.webp',
-                primaryColor: '#7c3aed',
-                accentColor: '#1e1b4b',
-                themeMode: 'dark',
-              },
-            });
-          }, 25);
+    const fetchBranding = (slug: string, signal: AbortSignal) => {
+      requestedSlugs.push(slug);
+      return new Promise<PublicBrandingResponse>((resolve, reject) => {
+        let settled = false;
+        signal.addEventListener('abort', () => {
+          if (settled) return;
+          settled = true;
+          abortedCount += 1;
+          const err = new Error('Aborted');
+          err.name = 'AbortError';
+          reject(err);
         });
-      },
+
+        setTimeout(() => {
+          if (settled || signal.aborted) return;
+          settled = true;
+          if (slug === 'not-found') {
+            reject(new Error('404'));
+            return;
+          }
+          resolve({
+            slug,
+            branding: {
+              displayName: `Negocio ${slug}`,
+              logoUrl: 'https://cdn.kropy.cl/logo.webp',
+              primaryColor: '#7c3aed',
+              accentColor: '#1e1b4b',
+              themeMode: 'dark',
+            },
+          });
+        }, 20);
+      });
+    };
+
+    // 1. Valid ?tenant= loads once and applies sanitized branding
+    const cancel1 = loadPublicBrandingOnce({
+      rawSlug: 'anami-studio',
+      fetchBranding,
       onBranding: (b) => applied.push(b),
       onReset: () => {
         resets += 1;
       },
     });
-
-    // 1. Immediate load (simulating ?tenant=anami on mount)
-    lookup.trigger('anami', { immediate: true });
     await delay(40);
-    assert.equal(requestedSlugs.length, 1);
+    cancel1();
+    assert.deepEqual(requestedSlugs, ['anami-studio']);
     assert.equal(applied.length, 1);
-    assert.equal(applied[0].displayName, 'Negocio anami');
+    assert.equal(applied[0].displayName, 'Negocio anami-studio');
+    assert.equal(resets, 0);
 
-    // 2. Rapid typing debounces and only fires the final slug
-    lookup.trigger('bar');
-    lookup.trigger('barber');
-    lookup.trigger('barberia');
-    await delay(75);
-    assert.deepEqual(requestedSlugs, ['anami', 'barberia']);
-    assert.equal(applied[1].displayName, 'Negocio barberia');
-
-    // 3. Starting a new request while one is in-flight aborts the previous AbortController
-    lookup.trigger('slow-one', { immediate: true });
-    await delay(5);
-    lookup.trigger('fast-two', { immediate: true });
-    await delay(50);
-    assert.equal(abortedCount, 1);
-    assert.equal(applied[applied.length - 1].displayName, 'Negocio fast-two');
-
-    // 4. 404 silently restores Kropy defaults without throwing
-    lookup.trigger('not-found', { immediate: true });
-    await delay(50);
+    // 2. Invalid slug resets silently without calling fetchBranding
+    const cancel2 = loadPublicBrandingOnce({
+      rawSlug: '../bad_slug!',
+      fetchBranding,
+      onBranding: (b) => applied.push(b),
+      onReset: () => {
+        resets += 1;
+      },
+    });
+    cancel2();
+    assert.deepEqual(requestedSlugs, ['anami-studio']);
     assert.equal(resets, 1);
 
-    // 5. Empty input immediately restores Kropy without calling fetchBranding
-    const countBeforeEmpty = requestedSlugs.length;
-    lookup.trigger('   ');
-    assert.equal(requestedSlugs.length, countBeforeEmpty);
+    // 3. 404 or network error resets silently to Kropy
+    const cancel3 = loadPublicBrandingOnce({
+      rawSlug: 'not-found',
+      fetchBranding,
+      onBranding: (b) => applied.push(b),
+      onReset: () => {
+        resets += 1;
+      },
+    });
+    await delay(40);
+    cancel3();
     assert.equal(resets, 2);
 
-    lookup.cancel();
+    // 4. Unmounting mid-flight aborts the AbortController without resetting or applying stale data
+    const resetsBeforeAbort = resets;
+    const appliedBeforeAbort = applied.length;
+    const cancel4 = loadPublicBrandingOnce({
+      rawSlug: 'slow-tenant',
+      fetchBranding,
+      onBranding: (b) => applied.push(b),
+      onReset: () => {
+        resets += 1;
+      },
+    });
+    await delay(5);
+    cancel4();
+    await delay(30);
+    assert.equal(abortedCount, 1);
+    assert.equal(resets, resetsBeforeAbort);
+    assert.equal(applied.length, appliedBeforeAbort);
   });
 });

@@ -9,15 +9,15 @@ import {
   Mail,
   ShieldCheck,
 } from 'lucide-react';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { BffApiError, bffClient } from '../api/bffClient';
 import { useTheme } from '../context/ThemeProvider';
 import type { AuthUser, BffHealth, TenantSelectionOption } from '../types/api';
 import { BrandLogo, Button, Input } from '../ui';
 import {
-  createDebouncedBrandingLookup,
   extractTenantSlugFromSearch,
-  type DebouncedBrandingLookup,
+  isTenantAmbiguityError,
+  loadPublicBrandingOnce,
 } from '../utils/branding';
 
 interface LoginViewProps {
@@ -47,19 +47,22 @@ export function LoginView({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [tenantSlug, setTenantSlug] = useState(initialSlug);
-  const [showSlugField, setShowSlugField] = useState(Boolean(initialSlug));
+  const [showSlugField, setShowSlugField] = useState(false);
   const [isCustomBranding, setIsCustomBranding] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [forgotSuccess, setForgotSuccess] = useState<string | null>(null);
   const [tenantChoices, setTenantChoices] = useState<TenantSelectionOption[] | null>(null);
 
-  const brandingLookupRef = useRef<DebouncedBrandingLookup | null>(null);
-  const skipFirstSlugEffectRef = useRef(true);
-
   useEffect(() => {
-    const lookup = createDebouncedBrandingLookup({
-      delayMs: 400,
+    if (!initialSlug) {
+      return () => {
+        applyPreview(null);
+      };
+    }
+
+    const cancel = loadPublicBrandingOnce({
+      rawSlug: initialSlug,
       fetchBranding: (slug, signal) => bffClient.getPublicBranding(slug, { signal }),
       onBranding: (nextBranding) => {
         applyPreview(nextBranding);
@@ -70,26 +73,12 @@ export function LoginView({
         setIsCustomBranding(false);
       },
     });
-    brandingLookupRef.current = lookup;
-
-    if (initialSlug) {
-      lookup.trigger(initialSlug, { immediate: true });
-    }
 
     return () => {
-      lookup.cancel();
-      brandingLookupRef.current = null;
+      cancel();
       applyPreview(null);
     };
   }, [initialSlug, applyPreview, resetToKropy]);
-
-  useEffect(() => {
-    if (skipFirstSlugEffectRef.current) {
-      skipFirstSlugEffectRef.current = false;
-      return;
-    }
-    brandingLookupRef.current?.trigger(tenantSlug);
-  }, [tenantSlug]);
 
   const submitLogin = async (slugOverride?: string) => {
     if (submitting) return;
@@ -120,7 +109,7 @@ export function LoginView({
       }
     } catch (err) {
       if (err instanceof BffApiError) {
-        if (err.status === 409 && err.code === 'TENANT_SELECTION_REQUIRED') {
+        if (isTenantAmbiguityError(err.status, err.code)) {
           const payload = err.details as { tenants?: TenantSelectionOption[] } | undefined;
           const choices = Array.isArray(payload?.tenants) ? payload.tenants : [];
           if (choices.length > 0) {
@@ -128,6 +117,11 @@ export function LoginView({
             setError(null);
             return;
           }
+          setShowSlugField(true);
+          setError(
+            'Tu correo pertenece a más de una organización. Ingresa el código de tu organización para continuar.',
+          );
+          return;
         }
         if (err.status === 429) {
           const payload = err.details as { retry_after_secs?: number } | undefined;
@@ -180,6 +174,13 @@ export function LoginView({
       );
     } catch (err) {
       if (err instanceof BffApiError) {
+        if (isTenantAmbiguityError(err.status, err.code)) {
+          setShowSlugField(true);
+          setError(
+            'Tu correo pertenece a más de una organización. Ingresa el código de tu organización para recibir el enlace de recuperación.',
+          );
+          return;
+        }
         if (err.status === 429) {
           const payload = err.details as { retry_after_secs?: number } | undefined;
           const secs = payload?.retry_after_secs;
@@ -275,22 +276,15 @@ export function LoginView({
 
               {showSlugField ? (
                 <Input
-                  label="Organización (opcional)"
+                  label="Organización"
                   type="text"
                   placeholder="ej. mi-negocio"
                   value={tenantSlug}
                   onChange={(e) => setTenantSlug(e.target.value)}
                   disabled={submitting}
+                  required
                 />
-              ) : (
-                <button
-                  type="button"
-                  className="login-slug-toggle"
-                  onClick={() => setShowSlugField(true)}
-                >
-                  ¿Tienes un código de organización?
-                </button>
-              )}
+              ) : null}
 
               <Button
                 type="submit"
@@ -384,27 +378,17 @@ export function LoginView({
 
             {showSlugField ? (
               <Input
-                label="Organización (opcional)"
+                label="Organización"
                 type="text"
                 placeholder="ej. mi-negocio"
                 value={tenantSlug}
                 onChange={(e) => setTenantSlug(e.target.value)}
                 disabled={submitting}
+                required
               />
             ) : null}
 
             <div className="login-actions-row">
-              {!showSlugField ? (
-                <button
-                  type="button"
-                  className="login-slug-toggle"
-                  onClick={() => setShowSlugField(true)}
-                >
-                  ¿Tienes un código de organización?
-                </button>
-              ) : (
-                <span />
-              )}
               <button
                 type="button"
                 className="login-forgot-link"
